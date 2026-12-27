@@ -304,7 +304,8 @@ Fields that Word doesn't have (isCustomFieldInstruction), wherever they stand:
 ├─ ADDIN (Zotero, Mendeley, EndNote) .... 📦 on exactly the text they held, with `w:fldData` and nested fields;
 │                                            one of several paragraphs (a bibliography) with where it begins and ends
 └─ the host's own (`resolveField`) ...... 📦 likewise; "Update Field" replaces what they hold
-Form fields of Word's older kind (`import/docx/formFields.ts`), wherever they stand:
+Form fields of Word's older kind (`import/docx/formFields.ts`), wherever they stand. That a document is
+protected for filling in forms stays in the file, but the editor doesn't enforce it:
 ├─ FORMCHECKBOX / FORMDROPDOWN .......... ✅ inline content controls that can be ticked and chosen from; saved as
 │                                            the same field, its `w:ffData` kept but for what is ticked or chosen.
 │                                            A list with text that is none of its entries is saved as text, with a

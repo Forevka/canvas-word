@@ -67,19 +67,54 @@ const mark = (type: "separate" | "end"): string => `<w:fldChar w:fldCharType="${
 const beginXml = (begin: XmlNode): string => xmlOf(begin, PLAIN)?.replace(/<w:listEntry(?: w:val="")?\/>/g, '<w:listEntry w:val=" "/>') ?? '<w:fldChar w:fldCharType="begin"/>';
 const start = (begin: XmlNode, form: Form, rPr: string): string => run(rPr, beginXml(begin)) + run(rPr, form.instruction) + run(rPr, mark("separate"));
 
-/** Text as a sequence of these, or undefined if it is anything else. While a choice is only
- *  suggested, the control has what was chosen before as well. */
-function sequence(text: string, entries: readonly string[]): string[] | undefined {
-  if (!text) return [];
-  for (const e of entries) {
-    const rest = e && text.startsWith(e) ? sequence(text.slice(e.length), entries) : undefined;
-    if (rest) return [e, ...rest];
+/** A stretch of a control's text, and what the field that stands for it says. */
+interface Said<T> { from: number; to: number; now: T }
+
+/** What the text of a control says, or undefined if it isn't what the form offers. While a choice
+ *  is only suggested, the control has what was chosen before as well: `cuts` are the places where
+ *  a suggestion begins or ends, and only there can the text be two choices. Two people who choose
+ *  at the same moment leave both; there the last one counts. */
+function choicesIn(text: string, entries: readonly string[], cuts: readonly number[]): Said<number>[] | undefined {
+  const numbers = new Map([...entries].reverse().map((e, i) => [e, entries.length - 1 - i]));
+  const lengths = [...new Set([...numbers.keys()].map((e) => e.length))].sort((a, b) => b - a);
+  /** The last of several in a row. */
+  const lastOf = (s: string): number | undefined => {
+    if (s.length * lengths.length > 5000) return undefined; // more than two people choose at once, and a stranger's list can be long
+    const ends = [true]; // whether the text up to here is choices and nothing else
+    for (let to = 1; to < s.length; to++) ends[to] = lengths.some((n) => n <= to && ends[to - n]! && numbers.has(s.slice(to - n, to)));
+    const n = lengths.find((x) => x <= s.length && ends[s.length - x]! && numbers.has(s.slice(s.length - x)));
+    return n === undefined ? undefined : numbers.get(s.slice(s.length - n));
+  };
+  const places = [0, ...[...new Set(cuts)].filter((c) => c > 0 && c < text.length).sort((a, b) => a - b), text.length];
+  if (places.length > 50) places.splice(1, places.length - 2);
+  // From the back: how it goes on from each place. A suggestion about the look of some letters is no border.
+  const from: (Said<number>[] | undefined)[] = places.map(() => undefined);
+  from[places.length - 1] = [];
+  for (let i = places.length - 2; i >= 0; i--) {
+    for (const find of [(s: string) => numbers.get(s), lastOf]) {
+      for (let j = i + 1; j < places.length && !from[i]; j++) {
+        const now = from[j] && find(text.slice(places[i], places[j]));
+        if (now !== undefined) from[i] = [{ from: places[i]!, to: places[j]!, now }, ...from[j]!];
+      }
+    }
   }
-  return undefined;
+  return from[0];
 }
 
-/** The form fields among blocks that follow each other, by the paragraphs they are in. */
-export function formEdges(blocks: readonly Block[], forms: (id: string) => Form | undefined, rPrXml: (style: CharStyle) => string, lost: (text: string) => void): Map<Block, FormEdge[]> {
+/** The same for a box. What somebody wrote beside it stays as it is. */
+function boxesIn(text: string, cuts: readonly number[]): Said<boolean>[] | undefined {
+  const found: Said<boolean>[] = [];
+  for (const m of text.matchAll(/[\u2610\u2612]/g)) {
+    const last = found.at(-1);
+    if (last?.to === m.index && !cuts.includes(m.index)) Object.assign(last, { to: m.index + 1, now: m[0] === TICKED });
+    else found.push({ from: m.index, to: m.index + 1, now: m[0] === TICKED });
+  }
+  return found.length > 0 ? found : undefined;
+}
+
+/** The form fields among blocks that follow each other, by the paragraphs they are in. `cuts`: where
+ *  in a paragraph a suggestion begins or ends. */
+export function formEdges(blocks: readonly Block[], forms: (id: string) => Form | undefined, rPrXml: (style: CharStyle) => string, lost: (text: string) => void, cuts: (p: Paragraph) => number[]): Map<Block, FormEdge[]> {
   const out = new Map<Block, FormEdge[]>();
   const put = (b: Block, edge: FormEdge): void => void (out.get(b)?.push(edge) ?? out.set(b, [edge]));
   const parts: Part[] = [];
@@ -114,18 +149,13 @@ export function formEdges(blocks: readonly Block[], forms: (id: string) => Form 
     const [, tail] = splitRunsAt(a.p.runs, a.from);
     const text = textOfRuns(splitRunsAt(tail, a.to - a.from)[0]);
     const { entries, chosen } = formState(form.begin);
-    const said = form.type === "checkbox" ? (text.match(/[\u2610\u2612]/g) ?? undefined) : sequence(text, entries.map(shownEntry));
-    if (!said) {
-      lost(text);
-      continue;
-    }
-    let from = 0;
-    for (const s of said) {
-      const at = text.indexOf(s, from);
-      from = at + s.length;
-      const begin = changed(form, form.type === "checkbox" ? { ticked: s === TICKED } : { chosen: shownEntry(entries[chosen] ?? "") === s ? chosen : entries.findIndex((e) => shownEntry(e) === s) });
-      put(a.p, { offset: a.from + at, xml: start(begin, form, rPr) + run(rPr, mark("end")), says: s.length });
-    }
+    const at = cuts(a.p).map((c) => c - a.from);
+    const shown = (n: number): string => shownEntry(entries[n] ?? ""); // also where the list is empty
+    const said = form.type === "checkbox"
+      ? boxesIn(text, at)?.map((x) => ({ ...x, now: { ticked: x.now } }))
+      : choicesIn(text, entries.length > 0 ? entries.map(shownEntry) : [shown(0)], at)?.map((x) => ({ ...x, now: { chosen: shown(chosen) === shown(x.now) ? chosen : x.now } }));
+    if (!said) lost(text);
+    for (const { from, to, now } of said ?? []) put(a.p, { offset: a.from + from, xml: start(changed(form, now), form, rPr) + run(rPr, mark("end")), says: to - from });
   }
   return out;
 }

@@ -1334,10 +1334,18 @@ function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]>
     }
   }
   // A form field is within the others: it ends before them, and begins after them.
-  for (const [b, edges] of formEdges(blocks, (id) => formById(id, ctx), (style) => rPrXml(style, ctx), (text) => ctx.warn("form-field-text", text))) {
+  for (const [b, edges] of formEdges(blocks, (id) => formById(id, ctx), (style) => rPrXml(style, ctx), (text) => ctx.warn("form-field-text", text), (p) => suggestedAt(p, ctx))) {
     out.set(b, [...edges.filter((e) => e.end), ...(out.get(b) ?? []), ...edges.filter((e) => !e.end)]);
   }
   return out;
+}
+
+/** The bookmarks that stand for changes (review/ooxml/exportReview.ts). Only their starts have a name. */
+const OURS = new WeakMap<PartCtx["bookmarksByBlock"], Set<number>>();
+function suggestedAt(p: Paragraph, { bookmarksByBlock: all }: PartCtx): number[] {
+  let ours = OURS.get(all);
+  if (!ours) OURS.set(all, (ours = new Set([...all.values()].flat().filter((m) => m.name?.startsWith("_cwrev")).map((m) => m.id))));
+  return (all.get(p.id) ?? []).filter((m) => ours.has(m.id)).map((m) => m.offset);
 }
 
 const FORMS = new WeakMap<SdtProps, { form: Form | undefined }>();
