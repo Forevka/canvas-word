@@ -1811,11 +1811,13 @@ export function createEditor(
   /** Set the PRIMARY object selection (the one bearing the resize/rotate frame)
    *  WITHOUT touching the F5 multi-select set — the shared core of `selectObject`
    *  and the multi-select toggle. */
+  let clickedObject = false; // by somebody who can't select it
   const setPrimaryObject = (blockId: string | null): void => {
     // View-only: never raise the image frame (resize handles) — clearing (null)
     // still runs so any stale frame can be torn down. The text that was selected isn't any
     // more, or a comment would go there instead of to what was clicked.
     if (readonly && blockId !== null) {
+      clickedObject = true;
       if (!selection) return;
       selection = null;
       refreshSelectionVisuals();
@@ -3286,11 +3288,13 @@ export function createEditor(
   proxy.el.addEventListener("focus", () => void loadOwnClip(), { once: true });
   proxy.el.addEventListener("focus", () =>
     setTimeout(() => {
-      if (selection || selectedObject || cellSelection || activeStory || !proxy.hasFocus()) return;
+      if (selection || selectedObject || cellSelection || activeStory || clickedObject || !proxy.hasFocus()) return;
       const edges = documentEdges(tree);
       if (edges) setSelection({ anchor: edges.start, focus: edges.start });
     }),
   );
+
+  proxy.el.addEventListener("blur", () => (clickedObject = false));
 
   const controller = createSelectionController({
     container,
