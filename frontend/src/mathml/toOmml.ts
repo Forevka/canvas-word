@@ -5,7 +5,7 @@
 // The `m:` namespace must be declared on the document root (see WML_NS in
 // export/docx/xmlWrite.ts) for the produced markup to be valid.
 
-import { emptyMathRow, isEmptyMathRow, type MathEquation, type MathNode, type MathVariant } from "@cw/shared";
+import { emptyMathRow, isEmptyMathRow, type MathEquation, type MathNode, type MathScript, type MathVariant } from "@cw/shared";
 import { el, escapeText } from "../export/docx/xmlWrite";
 import { BAR, isMark, isPrescript } from "./marks";
 
@@ -107,6 +107,14 @@ function firstChar(n: MathNode): string {
 /** A file has one character for a bracket or an accent. */
 const oneSign = (s: string): string => (s === "||" ? "‖" : [...s][0] ?? "");
 
+/** `e` with its scripts behind it. */
+function scriptXml(e: string, { sub, sup }: MathScript, look: string): string {
+  const wrap = wrapIn(look);
+  if (sub && sup) return el("m:sSubSup", undefined, propsXml("m:sSubSupPr", look) + e + wrap("m:sub", sub) + wrap("m:sup", sup));
+  if (sup) return el("m:sSup", undefined, propsXml("m:sSupPr", look) + e + wrap("m:sup", sup));
+  return el("m:sSub", undefined, propsXml("m:sSubPr", look) + e + wrap("m:sub", sub ?? emptyMathRow()));
+}
+
 /** Nodes beside each other. The sign U+2061 makes a function of the two around it: Word spaces those. */
 function nodesXml(nodes: MathNode[], look: string): string {
   const wrap = wrapIn(look);
@@ -117,8 +125,14 @@ function nodesXml(nodes: MathNode[], look: string): string {
       out.push(el("m:func", undefined, propsXml("m:funcPr", look) + wrap("m:fName", n) + wrap("m:e", of)));
       i += 2;
     } else if (isPrescript(n) && sign) {
-      out.push(el("m:sPre", undefined, propsXml("m:sPrePr", look) + wrap("m:sub", n.sub ?? emptyMathRow()) + wrap("m:sup", n.sup ?? emptyMathRow()) + wrap("m:e", sign)));
-      i++;
+      const before = out.at(-1);
+      if (sign.type === "op" && before !== undefined) out.push(scriptXml(el("m:e", undefined, out.pop()), n, look)); // nothing for them to stand in front of
+      else {
+        const count = of?.type === "op" && of.text === "\u2061" && nodes[i + 3] ? 3 : 1; // a function with what it is of
+        const e = el("m:e", undefined, nodesXml(nodes.slice(i + 1, i + 1 + count), look));
+        out.push(el("m:sPre", undefined, propsXml("m:sPrePr", look) + wrap("m:sub", n.sub ?? emptyMathRow()) + wrap("m:sup", n.sup ?? emptyMathRow()) + e));
+        i += count;
+      }
     } else if (!(n.type === "op" && n.text === "\u2061")) out.push(nodeXml(n, look));
   }
   return out.join("");
@@ -144,9 +158,9 @@ function nodeXml(n: MathNode, look: string): string {
     case "row":
       return nodesXml(n.children, look);
     case "ident": {
-      // A name of several letters stands upright, unless it says otherwise. What has more in it than
-      // letters is a whole run of Word ("2x+y="), as documents stored by 0.13 have them.
-      const { sty, scr } = runPropsFor(n.variant ?? (/^[\p{L}\p{M}]{2,}$/u.test(n.text) ? "normal" : undefined));
+      // A name ("sin", "H2O") stands upright, unless it says otherwise. What has signs in it is a whole
+      // run of Word ("2x+y="), as documents stored by 0.13 have them.
+      const { sty, scr } = runPropsFor(n.variant ?? (/^\p{L}\p{M}*[\p{L}\p{N}\s][\p{L}\p{M}\p{N}\s]*$/u.test(n.text) ? "normal" : undefined));
       return runXml(look, n.text, sty, scr);
     }
     case "number": {
@@ -169,12 +183,8 @@ function nodeXml(n: MathNode, look: string): string {
       const fPr = propsXml("m:fPr", look, type ? el("m:type", { "m:val": type }) : "");
       return el("m:f", undefined, fPr + wrap("m:num", n.num) + wrap("m:den", n.den));
     }
-    case "script": {
-      if (n.sub && n.sup)
-        return el("m:sSubSup", undefined, propsXml("m:sSubSupPr", look) + wrap("m:e", n.base) + wrap("m:sub", n.sub) + wrap("m:sup", n.sup));
-      if (n.sup) return el("m:sSup", undefined, propsXml("m:sSupPr", look) + wrap("m:e", n.base) + wrap("m:sup", n.sup));
-      return el("m:sSub", undefined, propsXml("m:sSubPr", look) + wrap("m:e", n.base) + wrap("m:sub", n.sub ?? emptyMathRow()));
-    }
+    case "script":
+      return scriptXml(wrap("m:e", n.base), n, look);
     case "radical": {
       const radPr = propsXml("m:radPr", look, n.index ? "" : el("m:degHide", { "m:val": "1" }));
       const deg = n.index ? wrap("m:deg", n.index) : el("m:deg");

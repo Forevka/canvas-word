@@ -124,8 +124,7 @@ function nodeFrom(n: TNode): MathNode {
         type: "fenced",
         open: attr(n, "open") ?? "(",
         close: attr(n, "close") ?? ")",
-        ...(attr(n, "separators") !== undefined ? { separators: attr(n, "separators")! } : {}),
-        child: collapse(els),
+        ...(els.length > 1 ? { child: separated(els, attr(n, "separators")) } : { ...(attr(n, "separators") !== undefined ? { separators: attr(n, "separators")! } : {}), child: collapse(els) }),
       };
     case "mover":
       return { type: "limit", base: slot(els, 0), over: slot(els, 1), ...accentFlags(n, { over: true }) };
@@ -147,6 +146,13 @@ function nodeFrom(n: TNode): MathNode {
       // Unknown element: keep children editable rather than dropping anything.
       return els.length ? rowOf(els) : { type: "unknown" };
   }
+}
+
+/** What is in brackets, with the signs between: a comma if nothing is said, and the last one again if there are too few. */
+function separated(els: TNode[], signs = ","): MathRow {
+  const all = [...signs.replace(/\s+/g, "")];
+  const between = (i: number): MathNode[] => (i > 0 && all.length > 0 ? [{ type: "op", text: all[Math.min(i, all.length) - 1]! }] : []);
+  return { type: "row", children: els.flatMap((e, i) => [...between(i), nodeFrom(e)]) };
 }
 
 /** Read MathML's two independent accent hints: `accent` ties the OVER script to

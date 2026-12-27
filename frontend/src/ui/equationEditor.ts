@@ -114,7 +114,9 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
       inputMode = "mathml";
     }
   }
-  const seedMode = inputMode;
+  /** How the equation is written while nobody has changed it. */
+  const untouched = new Map([[inputMode, seedText.trim()]]);
+  const isUntouched = (text: string): boolean => opts.initial !== undefined && untouched.get(inputMode) === text;
 
   // Input-mode toggle (LaTeX / MathML).
   const inputRow = document.createElement("div");
@@ -134,8 +136,10 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
       const text = ta.value.trim();
       if (text) {
         try {
-          const root = inputMode === "latex" ? latexToMath(text) : parseMathml(text).root;
+          const same = opts.initial && isUntouched(text) ? opts.initial.root : undefined;
+          const root = same ?? (inputMode === "latex" ? latexToMath(text) : parseMathml(text).root);
           ta.value = val === "latex" ? mathToLatex(root) : serializeMathml({ root, display: displayMode });
+          if (same) untouched.set(val, ta.value.trim());
         } catch {
           /* unparseable in the current mode — leave the text for the user to fix */
         }
@@ -238,7 +242,7 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
     const xml = ta.value.trim();
     if (!xml) return null;
     // Neither way of writing says everything that an equation from Word has.
-    if (opts.initial && inputMode === seedMode && xml === seedText.trim()) return { ...opts.initial, display: displayMode };
+    if (opts.initial && isUntouched(xml)) return { ...opts.initial, display: displayMode };
     try {
       const root = inputMode === "latex" ? latexToMath(xml) : parseMathml(xml).root;
       return { root, display: displayMode };

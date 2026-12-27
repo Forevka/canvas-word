@@ -378,6 +378,25 @@ describe("OMML -> AST -> OMML round-trip (import then re-export)", () => {
     expect(again(omml)).toBe(`<m:oMath>${omml}</m:oMath>`.replace(/<(m:su[bp])><\/\1>/, "<$1/>"));
   });
 
+  it("scripts in front stand before a whole function, and not before a sign", () => {
+    const saved = (tex: string): string => mathmlToOmml({ root: latexToMath(tex), display: false });
+    expect(saved("{}^2\\log x")).toMatch(/<m:sPre>.*<m:e><m:func>.*<\/m:func><\/m:e><\/m:sPre>/);
+    expect(saved("A{}_{b} = c")).toMatch(/<m:sSub><m:e><m:r><m:t>A<\/m:t>/);
+  });
+
+  it("what is written as LaTeX is read as the same formula", () => {
+    const formulas = [`${run("a")}<m:sPre><m:sub>${run("b")}</m:sub><m:sup>${run("c")}</m:sup><m:e>${run("C")}</m:e></m:sPre>`, `<m:bar><m:barPr><m:pos m:val="bot"/></m:barPr><m:e>${run("A")}</m:e></m:bar>${run("x")}`];
+    for (const omml of formulas) {
+      const tex = mathToLatex(ommlToMathml(firstEl(`<m:oMath>${omml}</m:oMath>`)));
+      expect(mathmlToOmml({ root: latexToMath(tex), display: false })).toBe(`<m:oMath>${omml}</m:oMath>`);
+    }
+  });
+
+  it("what is in brackets on a web page keeps the signs between", () => {
+    const said = (attributes: string): string => mathToPlainText(parseMathml(`<math><mfenced${attributes}><mi>a</mi><mi>b</mi><mi>c</mi></mfenced></math>`).root);
+    expect([said(""), said(' separators="; |"'), said(' separators=";"'), said(' separators=""')].map((s) => s.replace(/\s/g, ""))).toEqual(["(a,b,c)", "(a;b|c)", "(a;b;c)", "(abc)"]);
+  });
+
   it("brackets are one character in the file, also where a web page has two", () => {
     expect(mathmlToOmml(parseMathml('<math><mfenced open="||" close="||"><mi>x</mi></mfenced></math>'))).toContain('<m:begChr m:val="‖"/>');
   });
@@ -420,7 +439,8 @@ describe("OMML -> AST -> OMML round-trip (import then re-export)", () => {
   it("a whole run of Word in a document stored by 0.13 keeps its slanted letters", () => {
     const saved = (text: string): string => mathmlToOmml({ display: false, root: { type: "row", children: [{ type: "ident", text }] } });
     expect(saved("2x+y=")).toBe(`<m:oMath>${run("2x+y=")}</m:oMath>`);
-    expect(saved("sin")).toContain('<m:sty m:val="p"/>');
+    for (const name of ["sin", "H2O", "lim sup"]) expect(saved(name)).toContain('<m:sty m:val="p"/>');
+    expect(saved("x\u0304")).not.toContain("m:sty");
   });
 
   it("phantom round-trips through OMML (wrapper preserved, not flattened)", () => {

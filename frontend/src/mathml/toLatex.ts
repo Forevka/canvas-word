@@ -4,8 +4,9 @@
 // the single source of truth; anything unmapped falls back to its literal char,
 // which the LaTeX parser reads straight back.
 
-import type { MathNode, MathRow, MathVariant } from "@cw/shared";
+import { isEmptyMathRow, type MathNode, type MathRow, type MathVariant } from "@cw/shared";
 import { ACCENTS, BIG, FUNCS, GREEK, OPS } from "./latex";
+import { BAR } from "./marks";
 
 /** Invert a name→glyph table to glyph→`\name`, keeping the FIRST name as canonical
  *  (table order puts the preferred spelling first, e.g. `leq` before `le`). */
@@ -83,7 +84,7 @@ function node(n: MathNode): { tex: string; tight: boolean } {
         tight: true,
       };
     case "script": {
-      const base = arg(n.base);
+      const base = isEmptyMathRow(n.base) ? "{}" : arg(n.base); // or they would go to what is before them
       const sub = n.sub !== undefined ? `_{${inner(n.sub)}}` : "";
       const sup = n.sup !== undefined ? `^{${inner(n.sup)}}` : "";
       return { tex: `${base}${sub}${sup}`, tight: false };
@@ -109,8 +110,9 @@ function node(n: MathNode): { tex: string; tight: boolean } {
         return { tex: `${BIG_R[n.base.text]}${sub}${sup}`, tight: false };
       }
       let t = arg(n.base);
-      if (n.under) t = `\\underset{${inner(n.under)}}{${t}}`;
-      if (n.over) t = `\\overset{${inner(n.over)}}{${t}}`;
+      const set = (what: MathNode): string => (what.type === "op" && BAR.test(what.text) ? "‾" : inner(what)); // "_" would begin an index
+      if (n.under) t = `\\underset{${set(n.under)}}{${t}}`;
+      if (n.over) t = `\\overset{${set(n.over)}}{${t}}`;
       return { tex: t, tight: true };
     }
     case "nary": {
