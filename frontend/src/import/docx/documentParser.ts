@@ -720,10 +720,11 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
     for (const node of nodes) {
       switch (node.tagName) {
         case "w:t":
-          if (!field.suppressResult) text += ctx.afterNoteNumber ? textOf(node).replace(/^ (?! )/, "") : textOf(node);
+          if (!field.suppressResult) text += ctx.afterNoteNumber ? textOf(node).replace(/^ /, "") : textOf(node);
           ctx.afterNoteNumber = false;
           break;
         case "w:tab":
+          ctx.afterNoteNumber = false;
           if (!field.suppressResult) text += "\t"; // policy (fixed spaces) applied in mapToModel
           break;
         case "w:br": {

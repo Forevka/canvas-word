@@ -460,10 +460,10 @@ describe("DOCX export — round trip", () => {
     expect(refRun).toBeDefined();
     const noteId = refRun!.style.footnoteRef!;
     expect(b.footnotes?.[noteId]?.[0] && text(b.footnotes[noteId][0] as Paragraph)).toBe("the note");
-    // Word writes the number and a space in front, which the editor draws itself: neither is in the text, however often it is saved.
+    // Word writes the number and a space in front, which the editor draws itself: neither is in the text, however often it is saved. More spaces are text.
     for (const raw of ["the note", " the note", "  two"]) {
       const once = runImport(docx(footnotes.replace("<w:r><w:t>the note", `<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve">${raw}`))).doc;
-      for (const d of [once, roundTrip(once)]) expect(text(Object.values(d.footnotes!)[0]![0] as Paragraph)).toBe(raw.replace(/^ (?! )/, ""));
+      for (const d of [once, roundTrip(once)]) expect(text(Object.values(d.footnotes!)[0]![0] as Paragraph)).toBe(raw.replace(/^ /, ""));
     }
   });
 
