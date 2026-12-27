@@ -315,6 +315,12 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Backspace, Delete, Enter, typing, cutting and pasting work with every selection in a table.** With several paragraphs
   of a cell, a text box or a footnote selected, or text from outside a table into it, they did nothing. With several
   cells, Delete empties them all, and typing replaces what is in the first, as in Word.
+- **Tables with rows that begin later or end earlier than others keep their form** when a Word file is opened, edited and
+  saved. The cells of such a row moved to the left, and where that left no room, text was lost. New rows and columns leave
+  out the same places as those beside them. When such a row was added or deleted as a tracked change, it stays one in Word.
+  A file whose tables claim to be extremely wide no longer takes much memory. Up to 1,000 columns are kept as they are.
+- A cell that Word shows by itself, because no merged cell of its width is right above it, is no longer merged with the one above,
+  which lost its text. The line below a merged cell is that of its last row, as in Word.
 - The rows of a table that have lines or padding of their own in a Word file are shown with them.
 - Word files that don't say which paragraph style is the default, such as those of OnlyOffice, get the style named "Normal" for
   it, as in Word. Their text had the wrong font, line spacing and paragraph spacing.
