@@ -1,6 +1,6 @@
 // Files and operations that nobody wrote by hand: they must stay harmless, and take no longer
 // than their size allows.
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { compareDocuments } from "../compare";
 import { displayDocument } from "../display";
 import { buildInstruction, parseFieldSpec } from "../fieldEval";
@@ -19,16 +19,30 @@ import { BIBLIOGRAPHY_BLOCK, deriveCitations } from "./derive";
 
 const STYLES = CITATION_STYLES.map((s) => s.id);
 /** Most of this takes a few ms, and nothing much more than a second. Work that grows with the
- *  square takes longer than this every time; other programs only now and then. */
+ *  square takes minutes. In ms that the processor works for this process, not of the clock: on a
+ *  busy computer everything waits. */
 const LIMIT = 4000;
-vi.setConfig({ testTimeout: 120_000 }); // of many such calls in one test
+const cpu = (): number => {
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1000;
+};
+/** How many times slower this computer is, right now, than one on which this takes 200 ms. */
+function pace(): number {
+  const from = cpu();
+  for (let i = 0; i < 20; i++) "a-$".repeat(70_000).replace(/[-$]/g, (c) => `\\${c}`);
+  return Math.max(1, (cpu() - from) / 200);
+}
+vi.setConfig({ testTimeout: 600_000 }); // of many such calls in one test, on a busy computer
+afterEach(() => new Promise((resolve) => setTimeout(resolve))); // vitest gives up on a worker that never answers
 function quickly<T>(work: () => T): T {
   for (let left = 2; ; left--) {
-    const from = performance.now();
+    const from = cpu();
     const out = work();
-    const took = performance.now() - from;
-    if (took >= LIMIT && left > 0) continue;
-    expect(took).toBeLessThan(LIMIT);
+    const took = cpu() - from;
+    if (took < LIMIT) return out;
+    const allowed = LIMIT * pace();
+    if (took >= allowed && left > 0) continue;
+    expect(took).toBeLessThan(allowed);
     return out;
   }
 }
