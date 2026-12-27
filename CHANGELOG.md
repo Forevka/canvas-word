@@ -234,6 +234,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     look at it works as before: two servers can then take a reply to a thread that is just being deleted
 
 ### Fixed
+- **The page follows the caret.** After Ctrl+End, the arrow keys or typing somewhere else than you had scrolled to, the caret was
+  out of view. Whatever moves it by keyboard now brings it into view, also where the page around the editor scrolls,
+  and above a phone's keyboard. Page Up and Page Down take the caret along, and select with Shift. What somebody else
+  writes no longer scrolls your page.
 - **Character spacing is drawn.** Expanded and condensed text took up its spaced width but was drawn without the
   spacing, on screen, in print and in the PDF, so condensed text ran into what followed and underlines and highlights
   stuck out. Arabic and other joined scripts are stretched to their width, so their letters stay joined.

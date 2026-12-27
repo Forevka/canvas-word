@@ -49,6 +49,7 @@ import { createSdtPopup } from "./editor/sdtPopup";
 import { findMatches, type FindQuery, type Match } from "./editor/find";
 import { createCommentController, type CommentDraft } from "./editor/commentController";
 import { createPaintLayer, type RemoteCaret, type PaintLayerOptions, type ReviewDecorations } from "./paint/renderer";
+import { scrollAlong, seenOf, seenOfWindow } from "./paint/intoView";
 import { createChildDocument, type ChildDocument, type StyleContext } from "./child/childDocument";
 export type { ChildDocument, ChildContent, ChildRenderOptions, ChildEditorHandle, StyleContext } from "./child/childDocument";
 import { createSelectionController } from "./input/selectionController";
@@ -1234,14 +1235,12 @@ export function createEditor(
       paint.setCaret(null);
       return;
     }
+    const caret = caretRect(tree, selection.focus, scope());
+    const at = caret && paint.caretToContainer(caret);
+    if (at) proxy.moveTo(at.left, at.top, caret.height);
     if (isCollapsed(selection)) {
       paint.setSelectionRects([]);
-      const caret = caretRect(tree, selection.focus, scope());
       paint.setCaret(caret);
-      if (caret) {
-        const at = paint.caretToContainer(caret);
-        if (at) proxy.moveTo(at.left, at.top, caret.height);
-      }
     } else {
       paint.setSelectionRects(selectionRects(tree, selection, scope()));
       paint.setCaret(null); // Word hides the caret while a range is selected
@@ -1367,6 +1366,42 @@ export function createEditor(
     mirror.sync(state());
     notifyChange();
     options.onSelectionChange?.(selection);
+  };
+
+  /** Scrolls to the caret, or the moving end of what is selected, if it can't be seen. For what
+   *  the user does by keyboard; a click or somebody else's edit must not move the page. */
+  const followCaret = (): void => {
+    const caret = selection && caretRect(tree, selection.focus, scope());
+    if (caret) paint.ensureVisible(caret);
+  };
+
+  /** Page Up and Page Down: what is seen goes on by nearly its height, and the caret with it. */
+  const movePage = (dir: 1 | -1, extend: boolean): void => {
+    const caret = selection && caretRect(tree, selection.focus, scope());
+    const was = caret && paint.caretInWindow(caret);
+    const edges = documentEdges(tree, scope());
+    if (!selection || !was || !edges) return;
+    const { focus, goalX = caret.x } = selection;
+    const seen = seenOf(container);
+    const height = was.bottom - was.top;
+    const step = Math.max(height, seen.bottom - seen.top - 2 * height);
+    const isInNote = (at: DocPosition): boolean => "noteId" in (locateParagraph(doc, at.blockId) ?? {});
+    let to = dir === 1 ? edges.end : edges.start;
+    // Further if that is still in the same line, as beside a tall picture. A header or a text box has no pages.
+    for (let y = was.top + dir * step; !scope(); y += dir * step) {
+      const pt = paint.clientToPage(was.left, y);
+      const [first, last] = [pt?.pageIndex === 0 && pt.y === 0, pt?.pageIndex === tree.pages.length - 1 && pt.y === tree.pages[pt.pageIndex]!.heightPx];
+      if (!pt || first || last) break;
+      const next = hitTest(tree, pt.pageIndex, goalX, pt.y);
+      if (!next || isInNote(next) || comparePositions(tree, next, focus) * dir <= 0) continue;
+      to = next;
+      break;
+    }
+    setSelection({ anchor: extend ? selection.anchor : to, focus: to, goalX });
+    const now = caretRect(tree, to, scope());
+    const at = now && paint.caretInWindow(now);
+    if (at && was.top >= seen.top && was.bottom <= seen.bottom) scrollAlong(container, at.top - was.top);
+    followCaret();
   };
 
   /** Set (or clear) the rectangular table-cell selection. Repaints the cell rects
@@ -2289,7 +2324,7 @@ export function createEditor(
   // pass, so per-frame we relayout + repaint + reposition the caret/frame but
   // DEFER the heavy, drag-irrelevant work (search re-run, peer-caret and
   // review-overlay re-measurement) to that final commit.
-  const afterMutation = (selectionAfter: DocSelection | null, transient = false): void => {
+  const afterMutation = (selectionAfter: DocSelection | null, transient = false, isRemote = false): void => {
     const prevSelection = selection;
     relayout();
     selection = selectionAfter;
@@ -2301,7 +2336,7 @@ export function createEditor(
       runSearch(); // live re-search while the find bar is open
       paintSearch();
     }
-    // Only chase the caret into view when the mutation actually MOVED it.
+    // Only chase the caret into view when the user's own mutation actually MOVED it.
     // Edits that leave the caret where it is — e.g. dragging a table column
     // grip, which keeps the selection untouched — must not yank the viewport
     // back to a caret parked on another page (the resize "scroll jump" bug).
@@ -2310,10 +2345,7 @@ export function createEditor(
       !selection ||
       prevSelection.focus.blockId !== selection.focus.blockId ||
       prevSelection.focus.offset !== selection.focus.offset;
-    if (selection && isCollapsed(selection) && caretMoved) {
-      const caret = caretRect(tree, selection.focus, scope());
-      if (caret) paint.ensureVisible(caret);
-    }
+    if (selection && isCollapsed(selection) && caretMoved && !isRemote) followCaret();
     if (!transient) {
       paintRemoteCarets(); // peers' carets re-measured against the new layout
       refreshReviewDecorations(); // suggestion/comment overlays re-measured too
@@ -2496,6 +2528,7 @@ export function createEditor(
     const left = new Set(review.suggestions.flatMap((s) => (s.kind === "insert" ? [s.id] : [])));
     replayReview(entry.reviewInverses?.filter((op) => op.type !== "removeSuggestion" || !left.has(op.id)), entry.reviewOps);
     afterMutation(fitSelection(entry.selectionBefore));
+    followCaret();
   };
 
   const redo = (): void => {
@@ -2509,6 +2542,7 @@ export function createEditor(
     recorder.record([...definitionOps(before, [applied, entry.reviewOps]), ...applied], "redo", entry.selectionAfter, Date.now());
     replayReview(entry.reviewOps, entry.reviewInverses);
     afterMutation(fitSelection(entry.selectionAfter));
+    followCaret();
   };
 
   const applyRemote = (next: Document, via: Op[]): void => {
@@ -2535,7 +2569,7 @@ export function createEditor(
       }
     }
     if (via.length > 0) notifyReviewChanged();
-    if (doc !== before || via.length > 0) afterMutation(fitSelection(sel));
+    if (doc !== before || via.length > 0) afterMutation(fitSelection(sel), false, true);
   };
 
   // ---- review actions (track changes + comments) --------------------------
@@ -3008,10 +3042,12 @@ export function createEditor(
     onDeleteBackward: (by) => {
       if (sdtBlocksEdit()) return;
       dispatch(deleteBackward(by));
+      followCaret(); // it may stay where it is, as after Delete
     },
     onDeleteForward: (by) => {
       if (sdtBlocksEdit()) return;
       dispatch(deleteForward(by));
+      followCaret();
     },
     onSplitParagraph: () => {
       // Only INLINE controls block Enter (they can't span a paragraph break).
@@ -3053,7 +3089,10 @@ export function createEditor(
     getGridSpacing: () => paint.getGridSpacing(),
     isSnapToGrid: () => paint.getSnapToGrid(),
     focusProxy: () => proxy.focus(),
-    onDeleteSelection: () => dispatch(deleteBackward()),
+    onDeleteSelection: () => {
+      dispatch(deleteBackward());
+      followCaret();
+    },
     getStory: () => activeStory,
     setStory,
     decorationAt: (x, y) => paint.decorationAt(x, y),
@@ -3111,6 +3150,8 @@ export function createEditor(
       if (!transient && shp?.anchor) mirror.announce(describeShapeMoved(shp, ox, oy));
     },
     onTab: tabInTable,
+    followCaret,
+    movePage,
     say: (message) => mirror.announce(message),
     ...(options.onFocusToolbar ? { focusToolbar: options.onFocusToolbar } : {}),
     onSdtPress: sdtPopupCtl.handlePress,
@@ -4721,6 +4762,7 @@ export function createEditor(
       const rect = bandRegionRect(pg, band);
       const pos = hitTest(tree, pageIndex, rect.x + 1, rect.y + 1, scope());
       if (pos) setSelection({ anchor: pos, focus: pos });
+      followCaret();
     }
     proxy.focus();
   };
@@ -4825,22 +4867,21 @@ export function createEditor(
     { passive: false },
   );
 
-  // Soft keyboard: when it opens, the VISUAL viewport shrinks but the document's
-  // native scroll doesn't know the caret is now behind it. On a visualViewport
-  // resize/scroll, re-center a focused, collapsed caret so it stays readable
-  // above the keyboard. (Android resizes the layout viewport so centering is
-  // exact; iOS overlays the keyboard, where centering keeps the caret in the
-  // upper half, clear of a typical keyboard.)
+  // A phone's keyboard only covers the page: the window stays as large, and what is seen of it
+  // gets smaller. If the caret was in view, it stays so, and the end of the document has room to
+  // come out from under it.
   const vv = window.visualViewport;
-  const onViewportChange = (): void => {
-    if (!proxy.hasFocus() || !selection || !isCollapsed(selection)) return;
-    const caret = caretRect(tree, selection.focus, scope());
-    if (caret) paint.ensureVisible(caret, "center");
+  let seen = seenOfWindow();
+  const onViewportResize = (): void => {
+    const was = seen;
+    seen = seenOfWindow();
+    const covered = Math.min(container.getBoundingClientRect().bottom, document.documentElement.clientHeight) - seen.bottom;
+    container.style.paddingBottom = vv!.scale < 1.01 && covered > 1 ? `${Math.round(covered)}px` : "";
+    const caret = selection && caretRect(tree, selection.focus, scope());
+    const at = caret && paint.caretInWindow(caret);
+    if (at && proxy.hasFocus() && seen.bottom - seen.top < was.bottom - was.top && at.top >= was.top && at.bottom <= was.bottom) paint.ensureVisible(caret);
   };
-  if (vv) {
-    vv.addEventListener("resize", onViewportChange);
-    vv.addEventListener("scroll", onViewportChange);
-  }
+  vv?.addEventListener("resize", onViewportResize);
 
   // Pinch-to-zoom (touch): two fingers zoom the DOCUMENT through the same
   // anchor-aware applyZoom the wheel uses — not the browser chrome (#app has
@@ -5312,10 +5353,7 @@ export function createEditor(
         cancelAnimationFrame(sdtHoverRaf);
         sdtHoverRaf = null;
       }
-      if (vv) {
-        vv.removeEventListener("resize", onViewportChange);
-        vv.removeEventListener("scroll", onViewportChange);
-      }
+      vv?.removeEventListener("resize", onViewportResize);
       if (pinchRaf !== null) cancelAnimationFrame(pinchRaf);
       container.removeEventListener("pointerdown", onPinchDown);
       container.removeEventListener("pointermove", onPinchMove);

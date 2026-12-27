@@ -813,6 +813,23 @@ try {
     await ada.evaluate(() => (window as any).editor.setMode("edit"));
   });
 
+  await step("what somebody else writes doesn't scroll the page away from what is being read", async () => {
+    await type(ada, Array.from({ length: 80 }, (_, i) => `\nmore ${i}`).join(""));
+    await until("the lines", async () => (await text(cy)).endsWith("more 79"));
+    await type(cy, "CYHERE");
+    await until("cy's word", async () => (await text(ada)).endsWith("CYHERE"));
+    const scrolled = (p: Page, to?: number): Promise<number> =>
+      p.locator("#editor .cw-app").evaluate((e, top) => { if (top !== undefined) e.scrollTop = top; return Math.round(e.scrollTop); }, to);
+    assert((await scrolled(cy)) > 500, "typing at the end shows the end");
+    await scrolled(cy, 0);
+    // In front of cy's caret, which goes along with it.
+    await ada.keyboard.press("Home");
+    await ada.keyboard.type("ADAFIRST ");
+    await until("it at the other end", async () => (await text(cy)).includes("ADAFIRST"));
+    await cy.waitForTimeout(200);
+    assert.equal(await scrolled(cy), 0);
+  });
+
   assert.deepEqual(errors, []);
   console.log("Collaboration: OK");
 } catch (e) {

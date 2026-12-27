@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { strToU8, zipSync } from "fflate";
 import { build } from "vite-latest";
+import { checkCaretInView } from "./caret.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const frontend = join(here, "../../frontend");
@@ -1178,6 +1179,14 @@ try {
     assert.deepEqual(failed, []);
     await bundled.close();
   });
+
+  const reading = await browser.newPage({ viewport: { width: 1300, height: 800 } });
+  await watch(reading);
+  reading.on("pageerror", (e) => errors.push(String(e)));
+  await reading.goto(origin);
+  await reading.waitForFunction(() => window.loaded);
+  await checkCaretInView(reading, step);
+  await reading.close();
 
   await step("nothing left the page's origin, and nothing threw", () => {
     assert.deepEqual(outside, []);
