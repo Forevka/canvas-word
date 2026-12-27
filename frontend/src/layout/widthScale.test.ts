@@ -9,7 +9,7 @@ import { installMeasureHost } from "../export/shared/measureHost";
 
 let xWithinFrag: typeof import("./geometry").xWithinFrag;
 beforeAll(async () => {
-  installMeasureHost();
+  await installMeasureHost();
   ({ xWithinFrag } = await import("./geometry")); // it makes a canvas when loaded
 });
 
@@ -48,6 +48,32 @@ describe("scaled characters", () => {
     const lines = linesOf([run(`${WORDS} `), run(`${WORDS} `, { widthScalePct: 200 }), run(WORDS, { widthScalePct: 50 })], { align: "justify" });
     const ends = lines.slice(0, -1).map((l) => l.fragments.reduce((end, f) => Math.max(end, f.x + f.width), 0));
     for (const end of ends) expect(end).toBeCloseTo(500, 0);
+  });
+
+  it.each([1e-300, 5000])("of %s %% are kept within what Word takes", (widthScalePct) => {
+    const frag = linesOf([run("nnnn", { widthScalePct, letterSpacingPx: 1 })])[0]!.fragments[0]!;
+    expect(frag.width).toBeCloseTo((widthOf("nnnn") * Math.min(600, Math.max(1, widthScalePct))) / 100 + 4, 1);
+  });
+
+  it("make a page number in a header as wide as it is drawn", () => {
+    const header: Paragraph = { kind: "paragraph", id: "h", revision: 0, style: PARA, runs: [run("{page}", { fieldId: "pg", widthScalePct: 200, letterSpacingPx: 3 }), run("of")] };
+    const doc: Document = {
+      section: { pageWidthPx: 600, pageHeightPx: 800, marginPx: { top: 50, right: 50, bottom: 50, left: 50 }, header: [header] },
+      blocks: [{ kind: "paragraph", id: "p", revision: 0, runs: [run("body")], style: PARA }],
+      fields: { pg: { id: "pg", name: "Page", kind: "builtin", instruction: "PAGE" } },
+    };
+    const [number, after] = createLayoutEngine().layout(doc).pages[0]!.header![0]!.lines[0]!.fragments;
+    expect(number!.text).toBe("1");
+    expect(number!.width).toBeCloseTo(widthOf("1") * 2 + 3, 1);
+    expect(after!.x).toBeCloseTo(number!.x + number!.width, 1);
+  });
+
+  it("take their scaled room before a decimal tab", () => {
+    const before = (style: Partial<CharStyle>): number => {
+      const line = linesOf([run("\t12.5", style)], { tabStops: [{ posPx: 300, align: "decimal" }] })[0]!;
+      return 300 - line.fragments.find((f) => f.text.includes("12"))!.x;
+    };
+    expect(before({ widthScalePct: 200 })).toBeCloseTo(2 * before({}), 1);
   });
 
   // Without letter spacing: the canvas of the tests does not have it.

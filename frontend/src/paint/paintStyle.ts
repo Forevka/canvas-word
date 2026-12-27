@@ -138,7 +138,8 @@ export function fillJustified(ctx: CanvasRenderingContext2D, text: string, x: nu
  *  layout reserves the scaled advance; the painters stretch the glyphs to match. */
 export function widthScale(style: CharStyle): number {
   const pct = style.widthScalePct;
-  return pct !== undefined && pct > 0 ? pct / 100 : 1;
+  // Within what Word takes: a scale of nearly nothing would make for spacing beyond all numbers.
+  return pct !== undefined && pct > 0 ? Math.min(6, Math.max(0.01, pct / 100)) : 1;
 }
 
 /** What to measure and draw with inside a run that is scaled by widthScale: w:w widens the letters,

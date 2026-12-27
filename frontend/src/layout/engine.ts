@@ -3316,7 +3316,7 @@ function layoutDocument(
         const modelLen = frag.endOffset - frag.startOffset;
         const oldWidth = frag.width;
         frag.text = sub;
-        frag.width = measureTextWidth(sub, charStyleToFont(frag.style)) * widthScale(frag.style);
+        frag.width = measureTextWidth(sub, charStyleToFont(frag.style)) * widthScale(frag.style) + (frag.style.letterSpacingPx ?? 0) * [...sub].length;
         // Displayed text ({page} -> "3") is shorter than the model run: collapse
         // every displayed cluster onto the field's model range so a caret lands at
         // the field's start/end, never mid-token (reuses the pretext offsetMap path).
