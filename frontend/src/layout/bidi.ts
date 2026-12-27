@@ -13,6 +13,10 @@
 import { computeSegmentLevels } from "@chenglou/pretext/bidi";
 import type { ParaStyle } from "@cw/shared";
 
+/** Letters that stay joined (Arabic, Syriac, N'Ko). The browser puts no letter spacing between them,
+ *  so spaced text in them is stretched to the width that it was laid out with. */
+export const JOINED_SCRIPT = /[\u0600-\u08ff\ufb50-\ufdff\ufe70-\ufefc]/;
+
 /** The bidi base embedding level for a paragraph: 1 (RTL) for `direction:"rtl"`,
  *  else 0 (LTR). Word's w:bidi forces the base regardless of content. */
 export function baseLevelFor(direction: ParaStyle["direction"]): 0 | 1 {

@@ -398,5 +398,6 @@ vector PDF path.
   block & table row/col ops, cross-paragraph paste). Gaps: comment bodies are
   plain text, overlapping suggestions resolve by documented precedence, a
   structural suggestion's inverse isn't re-indexed under heavy intervening edits.
+- Enter in a paragraph with "page break before" starts no other page. In Word the second half has that setting too.
 - Table styles bake per-cell formatting when applied in the editor; on import
   the definition and reference round-trip but conditional bands aren't re-baked.
