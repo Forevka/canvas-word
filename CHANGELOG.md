@@ -11,6 +11,8 @@ Upgrading a server needs `migrate`, which only adds a table and columns: a 0.13 
 It doesn't show what is new in documents, such as watermarks and sources, and a copy that it makes lacks them ([DEPLOY.md](docs/DEPLOY.md#going-back-to-an-earlier-server-version)).
 
 ### Added
+- **Insert, Date** (and Alt+Shift+D) puts in today as your own language and country write it, as a date that updates or as text.
+- **Centimetres** for the ruler and for page, margin and object sizes, unless your country uses inches. A length can be typed with its unit (2.5 cm, 1"), and File, Settings changes it. The field dialog is in plain words.
 - **`focus()`** puts the keyboard into the text, so people can type as soon as a document is open.
 - **`setDocumentTitle()`** tells the editor that the document has another name. Downloads kept the name from the time it was opened.
 - **Japanese and Traditional Chinese are no longer boxes in a PDF.** A second part of Noto Sans SC (6,603 characters,
@@ -274,8 +276,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 ### Fixed
 - A font pasted from Word or a web page is named without quotation marks, and the inspector shows a font that its list lacks.
 - Letters as files are named after a column that differs in every row, or numbered, not after whatever column comes first.
+- Typing over the first words of a paragraph, right up to a cross-reference, lost the first letter and put the rest behind the
+  reference; before a page or merge field, what was typed became part of the field. The same went for "Replace" and
+  `replaceText` of `DocumentEditor`, there right behind a field too. All of it stays where it was typed now.
 - **A saved .docx lost the margins of its text boxes, and their text moved to the middle.** Both are written back as they came, also from
-  older (VML) text boxes. The page here still draws every box with the usual margins and its text in the middle.
+  older (VML) text boxes. The page here and the PDF draw them too.
 - **"Insert image" and the other Insert commands did nothing while a picture or drawing was selected.** A new picture now takes the
   selected one's place, with its width and wrapping. Everything else goes behind the object and its caption, or says why it can't.
   A picture inserted at the start of a paragraph, or in an empty one, no longer leaves an empty line above it.
