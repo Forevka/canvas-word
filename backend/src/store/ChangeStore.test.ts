@@ -12,7 +12,8 @@ import {
   type Paragraph,
   type SectionProps,
 } from "@cw/shared";
-import { createPool } from "../db";
+import { Pool } from "pg";
+import { createPool, DATABASE_URL } from "../db";
 import { PgChangeStore } from "./ChangeStore";
 
 const pool = createPool();
@@ -126,6 +127,35 @@ describe.runIf(dbUp)("PgChangeStore (integration)", () => {
     await store.held(docId, () => store.putSnapshot(docId, 1, serializeDocument(doc("aHello"))));
     await expect(store.held(docId, () => Promise.reject(new Error("no")))).rejects.toThrow("no");
     expect((await store.appendChange(docId, insert(0, "c", crypto.randomUUID()))).seq).toBe(2);
+  });
+
+  it("needs no further connection while a document is held, which those who wait for it may all have", async () => {
+    const { docId } = await store.createDocument(serializeDocument(doc("Hello")));
+    docIds.push(docId);
+    const small = new Pool({ connectionString: DATABASE_URL, max: 3, connectionTimeoutMillis: 2000, application_name: docId });
+    try {
+      const mine = new PgChangeStore(small);
+      let titles: Promise<void>[] = [];
+      const done = await mine.held(docId, async (own) => {
+        titles = ["one", "two", "three"].map((t) => mine.setDocumentTitle(docId, t));
+        await expect.poll(() => small.waitingCount).toBe(2);
+        await own.upsertUser({ id: "ann", firstName: "Ann", lastName: "" });
+        await own.openReviewBatch(docId, "ann");
+        await own.putSnapshot(docId, 0, serializeDocument(doc("Hello")));
+        return own.appendWithReview(docId, insert(0, "a", crypto.randomUUID()), [], 0, { name: "Before" });
+      });
+      expect(done).toMatchObject({ change: { seq: 0 } });
+      await Promise.all(titles);
+
+      // The database going away meanwhile ends this, and nothing else.
+      await expect(mine.held(docId, async (own) => {
+        await pool.query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = $1 AND state = 'idle in transaction'", [docId]);
+        return own.appendWithReview(docId, insert(1, "b", crypto.randomUUID()), [], 0, { name: "Before" });
+      })).rejects.toThrow();
+      expect(await mine.getHead(docId)).toBe(1);
+    } finally {
+      await small.end();
+    }
   });
 
   it("knows what was stored when a version was named, whatever the clock says", async () => {

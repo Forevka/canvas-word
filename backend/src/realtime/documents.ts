@@ -231,7 +231,7 @@ export class Documents {
       (op): ReviewOpEnvelope => ({ id: randomUUID(), op, dependsOnSeq: now.version + 1, ...(p.user ? { author: p.user } : {}) }),
     );
     const suggestion = review.find(({ op }) => /Suggestion$/.test(op.type));
-    if (suggestion) await this.dispatcher.beforeSuggestion(docId, p.namespace, suggestion);
+    if (suggestion) await this.dispatcher.beforeSuggestion(docId, p.namespace, suggestion, store);
     if (p.user) await store.upsertUser(p.user);
     const done = await store.appendWithReview(docId, change, review, now.lastReviewOp, {
       name: name && !name.startsWith(BEFORE) ? `${BEFORE} \u201c${name}\u201d` : `${BEFORE} an earlier version`,

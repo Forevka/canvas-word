@@ -384,6 +384,10 @@ export interface PgStoreOptions {
   media?: MediaStorage;
 }
 
+/** For a connection that is lost while nothing is asked of it. Without this the process would
+ *  end; the next query says it too. */
+const lost = (): void => {};
+
 export class PgChangeStore implements ChangeStore {
   private readonly namespace: string;
   private readonly media: MediaStorage | undefined;
@@ -575,15 +579,26 @@ export class PgChangeStore implements ChangeStore {
   }
 
   async held<T>(docId: string, work: (store: ChangeStore) => Promise<T>): Promise<T> {
-    return this.transaction(async (client) => {
-      // Not FOR UPDATE: what refers to the document, such as a checkpoint, can still be stored.
-      await client.query("SELECT 1 FROM documents WHERE id = $1 AND namespace = $2 FOR NO KEY UPDATE", [docId, this.namespace]);
-      return work(new PgChangeStore(this.pool, { namespace: this.namespace, ...(this.media ? { media: this.media } : {}) }, client));
-    });
+    // For all that `work` does besides. Taken before the row is locked: those who wait for the
+    // row then could have every other connection, and would never give one back.
+    const own = await this.pool.connect();
+    own.on("error", lost);
+    try {
+      return await this.transaction(async (client) => {
+        // Not FOR UPDATE: what refers to the document, such as a checkpoint, can still be stored.
+        await client.query("SELECT 1 FROM documents WHERE id = $1 AND namespace = $2 FOR NO KEY UPDATE", [docId, this.namespace]);
+        const only = { query: own.query.bind(own), connect: () => Promise.reject(new Error("no further connection while a document is held")) } as unknown as Pool;
+        return work(new PgChangeStore(only, { namespace: this.namespace, ...(this.media ? { media: this.media } : {}) }, client));
+      });
+    } finally {
+      own.release();
+      own.off("error", lost);
+    }
   }
 
   private async transaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
+    client.on("error", lost);
     try {
       await client.query("BEGIN");
       const result = await work(client);
@@ -594,6 +609,7 @@ export class PgChangeStore implements ChangeStore {
       throw e;
     } finally {
       client.release();
+      client.off("error", lost);
     }
   }
 

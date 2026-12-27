@@ -255,11 +255,11 @@ export class WebhookDispatcher {
 
   /** To be called before an op on a suggestion is stored: whatever comes from now on is
    *  something to tell. */
-  async beforeSuggestion(docId: string, namespace: string, env: ReviewOpEnvelope): Promise<void> {
+  async beforeSuggestion(docId: string, namespace: string, env: ReviewOpEnvelope, store = this.store.scoped(namespace)): Promise<void> {
     const user = actorOf(env)?.id ?? "";
     if (this.suggesting.has(suggestingKey(namespace, docId, user))) return;
     // Losing an event is better than refusing an edit.
-    await this.store.scoped(namespace).openReviewBatch(docId, user).catch((e: unknown) => this.report("could not note a suggestion", e));
+    await store.openReviewBatch(docId, user).catch((e: unknown) => this.report("could not note a suggestion", e));
   }
 
   /** An op on a suggestion was stored. Every key makes one, so it is told once its author
