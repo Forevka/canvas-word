@@ -224,11 +224,12 @@ export function createMapper(
   let inCell: TableLayer | undefined;
   const resolver: StyleResolver = { ...styles, run: (p, direct) => styles.run(p, direct, inCell), para: (direct) => styles.para(direct, inCell) };
 
-  // Bookmark markers resolved to model positions, keyed by w:id; paired into
-  // ranges in bookmarks(). Start carries the name; end may live in a later block.
+  // Bookmarks with their place in the model. The end may be in a later block than the start, and
+  // is found by the w:id. In each part these are its own (`media` is that of the part), and where
+  // two have the same one, an end is that of the last one before it that is open.
   const asWideAsColumns = new Set<string>();
-  const bookmarkStarts = new Map<string, { name: string; pos: DocPosition }>();
-  const bookmarkEnds = new Map<string, DocPosition>();
+  const bookmarks: { name: string; start: DocPosition; end?: DocPosition }[] = [];
+  const openBookmarks = new Map<MediaStore, Map<string, typeof bookmarks>>();
 
   // Footnote markers numbered sequentially in document order (docx id → number),
   // matching the editor's renumber convention. The pipeline maps the referenced
@@ -678,8 +679,16 @@ export function createMapper(
         const home = blocks[next]?.kind === "paragraph" ? blocks[next]! : (paragraphs.at(-1) ?? blocks[0]!);
         const offset = next === cut.block ? cut.offset : next >= 0 ? 0 : lengthOf(home);
         const pos: DocPosition = { blockId: home.id, offset: Math.min(offset, lengthOf(home)) };
-        if (m.kind === "start" && m.name) bookmarkStarts.set(m.id, { name: m.name, pos });
-        else if (m.kind === "end") bookmarkEnds.set(m.id, pos);
+        const open = openBookmarks.get(media) ?? new Map<string, typeof bookmarks>();
+        openBookmarks.set(media, open);
+        if (m.kind === "start" && m.name) {
+          const one = { name: m.name, start: pos };
+          bookmarks.push(one);
+          open.set(m.id, [...(open.get(m.id) ?? []), one]);
+        } else if (m.kind === "end") {
+          const one = open.get(m.id)?.pop();
+          if (one) one.end = pos;
+        }
       }
     }
     return blocks;
@@ -1220,13 +1229,8 @@ export function createMapper(
       for (const numId of numbering.keys()) listDefFor(numId);
       return Object.fromEntries(usedLists);
     },
-    bookmarks: () => {
-      const out: Record<string, BookmarkRange> = {};
-      for (const [id, s] of bookmarkStarts) {
-        out[s.name] = { start: s.pos, end: bookmarkEnds.get(id) ?? s.pos }; // point bookmark if no end
-      }
-      return out;
-    },
+    // Without an end it is a point.
+    bookmarks: () => Object.fromEntries(bookmarks.map(({ name, start, end }): [string, BookmarkRange] => [name, { start, end: end ?? start }])),
     footnoteRefs: () => footnoteOrder.map((docxId) => ({ docxId, noteId: `fn${docxId}` })),
     endnoteRefs: () => endnoteOrder.map((docxId) => ({ docxId, noteId: `en${docxId}` })),
     keptSections: () => keptSections,
