@@ -136,7 +136,12 @@ export async function checkHeaders(page, step) {
     assert.equal(await read("header"), "[image]/<|>/");
 
     // The picture is chosen with a click, and deleted.
-    await mouse.click(...(await at(0, 0.0475, 0.5)));
+    const [x, y] = await page.evaluate(() => {
+      const { header, widthPx, heightPx } = __cw.editor.getLayoutTree().pages[0];
+      const { x, y, image } = header.find((b) => b.image);
+      return [(x + image.width / 2) / widthPx, (y + image.height / 2) / heightPx];
+    });
+    await mouse.click(...(await at(0, y, x)));
     await keyboard.press("Delete");
     assert.equal(await read("header"), "<|>/", "a click and Delete don't take the picture away");
     await keyboard.press("Control+z");
