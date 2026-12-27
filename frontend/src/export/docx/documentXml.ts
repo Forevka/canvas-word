@@ -29,8 +29,8 @@ import type {
   TableCondOverrides,
   TableRow,
 } from "@cw/shared";
-import type { BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec, GridSlot } from "@cw/shared";
-import { bibliographyParagraphs, buildInstruction, buildTableGrid, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isAddinField, isBibliography, isForeignField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox } from "@cw/shared";
+import type { BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
+import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, gridColumnCount, inRange, isAddinField, isBibliography, isForeignField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox } from "@cw/shared";
 import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
 import { HOLDS, indentXml, listPlace, LOOSE, PLAIN, xmlOf } from "../../import/docx/carry";
@@ -733,15 +733,18 @@ interface Gaps {
   after: number;
 }
 
-/** How many columns a row leaves out at its start and end. `line`: what is in each. */
-function gapsOf({ cells, props }: TableRow, line: readonly (GridSlot | undefined)[]): Gaps {
-  const count = (tag: string, slots: readonly (GridSlot | undefined)[]): number => {
-    if (props?.carried?.[tag] === undefined) return 0;
-    const end = slots.findIndex((s) => !s || !cells.includes(s.cell) || !isGap(s.cell));
-    return end < 0 ? slots.length : end;
-  };
-  const gaps = { before: count("w:gridBefore", line), after: count("w:gridAfter", [...line].reverse()) };
-  return gaps.before + gaps.after < line.length ? gaps : { before: 0, after: 0 }; // a row needs a cell
+/** How many columns a row leaves out at its start and end. `pending`: the merges from above. */
+function gapsOf({ cells, props }: TableRow, pending: readonly (PendingMerge | undefined)[]): Gaps {
+  let [before, end] = [0, 0];
+  const placed = cells.map((cell) => {
+    for (let m = pending[end]; m && m.remaining > 0; m = pending[end]) end += m.span;
+    const start = end;
+    return { cell, start, end: (end += cell.colSpan ?? 1) };
+  });
+  if (props?.carried?.["w:gridBefore"]) for (const p of placed) if (p.start === before && isGap(p.cell)) before = p.end;
+  end = pending.length;
+  if (props?.carried?.["w:gridAfter"]) for (const p of placed.reverse()) if (p.end === end && isGap(p.cell)) end = p.start;
+  return before < end ? { before, after: pending.length - end } : { before: 0, after: 0 }; // a row needs a cell
 }
 
 /** w:trPr — row properties. w:cantSplit/w:tblHeader are on/off toggles; w:trHeight
@@ -772,7 +775,7 @@ function rowPrXml(props: RowProps | undefined, gaps: Gaps): string {
  *  borders (so Word draws the merged region's sides/bottom rather than its gray
  *  gridlines). */
 function tableXml(table: TableBlock, ctx: PartCtx): string {
-  const { cols: colCount, slots } = buildTableGrid(table);
+  const colCount = gridColumnCount(table);
   const mode = table.widthMode ?? "fixed";
   const { widths, asRead } = columnWidths(table, ctx.tableRoom?.get(table.id) ?? 9000);
   const grid = widths.map((w) => el("w:gridCol", { "w:w": w })).join("");
@@ -812,7 +815,7 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
     continued = continuedAsRead(row.props, pending.filter((m) => m && m.remaining > 0).length);
     let col = 0;
     const out: string[] = [];
-    const gaps = gapsOf(row, slots[at]!);
+    const gaps = gapsOf(row, pending);
     for (const cell of row.cells) {
       // Continue cells for merges still spanning down from a row above.
       col = emitContinues(col, out);
