@@ -180,6 +180,36 @@ describe("losing the connection", () => {
     expect(client.status().state).toBe("online");
   });
 
+  it("is noticed when an edit gets no answer, though the old connection is slow to close", async () => {
+    start();
+    const first = await admit();
+    first.close = () => {}; // a browser waits for the other side's goodbye
+    client.localEdit([type("x")]);
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(client.status()).toEqual({ state: "reconnecting", pending: 1 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    const next = await admit();
+    expect(next.of("submit")[0]!.change).toMatchObject({ id: (first.of("submit")[0]!.change as Change).id });
+    first.onclose?.({ code: 1006, reason: "" });
+    expect(client.status().state).toBe("online");
+  });
+
+  it("for longer than the token lasts costs no further wait: a new one is asked for at once", async () => {
+    const asked: boolean[] = [];
+    start({ getToken: async (renew) => (asked.push(renew), "t") });
+    (await admit()).close(1006);
+    for (let i = 0; i < 7; i++) {
+      await vi.advanceTimersByTimeAsync(30_000);
+      FakeWS.last.close(1006);
+    }
+    await vi.advanceTimersByTimeAsync(30_000);
+    FakeWS.last.close(4401);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(asked.at(-1)).toBe(true);
+    await admit();
+    expect(client.status().state).toBe("online");
+  });
+
   it("resends an unconfirmed edit under the same id", async () => {
     start();
     const first = await admit();
@@ -653,7 +683,12 @@ describe("a database that can be read but not written", () => {
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     expect(server.tries).toHaveLength(1);
     expect(ann.sync.status()).toEqual({ state: "offline", pending: 1, unsaved: "long" });
-    server.closed = server.down = false;
+    server.closed = false; // let in again, and refused again: it isn't unsaved only briefly now
+    const from = ann.said.length;
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(server.tries.length).toBeGreaterThan(1);
+    expect(ann.said.slice(from).map((s) => s.unsaved)).not.toContain("briefly");
+    server.down = false;
     await vi.advanceTimersByTimeAsync(31_000);
     expect(ann.sync.status()).toEqual({ state: "online", pending: 0 });
     expect(ann.said.at(-1)).toEqual({ state: "online", pending: 0 }); // which takes the message away
@@ -965,6 +1000,58 @@ describe("the save indicator", () => {
       expect(onlineBadge({ state, pending: 1, unsaved: "briefly" })).toMatchObject({ text: "Not saved. Trying again…", tip: expect.not.stringContaining("copy") });
       expect(onlineBadge({ state, pending: 1, unsaved: "long" }).tip).toContain("download a copy");
     }
+  });
+});
+
+describe("text that others take away before it is saved", () => {
+  const says = (texts: Record<string, string>): Document => ({ ...doc(), blocks: Object.entries(texts).map(([id, text]) => ({ ...doc().blocks[0]!, id, runs: [{ text, style: {} }] })) }) as unknown as Document;
+  const typed = (blockId: string, offset: number, text: string): Op => ({ type: "insertText", at: { blockId, offset }, text });
+  const restored = (texts: Record<string, string>): Op => ({ type: "setDocument", doc: says(texts), replaced: Object.keys(texts) });
+  const split: Op = { type: "splitParagraph", at: { blockId: "q", offset: 3 }, newBlockId: "n" };
+  const gone: Op = { type: "removeBlock", blockId: "q" };
+  const join: Op = { type: "mergeParagraphs", firstBlockId: "p", second: { blockId: "q", offset: 3, length: 7, style: {} as never } };
+
+  /** What we are told is lost of `ours`, typed in "one" and "new one", when `theirs` arrives. */
+  const lost = async (ours: Op[], ...theirs: Op[][]) => {
+    let shown = says({ p: "one", q: "new one" });
+    const told: unknown[] = [];
+    start({ startDocument: shown, onLost: (text, change, by) => told.push([text, change.id, by?.firstName]) }, { getDocument: () => shown, applyRemote: (next) => (shown = next) });
+    const ws = await admit();
+    ws.deliver({ type: "presence", siteId: "x", user: { id: "ann", firstName: "Ann", lastName: "" } });
+    for (const op of ours) {
+      shown = applyEdit(shown, op).doc;
+      client.localEdit([op]);
+    }
+    for (const [seq, ops] of theirs.entries()) ws.deliver({ type: "change", change: { ...remote(seq), siteId: "server", userId: "ann", ops } });
+    await tick();
+    return told;
+  };
+
+  it("is told with who did it, whether it was sent or not", async () => {
+    expect(await lost([typed("q", 3, " mine"), typed("q", 8, ", too")], [restored({ p: "one" })])).toEqual([["mine, too", "r0", "Ann"]]);
+    expect(await lost([typed("q", 0, "This "), typed("q", 12, ".")], [gone])).toEqual([["This \u2026 .", "r0", "Ann"]]);
+    expect(await lost([split, typed("n", 0, "Mine")], [restored({ p: "one" })])).toEqual([["Mine", "r0", "Ann"]]);
+  });
+
+  it("is told also where others had divided the paragraph before we heard of it, and of several at once", async () => {
+    const ours = [typed("q", 7, " mine"), typed("p", 3, "!")];
+    expect(await lost(ours, [split], [restored({ p: "one", q: "new" })])).toEqual([["mine", "r1", "Ann"]]);
+    expect(await lost(ours, [restored({ z: "other" })])).toEqual([["!\nmine", "r0", "Ann"]]);
+  });
+
+  it("is nothing where only text of others goes, or ours is still there", async () => {
+    expect(await lost([typed("p", 3, " mine")], [restored({ p: "1" })])).toEqual([]);
+    expect(await lost([typed("p", 3, " mine")], [gone])).toEqual([]);
+    expect(await lost([split], [gone])).toEqual([]);
+    expect(await lost([typed("q", 3, "xyz"), { type: "deleteRange", blockId: "q", start: 3, end: 6 }], [gone])).toEqual([]);
+    expect(await lost([typed("q", 3, " mine")], [join, { type: "removeBlock", blockId: "z" }])).toEqual([]);
+    expect(await lost([], [restored({ p: "one" })])).toEqual([]);
+  });
+
+  it("is told of paragraphs that were pasted, and only of what is left of it", async () => {
+    const block = { ...says({ n: "Pasted" }).blocks[0]! };
+    expect(await lost([{ type: "insertBlock", index: 2, block }], [restored({ p: "one" })])).toEqual([]);
+    expect(await lost([typed("q", 0, "abc"), { type: "deleteRange", blockId: "q", start: 1, end: 5 }], [gone])).toEqual([["a", "r0", "Ann"]]);
   });
 });
 

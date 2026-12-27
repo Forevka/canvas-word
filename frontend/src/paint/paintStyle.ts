@@ -428,11 +428,15 @@ export const inColors = (text: string): { text: string; color?: string }[] =>
  *  `wordSpacingPx`, which the canvas has already, see fillJustified. */
 export function fillInColors(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, color: string, rtl = false, wordSpacingPx = 0): void {
   const pieces = inColors(text);
+  let rest = text;
   for (const piece of pieces) {
     ctx.fillStyle = piece.color ?? color;
     fillJustified(ctx, piece.text, x, y, wordSpacingPx, rtl);
     if (pieces.length === 1) break;
-    x += (rtl ? -1 : 1) * justifiedWidth(ctx, piece.text, wordSpacingPx);
+    // With what follows, as kerning goes on across a space.
+    const before = justifiedWidth(ctx, rest, wordSpacingPx);
+    rest = rest.slice(piece.text.length);
+    x += (rtl ? -1 : 1) * (before - (rest ? justifiedWidth(ctx, rest, wordSpacingPx) : 0));
     (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = `${wordSpacingPx}px`;
   }
   ctx.fillStyle = color;

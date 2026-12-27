@@ -73,6 +73,8 @@ export function mergeBorders(base: IRBorders | undefined, over: IRBorders | unde
 
 export interface BorderSources {
   cell?: IRBorders | undefined;
+  /** Of the table style's conditions, the more specific later. They are over the table's own lines. */
+  conds?: readonly { cond: string; borders: IRBorders }[] | undefined;
   table?: IRBorders | undefined;
   style?: IRBorders | undefined;
 }
@@ -86,10 +88,24 @@ export interface CellPosition {
 
 /** Collapse the cascade for one cell into concrete per-edge borders. */
 export function resolveCellBorders(src: BorderSources, pos: CellPosition): CellBorders {
-  const pick = (named: keyof IRBorders, inside: keyof IRBorders, outer: boolean): IRRawBorder | undefined =>
+  const pick = (named: keyof IRBorders, inside: keyof IRBorders, outer: boolean): IRRawBorder | undefined => {
     // Cell edges are named directly; the table/style layers use the named edge
     // on the boundary and the inside edge between cells.
-    src.cell?.[named] ?? src.table?.[outer ? named : inside] ?? src.style?.[outer ? named : inside];
+    const beneath = src.table?.[outer ? named : inside] ?? src.style?.[outer ? named : inside];
+    const own = src.cell?.[named];
+    // "none" of no width, in a cell, says nothing about the table's lines, only about the conditions'.
+    if (own) return own.val === "none" && !own.sizeEighthPt ? beneath : own;
+    for (let i = (src.conds?.length ?? 0) - 1; i >= 0; i--) {
+      const { cond, borders } = src.conds![i]!;
+      // A condition is for a row, a column or a corner cell: between its cells are its inside lines.
+      const row = cond === "firstRow" || cond === "lastRow" || cond.endsWith("Horz");
+      const column = cond === "firstCol" || cond === "lastCol" || cond.endsWith("Vert");
+      const across = named === "left" || named === "right";
+      const said = borders[(row && across) || (column && !across) ? (outer ? named : inside) : named];
+      if (said) return said;
+    }
+    return beneath;
+  };
 
   const out: CellBorders = {};
   const top = toCellBorder(pick("top", "insideH", pos.top));

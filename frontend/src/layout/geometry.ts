@@ -175,6 +175,7 @@ function buildIndex(
       byBlock.set(block.blockId, list);
     }
     for (const line of block.lines) {
+      if (line.numberOnly) continue;
       // Fragments are stored in VISUAL order, so on a bidi-reordered (RTL/mixed)
       // line fragments[0]/[last] are the visually-, not logically-, first/last —
       // their offsets can run backwards. Scan for the logical min/max so line
@@ -886,12 +887,13 @@ export function lineEdges(
 }
 
 /** The line before or after in reading order: from the foot of a column to the top of the
- *  next. `goalX` comes back moved along when the line is in another column. */
+ *  next. `goalX` comes back moved along when the line is in another column. In a cell with
+ *  vertical text it is the place along the line. Without one it is where `pos` is. */
 export function positionOnAdjacentLine(
   tree: LayoutTree,
   pos: DocPosition,
   direction: "up" | "down",
-  goalX: number,
+  goal: number | undefined,
   scope?: GeoScope,
 ): { position: DocPosition; goalX: number } | null {
   const idx = getIndex(tree, scope);
@@ -903,13 +905,18 @@ export function positionOnAdjacentLine(
   let e = entryAt(idx, rank);
   while (e && e.startOffset === e.endOffset && isElsewhere(e)) e = entryAt(idx, (rank += by));
   if (!e) return null;
-  const from = scope ? null : columnOf(tree, idx.entries[i]!);
+  const start = idx.entries[i]!;
+  const turned = [start, e].map((x) => x.cell?.rotation);
+  const leaves = turned[0] !== undefined && turned[0] !== turned[1];
+  let goalX = leaves ? caretRect(tree, pos, scope)!.x : (goal ?? xAtOffset(start, pos.offset));
+  const from = scope ? null : columnOf(tree, start);
   const to = scope ? null : columnOf(tree, e);
   if (from && to) {
     const a = from.region.columns[from.column]!;
     const b = to.region.columns[to.column]!;
     if (goalX < b.x || goalX > b.x + b.width) goalX += b.x - a.x;
   }
+  if (turned[1] && turned[0] !== turned[1]) goalX = 0;
   const position = { blockId: e.block.blockId, offset: offsetAtX(e, goalX) };
   // Without a space between them the end of a line is where the next one begins, and the caret
   // would be there: from below it would never get past it.
@@ -1320,7 +1327,8 @@ export interface RowBoundaryHit {
   /** MODEL index of the row whose bottom edge is being dragged. */
   rowIndex: number;
   /** Boundary y (page-local doc coords) and the row's top edge — drag delta is
-   *  measured against the rendered height (y − rowTop). */
+   *  measured against the rendered height (y − rowTop). Of a row that began on the page
+   *  before, it is as far above the edge as if it stood here whole. */
   y: number;
   rowTop: number;
   /** This table chunk's horizontal extent on the hit page — drives the hover guide. */
@@ -1341,6 +1349,26 @@ const ROW_CARET_BAND_PX = 6;
  *  shrinking from {@link ROW_GRIP_PX} on thin rows so the centre stays caret-clickable. */
 const rowGripInto = (rowHeight: number): number =>
   Math.min(ROW_GRIP_PX, Math.max(0, (rowHeight - ROW_CARET_BAND_PX) / 2));
+
+/** What there is of a row on other pages: how high its parts before this one are, and whether more comes. */
+function otherParts(tree: LayoutTree, block: PlacedBlock, ri: number): { before: number; goesOn: boolean } {
+  const rows = block.table!.rows;
+  const n = block.firstLineIndex + ri;
+  if (block.table!.repeated || (ri > 0 && ri < rows.length - 1)) return { before: 0, goesOn: false };
+  let before = 0;
+  let passed = false;
+  for (const page of tree.pages) {
+    for (const b of page.blocks) {
+      if (b === block) passed = true;
+      else if (b.blockId === block.blockId && b.table && !b.table.repeated) {
+        const part = b.table.rows[n - b.firstLineIndex];
+        if (part && passed) return { before, goesOn: true };
+        if (part) before += part.height;
+      }
+    }
+  }
+  return { before, goesOn: false };
+}
 
 /** Horizontal boundary (a row's bottom edge) of a body table within grip distance
  *  of a point. Mirrors {@link hitTestColumnBoundary}; the caller checks columns
@@ -1372,11 +1400,13 @@ export function hitTestRowBoundary(
       const downExtent = nextRow ? rowGripInto(nextRow.height) : ROW_GRIP_PX;
       const within = y <= edge ? edge - y <= upExtent : y - edge <= downExtent;
       if (within) {
+        const { before, goesOn } = otherParts(tree, block, ri);
+        if (goesOn) continue; // it doesn't end here
         return {
           tableId: block.blockId,
           rowIndex: block.firstLineIndex + ri,
           y: edge,
-          rowTop: row.y,
+          rowTop: row.y - before,
           pageIndex,
           tableX: t.x,
           tableWidth: t.width,

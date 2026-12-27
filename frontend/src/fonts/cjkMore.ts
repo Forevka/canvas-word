@@ -1,11 +1,13 @@
 // Which text needs the second CJK font, NotoSansSCMore: a Chinese character or Japanese
 // letter that the first one, a small subset, lacks. It is fetched for such text only.
 
-const CJK = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u{20000}-\u{3ffff}]/gu;
+const CJK = /[\u2e80-\u9fff\uf900-\ufaff\ufe30-\ufe6f\uff00-\uffef\u{20000}-\u{3ffff}]/gu;
 
-/** Keys under which a document has nothing that is drawn: what is kept of a Word file for saving it
- *  (Word's theme names its Asian fonts in their own letters), and the names of fonts. */
-const NOT_DRAWN = /^(parts|carried|fontFamily)/;
+import { CARRIED_OBJECT } from "@cw/shared";
+
+/** Keys under which a document has nothing that is drawn: what is kept of a Word file for saving it,
+ *  and the names of fonts. */
+const NOT_DRAWN = /^(carried|fontFamily)/;
 
 /** Whether any string in `value` (text, a document, merge records) has a CJK character that `has` says no to. */
 export function lacksCjk(value: unknown, has: (codePoint: number) => boolean): boolean {
@@ -14,7 +16,12 @@ export function lacksCjk(value: unknown, has: (codePoint: number) => boolean): b
     return false;
   }
   if (!value || typeof value !== "object" || ArrayBuffer.isView(value)) return false;
-  return Object.entries(value).some(([key, v]) => !NOT_DRAWN.test(key) && lacksCjk(v, has));
+  const object = value as { customType?: unknown; data?: { label?: unknown }; blocks?: unknown };
+  // Of a chart or the like that is kept from a Word file, its label alone is drawn.
+  if (object.customType === CARRIED_OBJECT) return lacksCjk(object.data?.label, has);
+  // A document's `parts` are Word's own (its theme names Asian fonts in their own letters); a custom
+  // block may have something of that name that is drawn.
+  return Object.entries(value).some(([key, v]) => !NOT_DRAWN.test(key) && !(key === "parts" && object.blocks) && lacksCjk(v, has));
 }
 
 /** The code points that a TrueType font draws, from its cmap table: for the page, which has no fontkit. */

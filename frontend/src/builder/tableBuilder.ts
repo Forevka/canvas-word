@@ -5,7 +5,7 @@
 // paragraphs/images/lists inside cells reuse the normal scope surface.
 
 import type { Block, CellBorders, CellMargin, CharStyle, ParaStyle, RowProps, TableBlock, TableBorders, TableCell, TableCondOverrides, TableRow } from "@cw/shared";
-import { bakeTableStyleRows, DEFAULT_TBL_LOOK } from "@cw/shared";
+import { bakeTableStyleRows, DEFAULT_TBL_LOOK, gridBorders, gridTableBorders } from "@cw/shared";
 import type { BuilderContext } from "./blockFactory";
 import { StoryBuilder } from "./storyBuilder";
 import type { TableStylePreset } from "./tableStyles";
@@ -24,7 +24,7 @@ export interface CellSpec {
    *  default shading or its table style, so the clear survives round-trips (issue
    *  #150). Ignored if `shading` is set. */
   shadingCleared?: boolean;
-  /** Per-edge borders; absent = the renderer's default light grid. */
+  /** Per-edge borders; absent = the table's, which without any is a half-point grid. `{}`: none. */
   borders?: CellBorders;
   /** Inner padding override, px per side. */
   margin?: CellMargin;
@@ -207,6 +207,7 @@ export class TableBuilder {
     // styleId + active bands for docx round-trip. Shares the editor's bake path.
     if (this.opts.styleId !== undefined) this.applyTableStyleRef(table, this.opts.styleId, this.opts.condOverrides);
     this.applyTableDefaults(table);
+    if (this.opts.borders === undefined && this.opts.styleId === undefined && !preset?.borders) applyGrid(table);
     // Minor & advanced table props (issue #61).
     if (this.opts.indent !== undefined && this.opts.indent !== 0) table.indentPx = this.opts.indent;
     if (this.opts.bidiVisual) table.bidiVisual = true;
@@ -347,4 +348,11 @@ export class RowBuilder {
     this.cells.push(cell);
     return this;
   }
+}
+
+/** A table that says nothing about lines has those of a new table in Word. */
+function applyGrid(table: TableBlock): void {
+  const cells = table.rows.flatMap((r) => r.cells);
+  if (cells.every((c) => c.borders === undefined)) table.defaultBorders = gridTableBorders();
+  for (const cell of cells) cell.borders ??= gridBorders();
 }

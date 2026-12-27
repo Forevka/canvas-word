@@ -24,7 +24,7 @@ const char: Required<Omit<CharStyle, "footnoteRef" | "endnoteRef" | "equation" |
   ...DEFAULT_CHAR_STYLE, fontFamily: "Arial", fontFamilyComplexScript: "Arial", fontFamilyEastAsia: "SimSun", lang: { val: "en-US", eastAsia: "zh-CN", bidi: "ar-SA" }, noProof: true, bold: true,
   italic: true, underline: true, underlineStyle: "wave", underlineColor: "#ff0000", strikethrough: true, letterSpacingPx: 1, highlightColor: "#ffff00", highlightCleared: false, verticalAlign: "super",
   link: "https://example.com", sdtPath: ["control"], charStyleId: "Strong", rtl: false, doubleStrikethrough: false, positionPx: 2, kerningMinPx: 8, widthScalePct: 90, emphasisMark: "dot",
-  outline: true, shadow: true, emboss: false, imprint: false, runBorder: border, fitTextPx: 80, caps: false, smallCaps: true, snapToGrid: true,
+  outline: true, shadow: true, emboss: false, imprint: false, runBorder: border, fitTextPx: 80, caps: false, smallCaps: true, snapToGrid: true, carried: { "w:rFonts": '<w:rFonts w:asciiTheme="minorHAnsi"/>', fonts: "Arial|Arial|SimSun", theme: "1" },
 };
 const run = (text: string, more: Partial<CharStyle> = {}) => ({ text, style: { ...DEFAULT_CHAR_STYLE, ...more } });
 const field = (id: string, text: string) => run(text, { fieldId: id });
@@ -58,7 +58,7 @@ const shapes: Required<ShapeBlock> = {
   group: {
     children: [{ xPx: 1, yPx: 1, shape: { ...shape("child"), fill: { none: true }, stroke: { none: true } } }], childOffsetXPx: 0, childOffsetYPx: 0, childExtentXPx: 50, childExtentYPx: 50,
   },
-  fill: { color: "#ff0000" }, stroke: { color: "#00ff00", widthPt: 1, dash: "dash" }, text: { blocks: [paragraph("boxed", [run("In a box")])] }, widthPx: 100, heightPx: 60, alt: "A box", align: "left",
+  fill: { color: "#ff0000" }, stroke: { color: "#00ff00", widthPt: 1, dash: "dash" }, text: { blocks: [paragraph("boxed", [run("In a box")])], insetsPx: { left: 1, top: 2, right: 3, bottom: 4 }, anchor: "b" }, widthPx: 100, heightPx: 60, alt: "A box", align: "left",
   rotation: 5, wrap: "square", anchor, drawingId, spacing, carried: { "wp:align": "left" },
 };
 

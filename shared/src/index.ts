@@ -26,6 +26,7 @@ export * from "./model/merge";
 export * from "./model/sdt";
 export * from "./model/math";
 export * from "./model/tableGrid";
+export * from "./model/tableBorders";
 export { linesOf } from "./model/tableLines";
 export * from "./model/highlight";
 
@@ -59,6 +60,7 @@ export * from "./review";
 export * from "./shareOps";
 export * from "./older";
 export * from "./definitions";
+export * from "./excerpt";
 export { isPossibleOp, soundDocument, soundReview, soundReviewOp } from "./sound";
 export * from "./documentText";
 export * from "./compare";

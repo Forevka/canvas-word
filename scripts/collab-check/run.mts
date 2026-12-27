@@ -578,6 +578,48 @@ try {
     await ada.locator(".cw-ver-modal button", { hasText: "Restore" }).click();
     await until("the old text everywhere", async () => (await text(ada)) === before && (await text(cy)) === before);
     await ada.locator(".cw-ver-modal").waitFor({ state: "detached" });
+    await clickText(cy);
+    await cy.keyboard.press("Control+z"); // Cy's last edit was made in another text
+    await new Promise((r) => setTimeout(r, 500));
+    assert.deepEqual([await text(cy), await text(ada)], [before, before]);
+  });
+
+  await step("somebody whose unsaved text has no place in a restored version is shown it", async () => {
+    let down = false;
+    let drop = (): void => {};
+    const page = await open("cy", docId, (p) =>
+      p.routeWebSocket(/\/ws\?/, (ws) => {
+        if (down) return void ws.close();
+        const server = ws.connectToServer();
+        drop = () => void Promise.all([ws.close(), server.close()]);
+      }));
+    await ada.locator(".cw-versions button", { hasText: "Name this version" }).click();
+    await ada.locator(".cw-input-modal input").fill("Without the new part");
+    await ada.locator(".cw-input-modal button", { hasText: "Save" }).click();
+    const row = ada.locator(".cw-versions-row", { hasText: "Without the new part" });
+    await row.waitFor();
+    const before = await text(ada);
+    await clickText(ada);
+    await ada.keyboard.press("Control+End");
+    await ada.keyboard.press("Enter");
+    await ada.keyboard.type("NEWPART");
+    await until("the new paragraph", async () => (await text(page)).endsWith("NEWPART"));
+    down = true;
+    drop();
+    await until("the lost connection", async () => /Reconnecting|Offline/.test(await badge(page)));
+    await type(page, " CYALONE");
+    await row.click();
+    await ada.locator(".cw-ver-modal button", { hasText: "Restore" }).click();
+    await until("the old text", async () => (await text(ada)) === before);
+    down = false;
+    const notice = page.locator('[role="status"]', { hasText: "restored an earlier version" });
+    await until("the message", () => notice.isVisible());
+    assert.match(await notice.innerText(), /^\W*(?!Somebody|You)\S.* restored an earlier version\. This text of yours has no place in it any more:\s+CYALONE\s/);
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/lost-text.png` });
+    await notice.getByRole("button", { name: "Close" }).click();
+    assert(!(await notice.isVisible()), "the message is still there");
+    assert.equal(await text(page), before);
+    await page.context().close();
   });
 
   await step("somebody without a right to the past reads along, and catches up after a lost connection", async () => {
@@ -948,6 +990,41 @@ try {
     await all("the same for who opens it now", lines, "three", [late]);
     await late.context().close();
     await ada.evaluate(() => (window as any).editor.setMode("edit"));
+  });
+
+  await step("a comment moves with text that is cut, and a copy of it keeps its author", async () => {
+    type At = { blockId: string; offset: number };
+    /** Who said it, and on which words. Ada's own page doesn't know who she is. */
+    const said = (p: Page): Promise<string[]> => p.evaluate(async () => {
+      const { threads } = (await (window as any).editor.getReview()) as { threads: { anchor: { start: At; end: At }; comments: { author: { id: string }; body: { text: string }[] }[] }[] };
+      const { blocks } = (await (window as any).editor.whenReady()).getDocument();
+      return threads.filter((t) => t.comments[0]!.body[0]!.text === "Which fox?").map(({ anchor, comments }) => {
+        const all = (blocks.find((b: any) => b.id === anchor.start.blockId)?.runs ?? []).map((r: any) => r.text).join("");
+        return `${comments[0]!.author.id}: ${all.slice(anchor.start.offset, anchor.end.offset)}`;
+      });
+    });
+    const all = (what: string, line: string, on: string[]): Promise<void> =>
+      until(what, async () => (await Promise.all([ada, cy].map(async (p) => (await text(p)).endsWith(line) && (await said(p)).join().replaceAll("anon:", "ada:") === on.join()))).every(Boolean));
+    const press = async (p: Page, ...keys: string[]): Promise<void> => {
+      for (const key of keys) await p.keyboard.press(key);
+    };
+    await clickText(ada);
+    await press(ada, "Control+End");
+    await ada.keyboard.type("\nred fox\nlast");
+    await press(ada, "ArrowUp", "End", ...Array<string>(3).fill("Shift+ArrowLeft"));
+    await ada.evaluate(() => (window as any).editor.addComment([{ text: "Which fox?" }]));
+    await all("the comment", "\nred fox\nlast", ["ada: fox"]);
+    await press(ada, "Home", "Shift+End", "Control+x");
+    await all("the text cut", "\n\nlast", ["ada: "]);
+    await press(ada, "ArrowDown", "End", "Control+v");
+    await all("the text and its comment", "\n\nlastred fox", ["ada: fox"]);
+    await press(ada, "Control+z");
+    await all("the paste undone", "\n\nlast", ["ada: "]);
+    await press(ada, "Control+y");
+    await all("it redone", "\n\nlastred fox", ["ada: fox"]);
+    await clickText(cy);
+    await press(cy, "Control+End", ...Array<string>(7).fill("Shift+ArrowLeft"), "Control+c", "Control+End", "Home", "Control+v");
+    await all("somebody else's copy", "\n\nred foxlastred fox", ["ada: fox", "ada: fox"]);
   });
 
   await step("the session outlives its tokens", async () => {

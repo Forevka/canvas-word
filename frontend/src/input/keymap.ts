@@ -11,6 +11,8 @@ export type StyleKey = "bold" | "italic" | "underline" | "strikethrough" | "caps
 
 export interface KeymapDeps {
   dispatch(cmd: Command): void;
+  /** As dispatch, for what is put into the text: behind the object, where one is selected. */
+  insert(cmd: Command): void;
   undo(): void;
   redo(): void;
   /** Range -> restyle ops; collapsed caret -> pending typing style. */
@@ -81,15 +83,15 @@ export const KEYMAP_ENTRIES: readonly Shortcut[] = [
   { chord: "Ctrl+Shift+7", label: "Numbered list", group: "Paragraph", run: (d) => d.dispatch(toggleList("decimal")) },
   { chord: "Ctrl+Shift+8", also: "Ctrl+Shift+L", label: "Bulleted list", group: "Paragraph", run: (d) => d.dispatch(toggleList("bullet")) },
   { chord: "Ctrl+K", label: "Link", group: "Insert", run: (d) => d.editLink() },
-  { chord: "Ctrl+Alt+F", label: "Footnote", group: "Insert", run: (d) => d.dispatch(insertFootnoteCmd()) },
-  { chord: "Ctrl+Alt+D", label: "Endnote", group: "Insert", run: (d) => d.dispatch(insertEndnoteCmd()) },
+  { chord: "Ctrl+Alt+F", label: "Footnote", group: "Insert", run: (d) => d.insert(insertFootnoteCmd()) },
+  { chord: "Ctrl+Alt+D", label: "Endnote", group: "Insert", run: (d) => d.insert(insertEndnoteCmd()) },
   { chord: "Ctrl+Alt+M", label: "Comment", group: "Insert", when: "comment", run: (d) => d.comment() },
   { chord: "Ctrl+Alt+C", label: "Citation", group: "Insert", when: "citations", run: (d) => d.cite() },
   { chord: "F7", label: "Next spelling mistake", group: "Review", when: "spelling", run: (d) => d.spelling() },
   { chord: "Ctrl+Z", label: "Undo", group: "History", ours: true, run: (d) => d.undo() },
   { chord: "Ctrl+Shift+Z", also: "Ctrl+Y", label: "Redo", group: "History", ours: true, run: (d) => d.redo() },
-  { chord: "Ctrl+Enter", label: "Page break", group: "Breaks", ours: true, run: (d) => d.dispatch(insertPageBreak()) },
-  { chord: "Ctrl+Shift+Enter", label: "Column break", group: "Breaks", ours: true, run: (d) => d.dispatch(insertColumnBreak()) },
+  { chord: "Ctrl+Enter", label: "Page break", group: "Breaks", ours: true, run: (d) => d.insert(insertPageBreak()) },
+  { chord: "Ctrl+Shift+Enter", label: "Column break", group: "Breaks", ours: true, run: (d) => d.insert(insertColumnBreak()) },
 ];
 
 /** What the digit keys give without Shift on a French keyboard, which is not typing. */

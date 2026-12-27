@@ -139,6 +139,14 @@ export async function checkCaretInView(page, step) {
     assert.match(await find("cell 0 0"), /^t0x0:/);
     for (let i = 0; i < 40; i++) await page.keyboard.press("Tab");
     assert.match((await seen("Tab through a table")).at, /^t20x0:/);
+    assert.match(await find("cell 29 1"), /^t29x1:/);
+    for (const words of ["one", "two"]) {
+      await page.keyboard.press("Tab");
+      await page.keyboard.type(words);
+    }
+    await seen("Tab in the last cell");
+    const added = await page.evaluate(() => h.getDocument().blocks.find((b) => b.id === "t").rows.slice(30).map((r) => r.cells.map((x) => x.blocks[0].runs.map((y) => y.text).join(""))));
+    assert.deepEqual(added, [["one", "two"]], "Tab in the last cell makes one row and fills it from its start");
 
     // In a header, a note and a text box, and out of them.
     await toTop();

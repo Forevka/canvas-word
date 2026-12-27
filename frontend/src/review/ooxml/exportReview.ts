@@ -382,7 +382,8 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
   }
   for (const list of lists(doc.blocks)) {
     // Word can't do without the last paragraph. When that came or went, it is the end of what stays before it that did.
-    const last = list.at(-1)!;
+    const last = list.at(-1);
+    if (!last) continue; // a cell of a deleted table can be malformed
     for (const side of last.kind === "paragraph" ? (["Ins", "Del"] as const) : []) {
       const ends = goneIn(last, side);
       if (ends.length === 0) continue;

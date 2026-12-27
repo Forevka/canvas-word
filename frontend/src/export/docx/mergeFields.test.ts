@@ -52,7 +52,7 @@ describe("merge fields in a .docx", () => {
     expect(instructions(back).sort()).toEqual(instructions(doc).filter((x) => !/PAGE/.test(x)).sort());
     expect(mergeFieldsOf(back).names.sort()).toEqual(["Company", "First_Name", "Title"]);
     const filled = fillDocument(back, ["First Name", "Company", "Title"], ["Ada", "Fjord Tools", "Ms"]);
-    expect([texts(filled.section.header), texts(filled.blocks), texts(Object.values(filled.footnotes!)[0])]).toEqual([["To Fjord Tools"], ["Dear Ada,1", "Dear Ms"], ["Known as Ada"]]);
+    expect([texts(filled.section.header), texts(filled.blocks), texts(Object.values(filled.footnotes!)[0])]).toEqual([["To Fjord Tools"], ["Dear Ada,1", "Dear Ms"], [" Known as Ada"]]);
     expect(texts(filled.section.footer)).toEqual(["Page {page} of {pages}"]);
   });
 
