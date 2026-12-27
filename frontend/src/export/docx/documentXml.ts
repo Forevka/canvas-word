@@ -30,7 +30,7 @@ import type {
   TableRow,
 } from "@cw/shared";
 import type { BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
-import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isAddinField, isBibliography, isForeignField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox } from "@cw/shared";
+import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, gridColumnCount, inRange, isAddinField, isBibliography, isForeignField, isFormField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, normSdtPath, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox, mathToPlainText } from "@cw/shared";
 import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
 import { HOLDS, indentXml, listPlace, LOOSE, PLAIN, xmlOf } from "../../import/docx/carry";
@@ -39,11 +39,13 @@ import { round2, twipsToPx } from "../../import/docx/units";
 import { children, el as childOf, els, numAttr, parseXml, rootEl, type XmlNode } from "../../import/docx/xml";
 import { pxToEighthPoints, pxToEmu, pxToHalfPoints, pxToTwips } from "../units";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
+import { isTextMark } from "../../review/ooxml/xml";
 import { borderEdgeXml, hexColor as hex } from "./mappings";
 import { MediaManager } from "./mediaPack";
 import { REL, RelManager } from "./relationships";
 import { objectParagraphXml, objectSpacingXml, paraBordersXml, paraCoreXml, runPropsXml, shdClearXml, shdFillXml } from "./styleProps";
-import { CARRIED_OBJECT, carriedXml, objectXml, type PartWriter } from "./carry";
+import { CARRIED_OBJECT, carriedXml, embeddedXml, objectXml, type PartWriter } from "./carry";
+import { formEdges, formOf, type Form, type FormEdge } from "./formFields";
 import { orderChildren, PPR_ORDER, SECTPR_ORDER, TBLPR_ORDER, TCPR_ORDER } from "./schemaOrder";
 import { getBlockType } from "../../blockRegistry";
 import { columnWidths, DEFAULT_CELL_MARGIN, sizeAsRead } from "../../import/docx/tableWidth";
@@ -195,6 +197,13 @@ function singleRun(run: Run, ctx: PartCtx): string {
   const edge = EDGES.get(run);
   if (edge !== undefined) return edge;
   const s = run.style;
+  const embedded = s.equation?.object;
+  if (embedded) {
+    const xml = ctx.parts && embeddedXml(ctx.sdts[embedded.objectRef]?.object, ctx);
+    const { equation: _, ...look } = s;
+    if (xml) return el("w:r", undefined, rPrXml(embedded.raisePx ? { ...look, positionPx: embedded.raisePx } : look, ctx) + xml);
+    ctx.warn("object-dropped", mathToPlainText(s.equation!.root));
+  }
   // Inline equation: the run is a single U+FFFC carrying MathML; emit inline OMML
   // (m:oMath, a valid sibling of w:r in the paragraph) instead of a text run. A
   // hyperlinked equation keeps its w:hyperlink wrapper (the importer reads math
@@ -347,15 +356,23 @@ function bibliographyXml(block: CustomBlock, ctx: PartCtx): string {
 
 export const CONTROL_OPENED = ["control-as-rich-text", "Content controls that hold more than Word allows in their kind, such as several paragraphs in one for plain text, were written as rich text."] as const;
 
+/** Whether a bookmark ends behind some of the text of `content`, wherever it began. One that only
+ *  starts there, or ends before all the text, is fine (measured in Word). Those of _cwrev are ours
+ *  alone: they stand for changes, and go again. */
+function endsBookmarkBehindText(content: string): boolean {
+  const text = content.search(/<w:r[ >/]/);
+  if (text < 0) return false;
+  const standIns = new Set([...content.matchAll(/<w:bookmarkStart w:id="(\d+)" w:name="_cwrev/g)].map((m) => m[1]));
+  return [...content.slice(text).matchAll(/<w:bookmarkEnd w:id="(\d+)"/g)].some((m) => !standIns.has(m[1]));
+}
+
 /** Word doesn't open a file in which a control for a line of text, a choice, a date or a box to
  *  tick, or one bound to data, holds more than that (measured in Word, as is what counts as more).
  *  Such a control is written as one for any content. While it shows its placeholder it may hold anything. */
 function controlXml(props: SdtProps | undefined, content: string, ctx: PartCtx): string {
   if (props && (props.type !== "richText" || props.carried?.["w:dataBinding"]) && !props.placeholder) {
     const more = props.type === "checkbox" ? /<w:(?:sdt|drawing|pict|object|footnoteReference|endnoteReference)\b/ : /<w:(?:sdt|drawing|pict|object|footnoteReference|endnoteReference|hyperlink|fldSimple|fldChar|sym|ptab)\b|<m:oMath/;
-    // A bookmark around some of its text, but none of ours: those stand for changes, and go again.
-    const marked = /<w:bookmarkStart (?![^>]*w:name="_cwrev)[^>]*>(?!<w:bookmarkEnd )/;
-    if (more.test(content) || marked.test(content) || (content.match(/<w:p[ >/]/g)?.length ?? 0) > 1) {
+    if (more.test(content) || endsBookmarkBehindText(content) || (content.match(/<w:p[ >/]/g)?.length ?? 0) > 1) {
       const { "w:dataBinding": _, ...carried } = props.carried ?? {};
       props = { ...props, type: "richText", carried };
       ctx.warn(...CONTROL_OPENED);
@@ -509,7 +526,7 @@ function paragraphXml(p: Paragraph, ctx: PartCtx): string {
   const markRun = (isEmpty || (isHiddenParagraph(p) && !p.style.markShown)) && p.runs[0] ? p.runs[0].style : undefined;
   const breakOnly = isEmpty && isPageBreakOnly(p);
   const pPr = pPrXml(p.style, ctx, markRun, breakOnly) + (breakOnly ? PAGE_BREAK : "") + (ctx.lead?.blockId === p.id ? ctx.lead.xml : "") + (p.style.columnBreakBefore ? COLUMN_BREAK : "");
-  const runs = withEdges(isEmpty ? [] : p.runs, ctx.edges?.get(p), ctx);
+  const runs = withEdges(isEmpty ? [] : withoutForms(p.runs, ctx), ctx.edges?.get(p), ctx);
   const marks = ctx.bookmarksByBlock.get(p.id);
   const pAttrs = paraIdAttrs(p, ctx);
 
@@ -537,6 +554,10 @@ function paragraphXml(p: Paragraph, ctx: PartCtx): string {
   };
   let ri = 0;
   while (ri < runs.length) {
+    if (FORM_ENDS.has(runs[ri]!)) {
+      body += singleRun(runs[ri++]!, ctx);
+      continue;
+    }
     flush(cum);
     // Keep built-in inline fields whole: emit the contiguous fieldId-tagged runs as
     // one complex field (begin/instr/separate/result/end) via fieldRunsXml, exactly
@@ -559,7 +580,7 @@ function paragraphXml(p: Paragraph, ctx: PartCtx): string {
       // adjacent same-style runs coalesce on import). Atomic runs are never split —
       // a marker inside a field (handled above), equation, symbol, note reference,
       // or page-number token flushes at the boundary, which re-imports as one unit.
-      const atomic = !!(run.style.equation || run.style.symbol || run.style.footnoteRef
+      const atomic = EDGES.has(run) || !!(run.style.equation || run.style.symbol || run.style.footnoteRef
         || run.style.endnoteRef || (ctx.fieldTokens && PAGE_TOKEN_TEST.test(run.text)));
       if (!atomic && mi < sorted.length && sorted[mi]!.offset < end) {
         let pos = cum;
@@ -727,20 +748,36 @@ function continuedAsRead(props: RowProps | undefined, count: number): XmlNode[] 
   return cells.length === count ? cells : undefined;
 }
 
-/** Whether a cell stands for the columns that a row leaves out at its start or end, because it
- *  did when it was read and nothing has been done to it since. */
-function isGap({ cells, props }: TableRow, at: number): boolean {
-  const cell = cells[at];
-  const tag = at === 0 ? "w:gridBefore" : "w:gridAfter";
-  if (!cell || cells.length < 2 || props?.carried?.[tag] === undefined) return false;
-  const [only, ...more] = cell.blocks;
-  return more.length === 0 && only?.kind === "paragraph" && textOfRuns(only.runs) === "" && !cell.rowSpan && !cell.shading && !!cell.borders && Object.keys(cell.borders).length === 0;
+/** Whether a cell stands for columns that a row leaves out, because it did when it was read and
+ *  nothing has been done to it since. Those of a file have a margin, unlike it. */
+export function isGap({ blocks, borders, margin, shading, rowSpan }: TableCell): boolean {
+  const [only, ...more] = blocks;
+  return more.length === 0 && only?.kind === "paragraph" && textOfRuns(only.runs) === "" && !rowSpan && !shading && !margin && !!borders && Object.keys(borders).length === 0;
+}
+
+interface Gaps {
+  before: number;
+  after: number;
+}
+
+/** How many columns a row leaves out at its start and end. `pending`: the merges from above. */
+function gapsOf({ cells, props }: TableRow, pending: readonly (PendingMerge | undefined)[]): Gaps {
+  let [before, end] = [0, 0];
+  const placed = cells.map((cell) => {
+    for (let m = pending[end]; m && m.remaining > 0; m = pending[end]) end += m.span;
+    const start = end;
+    return { cell, start, end: (end += cell.colSpan ?? 1) };
+  });
+  if (props?.carried?.["w:gridBefore"]) for (const p of placed) if (p.start === before && isGap(p.cell)) before = p.end;
+  end = pending.length;
+  if (props?.carried?.["w:gridAfter"]) for (const p of placed.reverse()) if (p.end === end && isGap(p.cell)) end = p.start;
+  return before < end ? { before, after: pending.length - end } : { before: 0, after: 0 }; // a row needs a cell
 }
 
 /** w:trPr — row properties. w:cantSplit/w:tblHeader are on/off toggles; w:trHeight
  *  carries the height in twips + the hRule. Returns "" when there are no props, so
  *  a plain row emits no w:trPr. */
-function rowPrXml(props: RowProps | undefined, gaps: { before: TableCell | undefined; after: TableCell | undefined }): string {
+function rowPrXml(props: RowProps | undefined, gaps: Gaps): string {
   if (!props) return "";
   const pr: string[] = [];
   if (props.cantSplit) pr.push(el("w:cantSplit"));
@@ -751,8 +788,8 @@ function rowPrXml(props: RowProps | undefined, gaps: { before: TableCell | undef
     const [, what, side] = /^<w:(grid|w)(Before|After)/.exec(xml) ?? [];
     const gap = side === "Before" ? gaps.before : gaps.after;
     if (!what) pr.push(xml);
-    else if (gap && what === "grid") pr.push(el(`w:grid${side}`, { "w:val": gap.colSpan ?? 1 }));
-    else if (gap && props.carried![`w:grid${side}`]!.includes(`"${gap.colSpan ?? 1}"`)) pr.push(xml);
+    else if (gap && what === "grid") pr.push(el(`w:grid${side}`, { "w:val": gap }));
+    else if (gap && props.carried![`w:grid${side}`]!.includes(`"${gap}"`)) pr.push(xml);
   }
   return pr.length > 0 ? el("w:trPr", undefined, pr.join("")) : "";
 }
@@ -765,10 +802,7 @@ function rowPrXml(props: RowProps | undefined, gaps: { before: TableCell | undef
  *  borders (so Word draws the merged region's sides/bottom rather than its gray
  *  gridlines). */
 function tableXml(table: TableBlock, ctx: PartCtx): string {
-  const colCount = Math.max(
-    1,
-    ...table.rows.map((r) => r.cells.reduce((s, c) => s + (c.colSpan ?? 1), 0)),
-  );
+  const colCount = gridColumnCount(table);
   const mode = table.widthMode ?? "fixed";
   const { widths, asRead } = columnWidths(table, ctx.tableRoom?.get(table.id) ?? 9000);
   const grid = widths.map((w) => el("w:gridCol", { "w:w": w })).join("");
@@ -808,15 +842,15 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
     continued = continuedAsRead(row.props, pending.filter((m) => m && m.remaining > 0).length);
     let col = 0;
     const out: string[] = [];
-    const gaps = { before: isGap(row, 0) ? row.cells[0] : undefined, after: isGap(row, row.cells.length - 1) ? row.cells.at(-1) : undefined };
+    const gaps = gapsOf(row, pending);
     for (const cell of row.cells) {
-      if (cell === gaps.before || cell === gaps.after) {
-        col += cell.colSpan ?? 1;
-        continue;
-      }
       // Continue cells for merges still spanning down from a row above.
       col = emitContinues(col, out);
       const span = cell.colSpan ?? 1;
+      if (col < gaps.before || col >= colCount - gaps.after) {
+        col += span;
+        continue;
+      }
       if (cell.rowSpan && cell.rowSpan > 1) {
         const without = none(cell, at, cell.rowSpan, col, span);
         out.push(cellXml(cell, ctx, true, widthAt(col, span), without));
@@ -1206,28 +1240,36 @@ function tocFieldXml(entries: Paragraph[], ctx: PartCtx): string {
 // Zotero, or what the host works out. The runs say where one begins and ends, and nothing
 // beyond that is written into it: whoever it belongs to replaces all that it holds.
 
-interface Edge {
-  offset: number;
-  xml: string;
-  end?: boolean;
-}
-/** The beginning or end of a field, among the runs of a paragraph. */
+type Edge = FormEdge;
+/** The beginning or end of a field, among the runs of a paragraph, or all of one. */
 const EDGES = new WeakMap<Run, string>();
+/** The ends of form fields: a bookmark that ends there has all of the field, as in Word. */
+const FORM_ENDS = new WeakSet<Run>();
 
 function withEdges(runs: Run[], edges: readonly Edge[] | undefined, ctx: PartCtx): Run[] {
   if (!edges) return runs;
   const out: Run[] = [];
   let [rest, at] = [runs, 0];
   // The end of one field comes before the beginning of the next.
-  for (const { offset, xml, end } of [...edges].sort((a, b) => a.offset - b.offset || Number(!!b.end) - Number(!!a.end))) {
-    const [head, tail] = splitRunsAt(rest, offset - at);
+  for (const { offset, xml, end, ofForm, says, controls } of [...edges].sort((a, b) => a.offset - b.offset || Number(!!b.end) - Number(!!a.end))) {
+    const [head, behind] = splitRunsAt(rest, offset - at);
     out.push(...head);
+    if (says) {
+      const [said, tail] = splitRunsAt(behind, says);
+      const whole: Run = { text: textOfRuns(said), style: said[0]!.style };
+      EDGES.set(whole, xml);
+      out.push(whole);
+      [rest, at] = [tail, offset + says];
+      continue;
+    }
+    const tail = behind;
     // It goes into the content controls that go on across it.
     const [before, after] = [out.at(-1)?.style.sdtPath ?? [], tail[0]?.style.sdtPath ?? []];
     const differs = before.findIndex((id, i) => after[i] !== id);
     const beside = end ? out.at(-1) : (tail[0] ?? out.at(-1));
-    const run: Run = { text: "", style: { ...DEFAULT_CHAR_STYLE, sdtPath: differs < 0 ? before : before.slice(0, differs) } };
+    const run: Run = { text: "", style: { ...DEFAULT_CHAR_STYLE, sdtPath: controls ?? (differs < 0 ? before : before.slice(0, differs)) } };
     EDGES.set(run, marksLike(beside ? rPrXml(beside.style, ctx) : "", xml));
+    if (ofForm) FORM_ENDS.add(run);
     out.push(run);
     [rest, at] = [tail, offset];
   }
@@ -1320,7 +1362,37 @@ function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]>
       else put(z, { offset: to, xml: ends, end: true });
     }
   }
+  // A form field is within the others: it ends before them, and begins after them.
+  for (const [b, edges] of formEdges(blocks, (id) => formById(id, ctx), (style) => rPrXml(style, ctx), (text) => ctx.warn("form-field-text", text), (p) => suggestedAt(p, ctx))) {
+    out.set(b, [...edges.filter((e) => e.end), ...(out.get(b) ?? []), ...edges.filter((e) => !e.end)]);
+  }
   return out;
+}
+
+/** The bookmarks around added and deleted text (review/ooxml/exportReview.ts). Only their starts have a name. */
+const OURS = new WeakMap<PartCtx["bookmarksByBlock"], Set<number>>();
+function suggestedAt(p: Paragraph, { bookmarksByBlock: all }: PartCtx): number[] {
+  let ours = OURS.get(all);
+  if (!ours) OURS.set(all, (ours = new Set([...all.values()].flat().filter((m) => isTextMark(m.name)).map((m) => m.id))));
+  return (all.get(p.id) ?? []).filter((m) => ours.has(m.id)).map((m) => m.offset);
+}
+
+const FORMS = new WeakMap<SdtProps, { form: Form | undefined }>();
+function formById(id: string, ctx: PartCtx): Form | undefined {
+  const props = ctx.sdts[id];
+  if (!props || !isFormField(props)) return undefined;
+  let known = FORMS.get(props);
+  if (!known) FORMS.set(props, (known = { form: formOf(props) }));
+  return known.form;
+}
+
+/** Without the controls that are written as fields. */
+function withoutForms(runs: Run[], ctx: PartCtx): Run[] {
+  return runs.map((r) => {
+    const { sdtPath } = r.style;
+    if (!sdtPath?.some((id) => formById(id, ctx))) return r;
+    return { ...r, style: { ...r.style, sdtPath: normSdtPath(sdtPath.filter((id) => !formById(id, ctx))) } };
+  });
 }
 
 /** The place of a citation of Zotero, Mendeley or EndNote of which only the paragraph is

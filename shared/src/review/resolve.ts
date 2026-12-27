@@ -141,8 +141,8 @@ export function structuralRejectOps(doc: Document, s: Suggestion, was = doc, onT
   let ops: Op[] = pageLayoutRejectOps(doc, s) ?? [inverse];
   if (op.type === "mergeParagraphs" && inverse.type === "splitParagraph") {
     // Divide it where it was joined, even if the text before that has changed.
-    // It may have been joined with one before it, too, or divided before that place.
-    const moved = s.anchor.start.offset > 0 && blockIndexOf(doc, s.anchor.start.blockId) > blockIndexOf(doc, inverse.at.blockId);
+    // It may have been joined with one before it, too, or divided before that place or right there.
+    const moved = blockIndexOf(doc, s.anchor.start.blockId) > blockIndexOf(doc, inverse.at.blockId);
     const split = seam && (moved || s.anchor.start.blockId === inverse.at.blockId) ? { ...inverse, at: s.anchor.start } : inverse;
     // The section that ended with the second one looks as it does by now: joining them gave
     // its end to the first.

@@ -60,6 +60,7 @@ export const CLONE_OF: Record<string, string> = {
   // CJK fallback family resolves to itself. NOT in CLONE_FAMILIES (single face;
   // bold/italic map to the same Regular, see resolveFont's single-face handling).
   notosanssc: "NotoSansSC",
+  notosansscmore: "NotoSansSCMore",
   // Noto Sans Arabic — the bundled Arabic fallback (single Regular face); identity.
   notosansarabic: "NotoSansArabic",
   // Noto Sans Hebrew — the bundled Hebrew fallback (single Regular face); identity.
@@ -77,6 +78,11 @@ export const MATH_FONT_FILE = "StixTwoMath-Regular.ttf";
  *  It is the default {@link CjkConfig.fallbackFont}. */
 export const CJK_FONT_FAMILY = "NotoSansSC";
 export const CJK_FONT_FILE = "NotoSansSC-Regular.ttf";
+
+/** The Chinese characters and Japanese letters that the bundled CJK fallback lacks. Stands in for it,
+ *  and is fetched only for text that needs it (fonts/cjkMore.ts). Made by scripts/build-cjk-font.py. */
+export const CJK_MORE_FONT_FAMILY = "NotoSansSCMore";
+export const CJK_MORE_FONT_FILE = "NotoSansSCMore-Regular.ttf";
 
 /** Family name of the bundled Arabic fallback font. Script-split Arabic runs render
  *  with this face (Noto Sans Arabic Regular — full Arabic block coverage) so Arabic
@@ -106,6 +112,7 @@ export const SYMBOL_FONT_FILE = "DejaVuSymbols-Regular.ttf";
 export const SINGLE_FACE_FILES: Record<string, string> = {
   [MATH_FONT_FAMILY]: MATH_FONT_FILE,
   [CJK_FONT_FAMILY]: CJK_FONT_FILE,
+  [CJK_MORE_FONT_FAMILY]: CJK_MORE_FONT_FILE,
   [ARABIC_FONT_FAMILY]: ARABIC_FONT_FILE,
   [HEBREW_FONT_FAMILY]: HEBREW_FONT_FILE,
   [SYMBOL_FONT_FAMILY]: SYMBOL_FONT_FILE,
@@ -129,6 +136,7 @@ export const CLONE_METRICS: Record<string, { ascent: number; descent: number }> 
   // and — since BOTH the editor and the exporters read these baked ratios — keeps
   // pagination identical across every environment.
   NotoSansSC: { ascent: 1.16, descent: 0.288 },
+  NotoSansSCMore: { ascent: 1.16, descent: 0.288 },
   // Noto Sans Arabic v2.009 (hhea ascent 1374 / descent 738 at upem 1000). Arabic
   // fonts carry tall vertical metrics to accommodate harakat (diacritics); the
   // same "face's own ratios" rule applies so editor + export always agree.
@@ -164,6 +172,7 @@ const WITH_SERIFS = ["TimesNewRoman", "Gelasio", "Caladea", MATH_FONT_FAMILY];
 export function standInsFor(face: string): string[] {
   const kerned = face.endsWith(KERNED);
   const family = kerned ? face.slice(0, -KERNED.length) : face;
+  if (family === CJK_FONT_FAMILY) return [CJK_MORE_FONT_FAMILY, ...standInsFor("")];
   return (WITH_SERIFS.includes(family) ? ["TimesNewRoman", "Gelasio", MATH_FONT_FAMILY, "Arimo", "Carlito", SYMBOL_FONT_FAMILY] : ["Arimo", MATH_FONT_FAMILY, "Carlito", SYMBOL_FONT_FAMILY])
     .filter((f) => f !== family)
     .map((f) => (kerned && !SINGLE_FACE_FILES[f] ? f + KERNED : f));

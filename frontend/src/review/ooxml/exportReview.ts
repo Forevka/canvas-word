@@ -7,17 +7,17 @@
 //  3. turn the bookmarks into w:ins, w:del, w:rPrChange and comments.
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
 import {
-  applyOp, applyStylePatchToRuns, blockById, byParagraph, insertRunsInRuns, isPageLayout, isParagraphLook, locateParagraph, newestFirst, paragraphAt, rangesOf, rebaseReview, replaceParagraphAt, sliceRuns, soundDocument, soundReview, statesBefore, structuralRejectOps, textOfRuns, userDisplayName,
-  type Block, type BookmarkRange, type CharStyle, type CommentThread, type DocPosition, type Document, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type Suggestion, type TableRow, type UserInfo,
+  applyEdit, applyOp, applyStylePatchToRuns, blockById, byParagraph, containerOf, insertRunsInRuns, isFormField, isPageLayout, isParagraphLook, locateParagraph, newestFirst, paragraphAt, rangesOf, rebaseReview, replaceParagraphAt, sliceRuns, soundDocument, soundReview, statesBefore, structuralRejectOps, textOfRuns, userDisplayName,
+  type Block, type BookmarkRange, type CharStyle, type CommentThread, type DocPosition, type Document, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type Suggestion, type TableRow, type UserInfo
 } from "@cw/shared";
 import { CONTROL_OPENED } from "../../export/docx/documentXml";
 import { runExport as exportPlain, type CjkExportConfig } from "../../export/pipeline";
 import type { ExportFormat, ExportResult, ExportWarning, ImageBytes } from "../../export/types";
 import type { CustomFontPayload } from "../../fonts/customRegistry";
-import { prepareCompared, stand, type Compared } from "./compared";
+import { firstParagraph, inRow, prepareCompared, stand, type Compared } from "./compared";
 // For headless use, next to the export: what can take long on a large document.
 export { bakeSuggestions, documentText, generateTocIntoDoc } from "@cw/shared";
-import { attrOf, child, elsOf, find, freePrefix, has, isEl, make, parsePart, without, writePart, type XmlChild, type XmlEl } from "./xml";
+import { attrOf, child, elsOf, find, freePrefix, has, isEl, make, markName, parsePart, without, writePart, type XmlChild, type XmlEl } from "./xml";
 
 /** Like the exporter's, and with `review` a .docx has it as tracked changes and comments. So
  *  it has what a comparison found, with `compared`. */
@@ -60,12 +60,6 @@ function* lists(blocks: Block[]): Generator<Block[]> {
   yield blocks;
   for (const b of blocks) if (b.kind === "table") for (const r of b.rows) for (const c of r.cells) yield* lists(c.blocks);
 }
-/** A paragraph that is in this row whatever comes and goes. A cell merged over several rows moves on
- *  to the next when its first is deleted. */
-const inRow = (row: TableRow | undefined): Paragraph | undefined =>
-  row && [...row.cells].sort((a, b) => (a.rowSpan ?? 1) - (b.rowSpan ?? 1)).flatMap((c) => c.blocks).map(firstParagraph).find((p) => p);
-const firstParagraph = (b: Block): Paragraph | undefined =>
-  b.kind === "paragraph" ? b : b.kind === "table" ? b.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks)).map(firstParagraph).find((p) => p) : undefined;
 
 /** Pictures, text boxes and equations are a paragraph of their own in Word, which can come and go.
  *  Others can be anything, and so can what is around one in a content control or a field. */
@@ -225,6 +219,18 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
   };
   /** How paragraphs looked before, where that was another way. */
   const looked = new Map<string, ParaStyle>();
+  /** How the paragraph looks that comes of joining this one with the next: once its end has gone,
+   *  or if its end never came. Otherwise it looks like the first. */
+  const joinedLook: Record<"Ins" | "Del", Map<string, ParaStyle>> = { Ins: new Map(), Del: new Map() };
+  const noteJoinedLook = (s: Suggestion): void => {
+    const { op, blockId } = s.structural!;
+    const block = op.type === "setParaStyle" && s.groupId ? blockById(doc, blockId) : undefined;
+    if (!block) return;
+    for (const { structural: o } of review.suggestions.filter((x) => x.groupId === s.groupId)) {
+      if (o?.op.type === "mergeParagraphs" && o.op.firstBlockId === blockId) joinedLook.Del.set(blockId, block.style);
+      if (o?.op.type === "splitParagraph" && o.op.at.blockId === blockId) joinedLook.Ins.set(blockId, blockById(structuralRejectOps(doc, s).reduce((d, back) => applyOp(d, back).doc, doc), blockId)!.style);
+    }
+  };
   const noteLook = (blockId: string, { author, at }: Pick<Mark, "author" | "at">): void => {
     if (!spots.some((x) => x.blockId === blockId && x.mark.kind === "paraFormat")) spots.push({ mark: { kind: "paraFormat", author, at }, blockId });
   };
@@ -259,6 +265,8 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
     const id = b.kind === "table" ? firstParagraph(b)?.id : b.id;
     return spots.some((s) => s.blockId === id && (s.mark.kind === "tableIns" || s.mark.kind === "nextIns" || (s.mark.kind === "joinIns" && !!s.whole)));
   };
+  const OUTSIDE = ["review-outside-body", "Tracked changes in headers, footers, notes and text boxes can't be written for Word yet, and were saved as accepted."] as const;
+  const outside = (id: string): boolean => (locateParagraph(doc, id) ?? containerOf(doc, id)) != null && ![...lists(doc.blocks)].some((list) => list.some((b) => b.id === id));
   const unsupported = (): void => warn("review-structure", "Some tracked changes of the structure can't be shown in Word, and were left as accepted.");
 
   // Newest first, as when rejecting them.
@@ -275,6 +283,7 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
   for (const { id } of structural) {
     let s = review.suggestions.find((x) => x.id === id);
     if (!s) continue;
+    if (outside(s.anchor.start.blockId)) { warn(...OUTSIDE); continue; }
     // What was divided stays so here, so the place of a join is where it is in the text now.
     if (s.structural!.seam && s.structural!.inverse.type === "splitParagraph") s = { ...s, structural: { ...s.structural!, inverse: { ...s.structural!.inverse, at: s.anchor.start } } };
     const { op, inverse } = s.structural!;
@@ -283,6 +292,7 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
       spots.push({ mark: { kind, author: s.author, at: s.createdAt }, blockId, ...(whole ? { whole } : {}) });
     };
     if (passing.has(s.id) || lookOf(s)) continue;
+    noteJoinedLook(s);
     if (op.type === "removeBlock") {
       const before = structural.slice(structural.findIndex((o) => o.id === id) + 1);
       const added = before.find((o) => o.structural!.op.type === "insertBlock" && o.structural!.op.block.id === op.blockId);
@@ -301,7 +311,7 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
       if (gone && !firstParagraph(gone) && !isOwnParagraph(gone)) { unsupported(); continue; }
       try {
         for (const back of op.type === "removeBlock" && putBack(s, op.blockId) ? [] : structuralRejectOps(doc, s)) {
-          const next = applyOp(doc, back);
+          const next = applyEdit(doc, back); // the document's bookmarks go along
           follow(doc, next.mapPosition);
           doc = next.doc;
           review = rebaseReview(review, next.mapPosition);
@@ -412,7 +422,7 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
         const gone = goneIn(b, side);
         if (gone.length > 0) {
           by ??= gone[0]!.mark;
-          if (b.kind === "paragraph" && !gone.some((s) => s.whole)) look ??= side === "Ins" ? (looked.get(b.id) ?? b.style) : b.style;
+          if (b.kind === "paragraph" && !gone.some((s) => s.whole)) look ??= joinedLook[side].get(b.id) ?? (side === "Ins" ? (looked.get(b.id) ?? b.style) : b.style);
           continue;
         }
         if (b.kind === "paragraph" && by && look) {
@@ -455,6 +465,7 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
   // text when that is refused. So the text is there twice: as it was, deleted, and as it is, added.
   const asText = new Set<string>();
   const twice: { mark: Mark; blockId: string; from: number; to: number }[] = [];
+  const inControl = (p: Paragraph): boolean => p.runs.some((r) => r.style.sdtPath?.some((id) => !isFormField(doc.sdts?.[id])));
   for (const s of review.suggestions.filter((x) => x.kind === "format" && changesLink(x))) {
     const all = [...lists(doc.blocks)].flat().filter((b): b is Paragraph => b.kind === "paragraph");
     const piecesOf = (id: string): { p: Paragraph; from: number; to: number }[] => {
@@ -463,7 +474,7 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
     const within = (kind: Suggestion["kind"], p: Paragraph): { x: Suggestion; from: number; to: number }[] =>
       review.suggestions.filter((x) => x.kind === kind).flatMap((x) => piecesOf(x.id).filter((q) => q.p === p).map(({ from, to }) => ({ x, from, to })));
     const pieces = piecesOf(s.id);
-    if (pieces.length === 0 || pieces.some(({ p }) => p.runs.some((r) => r.style.sdtPath?.length))) continue; // said below
+    if (pieces.length === 0 || pieces.some(({ p }) => inControl(p))) continue; // said below
     asText.add(s.id);
     // Last first, so that places stay. What was added with the text has no older form.
     for (const { p, from, to } of pieces.reverse()) {
@@ -491,12 +502,15 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
   const paragraphs = new Map([...lists(doc.blocks)].flat().flatMap((b) => (b.kind === "paragraph" ? [[b.id, b] as const] : [])));
   const lengthOf = (id: string): number => textOfRuns(paragraphs.get(id)!.runs).length;
   const bookmarks: Record<string, BookmarkRange> = { ...doc.bookmarks };
-  const put = (mark: Mark, start: DocPosition, end: DocPosition): void => void (bookmarks[prefix + (marks.push(mark) - 1)] = { start, end });
+  const put = (mark: Mark, start: DocPosition, end: DocPosition): void => void (bookmarks[markName(prefix, marks.push(mark) - 1, mark.kind)] = { start, end });
   for (const { mark, blockId, whole, textOnly } of spots) {
     if (!paragraphs.has(blockId)) { unsupported(); continue; }
     const start = { blockId, offset: 0 };
     if (!textOnly) put(mark, start, start);
-    if (whole && lengthOf(blockId) > 0) put({ ...mark, kind: mark.kind === "joinIns" ? "ins" : "del" }, start, { blockId, offset: lengthOf(blockId) });
+    // Of the text in it that was added or deleted by somebody else or before, that is said below.
+    const came = mark.kind === "joinIns";
+    const theirs = whole ? review.suggestions.filter((s) => s.kind === (came ? "insert" : "delete") && (s.author.id !== mark.author.id || s.createdAt !== mark.at)).flatMap(rangesOf).filter((r) => r.start.blockId === blockId && r.end.blockId === blockId) : [];
+    if (whole) for (const [a, b] of apart(0, lengthOf(blockId), theirs.map((r) => [r.start.offset, r.end.offset] as const))) put({ ...mark, kind: came ? "ins" : "del" }, { blockId, offset: a }, { blockId, offset: b });
   }
 
   for (const { mark, blockId, from, to } of twice) put(mark, { blockId, offset: from }, { blockId, offset: to });
@@ -509,21 +523,37 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
     if (i === undefined || j === undefined) return undefined;
     return inOrder.slice(i, j + 1).map((p, k) => ({ p, from: k === 0 ? start.offset : 0, to: i + k === j ? end.offset : lengthOf(p.id) })).filter((x) => x.to > x.from);
   };
-  const inControl = (p: Paragraph): boolean => p.runs.some((r) => r.style.sdtPath?.length);
 
+  /** What was deleted where that can't be tracked: it is taken out, as the warnings say. */
+  const deleted: { blockId: string; from: number; to: number }[] = [];
+  const withoutDeleted = (d: Document): Document => {
+    // Somebody may have deleted a word and then the sentence around it: each letter goes once.
+    const united: typeof deleted = [];
+    for (const x of [...deleted].sort((a, b) => (a.blockId === b.blockId ? a.from - b.from : a.blockId < b.blockId ? -1 : 1))) {
+      const last = united.at(-1);
+      if (last?.blockId === x.blockId && x.from <= last.to) last.to = Math.max(last.to, x.to);
+      else united.push({ ...x });
+    }
+    // Last first, so that places stay.
+    for (const { blockId, from, to } of united.reverse()) if (to > from) d = applyEdit(d, { type: "deleteRange", blockId, start: from, end: to }).doc;
+    return d;
+  };
   const earlier: [blockId: string, from: number, to: number, look: ReturnType<typeof formatBefore>][] = [];
   for (const s of review.suggestions) {
     if (s.kind === "structural" || asText.has(s.id)) continue;
     const pieces = rangesOf(s).flatMap((r) => stretches(r) ?? [undefined]);
     if (!pieces.every((x) => x !== undefined)) {
-      if (!rangesOf(s).some((r) => locateParagraph(doc, r.start.blockId))) continue; // its text is gone
-      warn("review-outside-body", "Tracked changes in headers, footers and notes can't be shown in Word, and were left as they are.");
+      const there = rangesOf(s).filter((r) => locateParagraph(doc, r.start.blockId));
+      if (there.length === 0) continue; // its text is gone
+      if (s.kind === "delete") deleted.push(...there.map((r) => ({ blockId: r.start.blockId, from: r.start.offset, to: r.end.offset })));
+      warn(...OUTSIDE);
       continue;
     }
     for (const { p, from, to } of pieces) {
       // The writer can't place a mark inside a content control.
       if (inControl(p)) {
-        warn("review-in-controls", "Tracked changes in paragraphs with content controls can't be shown in Word yet, and were left as they are.");
+        if (s.kind === "delete") deleted.push({ blockId: p.id, from, to });
+        warn("review-in-controls", "Tracked changes in paragraphs with content controls can't be written for Word yet, and were saved as accepted.");
         continue;
       }
       const kind = ({ insert: "ins", delete: "del", format: "format" } as const)[s.kind];
@@ -545,7 +575,7 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
     if (first && last) put({ kind: "comment", author: thread.comments[0]!.author, at: 0, thread }, thread.anchor.start, thread.anchor.end);
     else warn("comments-outside-body", "Word has no comments in headers, footers and notes, so those were left out.");
   }
-  return { doc: { ...doc, bookmarks }, before: before && { ...before, bookmarks }, marks, prefix };
+  return { doc: withoutDeleted({ ...doc, bookmarks }), before: before && withoutDeleted({ ...before, bookmarks }), marks, prefix };
 }
 
 // ---- 3. from bookmarks to Word's markup -----------------------------------------------------
@@ -580,7 +610,7 @@ function rewrite(bytes: Uint8Array, before: Uint8Array | undefined, marks: Mark[
   comments.write(parts);
   if (overlaps) warn("review-format-overlap", "Where several formatting changes overlap, Word shows them as one.");
   if (opened) warn(...CONTROL_OPENED);
-  if (unlike) warn("review-style-objects", "Where a paragraph got another style, rejecting that in Word may leave its notes and pictures in line with other formatting.");
+  if (unlike) warn("review-style-objects", "Where a paragraph got another style, rejecting that in Word may leave its footnote marks and pictures with the new formatting.");
   if (found.size < marks.length) warn("review-generated", "Tracked changes and comments in a table of contents can't be written, because it is generated.");
   const zippable: Zippable = {};
   for (const [name, data] of Object.entries(parts)) zippable[name] = name.startsWith("word/media/") ? [data, { level: 0 }] : data;
@@ -637,7 +667,11 @@ class Styles {
         const rPr = child(r, "w:rPr");
         const change = child(rPr, "w:rPrChange");
         if (!rPr || !change) return [r];
-        const [next, old] = [extra(rPr, is), extra(child(change, "w:rPr") ?? make("w:rPr"), was)];
+        const before = child(change, "w:rPr") ?? make("w:rPr");
+        const [next, old] = [extra(rPr, is), extra(before, was)];
+        // Kerning that is as it was needn't be tracked, though only one of the styles has it.
+        const [kern, one] = [child(rPr, "w:kern"), [next, old].filter((look) => !look.some((c) => c.tagName === "w:kern"))];
+        if (kern && one.length === 1 && plain(kern) === plain(child(before, "w:kern") ?? make(""))) one[0]!.push(kern);
         const like = (look: XmlEl[]): XmlEl => ({ ...r, children: r.children.map((c) => (c === rPr ? make("w:rPr", {}, look) : c)) });
         if (within) return [like(within === "del" ? elsOf(child(change, "w:rPr") ?? make("w:rPr")) : next)];
         if (JSON.stringify(next) === JSON.stringify(old)) return [like(next)];

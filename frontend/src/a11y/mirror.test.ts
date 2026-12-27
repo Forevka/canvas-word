@@ -58,6 +58,7 @@ describe("headingLevelOf", () => {
     // style — it must not be announced as a heading just for containing the word.
     expect(headingLevelOf(docWith([style("Subheading", "Subheading")]), "Subheading")).toBeNull();
     expect(headingLevelOf(docWith([style("TableHead", "Table heading")]), "TableHead")).toBeNull();
+    expect(headingLevelOf(docWith([style("TableHead1", "Table heading 1")]), "TableHead1")).toBeNull();
     expect(headingLevelOf(docWith([style("H", "Heading")]), "H")).toBe(1);
   });
 });
