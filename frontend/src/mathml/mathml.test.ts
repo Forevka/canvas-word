@@ -360,7 +360,7 @@ describe("OMML -> AST -> OMML round-trip (import then re-export)", () => {
   });
 
   const run = (t: string): string => `<m:r><m:t>${t}</m:t></m:r>`;
-  const again = (omml: string): string => mathmlToOmml({ display: true, root: ommlToMathml(firstEl(`<m:oMath>${omml}</m:oMath>`)) });
+  const again = (omml: string): string => mathmlToOmml({ display: false, root: ommlToMathml(firstEl(`<m:oMath>${omml}</m:oMath>`)) });
 
   it.each([
     ["a bar over", `<m:bar><m:barPr><m:pos m:val="top"/></m:barPr><m:e>${run("A")}${run("B")}</m:e></m:bar>`],
@@ -401,7 +401,7 @@ describe("OMML -> AST -> OMML round-trip (import then re-export)", () => {
   });
 
   it("a whole run of Word in a document stored by 0.13 keeps its slanted letters", () => {
-    const saved = (text: string): string => mathmlToOmml({ display: true, root: { type: "row", children: [{ type: "ident", text }] } });
+    const saved = (text: string): string => mathmlToOmml({ display: false, root: { type: "row", children: [{ type: "ident", text }] } });
     expect(saved("2x+y=")).toBe(`<m:oMath>${run("2x+y=")}</m:oMath>`);
     expect(saved("sin")).toContain('<m:sty m:val="p"/>');
   });
