@@ -30,7 +30,7 @@ import type {
   TableRow,
 } from "@cw/shared";
 import type { BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
-import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, gridColumnCount, inRange, isAddinField, isBibliography, isForeignField, isFormField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, normSdtPath, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox } from "@cw/shared";
+import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, gridColumnCount, inRange, isAddinField, isBibliography, isForeignField, isFormField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, normSdtPath, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox, mathToPlainText } from "@cw/shared";
 import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
 import { HOLDS, indentXml, listPlace, LOOSE, PLAIN, xmlOf } from "../../import/docx/carry";
@@ -44,7 +44,7 @@ import { borderEdgeXml, hexColor as hex } from "./mappings";
 import { MediaManager } from "./mediaPack";
 import { REL, RelManager } from "./relationships";
 import { objectParagraphXml, objectSpacingXml, paraBordersXml, paraCoreXml, runPropsXml, shdClearXml, shdFillXml } from "./styleProps";
-import { CARRIED_OBJECT, carriedXml, objectXml, type PartWriter } from "./carry";
+import { CARRIED_OBJECT, carriedXml, embeddedXml, objectXml, type PartWriter } from "./carry";
 import { formEdges, formOf, type Form, type FormEdge } from "./formFields";
 import { orderChildren, PPR_ORDER, SECTPR_ORDER, TBLPR_ORDER, TCPR_ORDER } from "./schemaOrder";
 import { getBlockType } from "../../blockRegistry";
@@ -197,6 +197,13 @@ function singleRun(run: Run, ctx: PartCtx): string {
   const edge = EDGES.get(run);
   if (edge !== undefined) return edge;
   const s = run.style;
+  const embedded = s.equation?.object;
+  if (embedded) {
+    const xml = ctx.parts && embeddedXml(ctx.sdts[embedded.objectRef]?.object, ctx);
+    const { equation: _, ...look } = s;
+    if (xml) return el("w:r", undefined, rPrXml(embedded.raisePx ? { ...look, positionPx: embedded.raisePx } : look, ctx) + xml);
+    ctx.warn("object-dropped", mathToPlainText(s.equation!.root));
+  }
   // Inline equation: the run is a single U+FFFC carrying MathML; emit inline OMML
   // (m:oMath, a valid sibling of w:r in the paragraph) instead of a text run. A
   // hyperlinked equation keeps its w:hyperlink wrapper (the importer reads math

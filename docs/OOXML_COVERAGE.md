@@ -91,7 +91,7 @@ w:r
 ├─ w:softHyphen ........................... ⚠️ dropped (invisible)
 ├─ w:ptab (absolute-position tab) ......... ❌
 ├─ w:ruby (phonetic guide) ................ ⚠️ in brackets behind its text, with a warning
-├─ w:object (OLE) ......................... 🚫 out of scope
+├─ w:object (OLE) ......................... 📦 in its line; ActiveX (w:control) ❌ with a warning
 └─ w:pict (legacy VML) ..................... ✅ picture (v:imagedata) + drawn shape/text box → ShapeBlock (import-only; #218)
 ```
 
@@ -399,7 +399,7 @@ w:drawing → wp:inline / wp:anchor → a:blip @r:embed ✅
 ├─ wrap: topAndBottom / overlapping ..... ⚠️ demoted to inline flow (warning)
 ├─ mc:AlternateContent (Choice/Fallback) ✅ (run-level: Choice preferred; inside positionH/V: Fallback recovered)
 └─ VML w:pict → v:shape/v:imagedata @r:id ✅ picture + drawn shape/text box (see VML shapes below)
-w:object (OLE) .......................... 🚫 skipped (warning)
+w:object (OLE) .......................... 📦 a labelled box (warning); linked or too large: its picture
 Charts (c:chart) ........................ 📦
 Watermark (VML in the headers) .......... ✅ text + picture → `Document.watermark`, one for the document
 VML drawing canvas / grouped / WordArt .. 🚫 skipped (pict-skipped warning)
@@ -552,8 +552,8 @@ webSettings.xml / fontTable.xml ......... 📦 (not with embedded fonts)
   (but not those in a removed table row, which come back with it). On the way out, changes in paragraphs with content controls (other than form fields) and in
   generated tables of contents are left out, with a warning. `importDocx(file)` without `{ tracked: true }` accepts all
   changes and leaves comments out.
-- **Intentionally out of scope** (never imported): OLE
-  objects, the VML drawing canvas / grouped / WordArt shapes other than watermarks (legacy VML **preset shapes & text
+- **Intentionally out of scope**: showing or editing OLE objects (they are kept), and, never imported,
+  the VML drawing canvas / grouped / WordArt shapes other than watermarks (legacy VML **preset shapes & text
   boxes** *are* imported read-only — issue #218), and the glossary document.
 - **Page starts that differ from Word's**, seen in long reports and not solved yet:
   - A paragraph whose text is hidden but whose mark isn't takes an empty line in Word and no room here

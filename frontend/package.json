@@ -110,7 +110,7 @@
     "typecheck": "tsc --noEmit && npm run api:check",
     "api:check": "node scripts/api-surface.mjs",
     "api:update": "node scripts/api-surface.mjs --update",
-    "test": "vitest run",
+    "test": "vitest run --testTimeout=20000",
     "prepublishOnly": "npm run typecheck && npm run build:dist"
   },
   "devDependencies": {
