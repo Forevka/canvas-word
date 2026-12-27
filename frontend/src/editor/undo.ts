@@ -28,6 +28,9 @@ export interface UndoEntry {
   /** Collaborators' edits made since this entry reached the top of its stack. They
    *  are worked in when the entry is popped, then passed to the one below. */
   foreign?: Op[];
+  /** Undoes what the server did at this user's request, which has no ops here. `changed`:
+   *  somebody else has edited the document since, and it should only say that it can't. */
+  takeBack?: (changed: boolean) => void;
 }
 
 const moveSelection = (sel: DocSelection | null, past: Op[]): DocSelection | null =>
@@ -120,13 +123,20 @@ export class UndoManager {
     }
   }
 
+  /** The document was replaced as a whole: nothing recorded fits what is there now. */
+  clear(): void {
+    this.closeRun();
+    this.undoStack.length = 0;
+    this.redoStack.length = 0;
+  }
+
   /** The entry to undo, its inverse ops ready to apply now. The caller applies them
    *  and hands back `redo`, the ops that would reverse that. */
   popUndo(): UndoEntry | null {
     this.closeRun(); // the popped entry may be the still-open typing run
     const entry = this.undoStack.pop();
     if (!entry) return null;
-    const [inverseOps, below] = this.settle(this.undoStack, entry, entry.inverseOps);
+    const [inverseOps, below] = this.settle(this.undoStack, entry, entry.inverseOps, entry.ops);
     const reviewInverses = entry.reviewInverses?.map((op) => mapReviewOpAnchors(op, ...mappersOf(below)));
     const now: UndoEntry = {
       ...entry,
@@ -142,7 +152,7 @@ export class UndoManager {
   popRedo(): UndoEntry | null {
     const entry = this.redoStack.pop();
     if (!entry) return null;
-    const [ops, below] = this.settle(this.redoStack, entry, entry.ops);
+    const [ops, below] = this.settle(this.redoStack, entry, entry.ops, entry.inverseOps);
     const reviewOps = entry.reviewOps?.map((op) => mapReviewOpAnchors(op, ...mappersOf(below)));
     const now: UndoEntry = {
       ...entry,
@@ -155,14 +165,20 @@ export class UndoManager {
     return now;
   }
 
-  /** Move a popped entry's ops past the foreign edits, and those edits past it. */
-  private settle(stack: UndoEntry[], entry: UndoEntry, ops: Op[]): [Op[], Op[]] {
+  /** Move a popped entry's ops past the foreign edits, and those edits past it. `done`: what `ops`
+   *  would take back. */
+  private settle(stack: UndoEntry[], entry: UndoEntry, ops: Op[], done: Op[]): [Op[], Op[]] {
     const foreign = entry.foreign ?? [];
     // Putting text back puts its bookmarks back as well. One that somebody else has moved or
     // deleted since stays as they left it.
     const taken = new Set(foreign.flatMap((op) => (op.type === "setBookmark" ? [op.name] : [])));
+    // So does a box, a choice or another control that somebody else has filled in since. Put back
+    // beside what is in it now, the old text would be there twice.
+    const filled = new Set(foreign.flatMap((op) => (op.type === "setSdtProps" ? [op.id] : [])));
+    const stays = !entry.reviewOps?.length && entry.ops.length === 3 && entry.ops.every((op) => ["deleteRange", "insertText", "insertRuns", "setSdtProps"].includes(op.type)) && entry.ops.some((op) => op.type === "setSdtProps" && filled.has(op.id));
     const own = taken.size > 0 ? ops.filter((op) => op.type !== "setBookmark" || !taken.has(op.name)) : ops;
-    const [mine, theirs] = transformBoth(own, foreign, "right");
+    // What stays is in the document for the entries below, like what others did.
+    const [mine, theirs] = stays ? [[], [...done, ...foreign]] : transformBoth(own, foreign, "right");
     const below = stack[stack.length - 1];
     if (below && theirs.length > 0) below.foreign = [...(below.foreign ?? []), ...theirs];
     return [mine, theirs];

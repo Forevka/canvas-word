@@ -5,6 +5,7 @@
 // drifting; the actual draw calls stay separate (canvas vs pdfkit are different
 // APIs). Pure data + math — no DOM, no rendering backend.
 
+import { hasRtlChars } from "../layout/bidi";
 import type { CharStyle, PageBorderEdge, PageBorders, ShapeDash, TabLeader, UnderlineStyle } from "@cw/shared";
 import { ptToPx } from "@cw/shared";
 import type { PlacedShape } from "../layout/layoutTree";
@@ -121,16 +122,20 @@ export function justifiedWidth(ctx: CanvasRenderingContext2D, text: string, word
 /** Draw a fragment of a justified line at its left end, or its right end when read from the right,
  *  leaving non-breaking spaces their own width (see justifiedWidth). */
 export function fillJustified(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, wordSpacingPx: number, rtl: boolean): void {
-  if (!wordSpacingPx || !text.includes("\u00a0")) {
+  // Text of both directions in one piece: only the canvas knows where each part of it goes.
+  if (!wordSpacingPx || !text.includes("\u00a0") || (!rtl && hasRtlChars(text))) {
     ctx.fillText(text, x, y);
     return;
   }
+  let start = 0;
   for (const part of text.split(/(\u00a0)/)) {
-    if (!part) continue;
-    if (part !== "\u00a0") ctx.fillText(part, x, y);
-    const width = justifiedWidth(ctx, part, wordSpacingPx);
-    x += rtl ? -width : width;
+    // Placed by what stands before it: a non-breaking space measured alone is given the letter
+    // spacing, inside Arabic it is not, so widths of the parts add up to more than the whole.
+    const before = start > 0 ? justifiedWidth(ctx, text.slice(0, start), wordSpacingPx) : 0;
+    start += part.length;
+    if (!part || part === "\u00a0") continue;
     (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = `${wordSpacingPx}px`;
+    ctx.fillText(part, rtl ? x - before : x + before, y);
   }
 }
 
@@ -403,3 +408,25 @@ export function cellBorderDash(style: string | undefined, w: number): number[] {
 }
 /** Offset of the inner stroke of a "double" border. */
 export const doubleBorderGap = (w: number): number => w + 1;
+
+const TICKS: Record<string, string> = { "\u2705": "#1e8e3e", "\u274c": "#d93025" };
+
+/** Text in the pieces that are drawn in one colour. ✅ and ❌ are green and red whatever colour
+ *  the text has, as people know them; the fonts have them in one colour only. The spaces behind one
+ *  stay with it: Chrome doesn't widen those of a justified line in text that begins with one. */
+export const inColors = (text: string): { text: string; color?: string }[] =>
+  /[\u2705\u274c]/.test(text) ? text.split(/([\u2705\u274c][ \u00a0]*)/).filter((t) => t !== "").map((t) => ({ text: t, ...(TICKS[t[0]!] ? { color: TICKS[t[0]!] } : {}) })) : [{ text }];
+
+/** Draw text in `color`, but for its ticks. Right-to-left text goes to the left from `x`. For
+ *  `wordSpacingPx`, which the canvas has already, see fillJustified. */
+export function fillInColors(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, color: string, rtl = false, wordSpacingPx = 0): void {
+  const pieces = inColors(text);
+  for (const piece of pieces) {
+    ctx.fillStyle = piece.color ?? color;
+    fillJustified(ctx, piece.text, x, y, wordSpacingPx, rtl);
+    if (pieces.length === 1) break;
+    x += (rtl ? -1 : 1) * justifiedWidth(ctx, piece.text, wordSpacingPx);
+    (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = `${wordSpacingPx}px`;
+  }
+  ctx.fillStyle = color;
+}

@@ -11,6 +11,10 @@ Upgrading a server needs `migrate`, which only adds a table and columns: a 0.13 
 It doesn't show what is new in documents, such as watermarks and sources, and a copy that it makes lacks them ([DEPLOY.md](docs/DEPLOY.md#going-back-to-an-earlier-server-version)).
 
 ### Added
+- **Japanese and Traditional Chinese are no longer boxes in a PDF.** A second part of Noto Sans SC (6,603 characters,
+  about 1.5 MB compressed) is fetched only for a document that has one of them; other documents fetch nothing more.
+  Japanese is drawn with the Chinese shapes of its characters. Korean still needs a font of yours, and is warned about.
+  The package is 3.2 MB larger for it (the font once for the browser, once for Node), 18.8 MB in all.
 - **Sources, citations and bibliographies.** Under **References**, "Citation" (Ctrl+Alt+C) finds a source by a word or
   two and cites it, with pages, words around it, several sources at once, or without the author. Right beside a
   citation it adds to that one: "(Smith, 2020; Jones, 2021)". "Bibliography" lists
@@ -115,6 +119,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Version history** is under File too, and hosts can open it with `showHistory()`.
 - Server: **`minProtocol`** (`MIN_PROTOCOL`) closes tabs that still have an old editor, with a message to reload. Leave it at
   1 until all of your editors are updated ([DEPLOY.md](docs/DEPLOY.md#closing-tabs-with-an-old-editor)).
+- **Form fields of older Word forms.** Check boxes, text fields and drop-down lists (FORMCHECKBOX, FORMTEXT, FORMDROPDOWN) can be
+  ticked, filled in and chosen from, and are the same fields in the file that is saved, so that Word's form still works. Before,
+  the boxes and lists were missing without a word, and what was filled in was only text.
 
 ### Changed
 - **The editor is about 30 kB smaller to download** (gzipped). The example document, which only an editor with no
@@ -212,15 +219,18 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - `# ` at the start of a line no longer makes a heading unless it is turned on in Settings or `behavior.autoformat`.
 - Enter at the end of a heading, title or caption goes on with normal text.
 - The **command palette** opens with Ctrl+Shift+P or Alt+Q: Ctrl+K is for links now.
-- The collaboration protocol is version 2, for the operations `setWordGoal`, `setWatermark`, `setTocList`, `setSource` and
-  `setCitationSettings`. Update the server before the editor.
+- The collaboration protocol is version 2, for the operations `setWordGoal`, `setWatermark`, `setTocList`, `setSource`,
+  `setCitationSettings`, `setStyle` and `setDefaultStyle`. Update the server before the editor. A tab that still has
+  0.13 open doesn't know these, so the server gives it the whole document anew after such a change; what was typed there stays.
+- `getAuthToken` has to answer within 30 seconds ([AUTH.md](docs/AUTH.md)). If yours waits for somebody to sign in, return
+  `""` and do that on `authError`.
 - What is typed right before or after a field isn't part of the field any more.
 - Server: `POST /admin/webhooks` refuses events that don't exist, and `PATCH /admin/webhooks/:id` can change `events`.
 - Server: people who can only read or comment aren't added to the list of users any more.
 - Server, for your own code: `WebhookDispatcher.onReviewOp` takes the whole envelope, and `close` returns a promise.
 - Server, if you have a `ChangeStore` of your own, this is all that changed in it since 0.1.0:
-  - new: `getBrief`, `getDocumentInfo`, `setWebhookEvents`, `updateDelivery`, `claimRetries`, `openReviewBatch` and
-    `claimReviewBatches`
+  - new: `getBrief`, `getDocumentInfo`, `setWebhookEvents`, `updateDelivery`, `claimRetries`, `openReviewBatch`,
+    `claimReviewBatches`, and for restoring a version `getNamedVersion`, `appendWithReview` and `held`
   - `getBrief` returns title, creator, a `revision` that every edit, comment and suggestion changes, and `created`, which
     tells a document from a deleted one of the same id. `created` may be left out: then people who may not see the
     history have to open the document again after a lost connection
@@ -231,9 +241,42 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     `putSnapshot` and `putReviewSnapshot` have to replace it. Otherwise the watermarks, sources and goals that it doesn't
     know are lost
   - `appendReviewOp` gets `seen`, and answers null instead of storing if there are newer ops than that one. One that doesn't
-    look at it works as before: two servers can then take a reply to a thread that is just being deleted
+    look at it works as before: two servers can then take a reply to a thread that is just being deleted. The same goes for
+    `head`, and what is done to a suggestion while a version is being restored
 
 ### Fixed
+- **EMF, WMF and TIFF pictures of a .docx were left out, and gone in the file that was saved.** They stay in the document now, with a box
+  that says what they are, and are there again in Word.
+- **Formulas of MathType and other embedded objects of a .docx were left out, and gone in the file that was saved.** They stay
+  in their line now, as a box of the same size that says what they are, and can be opened in Word again. Together they can have 2 MB in
+  a document; beyond that, and for linked objects, their picture stays, with a warning. ActiveX controls are still left out.
+  A comparison sees when one was replaced by another. Addresses and files outside of the document that an object leads to, such as
+  a picture on a server, are removed when it is opened, with the warning `embedded-address-removed`. What is in the object itself isn't
+  looked at (see [DEPLOY.md](docs/DEPLOY.md#files-from-strangers)).
+- When the connection dropped while comments and suggestions were still loading, they stayed away until the next
+  reconnection, or the editor stopped with "the server has an older version of this document".
+- When comments and suggestions couldn't be loaded, though the connection was fine, the review pane said that there were none.
+  Now it says that they can't be loaded, and the editor tries again by itself until they are there.
+- **Restoring a version brings back its suggestions.** After "Accept all", going back to a version from before it left what
+  had been inserted and deleted side by side as plain text ("six weeksthree months"), with nothing to say so. Now they are open suggestions
+  again, for everybody, also in versions stored by 0.13. Later suggestions go, and comments stay on their words. The preview shows
+  the suggestions, "Compare with now" no longer counts them as changes, and Ctrl+Z takes the restore back. What there was before
+  a restore is kept as a named version, with its suggestions. A document that was
+  already restored this way can be put right by restoring the same version once more. Who accepted or rejected something
+  before they heard of a restore is told that it wasn't saved, and none of the text that came back is deleted by it.
+- **Server: a document with tens of thousands of edits no longer uses up the memory** when it is opened for the first time after
+  an update of the server, or when an early version of it is restored. Others don't have to wait for it either.
+- Spaced Arabic on a justified line with non-breaking spaces no longer starts outside the margin on screen.
+- Word refused a saved file in which a bookmark ended inside a content control for plain text, a date or a choice, behind
+  some of its text. Such a control is now written as one for rich text. A bookmark that only begins in one leaves it as it is.
+- A run in an East Asian font such as MS PMincho keeps it for its East Asian text when saved; it took the document's
+  default, such as MS Mincho.
+- Page numbers and the other tokens in text boxes of headers and footers were shown as `{page}`, on screen and in the PDF.
+- A `$` in a font name no longer breaks the styles of a saved file, and one in the namespaces of a chart or SmartArt no
+  longer breaks the drawing that is put back.
+- **Saving no longer joins right-to-left text with its neighbours.** Runs that differ only in their direction became one
+  when a document was opened, so Word showed the saved file with the words in another order. The same went for runs
+  that differ only in their character style.
 - **Character spacing is drawn.** Expanded and condensed text took up its spaced width but was drawn without the
   spacing, on screen, in print and in the PDF, so condensed text ran into what followed and underlines and highlights
   stuck out. Arabic and other joined scripts are stretched to their width, so their letters stay joined.
@@ -245,6 +288,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - Spaced Hebrew letters lay over each other in the PDF in fonts that shift letters into place.
 - Non-breaking spaces of justified lines were widened on screen, so those lines ran past the margin. They keep their
   width, as in Word.
+- Undoing a tick, a choice or a date in a content control that somebody else had changed since left both in it, such as two boxes. What
+  the other one has set stays now.
 - **Enter after a page break no longer starts another page.** After Ctrl+Enter every new paragraph had a page break of its own.
   The same goes for a column break, for pasting several lines there, and for a picture or table put into that paragraph.
   "Page break before" isn't repeated either, whether it comes from a Word file or from a style.
@@ -283,6 +328,12 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Backspace, Delete, Enter, typing, cutting and pasting work with every selection in a table.** With several paragraphs
   of a cell, a text box or a footnote selected, or text from outside a table into it, they did nothing. With several
   cells, Delete empties them all, and typing replaces what is in the first, as in Word.
+- **Tables with rows that begin later or end earlier than others keep their form** when a Word file is opened, edited and
+  saved. The cells of such a row moved to the left, and where that left no room, text was lost. New rows and columns leave
+  out the same places as those beside them. When such a row was added or deleted as a tracked change, it stays one in Word.
+  A file whose tables claim to be extremely wide no longer takes much memory. Up to 1,000 columns are kept as they are.
+- A cell that Word shows by itself, because no merged cell of its width is right above it, is no longer merged with the one above,
+  which lost its text. The line below a merged cell is that of its last row, as in Word.
 - The rows of a table that have lines or padding of their own in a Word file are shown with them.
 - Word files that don't say which paragraph style is the default, such as those of OnlyOffice, get the style named "Normal" for
   it, as in Word. Their text had the wrong font, line spacing and paragraph spacing.
@@ -324,7 +375,24 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   wrong look as well; Word gets those wrong on its own, so they are in the .docx as deleted and added. Text whose look was changed
   twice went back to the one in between.
 - **Rejecting a suggested move puts the text back between the same two paragraphs** as before, also when paragraphs in front of it were
-  added, divided or deleted since. It went by the number of its place, so it could end up in the middle of other text.
+  added, divided or deleted since. It went by the number of its place, so it could end up in the middle of other text. Where several
+  moves are about the same paragraphs, rejecting them one by one, other than from the newest to the oldest, can still leave a
+  paragraph in another place. "Reject all" puts everything back.
+- **Tracked changes were lost when a .docx with bookmarks in its headers or notes was opened**, two more each time it was saved and
+  opened again. Deleted words were normal text then, without a warning. All of them stay now, and so do bookmarks that have the
+  same number in the file. What can't be kept as a suggestion is always said in a warning.
+- **A .docx in which only the end of a picture's paragraph was deleted, with changes tracked, couldn't be opened.**
+- **Tracked changes, bookmarks and the ends of comments behind a text box in the same paragraph were lost** when a .docx was opened.
+  Tracked changes inside a text box are accepted, and a warning says so now.
+- **Text that was deleted twice with changes tracked, such as a word and then its sentence, came back in part** in a saved .docx, where
+  it is in a header, a note or a paragraph with a content control.
+- Page breaks that were added or deleted in Word with changes tracked are accepted, and a warning says so. A deleted one came back as
+  normal content. A warning also names fields of which Word tracks only a part. Of two comments with the same id, in a damaged file, both stay.
+- **A paragraph next to a deleted or added one got the style of that one in a saved .docx**, once the change was accepted or rejected in
+  Word, if the file had come from Word with that change. Bookmarks in a deleted heading are on it again, too.
+- **Text deleted while suggesting in a header, a footnote or beside a content control was normal text again in a saved .docx**. Word's
+  tracked changes can't be written there yet, so these changes are saved as accepted, as the warning says.
+- Changed formatting in a table row that was deleted in Word stayed when the deletion was rejected here.
 - A paragraph moved within a suggestion was taken for a new one: when its style was changed after that, rejecting didn't give the old one back.
 - Two rows deleted by two people beside a merged cell came back from Word as one. If a deleted row has the beginning of a cell that is
   merged over more rows, Word deletes the cell's text with it when that is accepted; saving warns about it (`review-merged-cells`).
@@ -338,7 +406,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   overlap. They now come from another of our fonts, the same one on screen, in the browser's PDF and in the server's. What none
   has is a □, and `character-missing` among the warnings of the export says which; the editor tells people.
 - **Word's tick bullet ✔ was missing in PDFs**, with ✗ ❖ ➢, Roman numerals like Ⅳ and others. A small font (23 kB) has them now. ✅ and ❌ look
-  like ✔ and ✘, also on screen, instead of the computer's coloured ones.
+  like ✔ and ✘ in green and red, on screen and in PDFs, instead of the computer's own.
+- In justified lines of PDFs, spaces next to text in a stand-in font were lost, and figures with a narrow or non-breaking space,
+  like 12 500 and 30 %, were printed on top of each other.
 - **Ukrainian, Russian and Greek in Cambria and Georgia** were never bold or italic in PDFs, and lines ended elsewhere than on screen,
   where the computer's own font was used. Both take Times New Roman now, so such documents can break lines differently than before.
   Our Cambria and Georgia have no Cyrillic of their own. Word's have, so lines can still end elsewhere than in Word.
@@ -412,6 +482,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   change. Undo leaves alone what somebody else changed there since.
 - A new paragraph, picture, table or caption goes where it was put, also when somebody else divides, joins or deletes
   paragraphs further up at the same moment. So does something deleted that undo puts back.
+- When two people deleted the same paragraph, picture, table or row and both undid it, it was there twice. Now it comes back once.
+- A new table row or column no longer counts as a note when the text beside it begins with a note's number, and text typed right
+  before a new note keeps its color and font. Two people who each delete one of the last two columns of a table leave one.
 - The page border can be taken off a section when the last section of the document has one.
 - A table row that is taller than a page continues on the next page, line by line in all its cells. Before, the rest of
   it was on no page. A row that is kept together begins on a new page first.
@@ -504,7 +577,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Copied text can't carry code from a document along**: a font name with a quotation mark could, and so could a link that begins with `javascript:`. Fonts with a space in their name arrive, too.
 - Cutting text says so if there was hidden text in it, which isn't copied.
 - **Copied tables keep their looks in Word**: lines, shading, column widths, row heights, cell margins, and where the table and its text stand.
-- A paragraph style such as "Table heading" made headings of level 1, in the outline, for screen readers, and in what is saved as a web page or Markdown. Only one that is called just "Heading" does now.
+- **Pasted tables keep their lines, shading and column widths, and stay centred or on the right**, from Word, Google Docs, Excel and other documents here. A table without lines in Word has none here either, columns under merged cells are as wide as they were, and widths in percent stay in percent. A row of empty cells no longer appears below a table whose cells don't line up.
+- Double lines of a table are as thick in Word when copied, and double on a web page that is saved.
+- A paragraph style such as "Table heading" or "Table heading 1" made headings, in the outline, tables of contents, for screen readers, and in what is saved as a web page or Markdown. Only one whose name begins with "Heading" does now.
 - Copying more than a paragraph lost tables, pictures, lists and headings. Dropping a file on the page made the browser leave it.
 - The list buttons turn off a list with a numbering or bullet of its own, instead of giving it the default one.
 - Enter in the link dialog replaced the selected text with a new paragraph instead of making the link. A bare domain gets
@@ -533,8 +608,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   where its text is by then. If that text is gone, the answer is 409.
 - An edit by somebody else at the moment a document was opened could stop the connection until the page was loaded again.
 - Text with a NUL character or half an emoji could not be stored in Postgres, and the editor sent it again without end. Such
-  characters are replaced now. Whatever else a server can't store is given up after some three minutes: a comment goes back to
-  where it was written, and for an edit the document is disconnected and offers a copy.
+  characters are replaced now.
+- While a server can't save, for example because its database is full or being moved, the editor says "Not saved. Trying
+  again…" and saves everything by itself once it can, however long that takes. After some three minutes it also offers a copy.
 - Word no longer drops the bookmarks of a table of contents, whose page numbers became "Error! Bookmark not defined."
   when it updated them, as on export to PDF. Contents that come after their headings have bookmarks at all.
 - A list set in a paragraph style is written to `.docx`.
@@ -543,6 +619,23 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   on the page, nor does a thread stay resolved for only one person. The new event `refused` tells your app, with the text,
   and `settled`, a promise that resolves once the user has sent it again, copied or discarded it: wait for it before you
   replace the editor. For a copy of the document with its comments and suggestions, use `exportDocx({ tracked: "keep" })`.
+- **Bold on one word and italic on another** of the same paragraph, by two people at the same time, both stay, and undoing
+  one leaves the other. So do two styles made at once, and undo no longer takes away styles that others made. On the same
+  words, undoing your bold also takes back what others have set there since.
+- **An edit of more than 16 MB could not be saved, nor anything after it**: undoing the deletion of a column in a table of
+  some thousand rows was enough. The editor sent it again without end and said "Saving…". It takes another way now. One that
+  is too large for the server too, or that the server refuses, comes with a message that offers a copy, or to undo that change
+  and go on with the rest. What was sent along with it, as after writing without a connection, is saved. A tab with 0.13 gets a message as well.
+- "Saving…" no longer stays for ever when two people undo the same thing at the same time.
+- A server that takes the connection and never answers no longer leaves the editor waiting for good: it tries again after 30 seconds, and says
+  after a few tries that it is offline. A document of which nothing arrives for 60 seconds gives `loadError`.
+- A closed editor no longer stays in memory. An app that opens one document after another on the same page, without
+  loading it again, kept all of them: 340 MB after 50 openings of an 84-page document, 38 MB now.
+- The Styles, Pages and Objects lists at the side were still those of the document before when another one was opened.
+- Nor does a document that `setDocument` or an opened file replaces: each left about 4 MB, 800 MB after 200 short ones.
+  Ctrl+wheel no longer jumps after it, and the styles on the Home tab are those of the new document at once.
+- Enter, and undoing it, take the browser about half the work in a long document: the text for screen readers was laid
+  out anew each time, one word a line.
 - A reply being written survives what others do meanwhile, and a comment stays with the text it was begun on. Who can only
   read is no longer offered Reply and Resolve, which did nothing.
 - A .docx with a table cell that says it covers a billion columns ended the tab or the import worker.
@@ -617,6 +710,7 @@ afterwards ([DEPLOY.md](docs/DEPLOY.md)).
 - Public API snapshot (`frontend/api-surface.txt`), verified by `npm run typecheck`.
 
 ### Fixed
+- Making everything in a long document bold while suggesting is faster: with 178 pages it took 4.5 seconds, and takes just over 1.
 - Typing in long documents is faster: the status bar counted every word of the document again at each key. With 3,000
   paragraphs a key takes 12 ms instead of 20.
 - **Different headers and footers on even pages** work with files from Word. The setting was read and written under a

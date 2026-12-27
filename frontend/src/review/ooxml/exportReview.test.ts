@@ -2,14 +2,14 @@ import { applyEdit, applyOp, applyReviewOp, bakeReview, blankDocument, configure
 import { strFromU8, unzipSync } from "fflate";
 import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { CONTENT_TYPES_XML, documentXml, makeDocx } from "../../import/docx/fixture";
+import { CONTENT_TYPES_XML, documentXml, headerPartXml, makeDocx, REL_TYPES, relsXml } from "../../import/docx/fixture";
 import { adjustIndentCmd, applyHeading, deleteBackward, deleteTableRowCmd, insertColumnBreak, insertEquation, insertFragment, insertImage, insertInlineEquation, insertPageBreak, insertSectionBreak, insertTable, insertTableRowCmd, insertTextBox, reorderPageGroupCmd, setAlignment, setCharStyle, splitParagraph, toggleList } from "../../editor/commands";
 import type { Command } from "../../editor/state";
 import { sampleDoc } from "../../model/sampleDoc";
 import { intercept } from "../intercept";
 import { runExport } from "./exportReview";
 import { runImport } from "./importReview";
-import { CASES, del, p, r, row, table, wordText } from "./word";
+import { by, CASES, del, ins, p, r, row, table, wordText } from "./word";
 
 type Reviewed = { doc: Document; review: ReviewLayer };
 const open = (bytes: Uint8Array): Reviewed & { warnings: string[] } => {
@@ -204,6 +204,13 @@ describe("tracked changes for Word", () => {
       const xml = paragraphWith(await survives(bakeReview(red.doc, red.review, "accept"), heading(0, 3)), "Terms");
       expect(xml).toMatch(/<w:rPrChange [^>]*><w:rPr><w:color w:val="ff0000"\/><\/w:rPr><\/w:rPrChange>/);
       expect(xml).not.toContain("<w:delText");
+    });
+    it("text that isn't kerned, where only one style is, isn't changed for that", async () => {
+      const doc = plain(["Terms and more", { kerningMinPx: undefined }]);
+      doc.stylesheet = { ...doc.stylesheet!, styles: doc.stylesheet!.styles.map((s) => ({ ...s, char: { ...s.char, kerningMinPx: s.id === "Heading1" ? 0 : 1 } })) };
+      const xml = paragraphWith((await save(suggest(doc, heading(0)))).xml, "Terms");
+      expect(xml).not.toMatch(/<w:del |<w:rPrChange /);
+      expect(xml).toMatch(/<w:kern w:val="0"\/>/);
     });
     it("text that changed its look twice goes back to the first", async () => {
       const doc = plain(["Terms and more"]);
@@ -507,6 +514,34 @@ describe("tracked changes for Word", () => {
     });
   });
 
+  describe("of rows that leave out their first columns", () => {
+    const gap = '<w:gridBefore w:val="1"/>';
+    const [came, went] = [`${gap}<w:ins ${by()}/>`, `${gap}<w:del ${by()}/>`];
+    const plain = row([r("a"), r("b")]);
+    const rowMarks = (xml: string): string[] => [...xml.matchAll(/<w:trPr>(?:(?!<\/w:trPr>).)*?<w:(ins|del) /gs)].map((m) => m[1]!);
+    it.each([
+      ["rows", table(plain, row([ins("c")], came), row([del("d")], went), plain), ["ins", "del"]],
+      ["a new table that begins with one", table(row([ins("c")], came), row([ins("d"), ins("e")], `<w:ins ${by()}/>`)), ["ins", "ins"]],
+      ["a removed table that begins with one", table(row([del("c")], went), row([del("d"), del("e")], `<w:del ${by()}/>`)), ["del", "del"]],
+    ])("%s", async (_name, body, marks) => {
+      const first = open(makeDocx({ "[Content_Types].xml": CONTENT_TYPES_XML, "word/document.xml": documentXml(p(r("before")) + body + p(r("after"))) }));
+      const { bytes, xml, warnings } = await save(first);
+      expect(rowMarks(xml)).toEqual(marks);
+      expect(warnings).toEqual([]);
+      expect(summary(open(bytes))).toEqual(summary(first));
+      expect(both(open(bytes))).toEqual(both(first));
+    });
+    it.each([["added above", insertTableRowCmd("above"), "ins"], ["added below", insertTableRowCmd("below"), "ins"], ["deleted", deleteTableRowCmd(), "del"]] as const)("one %s in the editor", async (_name, command, mark) => {
+      const doc = start(p(r("before")) + table(plain, row([r("c")], gap), plain) + p(r("after")));
+      const caret = { blockId: (doc.blocks[1] as TableBlock).rows[1]!.cells[1]!.blocks[0]!.id, offset: 0 };
+      const now = suggest(doc, (d) => command({ doc: d, selection: { anchor: caret, focus: caret } } as never)!.ops);
+      const { bytes, xml } = await save(now);
+      expect(rowMarks(xml)).toEqual([mark]);
+      expect(both(open(bytes))).toEqual(both(now));
+      expect(both(now)[1]).toEqual(texts(doc.blocks));
+    });
+  });
+
   it("can be written for what was changed in the editor", async () => {
     let n = 0;
     configureIds({ freshId: () => `x${n++}` } as never);
@@ -599,6 +634,58 @@ describe("tracked changes for Word", () => {
     const at = { blockId: control.id, offset: 0 };
     review.threads.push({ id: "t", status: "open", anchor: { start: at, end: at }, comments: [{ id: "c", author: { id: "a", firstName: "A", lastName: "" }, createdAt: 1, body: [] }] });
     expect((await save({ doc, review })).warnings).toEqual(expect.arrayContaining(["review-generated", "review-in-controls", "comments-in-controls", "review-outside-body"]));
+  });
+
+  it("are saved as accepted in headers, notes and paragraphs with content controls, as the warnings say", async () => {
+    const sdt = `<w:sdt><w:sdtPr><w:text/></w:sdtPr><w:sdtContent>${r("field")}</w:sdtContent></w:sdt>`;
+    const NS = `xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"`;
+    const { doc } = open(makeDocx({
+      "[Content_Types].xml": CONTENT_TYPES_XML,
+      "word/document.xml": documentXml(p(r("body")) + p(r("old words ") + sdt) + `<w:sectPr><w:headerReference w:type="default" r:id="rId1"/></w:sectPr>`).replace("<w:document ", `<w:document ${NS} `),
+      "word/header1.xml": headerPartXml(p(r("old header")) + p(r("second line"))),
+      "word/_rels/document.xml.rels": relsXml([{ id: "rId1", type: REL_TYPES.header, target: "header1.xml" }]),
+    }));
+    const [first, second] = doc.section.header as [Paragraph, Paragraph];
+    const line = doc.blocks[1] as Paragraph;
+    const author = { id: "a", firstName: "Ann", lastName: "" };
+    let now = { doc, review: emptyReview("d") };
+    for (const [from, to] of [[{ blockId: line.id, offset: 0 }, { blockId: line.id, offset: 4 }], [{ blockId: first.id, offset: 4 }, { blockId: second.id, offset: 7 }]] as const) {
+      const edit = deleteBackward()({ doc: now.doc, selection: { anchor: from, focus: to } } as never)!;
+      const { core, reviewOps } = intercept(edit, now.review, now.doc, author, 1)!;
+      let { doc: d, review } = now;
+      for (const op of core.ops) {
+        const next = applyEdit(d, op);
+        [d, review] = [next.doc, rebaseReview(review, next.mapPosition)];
+      }
+      now = { doc: d, review: reviewOps.reduce((l, op) => applyReviewOp(l, op).layer, review) };
+    }
+    const { bytes, warnings } = await save(now);
+    expect(warnings.sort()).toEqual(["review-in-controls", "review-outside-body"]);
+    const again = open(bytes);
+    const said = (blocks: Block[]): string[] => blocks.map((b) => textOfRuns((b as Paragraph).runs));
+    expect([said(again.doc.blocks), said(again.doc.section.header!)]).toEqual([["body", "words field"], ["old line"]]);
+    expect(again.review.suggestions).toEqual([]);
+  });
+
+  // Somebody deletes a word, and later the sentence around it: both suggestions stay.
+  it.each<[string, [number, number][]]>([
+    ["one in the other", [[3, 5], [0, 10]]], ["half over each other", [[2, 6], [4, 10], [0, 3]]], ["side by side", [[0, 4], [4, 10]]], ["three, two of them the same", [[0, 10], [5, 6], [5, 6]]], ["apart", [[0, 3], [8, 10]]],
+  ])("take out what was deleted twice only once, and all of it: %s", async (_what, ranges) => {
+    const sdt = `<w:sdt><w:sdtPr/><w:sdtContent>${r("field")}</w:sdtContent></w:sdt>`;
+    const { doc } = open(makeDocx({
+      "[Content_Types].xml": CONTENT_TYPES_XML,
+      "word/document.xml": documentXml(p(r("abcdefghij tail ") + sdt) + '<w:sectPr><w:headerReference w:type="default" r:id="rId1"/></w:sectPr>').replace("<w:document ", '<w:document xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '),
+      "word/header1.xml": headerPartXml(p(r("abcdefghij tail"))),
+      "word/_rels/document.xml.rels": relsXml([{ id: "rId1", type: REL_TYPES.header, target: "header1.xml" }]),
+    }));
+    const [line, header] = [doc.blocks[0] as Paragraph, doc.section.header![0] as Paragraph];
+    const review = emptyReview("d");
+    review.suggestions = [line, header].flatMap((b, i) => ranges.map(([from, to], j) => ({
+      id: `${i}-${j}`, kind: "delete" as const, anchor: { start: { blockId: b.id, offset: from }, end: { blockId: b.id, offset: to } }, author: { id: "a", firstName: "Ann", lastName: "" }, createdAt: j * 100_000,
+    })));
+    const again = open((await save({ doc, review })).bytes);
+    const left = [..."abcdefghij"].filter((_, i) => !ranges.some(([from, to]) => i >= from && i < to)).join("");
+    expect([again.doc.blocks[0], again.doc.section.header![0]].map((b) => textOfRuns((b as Paragraph).runs))).toEqual([`${left} tail field`, `${left} tail`]);
   });
 
   it("are left out as before if there are none, or for a PDF", async () => {

@@ -11,7 +11,7 @@ import type { CommentThread, DocPosition, DocSelection, UserInfo } from "@cw/sha
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
-import { soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes } from "@cw/shared";
+import { soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, onlyOnce, shareStyles, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes } from "@cw/shared";
 import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
 import { isBibliography, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
@@ -175,11 +175,16 @@ import {
   setRowHeightAtSelectionCmd,
   setRowPropsCmd,
   setTablePropsAtSelectionCmd,
+  besideFormChoice,
+  keepingFormField,
+  selectedFormField,
+  splitAtFormField,
 } from "./editor/commands";
 import { citationAtPosition, citationsWithoutSource, citingNow, insertBibliographyCmd, keepingCited, onlyOwnEdits, outsideCitations, removeCitationCmd, setBibliographyCmd, withStyle } from "./editor/citations";
 import type { CitedAtCaret } from "./ui/citationContextToolbar";
 import { firstStyle, type CitationEnv, type CitationsOptions } from "./ui/citations/host";
 import type { SdtType } from "@cw/shared";
+import { mathToPlainText } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import type { CellSelection, Command, EditMode, EditorState, Transaction } from "./editor/state";
 import { UndoManager, type UndoEntry } from "./editor/undo";
@@ -524,6 +529,9 @@ export interface Editor {
    *  `via` is that edit as ops on the current document, for moving the caret, comments
    *  and undo history along. Not recorded, and not undoable here. */
   applyRemote(next: Document, via: Op[]): void;
+  /** A version was restored for this user, and nothing has changed since. `takeBack` undoes
+   *  that (see UndoEntry). */
+  restored(takeBack: (changed: boolean) => void): void;
   /** Upsert a remote collaborator's caret (rebased through edits, rendered with
    *  their name). `selection` null hides their caret. */
   setPeerPresence(siteId: string, user: UserInfo | undefined, selection: DocSelection | null): void;
@@ -611,6 +619,8 @@ export interface EditorOptions {
   onChangeRecorded?: ChangeSink;
   /** Fires whenever the local selection/caret moves (for presence broadcast). */
   onSelectionChange?: (selection: DocSelection | null) => void;
+  /** Fires when what is searched for has been counted again, as after an edit. */
+  onSearchChange?: (state: SearchState) => void;
   /** Request the host's styled hyperlink editor for the current selection (the
    *  same popover the ribbon/context-toolbar use). Lets the right-click menu open
    *  it instead of a native prompt(). `currentUrl` is the existing link, or null
@@ -638,6 +648,8 @@ export interface EditorOptions {
   citations?: CitationsOptions;
   /** Whether what brings sources can be sent on: an older server doesn't know the operations. */
   takesCitations?: () => boolean;
+  /** The same for styles one at a time: an older one gets all of them. */
+  takesStyles?: () => boolean;
   /** Whether others write in the document too, and it can have what this editor isn't given. */
   shared?: () => boolean;
   /** Seed the review overlay (e.g. a layer loaded from the backend). */
@@ -790,6 +802,8 @@ export function createEditor(
   let mode: EditMode = options.mode ?? (options.readonly ? "view" : "edit");
   const allowedModes = options.allowedModes;
   // Editors nested in this one (previews, style samples) share its surfaces.
+  /** They listen to the page, which would keep this editor in memory after it is destroyed. */
+  const children = new Set<ChildDocument>();
   const makeChildEditor: typeof createEditor = (host, childDoc, o) => createEditor(host, childDoc, { ...o, surfaces });
   const readonly = mode === "view";
   // Multiplicative zoom step (toolbar +/- and Ctrl+wheel) — per-instance.
@@ -2247,7 +2261,7 @@ export function createEditor(
       rebaseReviewLayer(res.mapPosition); // suggestion/comment anchors travel too
       applied.push(op);
     };
-    ops.forEach(run);
+    for (const op of ops) for (const own of lenient ? onlyOnce(doc, op) : [op]) shareStyles(doc, own, options.takesStyles?.() ?? true).forEach(run);
     let numbered: Op[] = [];
     if (!preview && (before.footnotes ?? before.endnotes ?? doc.footnotes ?? doc.endnotes) && withNotes([...applied, ...inverses])) {
       changedNotes = true;
@@ -2469,6 +2483,12 @@ export function createEditor(
 
   const undo = (): void => {
     if (!mayReplay(undoMgr.nextUndo)) return;
+    const { takeBack, foreign } = undoMgr.nextUndo ?? {};
+    if (takeBack) {
+      const changed = (foreign?.length ?? 0) > 0;
+      if (!changed) undoMgr.clear();
+      return takeBack(changed);
+    }
     const entry = undoMgr.popUndo();
     if (!entry) return;
     const before = doc;
@@ -2523,7 +2543,8 @@ export function createEditor(
       rebaseReviewLayer(res.mapPosition); // remote insert shifts everyone's pins
       if (sel) sel = { ...sel, anchor: res.mapPosition(sel.anchor), focus: res.mapPosition(sel.focus) };
     }
-    undoMgr.rebase(via);
+    if (via.some((op) => op.type === "setDocument")) undoMgr.clear();
+    else undoMgr.rebase(via);
     doc = adoptDocument(before, soundDocument(next));
     // Of two who changed notes at once, each has numbered them without the other's.
     if (changedNotes && mode !== "view" && via.some((op) => op.type !== "insertText" || withNotes([op]))) {
@@ -2536,6 +2557,11 @@ export function createEditor(
     }
     if (via.length > 0) notifyReviewChanged();
     if (doc !== before || via.length > 0) afterMutation(fitSelection(sel));
+  };
+
+  const restored = (takeBack: (changed: boolean) => void): void => {
+    undoMgr.record({ ops: [], inverseOps: [], selectionBefore: null, selectionAfter: null, origin: "command", time: Date.now(), takeBack });
+    notifyChange();
   };
 
   // ---- review actions (track changes + comments) --------------------------
@@ -2762,20 +2788,24 @@ export function createEditor(
     dispatch,
     focusProxy: () => proxy.focus(),
   });
-  container.addEventListener("mousedown", () => sdtPopupCtl.close());
+  const closeSdtPopup = (): void => sdtPopupCtl.close();
+  container.addEventListener("mousedown", closeSdtPopup);
 
   const insertWithAutoCorrect = (data: string): void => {
     const sdt = sdtAtCaret();
     if (sdt) {
       const { id, props } = sdt;
       // Not text-editable: locked content, pure dropdowns, checkboxes.
-      if (props.lockContent || props.type === "dropDown" || props.type === "checkbox") return;
+      const beside = selection && isCollapsed(selection) && besideFormChoice(doc, selection.focus);
+      if (!beside && (props.lockContent || props.type === "dropDown" || props.type === "checkbox")) return;
       if (props.placeholder) {
         // First keystroke replaces the gray prompt with real content.
         dispatch(setSdtContent(id, data));
         return;
       }
     }
+    const field = selectedFormField({ doc, selection });
+    if (field) return dispatch(setSdtContent(field, data));
     const typing = data.length === 1 && selection && isCollapsed(selection) && !cellSelection;
     dispatch(insertText(data));
     if (typing && selection) dispatch(autoformat(data, selection.focus, (rule) => isAutoformatOn(rule) && (!sdt || !STRUCTURAL.has(rule))));
@@ -2841,6 +2871,8 @@ export function createEditor(
       return scopes.length > 0 ? scopes.flatMap((sc) => selectionRects(tree, range, sc)) : selectionRects(tree, range);
     });
     paint.setSearchRects(rects);
+    matchIndex = Math.min(matchIndex, matches.length - 1);
+    options.onSearchChange?.(searchState());
   };
 
   const searchState = (): SearchState => ({ index: matchIndex + 1, total: matches.length });
@@ -3007,11 +3039,11 @@ export function createEditor(
     onInsertText: (text) => insertWithAutoCorrect(text),
     onDeleteBackward: (by) => {
       if (sdtBlocksEdit()) return;
-      dispatch(deleteBackward(by));
+      dispatch(keepingFormField(deleteBackward(by)));
     },
     onDeleteForward: (by) => {
       if (sdtBlocksEdit()) return;
-      dispatch(deleteForward(by));
+      dispatch(keepingFormField(deleteForward(by)));
     },
     onSplitParagraph: () => {
       // Only INLINE controls block Enter (they can't span a paragraph break).
@@ -3019,7 +3051,11 @@ export function createEditor(
       // paragraphs (Word's behaviour), so Enter splits and the new paragraph
       // stays inside the control — see splitParagraph / the splitParagraph op.
       const focus = selection?.focus;
-      if (focus && inlineSdtAtPosition(doc, focus)) return;
+      if (focus && inlineSdtAtPosition(doc, focus)) {
+        const split = splitAtFormField(doc, focus);
+        if (split) dispatch(split);
+        return;
+      }
       const at = selection && isCollapsed(selection) ? selection.focus : null;
       dispatch(splitParagraph());
       if (at) dispatch(autoformat("\n", at, isAutoformatOn));
@@ -3053,7 +3089,7 @@ export function createEditor(
     getGridSpacing: () => paint.getGridSpacing(),
     isSnapToGrid: () => paint.getSnapToGrid(),
     focusProxy: () => proxy.focus(),
-    onDeleteSelection: () => dispatch(deleteBackward()),
+    onDeleteSelection: () => dispatch(keepingFormField(deleteBackward())),
     getStory: () => activeStory,
     setStory,
     decorationAt: (x, y) => paint.decorationAt(x, y),
@@ -4093,7 +4129,8 @@ export function createEditor(
         const off = eqInline.start;
         const blockId = eqInline.blockId;
         const equation = eqStyle.equation;
-        entries.push(
+        if (equation.object) entries.push(sep, item(`Delete ${mathToPlainText(equation.root)}`, () => dispatch(removeInlineEquationCmd(blockId, off)), { danger: true }));
+        else entries.push(
           sep,
           item("Edit Equation…", () =>
             withEquationEditor(({ showEquationEditor, equationToMathmlString }) =>
@@ -4815,15 +4852,12 @@ export function createEditor(
 
   // Ctrl/Cmd + wheel zooms (Word/browser convention), anchored on the cursor so
   // the point under the pointer stays put across the zoom.
-  container.addEventListener(
-    "wheel",
-    (ev: WheelEvent) => {
-      if (!ev.ctrlKey && !ev.metaKey) return;
-      ev.preventDefault();
-      applyZoom(paint.getZoom() * (ev.deltaY < 0 ? zoomStep : 1 / zoomStep), ev.clientY);
-    },
-    { passive: false },
-  );
+  const onWheel = (ev: WheelEvent): void => {
+    if (!ev.ctrlKey && !ev.metaKey) return;
+    ev.preventDefault();
+    applyZoom(paint.getZoom() * (ev.deltaY < 0 ? zoomStep : 1 / zoomStep), ev.clientY);
+  };
+  container.addEventListener("wheel", onWheel, { passive: false });
 
   // Soft keyboard: when it opens, the VISUAL viewport shrinks but the document's
   // native scroll doesn't know the caret is now behind it. On a visualViewport
@@ -4925,13 +4959,22 @@ export function createEditor(
     },
     getDocumentPages: ownPages,
     getStyleContext,
-    createChild: (): ChildDocument =>
-      createChildDocument({
+    createChild: (): ChildDocument => {
+      const child = createChildDocument({
         getStyleContext,
         makeEditor: makeChildEditor,
         ...(options.theme ? { theme: options.theme } : {}),
         ...(options.behavior ? { behavior: options.behavior } : {}),
-      }),
+      });
+      children.add(child);
+      return {
+        ...child,
+        destroy: () => {
+          children.delete(child);
+          child.destroy();
+        },
+      };
+    },
     getSelectedObject(): string | null {
       return selectedObject;
     },
@@ -4957,6 +5000,7 @@ export function createEditor(
       return recorder.head();
     },
     applyRemote,
+    restored,
     setPeerPresence,
     removePeer,
     isReadonly: (): boolean => mode === "view",
@@ -5295,12 +5339,15 @@ export function createEditor(
     canRedo: (): boolean => mayReplay(undoMgr.nextRedo) && undoMgr.canRedo,
     destroy(): void {
       destroyed = true;
+      for (const child of children) child.destroy();
       remoteReview.stop();
       cancelFormatPainter();
       searchClear();
       closeContextMenu();
       sdtInspector?.close();
       tableProps?.close();
+      container.removeEventListener("mousedown", closeSdtPopup);
+      container.removeEventListener("wheel", onWheel);
       container.removeEventListener("keydown", keymapHandler);
       container.removeEventListener("keydown", onCropKeyCapture, true);
       container.removeEventListener("contextmenu", onContextMenu);

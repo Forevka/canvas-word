@@ -6,10 +6,12 @@ import {
   paragraphsOf,
   textOfRuns,
   type Block,
+  type CellBorder,
   type DocSelection,
   type Document,
   type Paragraph,
   type TableBlock,
+  type TableCell,
 } from "@cw/shared";
 import { rangeToClipboard } from "../input/clipboard";
 import { readPasted, type Pasted, type PastedBlock, type PastedTable, type PastedText } from "../input/pasteHtml";
@@ -101,6 +103,50 @@ describe("insertPasted", () => {
     expect(outline(s.doc)).toEqual(["xIntro", "[table]", ""]);
     expect(cells(s.doc.blocks[1]!)).toEqual([["A", ""], ["B", ""]]);
     expect(s.doc.blocks[1]).toMatchObject({ colFractions: [0.25, 0.75], preferredWidth: { type: "px", value: 200 } });
+  });
+
+  it("finds the widths of columns under cells that cover several", () => {
+    const c = (width: number, more = {}): PastedTable["rows"][number][number] => ({ blocks: [t("x")], ...(width ? { widthPx: width } : {}), ...more });
+    const widths = (rows: PastedTable["rows"], percent?: number): TableBlock => paste(start(""), [{ kind: "table", rows, ...(percent ? { percent } : {}) }], {}, { maxImageWidthPx: 600 }).doc.blocks.find((b) => b.kind === "table") as TableBlock;
+    expect(widths([[c(150, { colSpan: 2 }), c(250, { colSpan: 2 })], [c(50, { rowSpan: 2 }), c(200, { colSpan: 2 }), c(150)], [c(0), c(100), c(150)]])).toMatchObject({ colFractions: [0.125, 0.25, 0.25, 0.375], preferredWidth: { value: 400 } });
+    expect(widths([[c(0, { widthPercent: 30 }), c(0, { widthPercent: 70 })]], 80)).toMatchObject({ colFractions: [0.3, 0.7], preferredWidth: { type: "pct", value: 80 } });
+    expect(widths([[c(0.1), c(0.1)]]).preferredWidth).toEqual({ type: "px", value: 1 });
+    for (const open of [[[c(150, { colSpan: 2 })], [c(0), c(0)]], [[c(50, { colSpan: 2 })], [c(80), c(0)]]]) expect(widths(open).colFractions).toBeUndefined();
+  });
+
+  it("gives a table from here back with its lines, shading, widths and place", () => {
+    const line = (widthPx: number, style?: "double" | "dashed" | "dotted"): CellBorder => ({ color: "#0f5661", widthPx, ...(style ? { style } : {}) });
+    const s = run(start("end", 0), insertTable(3, 3));
+    const at = s.doc.blocks.findIndex((b) => b.kind === "table");
+    const made = s.doc.blocks[at] as TableBlock;
+    const looks: Partial<TableCell>[] = [
+      { borders: { top: line(1), right: line(2 / 3, "double"), bottom: line(3, "dashed"), left: line(4, "dotted") }, shading: "#ffdd00" },
+      { borders: {} },
+      { borders: { bottom: line(8) }, vAlign: "center" },
+    ];
+    const rows = made.rows.map((r, ri) => ({ ...r, cells: r.cells.map((c, ci) => ({ ...c, ...looks[(ri + ci) % 3] })) }));
+    rows[0]!.cells = [{ ...rows[0]!.cells[0]!, colSpan: 2 }, rows[0]!.cells[2]!];
+    const table: TableBlock = { ...made, rows, colFractions: [0.2, 0.3, 0.5], preferredWidth: { type: "px", value: 400 }, align: "center" };
+    const from: Document = { ...s.doc, blocks: s.doc.blocks.map((b, i) => (i === at ? table : b)) };
+    const [a, b] = [from.blocks[at - 1] ?? table.rows[0]!.cells[0]!.blocks[0]!, from.blocks[at + 1]!] as [Paragraph, Paragraph];
+    const { html } = rangeToClipboard(from, paragraphsOf(from), { blockId: a.id, offset: 0 }, { blockId: b.id, offset: 0 });
+    const got = run(start(""), insertPasted(readPasted(dom(html), html)!, { maxImageWidthPx: 600 })).doc.blocks.find((x): x is TableBlock => x.kind === "table")!;
+    const look = (x: TableBlock): unknown =>
+      x.rows.map((r) => r.cells.map((c) => [c.shading, c.vAlign, c.colSpan, ...(["top", "right", "bottom", "left"] as const).map((side) => c.borders?.[side] && { ...c.borders[side], widthPx: c.borders[side].widthPx.toFixed(1) })]));
+    expect(look(got)).toEqual(look(table));
+    expect(got.colFractions!.map((f) => f.toFixed(2))).toEqual(["0.20", "0.30", "0.50"]);
+    expect(got.align).toBe("center");
+    expect(got.defaultBorders).toBeUndefined();
+  });
+
+  it("knows a table without lines on purpose from one that says nothing of them", () => {
+    const made = (borders?: TableCell["borders"]): TableBlock => {
+      const cell = { blocks: [t("x")], ...(borders ? { borders } : {}) };
+      return paste(start(""), [{ kind: "table", rows: [[cell, cell], [cell]] }]).doc.blocks.find((b) => b.kind === "table") as TableBlock;
+    };
+    expect(made({})).toMatchObject({ defaultBorders: {}, rows: [{ cells: [{ borders: {} }, { borders: {} }] }, { cells: [{ borders: {} }, { borders: {} }] }] });
+    expect(made().defaultBorders).toBeUndefined();
+    expect(made({ top: { color: "#000000", widthPx: 1 } }).defaultBorders).toBeUndefined();
   });
 
   it("scales a picture to the page and leaves out one that was not read", () => {

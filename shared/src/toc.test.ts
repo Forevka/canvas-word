@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildTocInstruction, parseTocInstruction, type TocSwitches } from "./toc";
+import { blankDocument } from "./model/blank";
+import { buildTocInstruction, headingLevels, parseTocInstruction, type TocSwitches } from "./toc";
 
 describe("TOC switches ⇄ instruction round-trip", () => {
   const cases: { name: string; sw: TocSwitches }[] = [
@@ -18,5 +19,13 @@ describe("TOC switches ⇄ instruction round-trip", () => {
   it("builds a Word-shaped instruction string", () => {
     expect(buildTocInstruction({ outlineRange: { from: 1, to: 3 }, useOutlineLevels: false, hyperlinks: true, hideInWeb: true }))
       .toBe(' TOC \\o "1-3" \\h \\z ');
+  });
+});
+
+describe("headingLevels", () => {
+  it("goes by the names of headings, not by names that end like one", () => {
+    const styles = [["a", "heading 2"], ["b", "Table heading 1"], ["c", "Clause", "a"], ["d", "Row", "b"]].map(([id, name, basedOn]) => ({ id: id!, name: name!, char: {}, para: {}, ...(basedOn ? { basedOn } : {}) }));
+    const level = headingLevels({ ...blankDocument(), stylesheet: { styles, defaultStyleId: "a" } });
+    expect(["a", "b", "c", "d"].map(level)).toEqual([2, null, 2, null]);
   });
 });

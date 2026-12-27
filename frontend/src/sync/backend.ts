@@ -9,6 +9,7 @@ export interface AuthTokenRequest {
    *  the editor just made up. Record who owns it before returning a token. */
   create: boolean;
 }
+/** Has to answer within 30 seconds, or it counts as failed and is called again when needed. */
 export type GetAuthToken = (request: AuthTokenRequest) => string | Promise<string>;
 
 /** The server refused the credential: 401 (none, invalid, expired) or 403. */
@@ -29,6 +30,39 @@ export class BackendError extends Error {
   }
 }
 
+/** How long nothing at all may come back until the connection counts as lost: from the server
+ *  or the host's `getAuthToken`, and while a document loads, which takes the server longer. */
+const LIMITS = { answer: 30_000, document: 60_000 };
+
+/** Fails once nothing has come for `ms`. What does come, however slowly, starts it anew. */
+async function fetchUnlessSilent(url: string, init: RequestInit, ms: number): Promise<Response> {
+  const quit = new AbortController();
+  let timer: ReturnType<typeof setTimeout>;
+  const wait = (): void => {
+    clearTimeout(timer);
+    timer = setTimeout(() => quit.abort(new Error("the server does not answer")), ms);
+  };
+  const done = (): void => clearTimeout(timer);
+  wait();
+  const res = await fetch(url, { ...init, signal: quit.signal }).catch((e: unknown) => {
+    done();
+    throw e;
+  });
+  if (!res.body) {
+    done();
+    return res;
+  }
+  wait();
+  const body = res.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, out) {
+      wait();
+      out.enqueue(chunk);
+    },
+    flush: done,
+  }));
+  return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+}
+
 export class Backend {
   private cached: { docId: string; token: Promise<string> } | null = null;
   readonly url: string;
@@ -36,6 +70,7 @@ export class Backend {
   constructor(
     url: string,
     private readonly getAuthToken?: GetAuthToken | undefined,
+    private readonly limits = LIMITS,
   ) {
     this.url = url.replace(/\/+$/, "");
   }
@@ -53,7 +88,11 @@ export class Backend {
   async token(docId: string, opts: { renew?: boolean; create?: boolean } = {}): Promise<string | undefined> {
     if (!this.getAuthToken) return undefined;
     if (opts.renew || this.cached?.docId !== docId) {
-      const token = Promise.resolve(this.getAuthToken({ docId, create: opts.create ?? false }));
+      const { getAuthToken, limits } = this;
+      const token = new Promise<string>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("getAuthToken does not answer")), limits.answer);
+        Promise.resolve(getAuthToken({ docId, create: opts.create ?? false })).then(resolve, reject).finally(() => clearTimeout(timer));
+      });
       const entry = { docId, token };
       this.cached = entry;
       // A failed call must not be remembered.
@@ -65,13 +104,14 @@ export class Backend {
   }
 
   /** Request `path` with the document's token, renewing it once if it was refused.
-   *  Throws AuthError / BackendError for any other failure status. */
-  async request(docId: string, path: string, init: RequestInit = {}, opts: { create?: boolean } = {}): Promise<Response> {
+   *  Throws AuthError / BackendError for any other failure status, and an ordinary error when
+   *  there is no answer. An `init.signal` replaces that limit, for what takes long to send. */
+  async request(docId: string, path: string, init: RequestInit = {}, opts: { create?: boolean; loads?: "document" } = {}): Promise<Response> {
     for (let attempt = 0; ; attempt++) {
       const token = await this.token(docId, { ...opts, renew: attempt > 0 });
       const headers = new Headers(init.headers);
       if (token) headers.set("authorization", `Bearer ${token}`);
-      const res = await fetch(this.url + path, { ...init, headers });
+      const res = init.signal ? await fetch(this.url + path, { ...init, headers }) : await fetchUnlessSilent(this.url + path, { ...init, headers }, this.limits[opts.loads ?? "answer"]);
       if (res.ok) return res;
       if (res.status === 401 && token && attempt === 0) continue;
       const detail = await res.json().then((b: { error?: string }) => b.error, () => undefined);

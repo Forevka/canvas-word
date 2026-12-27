@@ -1,10 +1,11 @@
 // What a comparison found, as the writer of tracked changes wants it: bookmarks around it.
 import {
-  applyStylePatchToRuns, BAND_CONTAINERS, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, everyBlock,
-  type Block, type BookmarkRange, type CompareChange, type CompareMark, type Document, type Paragraph, type ParaStyle, type SectionPatch, type SectionProps, type UserInfo,
+  applyStylePatchToRuns, BAND_CONTAINERS, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE,
+  type Block, type BookmarkRange, type CompareChange, type CompareMark, type Document, type Paragraph, type ParaStyle, type SectionPatch, type SectionProps, type TableRow, type UserInfo,
 } from "@cw/shared";
+import { isGap } from "../../export/docx/documentXml";
 import type { Mark, Plan, Warn } from "./exportReview";
-import { freePrefix } from "./xml";
+import { freePrefix, markName } from "./xml";
 
 export interface Compared {
   changes: CompareChange[];
@@ -25,7 +26,7 @@ export function prepareCompared(source: Document, compared: Compared, warn: Warn
   const marks: Mark[] = [];
   const bookmarks: Record<string, BookmarkRange> = { ...source.bookmarks };
   const put = (mark: Omit<Mark, "author" | "at">, blockId: string, start = 0, end = start): void =>
-    void (bookmarks[prefix + (marks.push({ ...mark, author, at }) - 1)] = { start: { blockId, offset: start }, end: { blockId, offset: end } });
+    void (bookmarks[markName(prefix, marks.push({ ...mark, author, at }) - 1, mark.kind)] = { start: { blockId, offset: start }, end: { blockId, offset: end } });
 
   const own = new Map<string, CompareMark[]>();
   for (const m of compared.marks) {
@@ -55,7 +56,7 @@ export function prepareCompared(source: Document, compared: Compared, warn: Warn
       if (b.kind !== "paragraph") {
         for (const m of about) {
           if (m.type !== "block") continue;
-          const first = b.kind === "table" ? firstParagraph([b]) : undefined;
+          const first = firstParagraph(b);
           if (first) put({ kind: m.side === "ins" ? "tableIns" : "tableDel" }, first.id);
           else {
             const id = `${prefix}${marks.length}`;
@@ -66,7 +67,7 @@ export function prepareCompared(source: Document, compared: Compared, warn: Warn
         }
         if (b.kind !== "table") return void (out.now.push(b), out.was.push(b));
         for (const m of about) {
-          const first = m.type === "row" ? firstParagraph(b.rows[m.row]!.cells.flatMap((c) => c.blocks)) : undefined;
+          const first = m.type === "row" ? inRow(b.rows[m.row]) : undefined;
           if (first && m.type === "row") put({ kind: m.side === "ins" ? "rowIns" : "rowDel" }, first.id);
         }
         const rows = b.rows.map((r) => ({ r, cells: r.cells.map((c) => ({ c, blocks: list(c.blocks) })) }));
@@ -125,10 +126,11 @@ export function prepareCompared(source: Document, compared: Compared, warn: Warn
   return { doc, before, marks, prefix };
 }
 
-const firstParagraph = (blocks: readonly Block[]): Paragraph | undefined => {
-  for (const b of everyBlock(blocks)) if (b.kind === "paragraph") return b;
-  return undefined;
-};
+/** A paragraph that is in this row whatever comes and goes. A cell merged over several rows moves on
+ *  to the next when its first is deleted, and one for columns that the row leaves out isn't written. */
+export const inRow = (row: TableRow | undefined): Paragraph | undefined =>
+  row && [...row.cells].sort((a, b) => Number(isGap(a)) - Number(isGap(b)) || (a.rowSpan ?? 1) - (b.rowSpan ?? 1)).flatMap((c) => c.blocks).map(firstParagraph).find((p) => p);
+export const firstParagraph = (b: Block): Paragraph | undefined => (b.kind === "paragraph" ? b : b.kind === "table" ? b.rows.map(inRow).find((p) => p) : undefined);
 
 interface End { side?: "ins" | "del" | undefined; now: ParaStyle; was?: ParaStyle | undefined }
 
