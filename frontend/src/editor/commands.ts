@@ -9,13 +9,14 @@ import type { BookmarkRange, DocPosition, DocSelection, GridRect, GridSlot } fro
 import { insertedSpacing, isCollapsed, BAND_CONTAINERS } from "@cw/shared";
 import type { ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
 import { applyOp, sliceRuns, applyStylePatchToRuns, mapTextInRuns, splitRunsAt, normalizeRuns, ptToPx, pxToPt, containerOf, containerBlocks, containerListOf, locateImage, locateEquation, locateShape, locateBlock, tableById, freshId } from "@cw/shared";
-import { inSdt, innermostSdtId, isFormField, pushSdt, removeSdt, ancestryThrough, FORM_BLANK } from "@cw/shared";
+import { inSdt, innermostSdtId, isFormField, pushSdt, removeSdt, ancestryThrough, filledSdtStyle, FORM_BLANK, holdsEmptySdt } from "@cw/shared";
 import { buildTableGrid, cellsInRect, gridOriginOfCell, lineOpFor, linesOf, mergeRows, normalizeRect, rebuildRows, unmergeRows, withTableLines } from "@cw/shared";
 import type { CellSelection } from "./state";
 import {
   blockById,
   blockIndexOf,
   bodyParagraphs,
+  isCounted,
   noteRefsIn,
   numberOps,
   isHiddenParagraph,
@@ -1751,7 +1752,8 @@ export function setSdtContent(id: string, text: string, patch: Partial<SdtProps>
     if (!props || !range) return null;
     const block = blockById(state.doc, range.blockId);
     if (!block) return null;
-    const base = styleAtRuns(block.runs, range.start + 1) ?? DEFAULT_CELL_CHAR;
+    const was = styleAtRuns(block.runs, range.start + 1) ?? DEFAULT_CELL_CHAR;
+    const base = holdsEmptySdt(textOfRuns(block.runs).slice(range.start, range.end), was) ? filledSdtStyle(was) : was;
     // Preserve the control's full ancestry up to and including `id`.
     const path = ancestryThrough(base.sdtPath, id) ?? [id];
     // What replaces a placeholder looks like the text of its paragraph; a placeholder is gray.
@@ -2005,7 +2007,7 @@ export function insertFootnoteCmd(): Command {
     if (loc?.kind !== "top" && !(loc?.kind === "cell" && loc.where === "body")) return null;
 
     const body = bodyParagraphs(state.doc);
-    const refs = noteRefsIn(body, "footnoteRef");
+    const refs = noteRefsIn(body, "footnoteRef").filter(isCounted);
     const orderOf = (blockId: string): number => body.findIndex((p) => p.id === blockId);
     const caretOrder = orderOf(at.blockId);
     let idx = 0;
@@ -2056,7 +2058,7 @@ export function insertEndnoteCmd(): Command {
     if (loc?.kind !== "top" && !(loc?.kind === "cell" && loc.where === "body")) return null;
 
     const body = bodyParagraphs(state.doc);
-    const refs = noteRefsIn(body, "endnoteRef");
+    const refs = noteRefsIn(body, "endnoteRef").filter(isCounted);
     const orderOf = (blockId: string): number => body.findIndex((p) => p.id === blockId);
     const caretOrder = orderOf(at.blockId);
     let idx = 0;
@@ -2118,8 +2120,8 @@ export function deleteNoteCmd(kind: "footnote" | "endnote", noteId: string): Com
       return mark ? tr([{ type: "deleteRange", blockId: target.para.id, ...mark }], caret(target.para.id, mark.start), "command") : null;
     }
 
-    const kept = refs.filter((r) => r.id !== noteId);
-    const ops = numberOps(refs, (r) => (r.id === noteId ? "" : String(kept.indexOf(r) + 1)));
+    const kept = refs.filter((r) => r.id !== noteId && isCounted(r));
+    const ops = numberOps(refs, (r) => (r.id === noteId ? "" : isCounted(r) ? String(kept.indexOf(r) + 1) : r.run.text));
     ops.push(noteOp(noteId, null));
     // Collapse the caret to where the marker was.
     return tr(ops, caret(target.para.id, target.offset), "command");

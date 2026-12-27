@@ -20,7 +20,7 @@ const math: { [T in MathNode["type"]]: Required<Extract<MathNode, { type: T }>> 
 };
 const equation: MathEquation = { root: { type: "row", children: Object.values(math) }, display: false };
 
-const char: Required<Omit<CharStyle, "footnoteRef" | "endnoteRef" | "equation" | "symbol" | "hidden" | "fieldId">> = {
+const char: Required<Omit<CharStyle, "footnoteRef" | "endnoteRef" | "noteMark" | "equation" | "symbol" | "hidden" | "fieldId">> = {
   ...DEFAULT_CHAR_STYLE, fontFamily: "Arial", fontFamilyComplexScript: "Arial", fontFamilyEastAsia: "SimSun", lang: { val: "en-US", eastAsia: "zh-CN", bidi: "ar-SA" }, noProof: true, bold: true,
   italic: true, underline: true, underlineStyle: "wave", underlineColor: "#ff0000", strikethrough: true, letterSpacingPx: 1, highlightColor: "#ffff00", highlightCleared: false, verticalAlign: "super",
   link: "https://example.com", sdtPath: ["control"], charStyleId: "Strong", rtl: false, doubleStrikethrough: false, positionPx: 2, kerningMinPx: 8, widthScalePct: 90, emphasisMark: "dot",
@@ -131,7 +131,7 @@ export const everyPlace = (): Document => {
       paragraph("contents", [run("1 Heading")], { tocEntry: { targetId: "heading", level: 1, tocId: "figures", number: "1" } }),
       paragraph("heading", [run("Heading")], { namedStyle: "Heading1" }),
       paragraph("special", [
-        run("note", { footnoteRef: "fn" }), run("end", { endnoteRef: "en" }), run("\uFFFC", { equation }), run("\uFFFC", { equation: { ...equation, object: { objectRef: "control", widthPx: 30, heightPx: 20, raisePx: -5 } } }), run("\uF0E0", { symbol: { font: "Wingdings", char: "F0E0" } }),
+        run("note", { footnoteRef: "fn" }), run("end", { endnoteRef: "en" }), run("*", { footnoteRef: "own", noteMark: true }), run("\uFFFC", { equation }), run("\uFFFC", { equation: { ...equation, object: { objectRef: "control", widthPx: 30, heightPx: 20, raisePx: -5 } } }), run("\uF0E0", { symbol: { font: "Wingdings", char: "F0E0" } }),
         ...inText.map((type) => field(type, type)), field("page", "{page}"), field("pages", "{pages}"),
       ]),
       image, shapes, table, equations, custom, { ...custom, id: "own", customType: "chart", data: { any: 1 } },
@@ -142,7 +142,7 @@ export const everyPlace = (): Document => {
     ],
     watermark: TEXT_WATERMARK, stylesheet: { styles: [{ id: "Normal", name: "Normal", char: {}, para: {} }, heading, { id: "Strong", name: "Strong", type: "character", char: { bold: true }, para: {} }], defaultStyleId: "Normal", carried: { "w:latentStyles": "<w:latentStyles/>" } },
     lists: { list: { id: "list", levels: [level, level], carried: { "w:multiLevelType": '<w:multiLevelType w:val="multilevel"/>' } } }, tableStyles: { Grid: tableStyle },
-    footnotes: { fn: [paragraph("fn1", [run("A "), run("footnote", { link: "https://example.com/1" })])] }, endnotes: { en: [paragraph("en1", [run("An "), run("endnote", { link: "https://example.com/2" })])] }, sdts: { control },
+    footnotes: { fn: [paragraph("fn1", [run("A "), run("footnote", { link: "https://example.com/1" })])], own: [paragraph("fn2", [run("* Its own mark")])] }, endnotes: { en: [paragraph("en1", [run("An "), run("endnote", { link: "https://example.com/2" })])] }, sdts: { control },
     bookmarks: { _Ref1: { start: { blockId: "heading", offset: 0 }, end: { blockId: "heading", offset: 7 }, whole: true }, _Ref2: { start: { blockId: "special", offset: 0 }, end: { blockId: "special", offset: 4 }, lost: { start: [{ block: "last", offset: 1, near: [1, 76, 3, 114] }], end: [{ block: "last", cut: 4, offset: 2 }] } } },
     tocInstruction: ' TOC \\o "1-3" ', tocAnchorBlockId: "contents", tocs: { figures: { instruction: ' TOC \\c "Figure" ' } },
     fields: { ...Object.fromEntries(inText.map((type) => [type, def(type, type as keyof typeof specs)])), page: def("page", "PAGE"), pages: def("pages", "NUMPAGES"), custom: { id: "custom", instruction: " MINE ", name: "MINE", kind: "custom", data: ["AA==", ""], startsBefore: true, endsAfter: true } },

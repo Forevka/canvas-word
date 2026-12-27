@@ -17,6 +17,15 @@ export const isFormField = (props: SdtProps | undefined): boolean => typeof prop
 /** What a text field shows that nobody has filled in, as in Word. */
 export const FORM_BLANK = "\u2002".repeat(5);
 
+/** An in-line control can have no content in Word, and takes no room then. A hidden space holds its place. */
+export const holdsEmptySdt = (text: string, style: CharStyle): boolean => text === " " && style.hidden === true && innermostSdtId(style) !== undefined;
+
+/** The look of what is put into a control, which is that of what it had. */
+export function filledSdtStyle(style: CharStyle): CharStyle {
+  const { hidden: _, ...shown } = style;
+  return shown;
+}
+
 /** The innermost (most specific) inline control id at a run, or undefined. */
 export function innermostSdtId(style: CharStyle): string | undefined {
   const p = style.sdtPath;
