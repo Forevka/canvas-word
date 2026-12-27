@@ -397,7 +397,8 @@ export function splitAtFormField(doc: EditorState["doc"], pos: DocPosition): Com
 }
 
 /** As `command`, but a text field of a form that would lose all its text is empty then, as in
- *  Word, and isn't gone; and a control that had a placeholder shows it again. */
+ *  Word, and isn't gone; and a filled control that had a placeholder shows it again. A
+ *  placeholder that is showing is deleted like any text, and its control with it. */
 export function keepingFormField(command: Command): Command {
   return (state) => {
     const done = command(state);
@@ -408,11 +409,43 @@ export function keepingFormField(command: Command): Command {
     const props = id === undefined ? undefined : state.doc.sdts?.[id];
     if (!props || (props.type !== "plainText" && props.type !== "richText") || props.lockContent) return done;
     const form = isFormField(props);
-    if (form ? props.type !== "plainText" : !props.placeholder && props.prompt === undefined) return done;
+    if (form ? props.type !== "plainText" : props.placeholder || props.prompt === undefined) return done;
     const [all, more] = findSdtRanges(state.doc, id!);
     if (more || all?.start !== op.start || all.end !== op.end) return done;
-    const shown = props.placeholder ? textOfRuns(blockById(state.doc, op.blockId)!.runs).slice(op.start, op.end) : props.prompt!;
-    return setSdtContent(id!, form ? FORM_BLANK : shown, { placeholder: true })(state);
+    return setSdtContent(id!, form ? FORM_BLANK : props.prompt!, { placeholder: true })(state);
+  };
+}
+
+/** As `command`, but what it puts in place of a selected placeholder (a paste, a field) is the
+ *  control's content, and looks like the text of its paragraph. */
+export function overPlaceholder(command: Command): Command {
+  return (state) => {
+    const done = command(state);
+    const sel = state.selection;
+    if (!done || !sel || sel.anchor.blockId !== sel.focus.blockId) return done;
+    const [start, end] = [Math.min(sel.anchor.offset, sel.focus.offset), Math.max(sel.anchor.offset, sel.focus.offset)];
+    const block = blockById(state.doc, sel.focus.blockId);
+    const was = block && styleOfCharAt(block.runs, start);
+    const id = was && innermostSdtId(was);
+    const props = id === undefined ? undefined : state.doc.sdts?.[id];
+    if (!props?.placeholder || isFormField(props) || done.ops.some((op) => op.type === "setSdtProps" && op.id === id)) return done;
+    const [range, more] = findSdtRanges(state.doc, id!);
+    if (more || range?.start !== start || range.end !== end) return done;
+    const color = styleColor(state.doc, block!);
+    const filled = (style: CharStyle): CharStyle => {
+      const out: CharStyle = { ...style, color: style.color === was!.color ? color : style.color, sdtPath: was!.sdtPath };
+      if (out.charStyleId === "PlaceholderText") delete out.charStyleId;
+      return out;
+    };
+    let put = false;
+    const ops = done.ops.map((op): Op => {
+      if (put || (op.type !== "insertText" && op.type !== "insertRuns") || op.at.blockId !== sel.focus.blockId || op.at.offset !== start) return op;
+      put = true;
+      return op.type === "insertText" ? { ...op, style: filled(op.style ?? was!) } : { ...op, runs: op.runs.map((r) => ({ ...r, style: filled(r.style) })) };
+    });
+    if (!put) return done;
+    ops.push({ type: "setSdtProps", id: id!, props: { ...props, placeholder: false, prompt: textOfRuns(block!.runs).slice(start, end) } });
+    return { ...done, ops };
   };
 }
 
@@ -1687,8 +1720,6 @@ export function wrapImageInContentControl(blockId: string, type: SdtType = "rich
   };
 }
 
-/** Replace a control's content with `text` (dropdown pick, date pick, first
- *  typed character into a placeholder). Clears the placeholder flag. */
 const PLACEHOLDER_GRAY = "#767676";
 
 /** The text colour of a paragraph's style. */
@@ -1703,6 +1734,8 @@ function styleColor(doc: EditorState["doc"], p: Paragraph): string {
   return "#202124";
 }
 
+/** Replace a control's content with `text` (dropdown pick, date pick, first
+ *  typed character into a placeholder). Clears the placeholder flag. */
 export function setSdtContent(id: string, text: string, patch: Partial<SdtProps> = {}): Command {
   return (state) => {
     const props = state.doc.sdts?.[id];

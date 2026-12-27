@@ -10,6 +10,7 @@
 // stay valid as later ranges collapse — one Transaction, one undo step.
 
 import { applyOp, applyStylePatchToRuns, containerOf, neighbours, tableById, type Op } from "../model/ops";
+import { paragraphsOf } from "../model/text";
 import { completeOp, wireOps } from "../shareOps";
 import type { Block, Document, Paragraph, TableBlock, TableRow } from "../model/document";
 import { renumberedNotes } from "../model/notes";
@@ -395,7 +396,23 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
     runReview = rebaseReview(runReview, res.mapPosition);
     ops.push(op);
   }
+  for (const op of promptsBack(runDoc)) {
+    runDoc = applyOp(runDoc, op).doc;
+    ops.push(op);
+  }
   return { ops, reviewOps, doc: runDoc, left: runReview };
+}
+
+/** Rejecting what was typed over a placeholder leaves its words alone in the control: it is
+ *  showing again then. */
+function promptsBack(doc: Document): Op[] {
+  const filled = Object.entries(doc.sdts ?? {}).filter(([, props]) => !props.placeholder && props.prompt !== undefined);
+  if (filled.length === 0) return [];
+  const paragraphs = [...paragraphsOf(doc)];
+  return filled.flatMap(([id, props]): Op[] => {
+    const text = paragraphs.flatMap((p) => p.runs.filter((r) => r.style.sdtPath?.includes(id))).map((r) => r.text).join("");
+    return text === props.prompt ? [{ type: "setSdtProps", id, props: { ...props, placeholder: true } }] : [];
+  });
 }
 
 /** What suggestions have taken out of the document: by the block that is gone, removed or joined

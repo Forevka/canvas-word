@@ -185,6 +185,7 @@ import {
   setTablePropsAtSelectionCmd,
   besideFormChoice,
   keepingFormField,
+  overPlaceholder,
   selectedFormField,
   splitAtFormField,
 } from "./editor/commands";
@@ -2478,7 +2479,7 @@ export function createEditor(
   };
 
   const dispatch = (cmd: Command): void => {
-    const trn = cmd(state());
+    const trn = overPlaceholder(cmd)(state());
     if (trn) commit(trn);
   };
 

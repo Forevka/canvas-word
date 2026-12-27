@@ -1,8 +1,9 @@
 // A template's placeholder: typing replaces it with ordinary text, deleting that shows it again.
-import { applyOps, textOfRuns, type Document, type Paragraph } from "@cw/shared";
+import { applyOps, applyReviewOp, rejectSuggestion, textOfRuns, type Document, type FieldSpec, type Paragraph, type ReviewLayer, type UserInfo } from "@cw/shared";
 import { describe, expect, it } from "vitest";
 import { DocumentBuilder } from "../builder";
-import { deleteBackward, keepingFormField, setSdtContent } from "./commands";
+import { intercept } from "../review/intercept";
+import { deleteBackward, insertFieldCmd, insertFragment, insertText, keepingFormField, overPlaceholder, setSdtContent } from "./commands";
 import type { Command, EditorState } from "./state";
 
 const built = (): Document => {
@@ -29,8 +30,39 @@ describe("a placeholder", () => {
     const emptied = run(filled, keepingFormField(deleteBackward()), 3, 6);
     expect(textOfRuns(first(emptied).runs)).toBe("By [Your name].");
     expect(emptied.sdts![id]!.placeholder).toBe(true);
-    const again = run(emptied, keepingFormField(deleteBackward()), 3, 14);
-    expect(textOfRuns(first(again).runs)).toBe("By [Your name].");
+    const gone = run(emptied, keepingFormField(deleteBackward()), 3, 14);
+    expect(textOfRuns(first(gone).runs)).toBe("By .");
+  });
+
+  it("is filled by a paste or a field as by typing", () => {
+    const doc = built();
+    const id = Object.keys(doc.sdts!)[0]!;
+    const pasted = insertFragment({ inline: true, blocks: [{ runs: [{ text: "Ann", style: { ...first(doc).runs[0]!.style } }], style: first(doc).style }] });
+    for (const command of [pasted, insertText("Ann"), insertFieldCmd({ type: "MERGEFIELD", name: "Ann" } as FieldSpec)]) {
+      const made = run(doc, overPlaceholder(command), 3, 14);
+      const filled = first(made).runs.filter((r) => r.style.sdtPath?.includes(id));
+      expect(textOfRuns(filled)).toContain("Ann");
+      expect(filled.every((r) => r.style.color !== "#767676")).toBe(true);
+      expect(made.sdts![id]).toMatchObject({ placeholder: false, prompt: "[Your name]" });
+    }
+  });
+
+  it("shows again when what was suggested over it is rejected", () => {
+    const doc = built();
+    const id = Object.keys(doc.sdts!)[0]!;
+    const state = { doc, selection: null, pendingStyle: null } as unknown as EditorState;
+    const none: ReviewLayer = { docId: "d", baseVersion: 0, suggestions: [], threads: [] };
+    const made = intercept(setSdtContent(id, "Ann")(state)!, none, doc, { id: "u" } as UserInfo, 1);
+    let rejected = applyOps(doc, made.core.ops);
+    let layer = made.reviewOps.reduce((l, op) => applyReviewOp(l, op).layer, none);
+    // The words that went and the words that came are a suggestion each.
+    for (const s of [...layer.suggestions].reverse()) {
+      const res = rejectSuggestion(rejected, layer, s.id)!;
+      rejected = applyOps(rejected, res.ops);
+      layer = res.reviewOps.reduce((l, op) => applyReviewOp(l, op).layer, layer);
+    }
+    expect(textOfRuns(first(rejected).runs)).toBe("By [Your name].");
+    expect(rejected.sdts![id]!.placeholder).toBe(true);
   });
 
   it("in a caption is the words alone, without the number", () => {
