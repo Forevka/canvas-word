@@ -323,7 +323,7 @@ function blocksToHtml(blocks: Block[], c: Copied, mark = ""): string {
       out.push(tableToHtml(b, wholeOf(b), c));
     } else if (b.kind === "image") {
       const media = b.mediaId ? mediaStore().get(b.mediaId) : undefined;
-      if (media) out.push(`<img${attribute("src", `data:${media.mime};base64,${bytesToBase64(media.bytes)}`)} width="${b.widthPx}" height="${b.heightPx}"${attribute("alt", b.alt ?? "")}>`);
+      if (media) out.push(`<img${attribute("src", `data:${media.mime};base64,${bytesToBase64(media.bytes)}`)}${attribute("width", `${b.widthPx}`)}${attribute("height", `${b.heightPx}`)}${attribute("alt", b.alt ?? "")}>`);
     }
     if (b.kind !== "paragraph") continue;
     const inner = mark + innerHtml(b, c);
@@ -457,7 +457,7 @@ function tableToHtml(source: TableBlock, rect: GridRect, c: Copied): string {
   const cols = widths?.slice(c0, c1 + 1).map((_, i) => `<col style="${wide(c0 + i, c0 + i + 1).join("")}">`) ?? [];
   const css = ["border-collapse:collapse", ...wide(c0, c1 + 1), ...(table.indentPx ? [`margin-left:${pt(table.indentPx)}`] : [])];
   const html = `<table${table.bidiVisual ? ' dir="rtl"' : ""} style="${css.join(";")}">${cols.join("")}${rows.join("")}</table>`;
-  return table.align && table.align !== "left" ? `<div align="${table.align}">${html}</div>` : html;
+  return table.align && table.align !== "left" ? `<div${attribute("align", table.align)}>${html}</div>` : html;
 }
 
 /** A line for each row, also of a cell with several paragraphs, and a tab for each column. */

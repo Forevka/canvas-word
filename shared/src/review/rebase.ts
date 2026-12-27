@@ -142,7 +142,7 @@ export function untangled(layer: ReviewLayer): ReviewLayer {
 export function mapReviewAnchors(layer: ReviewLayer, mapPosition: MapPosition): ReviewLayer {
   return {
     ...layer,
-    suggestions: layer.suggestions.map((s) => mapSuggestion(s, mapPosition)),
+    suggestions: mapPosition.still ? layer.suggestions : layer.suggestions.map((s) => mapSuggestion(s, mapPosition)),
     threads: layer.threads.map((t) => mapThread(t, mapPosition)),
   };
 }

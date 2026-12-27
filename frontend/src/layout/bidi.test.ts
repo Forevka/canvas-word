@@ -377,3 +377,20 @@ describe("RTL list marker + justification", () => {
     expect(firstLineRight).toBeGreaterThan(contentWidth - 24);
   });
 });
+
+describe("the space between words stays between them when a line is reordered", () => {
+  const gaps = (runs: Run[], style: Partial<ParaStyle>): number[] => {
+    const frags = [...fragsOf(doc(para(runs, style)))].sort((a, b) => a.x - b.x);
+    return frags.slice(1).map((f, i) => Math.round(f.x - frags[i]!.x - frags[i]!.width));
+  };
+  // Each word a run of its own, the spaces in others, as when a font stands in.
+  const words = ["בית", "ספר", "מקיף"].flatMap((text, i) => [
+    ...(i ? [{ text: " ", style: CHAR }] : []),
+    { text, style: { ...CHAR, bold: true } },
+  ]);
+  const space = 8; // half the font size, in the stub
+
+  it.each(["rtl", "ltr"] as const)("in a %s paragraph", (direction) => {
+    expect(gaps(words, { direction })).toEqual([space, space]);
+  });
+});

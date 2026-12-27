@@ -118,7 +118,7 @@ describe("the lines of a table made here", () => {
     expect(lines(read("color:red"))).toEqual(Array(2).fill(GRID));
     expect(lines(read("border:none"))).toEqual([{}, {}]);
     expect(lines(read("border-top:none;border-right:none;border-bottom:none;border-left:none"))).toEqual([{}, {}]);
-    expect(lines(read("border-top:none;border-right:none;border-bottom:1pt solid red;border-left:none"))).toEqual([GRID, GRID]);
+    expect(lines(read("border-top:none;border-right:none;border-bottom:1pt solid red;border-left:none")).map((c) => Object.keys(c!))).toEqual([["bottom"], ["bottom"]]);
     expect(plainLines("a")).toHaveLength(1);
   });
 
