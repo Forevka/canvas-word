@@ -176,6 +176,10 @@ import {
   setRowHeightAtSelectionCmd,
   setRowPropsCmd,
   setTablePropsAtSelectionCmd,
+  besideFormChoice,
+  keepingFormField,
+  selectedFormField,
+  splitAtFormField,
 } from "./editor/commands";
 import { citationAtPosition, citationsWithoutSource, citingNow, insertBibliographyCmd, keepingCited, onlyOwnEdits, outsideCitations, removeCitationCmd, setBibliographyCmd, withStyle } from "./editor/citations";
 import type { CitedAtCaret } from "./ui/citationContextToolbar";
@@ -2825,13 +2829,16 @@ export function createEditor(
     if (sdt) {
       const { id, props } = sdt;
       // Not text-editable: locked content, pure dropdowns, checkboxes.
-      if (props.lockContent || props.type === "dropDown" || props.type === "checkbox") return;
+      const beside = selection && isCollapsed(selection) && besideFormChoice(doc, selection.focus);
+      if (!beside && (props.lockContent || props.type === "dropDown" || props.type === "checkbox")) return;
       if (props.placeholder) {
         // First keystroke replaces the gray prompt with real content.
         dispatch(setSdtContent(id, data));
         return;
       }
     }
+    const field = selectedFormField({ doc, selection });
+    if (field) return dispatch(setSdtContent(field, data));
     const typing = data.length === 1 && selection && isCollapsed(selection) && !cellSelection;
     dispatch(insertText(data));
     if (typing && selection) dispatch(autoformat(data, selection.focus, (rule) => isAutoformatOn(rule) && (!sdt || !STRUCTURAL.has(rule))));
@@ -3065,12 +3072,12 @@ export function createEditor(
     onInsertText: (text) => insertWithAutoCorrect(text),
     onDeleteBackward: (by) => {
       if (sdtBlocksEdit()) return;
-      dispatch(deleteBackward(by));
+      dispatch(keepingFormField(deleteBackward(by)));
       followCaret(); // it may stay where it is, as after Delete
     },
     onDeleteForward: (by) => {
       if (sdtBlocksEdit()) return;
-      dispatch(deleteForward(by));
+      dispatch(keepingFormField(deleteForward(by)));
       followCaret();
     },
     onSplitParagraph: () => {
@@ -3079,7 +3086,11 @@ export function createEditor(
       // paragraphs (Word's behaviour), so Enter splits and the new paragraph
       // stays inside the control — see splitParagraph / the splitParagraph op.
       const focus = selection?.focus;
-      if (focus && inlineSdtAtPosition(doc, focus)) return;
+      if (focus && inlineSdtAtPosition(doc, focus)) {
+        const split = splitAtFormField(doc, focus);
+        if (split) dispatch(split);
+        return;
+      }
       const at = selection && isCollapsed(selection) ? selection.focus : null;
       dispatch(splitParagraph());
       if (at) dispatch(autoformat("\n", at, isAutoformatOn));
@@ -3114,7 +3125,7 @@ export function createEditor(
     isSnapToGrid: () => paint.getSnapToGrid(),
     focusProxy: () => proxy.focus(),
     onDeleteSelection: () => {
-      dispatch(deleteBackward());
+      dispatch(keepingFormField(deleteBackward()));
       followCaret();
     },
     getStory: () => activeStory,

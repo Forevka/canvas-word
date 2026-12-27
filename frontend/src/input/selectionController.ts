@@ -135,7 +135,7 @@ export interface SelectionControllerDeps {
   /** Single click landed on a content control. Return true to CONSUME the
    *  press (checkbox toggle); false lets the caret place normally (dropdown /
    *  date popups open beside the caret). */
-  onSdtPress(pos: DocPosition): boolean;
+  onSdtPress(pos: DocPosition, at: { pageIndex: number; x: number; y: number }): boolean;
 
   // ---- shape text box editing (issue #219) ------------------------------
   /** The drawing shape whose text box body is being caret-edited, or null. */
@@ -554,7 +554,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     }
     // Content controls intercept single clicks (checkbox toggles consume the
     // press; dropdown/date open beside the normally-placed caret).
-    if (ev.detail === 1 && deps.onSdtPress(pos)) {
+    if (ev.detail === 1 && deps.onSdtPress(pos, pt)) {
       ev.preventDefault();
       return;
     }

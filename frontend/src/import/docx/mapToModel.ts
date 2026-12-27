@@ -45,6 +45,7 @@ import type {
 import type { Carried, NamedStyle, Stylesheet } from "@cw/shared";
 import type { ListDefinition, ListLevel, ListNumberFormat } from "@cw/shared";
 import type { TableCond, TableCondProps, TableStyle } from "@cw/shared";
+import { isEastAsianFamily } from "../../fonts/naturalHeights";
 import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, isHiddenParagraph, normalizeRuns, objectSpacing, textOfRuns } from "@cw/shared";
 import { cellBordersFromIR, mergeBorders, paraBordersFromIR, resolveCellBorders, runBorderFromIR, tableBordersFromIR, type BorderSources, type CellPosition } from "./borders";
 import { carriedAnchor } from "./anchor";
@@ -224,11 +225,12 @@ export function createMapper(
   let inCell: TableLayer | undefined;
   const resolver: StyleResolver = { ...styles, run: (p, direct) => styles.run(p, direct, inCell), para: (direct) => styles.para(direct, inCell) };
 
-  // Bookmark markers resolved to model positions, keyed by w:id; paired into
-  // ranges in bookmarks(). Start carries the name; end may live in a later block.
+  // Bookmarks with their place in the model. The end may be in a later block than the start, and
+  // is found by the w:id. In each part these are its own (`media` is that of the part), and where
+  // two have the same one, an end is that of the last one before it that is open.
   const asWideAsColumns = new Set<string>();
-  const bookmarkStarts = new Map<string, { name: string; pos: DocPosition }>();
-  const bookmarkEnds = new Map<string, DocPosition>();
+  const bookmarks: { name: string; start: DocPosition; end?: DocPosition }[] = [];
+  const openBookmarks = new Map<MediaStore, Map<string, typeof bookmarks>>();
 
   // Footnote markers numbered sequentially in document order (docx id → number),
   // matching the editor's renumber convention. The pipeline maps the referenced
@@ -678,8 +680,16 @@ export function createMapper(
         const home = blocks[next]?.kind === "paragraph" ? blocks[next]! : (paragraphs.at(-1) ?? blocks[0]!);
         const offset = next === cut.block ? cut.offset : next >= 0 ? 0 : lengthOf(home);
         const pos: DocPosition = { blockId: home.id, offset: Math.min(offset, lengthOf(home)) };
-        if (m.kind === "start" && m.name) bookmarkStarts.set(m.id, { name: m.name, pos });
-        else if (m.kind === "end") bookmarkEnds.set(m.id, pos);
+        const open = openBookmarks.get(media) ?? new Map<string, typeof bookmarks>();
+        openBookmarks.set(media, open);
+        if (m.kind === "start" && m.name) {
+          const one = { name: m.name, start: pos };
+          bookmarks.push(one);
+          open.set(m.id, [...(open.get(m.id) ?? []), one]);
+        } else if (m.kind === "end") {
+          const one = open.get(m.id)?.pop();
+          if (one) one.end = pos;
+        }
       }
     }
     return blocks;
@@ -1220,13 +1230,8 @@ export function createMapper(
       for (const numId of numbering.keys()) listDefFor(numId);
       return Object.fromEntries(usedLists);
     },
-    bookmarks: () => {
-      const out: Record<string, BookmarkRange> = {};
-      for (const [id, s] of bookmarkStarts) {
-        out[s.name] = { start: s.pos, end: bookmarkEnds.get(id) ?? s.pos }; // point bookmark if no end
-      }
-      return out;
-    },
+    // Without an end it is a point.
+    bookmarks: () => Object.fromEntries(bookmarks.map(({ name, start, end }): [string, BookmarkRange] => [name, { start, end: end ?? start }])),
     footnoteRefs: () => footnoteOrder.map((docxId) => ({ docxId, noteId: `fn${docxId}` })),
     endnoteRefs: () => endnoteOrder.map((docxId) => ({ docxId, noteId: `en${docxId}` })),
     keptSections: () => keptSections,
@@ -1394,17 +1399,24 @@ function mapUnderlineStyle(raw: string): UnderlineStyle | undefined {
   return UNDERLINE_STYLE_MAP[raw];
 }
 
+/** A font that somebody chose for East Asian text, as far as its name says: one we know, one named in
+ *  such letters (Word writes "\uff2d\uff33 \uff30\u660e\u671d" for MS PMincho), or of a common family. */
+const namesEastAsianFont = (family: string): boolean =>
+  isEastAsianFamily(family) || /[\u1100-\u11ff\u3040-\u9fff\uac00-\ud7af\uff00-\uffef]|mincho|meiryo|hiragino|mingliu|dengxian|batang|gulim|dotum|gungsuh/i.test(family);
+
 /** Shared run-property mapping for full CharStyle and partial style-gallery patches. */
 function applyRunProps(style: Partial<CharStyle>, props: IRRunProps): void {
   // ascii is the Latin slot the model lays out; hAnsi is its high-ANSI twin (used
   // when ascii is absent). cs/eastAsia are preserved for round-trip only, and only
   // when they name a DISTINCT face: Word writes w:cs (and often w:eastAsia) equal to
-  // w:ascii for plain Latin runs, which carries no extra information.
+  // w:ascii for plain Latin runs, which carries no extra information. An East Asian face named
+  // for both is one that was chosen: left out, the saved run would take the document's default
+  // for East Asian text (MS PMincho came back as MS Mincho).
   const latinFont = props.fontAscii ?? props.fontHAnsi;
   if (props.fontAscii) style.fontFamily = `${props.fontAscii}, serif`;
   else if (props.fontHAnsi) style.fontFamily = `${props.fontHAnsi}, serif`;
   if (props.fontCs && props.fontCs !== latinFont) style.fontFamilyComplexScript = `${props.fontCs}, serif`;
-  if (props.fontEastAsia && props.fontEastAsia !== latinFont) style.fontFamilyEastAsia = `${props.fontEastAsia}, serif`;
+  if (props.fontEastAsia && (props.fontEastAsia !== latinFont || namesEastAsianFont(props.fontEastAsia))) style.fontFamilyEastAsia = `${props.fontEastAsia}, serif`;
   if (props.letterSpacingTwips !== undefined) style.letterSpacingPx = round2(twipsToPx(props.letterSpacingTwips));
   if (props.sizeHalfPoints !== undefined) style.fontSizePx = round2(halfPointsToPx(props.sizeHalfPoints));
   if (props.bold !== undefined) style.bold = props.bold;

@@ -320,6 +320,11 @@ export function styleEq(a: CharStyle, b: CharStyle): boolean {
     !!a.caps === !!b.caps && // case transforms change the rendered glyphs — never merge across
     !!a.smallCaps === !!b.smallCaps &&
     a.link === b.link &&
+    // Right-to-left decides in which order a run's neutral characters and its words are read. An explicit
+    // off (w:rtl="0") overrides a style that is right-to-left, so it differs from no word on it too.
+    a.rtl === b.rtl &&
+    a.charStyleId === b.charStyleId &&
+    !!a.highlightCleared === !!b.highlightCleared &&
     a.footnoteRef === b.footnoteRef && // adjacent refs must never merge into one run
     a.endnoteRef === b.endnoteRef &&
     sdtPathEq(a.sdtPath, b.sdtPath) && // content-control boundaries (incl. nesting) survive normalization

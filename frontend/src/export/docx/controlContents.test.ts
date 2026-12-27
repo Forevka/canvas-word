@@ -63,6 +63,22 @@ describe.each(Object.entries(KINDS))("a content control for %s", (type, kind) =>
     expect((await saved(open(p(run("Page ") + control(kind, field))))).kinds).toEqual([type === "checkbox" ? own : "rich"]);
   });
 
+  // Word refuses a file where one ends behind text of the control (tried in Word).
+  it.each([
+    ["ends in it, begun before it", [0, 2], [1, 3], "rich"],
+    ["lies around part of its text", [1, 1], [1, 4], "rich"],
+    ["marks a point behind some of its text", [1, 3], [1, 3], "rich"],
+    ["begins in it and ends behind it", [1, 3], [2, 2], own],
+    ["marks a point before its text", [1, 0], [1, 0], own],
+    ["lies around all of it", [0, 2], [2, 2], own],
+  ])("is written as Word takes it when a bookmark %s", async (_, from, to, expected) => {
+    const doc = open(p(run("before")) + control(kind, p(run("inside"))) + p(run("after")));
+    const at = ([paragraph, offset]: number[]) => ({ blockId: paragraphsOf(doc)[paragraph!]!.id, offset: offset! });
+    const { xml, kinds } = await saved({ ...doc, bookmarks: { mark: { start: at(from as number[]), end: at(to as number[]) } } });
+    expect(xml).toContain('w:name="mark"');
+    expect(kinds).toEqual([expected]);
+  });
+
   it("holds a comment only as one for rich text", async () => {
     const doc = open(control(kind, p(run("Some words"))));
     const at = paragraphsOf(doc)[0]!.id;

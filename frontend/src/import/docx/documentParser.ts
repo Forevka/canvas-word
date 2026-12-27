@@ -6,8 +6,8 @@
 // IR; mapToModel decides what the model can hold.
 
 import { carry, CARRY, carryContinued, carryExceptions, carryParagraph, carrySection, xmlOf } from "./carry";
-import type { MathRow, CharStyle, FieldDef, FieldSpec, ShapePath, ShapePathSegment } from "@cw/shared";
-import { evaluateIf, isCustomFieldInstruction, isHostField, mergeFieldLabel, pageToken, parseFieldInstruction, parseFieldSpec, splitMergeFields, textOfRuns } from "@cw/shared";
+import type { CharStyle, FieldDef, FieldSpec, MathRow, ShapePath, ShapePathSegment } from "@cw/shared";
+import { evaluateIf, FORM_BLANK, isCustomFieldInstruction, isHostField, mergeFieldLabel, pageToken, parseFieldInstruction, parseFieldSpec, splitMergeFields, textOfRuns } from "@cw/shared";
 import { ImportError, WarningSink } from "./types";
 import type {
   BookmarkMarker,
@@ -30,6 +30,7 @@ import { decodeBorders, decodeCellMargin, decodeShdFill } from "./borders";
 import { bandRefs, decodeLineNumbering, decodeParaProps, decodeRunProps, pageNumberFormat, pageNumberStart } from "./props";
 import { decodeTableIndent } from "./styles";
 import { DRAWING_NS, keepAnchor, parseAnchorProps } from "./anchor";
+import { formField, formKind } from "./formFields";
 import { attr, children, el, els, findDeep, numAttr, onOff, parseXml, rootEl, textOf, val, type XmlNode } from "./xml";
 import { CITED_ONLY } from "./sources";
 import { carriedGrid, tableSize } from "./tableWidth";
@@ -74,6 +75,8 @@ interface ParseCtx {
   fieldTrack: FieldTrack;
   /** A field the editor doesn't know that goes on in the next paragraph. */
   open?: OpenField | undefined;
+  /** A form field that goes on in the next paragraph. */
+  openForm?: OpenForm | undefined;
   /** The document has sources, so that a list of them can be made from them. */
   sources?: boolean;
   /** Header mode: watermarks go here instead of among the header's content. */
@@ -86,6 +89,28 @@ interface OpenField {
   among: IRInline[][];
   /** What it holds whole: tables, equations and empty paragraphs. */
   blocks: IRBlock[];
+}
+
+/** A field that may turn out to be one of a form. */
+interface FormStart {
+  begin: XmlNode;
+  props: IRRunProps;
+  instr: string;
+  /** Where its result begins, once its instruction is complete. */
+  start?: number;
+  /** The content controls it began in. */
+  controls: string;
+  /** It is in another field that is one object, or in a part of that which isn't shown. */
+  within?: "shown" | "hidden" | undefined;
+}
+interface OpenForm {
+  form: FormStart;
+  /** The paragraphs with parts of its result, and where they are there. */
+  among: { inlines: IRInline[]; from: number }[];
+  /** The content controls around its paragraphs. */
+  around: string;
+  /** There is something among them that a field can't go around here, such as a table. */
+  broken?: boolean;
 }
 
 /** Follows complex fields across paragraphs: the FieldState below is that of one, but the
@@ -241,14 +266,27 @@ const isBibliographyControl = (sdt: XmlNode): boolean => {
   return !!pr && !!(el(pr, "w:bibliography") || val(el(pr, "w:docPartObj") ?? pr, "w:docPartGallery") === "Bibliographies");
 };
 
-/** The content of the body, a cell, a note or a text box. A field ends where it began. */
+/** The content of the body, a cell, a note or a text box. A field ends where it began. A text box
+ *  is in the middle of a paragraph, which goes on after it with the bookmarks that it had. */
 function walkStory(nodes: XmlNode[], ctx: ParseCtx): IRBlock[] {
-  const outer = ctx.open;
-  ctx.open = undefined;
+  const { open, openForm, currentBookmarks, currentMarkers, pendingBookmarks, pendingMarkers } = ctx;
+  const inParagraph = currentMarkers !== null;
+  Object.assign(ctx, { open: undefined, openForm: undefined, currentBookmarks: null, currentMarkers: null });
+  if (inParagraph) Object.assign(ctx, { pendingBookmarks: [], pendingMarkers: [] });
   const out: IRBlock[] = [];
   walkBlocks(nodes, out, ctx);
   if (ctx.open) endOpen(ctx, false);
-  ctx.open = outer;
+  if (ctx.openForm) formLost(ctx);
+  // What ends behind the last paragraph ends with it: no other follows here.
+  const last = out.at(-1);
+  if (last?.kind === "paragraph") {
+    const at = { offset: inlineOffset(last.inlines), inlineIndex: last.inlines.length };
+    const ends = ctx.pendingMarkers.filter((m) => m.kind === "end");
+    if (ends.length > 0) last.bookmarkMarkers = [...(last.bookmarkMarkers ?? []), ...ends.map((m) => ({ ...m, ...at }))];
+    ctx.pendingMarkers = ctx.pendingMarkers.filter((m) => m.kind !== "end");
+  }
+  Object.assign(ctx, { open, openForm, currentBookmarks, currentMarkers });
+  if (inParagraph) Object.assign(ctx, { pendingBookmarks, pendingMarkers });
   return out;
 }
 
@@ -278,6 +316,7 @@ function walkBlocks(nodes: XmlNode[], out: IRBlock[], ctx: ParseCtx, citedOnly =
       }
     }
     if (ctx.trackFields) ctx.fieldTrack.markToc = ctx.fieldTrack.openToc;
+    if (ctx.openForm && ["w:tbl", "w:sdt", "m:oMathPara"].includes(node.tagName)) ctx.openForm.broken = true;
     switch (node.tagName) {
       case "w:p": {
         const before = ctx.open;
@@ -378,7 +417,11 @@ function parseParagraph(p: XmlNode, ctx: ParseCtx): IRParagraph {
   ctx.currentMarkers = markers;
   // Complex fields (w:fldChar begin → instr → separate → result → end) span
   // multiple runs; the state lives at paragraph scope.
-  const field: FieldState = { depth: 0, instr: "", suppressResult: false, data: [] };
+  const field: FieldState = { depth: 0, instr: "", suppressResult: false, data: [], forms: [] };
+  if (ctx.openForm) {
+    ctx.openForm.form.start = 0;
+    field.forms.push(ctx.openForm.form);
+  }
   if (ctx.open) {
     ctx.open.among.push(inlines);
     Object.assign(field, { depth: 1, separated: true, kept: ctx.open.def, resultFieldId: ctx.open.def.id, resultStart: 0 });
@@ -396,6 +439,7 @@ function parseParagraph(p: XmlNode, ctx: ParseCtx): IRParagraph {
       tagResult(field.kept, inlines, field.resultStart!);
     } else letGo(field.kept, inlines, ctx);
   }
+  goOn(field.forms, inlines, ctx);
   ctx.currentBookmarks = null;
   ctx.currentMarkers = null;
   const para: IRParagraph = { kind: "paragraph", props, inlines };
@@ -434,6 +478,8 @@ interface FieldState {
   data: string[];
   /** Where its result begins. */
   resultStart?: number;
+  /** The fields that are open, the innermost last. */
+  forms: FormStart[];
 }
 
 /** Built-in inline fields the editor models as field objects (PAGE/NUMPAGES emit a
@@ -535,6 +581,64 @@ function endOpen(ctx: ParseCtx, whole: boolean): void {
 function letGo(def: FieldDef, out: IRInline[], ctx: ParseCtx): void {
   for (const x of out) if (x.fieldId === def.id) delete x.fieldId;
   delete ctx.fieldTrack.registry[def.id];
+}
+
+const formLost = (ctx: ParseCtx): void => {
+  ctx.openForm = undefined;
+  ctx.warnings.add("form-fields", "A form field that is part of another field, or goes around a table or a content control, was read as its text.");
+};
+
+function withinField(field: FieldState): FormStart["within"] {
+  if (field.depth === 0) return undefined;
+  if (!field.separated || field.suppressResult) return "hidden";
+  return field.resultFieldId !== undefined || field.forms.some((f) => formKind(f.instr)) ? "shown" : undefined;
+}
+
+/** A field is over. If it is one of a form, what it shows is in a control now. */
+function closeForm(form: FormStart, out: IRInline[], ctx: ParseCtx, field: FieldState): void {
+  const open = ctx.openForm?.form === form ? ctx.openForm : undefined;
+  const made = formField(form.begin, form.instr);
+  if (!made) return;
+  const { props, shows } = made;
+  if (form.within || form.controls !== ctx.inlineSdtStack.join() || open?.broken || (open && open.around !== ctx.blockSdtStack.join())) {
+    if (shows !== undefined && form.within !== "hidden") out.push({ kind: "run", text: shows, props: form.props, ...(field.resultFieldId ? { fieldId: field.resultFieldId } : {}) });
+    return formLost(ctx);
+  }
+  ctx.openForm = undefined;
+  const from = form.start ?? out.length;
+  const id = `sdt${ctx.nextSdt.n++}`;
+  ctx.sdts[id] = props;
+  if (shows !== undefined) {
+    out.splice(from);
+    const offset = inlineOffset(out);
+    for (const m of ctx.currentMarkers ?? []) if ((m.inlineIndex ?? 0) > from) Object.assign(m, { offset, inlineIndex: from });
+    out.push({ kind: "run", text: shows, props: form.props });
+  } else {
+    const among = [...(open?.among ?? []), { inlines: out, from }];
+    if (!among.some((a) => a.inlines.slice(a.from).some((x) => x.kind !== "run" || x.text))) out.push({ kind: "run", text: FORM_BLANK, props: form.props });
+    if (among.every((a) => a.inlines.slice(a.from).every((x) => x.kind === "run" && !x.text.trim()))) props.placeholder = true;
+    for (const a of open?.among ?? []) tagForm(a.inlines, a.from, id, ctx);
+  }
+  tagForm(out, from, id, ctx);
+}
+
+/** Its control is within those that are around the field, and around those that are in it. */
+function tagForm(out: IRInline[], from: number, id: string, ctx: ParseCtx): void {
+  const depth = ctx.inlineSdtStack.length;
+  for (const x of out.slice(from)) {
+    if (x.kind !== "run") continue;
+    const path = x.sdtPath ?? ctx.inlineSdtStack;
+    x.sdtPath = [...path.slice(0, depth), id, ...path.slice(depth)];
+  }
+}
+
+/** A paragraph is over, and these fields aren't. */
+function goOn(forms: readonly FormStart[], inlines: IRInline[], ctx: ParseCtx): void {
+  const form = forms.find((f) => formKind(f.instr));
+  if (!form) return;
+  if (formKind(form.instr) !== "plainText" || form.start === undefined) return formLost(ctx);
+  if (ctx.openForm?.form !== form) ctx.openForm = { form, among: [], around: ctx.blockSdtStack.join() };
+  ctx.openForm.among.push({ inlines, from: form.start });
 }
 
 /** The in-document bookmark a TOC entry points at, from its field instruction:
@@ -785,6 +889,10 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
           // instruction (nested fields' instrText belongs to them, not the field
           // whose result region we're capturing).
           if (ctx.trackFields && ctx.fieldTrack.depth === 1) ctx.fieldTrack.topInstr += textOf(node);
+          {
+            const form = field.forms.at(-1);
+            if (form && form.start === undefined) form.instr += textOf(node);
+          }
           break;
         case "w:fldChar":
           flush(); // a run can hold a whole field
@@ -843,7 +951,7 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
   if (sdtPath) {
     for (let i = startIdx; i < out.length; i++) {
       const inl = out[i]!;
-      if (inl.kind === "run") inl.sdtPath = sdtPath;
+      if (inl.kind === "run") inl.sdtPath ??= sdtPath; // a form field in it has its own
     }
   }
 }
@@ -909,6 +1017,7 @@ function handleFldChar(
   const ft = ctx.fieldTrack;
   switch (attr(node, "w:fldCharType")) {
     case "begin":
+      field.forms.push({ begin: node, props: runProps, instr: "", controls: ctx.inlineSdtStack.join(), within: withinField(field) });
       field.depth++;
       if (field.depth > 1 && !field.separated) field.instr += "{";
       if (field.depth === 1) {
@@ -929,6 +1038,8 @@ function handleFldChar(
       }
       break;
     case "separate": {
+      const form = field.forms.at(-1);
+      if (form) form.start ??= out.length;
       if (ctx.trackFields && ft.depth === 1) openToc(ft);
       if (field.depth !== 1) {
         // What a field in the instruction of another one said isn't text of the document.
@@ -1007,6 +1118,10 @@ function handleFldChar(
         field.pagerefAnchor = undefined;
         field.resultFieldId = undefined;
       }
+      {
+        const form = field.forms.pop();
+        if (form) closeForm(form, out, ctx, field);
+      }
       break;
   }
 }
@@ -1034,7 +1149,8 @@ function parseObject(drawing: XmlNode, container: XmlNode, namespaces: Namespace
   if (!found) return undefined;
   // What was declared for the whole document has to go along.
   const needed = [...namespaces].filter(([prefix]) => !DRAWING_NS.has(prefix) && new RegExp(`[<\\s]${prefix.replace(/[.-]/g, "\\$&")}:`).test(found));
-  const xml = found.replace("<w:drawing", `<w:drawing${needed.map(([prefix, uri]) => ` xmlns:${prefix}="${uri.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"`).join("")}`);
+  // A function: in a replacement string a "$" of the document would be read as a pattern.
+  const xml = found.replace("<w:drawing", () => `<w:drawing${needed.map(([prefix, uri]) => ` xmlns:${prefix}="${uri.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"`).join("")}`);
   const extent = el(container, "wp:extent");
   const alt = attr(el(container, "wp:docPr") ?? container, "descr");
   return { kind: "object", label: label!, xml, widthEmu: numAttr(extent, "cx") ?? 0, heightEmu: numAttr(extent, "cy") ?? 0, ...(alt ? { alt } : {}) };
