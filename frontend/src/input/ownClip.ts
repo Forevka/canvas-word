@@ -5,8 +5,8 @@ import {
   base64ToBytes, bytesToBase64, byParagraph, forEachImage, forEachReviewImage, serializeDocument, soundDocument, soundReview, untangled,
   type Document, type Excerpt, type ImageSource, type ReviewLayer,
 } from "@cw/shared";
-import { isHuge } from "../media/imageSize";
-import { mediaStore, mediaUrl, registerMediaBytes } from "../media/store";
+import { mediaStore, mediaUrl } from "../media/store";
+import { storeImage } from "./pasteImages";
 
 export { excerptOf, excerptOfCells } from "@cw/shared";
 export { insertExcerpt } from "../editor/pasteExcerpt";
@@ -81,9 +81,8 @@ export async function storeOwn({ excerpt, media }: ReadClip, known: Document): P
       const sent = mediaId && isRecord(media) && Object.hasOwn(media, mediaId) ? media[mediaId] : { mime: type, data: base64 };
       if (isRecord(sent) && typeof sent.data === "string" && typeof sent.mime === "string" && /^image\/[\w.+-]+$/.test(sent.mime)) {
         try {
-          const bytes = new Uint8Array(base64ToBytes(sent.data));
-          if (!isHuge(bytes)) img.mediaId = await registerMediaBytes(bytes, sent.mime);
-        } catch { /* not base64 */ }
+          img.mediaId = (await storeImage(new Blob([new Uint8Array(base64ToBytes(sent.data))], { type: sent.mime }))).mediaId;
+        } catch { /* not a picture */ }
       }
     }
     img.src = (img.mediaId && mediaUrl(img.mediaId)) || img.externalSrc || "";

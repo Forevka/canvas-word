@@ -204,7 +204,10 @@ IME candidate windows pop up in the right place).
   program gets a comment or text that somebody suggested to delete. What comes back is untrusted: it goes
   through `soundDocument` and `soundReview`, and picture addresses that the document doesn't have are dropped.
   `editor/pasteExcerpt.ts` gives everything new ids and makes one transaction of it. After a cut in the same
-  document, comments and suggestions move and keep their ids. Where the excerpt can't stand, the HTML is taken.
+  document, comments and suggestions move and keep their ids. A copied comment stays its author's and says of which it is
+  a copy (`copyOf`): the server takes its words from there, and tells nobody. A copied suggestion is the paster's. Fields
+  are limited to those the editor makes, those of add-ins and those the document has (`fieldHere`); the export writes none
+  that `reachesOut`. Where the excerpt can't stand, the HTML is taken.
   Only a copy event can write the type and only a paste or drop event can read it, so the menu's Paste knows
   it just for what was copied on the same page.
 - **Paste:** sanitize incoming HTML → whitelist-map to runs/paragraph styles → insert as a

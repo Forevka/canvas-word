@@ -92,8 +92,6 @@ export interface Suggestion {
    *  suggestion that grows; groupId lets the reviewer accept/reject related
    *  records as a unit. */
   groupId?: string;
-  /** Pasted: the one that it is a copy of. The server leaves it the author of that. */
-  copyOf?: string;
 }
 
 export interface Comment {

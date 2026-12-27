@@ -82,16 +82,18 @@ export async function authoriseReviewOp(
   // Most ops add something new of the user's own, or touch nobody's words. Those need
   // no look at the log.
   const claims = op.type === "addSuggestion" ? [op.s.author] : op.type === "addComment" ? [op.c.author] : op.type === "addThread" ? op.t.comments.map((c) => c.author) : [];
-  const simple = canWrite && !pointsToThread && claims.every((c) => c?.id === user.id);
+  const copies = op.type === "addThread" ? op.t.comments.some((c) => c.copyOf) : op.type === "addComment" && !!op.c.copyOf;
+  const simple = canWrite && !pointsToThread && !copies && claims.every((c) => c?.id === user.id);
   const known = simple ? recall(docId, undefined, []) : await load();
 
   const mine = (c: Comment | undefined): boolean => !c || c.author.id === user.id;
   /** A comment being added. Undoing a removal re-adds what somebody else wrote: that
-   *  is put back as they wrote it. So is a copy, pasted with its text. */
-  const comment = (c: Comment): Comment => {
+   *  is put back as they wrote it. So is a copy, pasted with its text; nothing else counts as
+   *  one, since nobody is told of a copy. */
+  const comment = ({ copyOf, ...c }: Comment): Comment => {
     const old = known.comments.get(c.id);
-    const copied = !old && canWrite && c.copyOf ? known.comments.get(c.copyOf) : undefined;
-    if (copied && !mine(copied)) return { ...copied, id: c.id, copyOf: copied.id };
+    const copied = !old && canWrite && copyOf ? known.comments.get(copyOf) : undefined;
+    if (copied) return { ...copied, id: c.id, copyOf: copied.id };
     if (mine(old)) return { ...c, author: user };
     if (!canWrite) throw new ForbiddenError("you can only change your own comments");
     return old!;
@@ -105,8 +107,11 @@ export async function authoriseReviewOp(
   let stamped: ReviewOp = op;
   switch (op.type) {
     case "addSuggestion": {
-      const old = known.suggestions.get(op.s.id) ?? known.suggestions.get(op.s.copyOf ?? "");
-      stamped = { ...op, s: { ...op.s, author: old && old.author.id !== user.id ? old.author : user } };
+      // One that comes back, by an undo or with text that was cut and pasted, stays its author's.
+      // Anything else is the sender's, whatever it says.
+      const old = known.suggestions.get(op.s.id);
+      const same = old?.kind === op.s.kind && old.structural?.op.type === op.s.structural?.op.type;
+      stamped = { ...op, s: { ...op.s, author: old && same && old.author.id !== user.id ? old.author : user } };
       break;
     }
     case "addComment":

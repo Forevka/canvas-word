@@ -568,7 +568,7 @@ const thread = shape<CommentThread>({ id: text, anchor: range, lost, status: wor
 const suggestions = shape<Suggestion>(
   {
     id: text, kind: word, anchor: range, parts: list(range), exact: flag, author: user, createdAt: number, patch: charPatch, inverse: charPatch,
-    inverseUnset: list(word) as Rule<NonNullable<Suggestion["inverseUnset"]>>, structural, groupId: text, copyOf: text,
+    inverseUnset: list(word) as Rule<NonNullable<Suggestion["inverseUnset"]>>, structural, groupId: text,
   },
   { id: none, kind: always("format"), anchor: nowhere, author: nobody, createdAt: zero },
 );

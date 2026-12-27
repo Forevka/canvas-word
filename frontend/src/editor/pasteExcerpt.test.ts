@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyEdit, applyReviewOp, blankDocument, blockById, bodyParagraphs, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, displayDocument, emptyReview, excerptOf, excerptOfCells, isCollapsedAnchor, makeDefaultStylesheet, paragraphsOf, rebaseReview,
   rejectAllSuggestions, renumberedNotes, textOfRuns,
-  type Block, type DocPosition, type Document, type Excerpt, type Paragraph, type ReviewAnchor, type ReviewLayer, type ReviewOp, type Source, type TableBlock, type UserInfo,
+  type Block, type DocPosition, type Document, type Excerpt, type FieldDef, type Paragraph, type ReviewAnchor, type ReviewLayer, type ReviewOp, type Source, type TableBlock, type UserInfo,
 } from "@cw/shared";
 import { readOwn, writeOwn } from "../input/ownClip";
 import { intercept } from "../review/intercept";
@@ -158,6 +158,21 @@ describe("comments", () => {
     expect(alone.review.threads[0]!.comments[0]).toMatchObject({ author: BEA, createdAt: 7 });
   });
 
+  it("move with a table that is cut, and leave none behind", () => {
+    const b = new Bench([para("a", "before"), table("t", [["one", "two"]]), para("b", "after")]).comment("t", at("t-0-1", 0), at("t-0-1", 3));
+    b.paste(b.cut(at("a", 3), at("b", 2)), at("a", 3));
+    expect(b.lines).toEqual(["before", "one", "two", "after"]);
+    expect(b.comments).toEqual(["t:two"]);
+  });
+
+  it("tell nobody anew: a copy says of what it is one, and in another document nobody is mentioned", () => {
+    const from = new Bench([para("a", "one two")]).comment("t", at("a", 4), at("a", 7));
+    from.review = { ...from.review, threads: from.review.threads.map((t) => ({ ...t, comments: t.comments.map((c) => ({ ...c, mentions: [ADA] })) })) };
+    const taken = from.copy(at("a", 0), at("a", 7));
+    expect(new Bench([para("x", "")]).paste(taken, at("x", 0), {}).review.threads[0]!.comments[0]!.mentions).toBeUndefined();
+    expect(from.paste(taken, at("a", 0)).review.threads[1]!.comments[0]).toMatchObject({ copyOf: "t-c", mentions: [ADA] });
+  });
+
   it("don't come when only a part of their text does", () => {
     const b = new Bench([para("a", "one two")]).comment("t", at("a", 2), at("a", 7));
     expect(b.copy(at("a", 4), at("a", 7))).toMatchObject({ review: { threads: [] } });
@@ -191,6 +206,30 @@ describe("suggestions", () => {
     const b = suggested();
     const other = new Bench([para("x", "")]).paste(b.copy(at("a", 0), at("a", b.lines[0]!.length)), at("x", 0), { author: ADA });
     expect(kinds(other)).toEqual(["delete ada thirty", "insert ada ten"]);
+  });
+
+  it("stay their author's when they are cut and pasted, and are the paster's when they are copied", () => {
+    const b = suggested();
+    const had = b.review.suggestions;
+    const [line] = b.lines;
+    b.paste(b.cut(at("a", 0), at("a", line!.length)), at("b", 3), { same: true, author: ADA });
+    expect(b.review.suggestions.map((s) => [s.id, s.author, s.createdAt])).toEqual(had.map((s) => [s.id, s.author, s.createdAt]));
+    b.paste(b.copy(at("b", 3), at("b", 3 + line!.length)), at("a", 0), { same: true, author: ADA });
+    expect(kinds(b)).toEqual(["delete ada thirty", "delete bea thirty", "insert ada ten", "insert bea ten"]);
+    // Pasting what was cut once more is a copy, too.
+    const again = suggested();
+    const taken = again.cut(at("a", 0), at("a", line!.length));
+    again.paste(taken, at("b", 3), { same: true, author: ADA }).paste(taken, at("b", 0), { same: true, author: ADA });
+    expect(kinds(again)).toEqual(["delete ada thirty", "delete bea thirty", "insert ada ten", "insert bea ten"]);
+  });
+
+  it("in a table that is cut leave none behind", () => {
+    const b = new Bench([para("a", "before"), table("t", [["one", "two"]]), para("b", "after")], BEA);
+    b.suggesting = true;
+    b.run(at("t-0-1", 3), at("t-0-1", 3), insertText(" more"));
+    b.suggesting = false;
+    b.paste(b.cut(at("a", 3), at("b", 2)), at("a", 3));
+    expect(kinds(b)).toEqual(["insert bea  more"]);
   });
 
   it("count as made in what is pasted while suggesting", () => {
@@ -260,6 +299,13 @@ describe("captions, bookmarks and sources", () => {
 });
 
 describe("what is taken", () => {
+  it("has a paragraph in each cell, also in one that had only a picture", () => {
+    const t = table("t", [["1", "2"], ["3", ""]]);
+    t.rows[1]!.cells[1]!.blocks = [{ kind: "image", id: "i", revision: 0, src: "", widthPx: 9, heightPx: 9, align: "left" } as Block];
+    const part = new Bench([para("a", "before"), t]).copy(at("a", 0), at("t-1-0", 1)).doc.blocks[1] as TableBlock;
+    expect(part.rows[1]!.cells[1]!.blocks).toMatchObject([{ kind: "paragraph", runs: [{ text: "" }] }]);
+  });
+
   it("has nothing of the rest of the document", () => {
     const b = noted();
     b.doc = { ...b.doc, sources: { Ada20: source }, section: { ...b.doc.section, header: [para("h", "secret")] } };
@@ -348,6 +394,27 @@ describe("a clipboard that somebody else wrote", () => {
       const trn = insertExcerpt(clip.excerpt, { review: b.review })({ doc: b.doc, selection: { anchor: at("x", 1), focus: at("x", 1) } });
       trn?.ops.reduce((d, op) => applyEdit(d, op).doc, b.doc);
     }
+  });
+
+  it("brings no field but those the editor makes, those of an add-in, and those the document has", () => {
+    const fields: Record<string, FieldDef> = Object.fromEntries(([
+      [" REF there \\h ", { type: "REF", bookmark: "there" }], [" DATE \\@ \"d\" ", { type: "DATE", format: "d" }], [' ADDIN ZOTERO_ITEM {"link":"x"} '],
+      [' DDEAUTO c:\\\\windows\\\\system32\\\\cmd.exe "/k calc" '], [' INCLUDEPICTURE "http://example.com/a.png" \\d '], [' MYCHART { INCLUDETEXT "http://example.com" } '], [" MYCHART sales "], [' EQ \\o(a,b) '],
+      [" TITLE ", { type: "PAGEREF", bookmark: "there" }], [' "D\u00adDE" cmd '],
+    ] as [string, FieldDef["spec"]?][]).map(([instruction, spec], i) => [`f${i}`, { id: `f${i}`, instruction, name: "X", kind: i % 2 ? "builtin" : "custom", ...(spec ? { spec } : {}) }]));
+    const from = new Bench([{ ...para("a", ""), runs: Object.keys(fields).map((fieldId) => ({ text: fieldId, style: { ...DEFAULT_CHAR_STYLE, fieldId } })) }]);
+    from.doc = { ...from.doc, fields, bookmarks: { there: { start: at("a", 0), end: at("a", 20) } } };
+    const taken = from.copy(at("a", 0), at("a", 20));
+    const into = (has: Record<string, FieldDef>): string[] => {
+      const b = new Bench([para("x", "")]);
+      b.doc = { ...b.doc, fields: has };
+      b.paste(taken, at("x", 0), {});
+      expect(b.lines[0]).toBe("f0f1f2f3f4f5f6f7f8f9");
+      return (b.doc.blocks[0] as Paragraph).runs.flatMap((r) => (r.style.fieldId ? [`${r.text}${b.doc.fields![r.style.fieldId]!.instruction}`] : []));
+    };
+    const always = ["f0 REF there \\h ", 'f1 DATE \\@ "d" ', 'f2 ADDIN ZOTERO_ITEM {"link":"x"} ', "f8 PAGEREF there \\h "];
+    expect(into({}).sort()).toEqual(always);
+    expect(into(fields).sort()).toEqual([...always.slice(0, 3), "f6 MYCHART sales ", "f7 EQ \\o(a,b) ", always[3]]);
   });
 
   it("can't take a comment that is in the document away from its place", () => {

@@ -143,7 +143,7 @@ function tablePart(table: TableBlock, from: DocPosition, to: DocPosition, cut: (
   const toEnd = tail < 0 || (tail === cells.length - 1 && end === cells[tail]!.blocks.length - 1 && ending?.kind === "paragraph" && to.offset === textOfRuns(ending.runs).length);
   if (toEnd && (head < 0 || (head === 0 && start === 0 && from.offset === 0))) return table;
   const parts = new Map(cells.map((c, i) => [c, i < first || i > last
-    ? c.blocks.filter((b) => b.kind === "paragraph").slice(0, 1).map(emptied)
+    ? [emptied(c.blocks.find((b) => b.kind === "paragraph"))]
     : c.blocks.slice(i === head ? start : 0, i === tail ? end + 1 : undefined).map(cut)]));
   const row = (i: number): number => table.rows.findIndex((r) => r.cells.includes(cells[i]!));
   const grid = buildTableGrid(table);
@@ -152,13 +152,13 @@ function tablePart(table: TableBlock, from: DocPosition, to: DocPosition, cut: (
 }
 
 /** As high as before, but with nothing that points to a note, a field or a link. */
-const noText = ({ runs: [run] }: Paragraph): Run[] => {
-  const { fontFamily, fontSizePx } = run?.style ?? DEFAULT_CHAR_STYLE;
+const noText = (p: Paragraph | undefined): Run[] => {
+  const { fontFamily, fontSizePx } = p?.runs[0]?.style ?? DEFAULT_CHAR_STYLE;
   return [{ text: "", style: { ...DEFAULT_CHAR_STYLE, fontFamily, fontSizePx } }];
 };
 /** Under another id, so that comments, bookmarks and suggestions stay behind. */
-const emptied = (p: Paragraph): Paragraph => {
-  const { lineHeight, spaceBeforePx, spaceAfterPx } = p.style;
+const emptied = (p: Paragraph | undefined): Paragraph => {
+  const { lineHeight, spaceBeforePx, spaceAfterPx } = p?.style ?? DEFAULT_PARA_STYLE;
   return { kind: "paragraph", id: freshId(), revision: 0, runs: noText(p), style: { ...DEFAULT_PARA_STYLE, lineHeight, spaceBeforePx, spaceAfterPx } };
 };
 
@@ -256,7 +256,9 @@ function withoutCutFields(doc: Document, blocks: Block[]): Block[] {
 /** The text of these fields without the fields. */
 export function withoutFields(blocks: Block[], ids: ReadonlySet<string>): Block[] {
   const plain = ({ text, style: { fieldId, ...style } }: Run): Run => ({ text, style: fieldId === undefined || ids.has(fieldId) ? style : { ...style, fieldId } });
-  return blocks.map((b): Block => {
+  return blocks.map((block): Block => {
+    const { fieldId, ...rest } = block;
+    const b = fieldId !== undefined && ids.has(fieldId) ? (rest as Block) : block;
     if (b.kind === "paragraph") return b.runs.some((r) => ids.has(r.style.fieldId ?? "")) ? { ...b, runs: b.runs.map(plain) } : b;
     if (b.kind === "table") return { ...b, rows: b.rows.map((r) => ({ ...r, cells: r.cells.map((c) => ({ ...c, blocks: withoutFields(c.blocks, ids) })) })) };
     return b;

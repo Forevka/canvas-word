@@ -412,7 +412,7 @@ describe("comment authorship", () => {
     expect((await store.getReviewOps(docId)).at(-1)).toMatchObject({ op: { t: { comments: [{ author: { id: "bea" } }] } } });
   });
 
-  it("leaves a pasted copy to who wrote it, with what they wrote", async () => {
+  it("leaves a pasted copy of a comment to who wrote it, with what they wrote", async () => {
     const post = (sub: string, role: string, op: ReviewOpEnvelope["op"]) => call("POST", `/docs/${docId}/review/ops`, token({ sub, role }), { dependsOnSeq: 0, op });
     const last = async () => (await store.getReviewOps(docId)).at(-1)!.op;
     const user = (id: string) => ({ id, firstName: "", lastName: "" });
@@ -429,13 +429,27 @@ describe("comment authorship", () => {
     await post("carl", "comment", copy("t-carl", "t-first-c")); // who can't write can't paste
     expect(await last()).toMatchObject({ t: { comments: [{ author: { id: "carl" } }] } });
 
+    // Also one's own, which nobody is told of: it can't say something new.
+    await post("ada", "write", copy("t-own", "t-first-c"));
+    expect(await last()).toMatchObject({ t: { comments: [{ copyOf: "t-first-c", body: [{ text: "Ada's words" }] }] } });
+    await post("bea", "write", copy("t-lie2", "nothing"));
+    expect(JSON.stringify(await last())).not.toContain("copyOf");
+  });
+
+  it("takes nobody's word for who suggested something", async () => {
+    const post = (sub: string, op: ReviewOpEnvelope["op"]) => call("POST", `/docs/${docId}/review/ops`, token({ sub, role: "write" }), { dependsOnSeq: 0, op });
+    const by = async () => ((await store.getReviewOps(docId)).at(-1)!.op as Extract<ReviewOpEnvelope["op"], { type: "addSuggestion" }>).s.author.id;
     const at = { blockId: "b", offset: 0 };
-    const suggestion = (id: string, copyOf?: string): ReviewOpEnvelope["op"] => ({ type: "addSuggestion", s: { id, kind: "delete", anchor: { start: at, end: { ...at, offset: 2 } }, author: user("ada"), createdAt: 1, ...(copyOf ? { copyOf } : {}) } as never });
-    await post("ada", "write", suggestion("s-first"));
-    await post("bea", "write", suggestion("s-copy", "s-first"));
-    expect(await last()).toMatchObject({ s: { id: "s-copy", author: { id: "ada" } } });
-    await post("bea", "write", suggestion("s-lie", "nothing"));
-    expect(await last()).toMatchObject({ s: { author: { id: "bea" } } });
+    const suggestion = (id: string, more: object = {}): ReviewOpEnvelope["op"] => ({ type: "addSuggestion", s: { id, kind: "delete", anchor: { start: at, end: { ...at, offset: 2 } }, author: { id: "ada", firstName: "", lastName: "" }, createdAt: 1, ...more } as never });
+    await post("ada", suggestion("s-first"));
+    await post("bea", suggestion("s-copy", { copyOf: "s-first" }));
+    expect(await by()).toBe("bea");
+    // It comes back where text that was cut is pasted, or by an undo, but as nothing else.
+    await post("bea", { type: "removeSuggestion", id: "s-first" });
+    await post("bea", suggestion("s-first", { anchor: { start: { blockId: "c", offset: 0 }, end: { blockId: "c", offset: 2 } } }));
+    expect(await by()).toBe("ada");
+    await post("bea", suggestion("s-first", { kind: "insert" }));
+    expect(await by()).toBe("bea");
   });
 });
 

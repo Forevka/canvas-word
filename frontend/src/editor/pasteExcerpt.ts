@@ -2,8 +2,8 @@
 // document as one step: with its notes, fields, sources, bookmarks, comments and suggestions.
 
 import {
-  bakeSuggestions, blockById, buildInstruction, containerBlocks, containerOf, defaultStylesheet, freshId, isBibliography, isCollapsedAnchor, isParagraphLook, itemsOf, listsAll,
-  locateParagraph, movesAlong, rangesOf, reconcileSource, relocated, applyOp, sourcesOf, textOfRuns, userDisplayName, withoutFields, withRanges,
+  bakeSuggestions, blockById, buildInstruction, buildTocInstruction, containerBlocks, DEFAULT_CHAR_STYLE, containerOf, defaultStylesheet, freshId, isAddinField, isBibliography, isCollapsedAnchor, isParagraphLook, itemsOf, listsAll,
+  locateParagraph, movesAlong, parseFieldInstruction, parseFieldSpec, parseTocInstruction, rangesOf, reachesOut, reconcileSource, relocated, applyOp, sourcesOf, textOfRuns, userDisplayName, withoutFields, withRanges,
   type Block, type BookmarkRange, type CommentThread, type Container, type DocPosition, type Document, type Excerpt, type FieldDef, type Op, type ParaStyle, type Paragraph,
   type ReviewAnchor, type ReviewLayer, type ReviewOp, type Suggestion, type UserInfo,
 } from "@cw/shared";
@@ -136,7 +136,7 @@ export function insertExcerpt(source: Excerpt, options: ExcerptOptions): Command
 
     const reviewOps: ReviewOp[] = [
       ...suggestionsHere(review.suggestions, part, r.sourceBlocks, r.idMap, place, joined, kept, before, taken, options).map((s): ReviewOp => ({ type: "addSuggestion", s })),
-      ...review.threads.map((t): ReviewOp => ({ type: "addThread", t: threadHere(t, range(t.anchor), options) })),
+      ...review.threads.map((t): ReviewOp => ({ type: "addThread", t: threadHere(t, range(t.anchor), before, options) })),
     ];
     return { ops, selectionAfter: { anchor: end, focus: end }, origin: "paste", ...(reviewOps.length > 0 ? { reviewOps } : {}) };
   };
@@ -161,9 +161,11 @@ function withKnown(from: Document, to: Document, options: ExcerptOptions, shared
   delete part.sources;
   const lost = new Set<string>();
   const fields: Record<string, FieldDef> = {};
-  for (const [id, def] of Object.entries(part.fields ?? {})) {
-    const { spec } = def;
-    if (spec?.type === "CITATION") {
+  for (const [id, pasted] of Object.entries(part.fields ?? {})) {
+    const def = fieldHere(pasted, to);
+    const spec = def?.spec;
+    if (!def) lost.add(id);
+    else if (spec?.type === "CITATION") {
       const cited = { ...spec, items: itemsOf(spec).map((it) => ({ ...it, tag: tags.get(it.tag) ?? it.tag })) };
       if (cites) fields[id] = { ...def, spec: cited, instruction: buildInstruction(cited) };
       else lost.add(id);
@@ -172,6 +174,7 @@ function withKnown(from: Document, to: Document, options: ExcerptOptions, shared
     else fields[id] = def;
   }
   if (part.fields) part.fields = fields;
+  if (part.tocs) part.tocs = Object.fromEntries(Object.entries(part.tocs).map(([id, { instruction: says }]) => [id, { instruction: parseFieldInstruction(says).name === "TOC" ? says : buildTocInstruction(parseTocInstruction(says)) }]));
   if (lost.size > 0) {
     const plain = (notes: Record<string, Paragraph[]>): Record<string, Paragraph[]> => Object.fromEntries(Object.entries(notes).map(([id, paras]) => [id, withoutFields(paras, lost) as Paragraph[]]));
     part.blocks = withoutFields(part.blocks, lost);
@@ -181,30 +184,40 @@ function withKnown(from: Document, to: Document, options: ExcerptOptions, shared
   return { part, sources };
 }
 
-/** Whether a record counts as somebody else's work that is put in under their name. */
-const quoted = (author: UserInfo, { same, author: me }: ExcerptOptions): UserInfo | null => (me && !same && author.id !== me.id ? me : null);
+/** A field as it may come from a clipboard, which any page can write: one of those that the
+ *  editor makes itself, one of an add-in, or one that the document has. Null for any other,
+ *  which becomes mere text: Word carries out what it says. */
+function fieldHere(def: FieldDef, to: Document): FieldDef | null {
+  const { instruction, spec } = def;
+  if (reachesOut(instruction)) return null;
+  if (spec) return { ...def, kind: "builtin", instruction: parseFieldSpec(parseFieldInstruction(instruction), DEFAULT_CHAR_STYLE)?.type === spec.type ? instruction : buildInstruction(spec) };
+  const known = to.fields?.[def.id];
+  return isAddinField(def) || (known?.instruction === instruction && known.kind === def.kind) ? def : null;
+}
+
 
 /** A comment whose text was cut moves with it. Otherwise it's a copy, as in Word. */
-function threadHere(t: CommentThread, anchor: ReviewAnchor, options: ExcerptOptions): CommentThread {
+function threadHere(t: CommentThread, anchor: ReviewAnchor, doc: Document, options: ExcerptOptions): CommentThread {
   const now = options.same ? options.review.threads.find((x) => x.id === t.id) : undefined;
-  if (now?.lost && isCollapsedAnchor(now.anchor)) {
+  if (now && (!locateParagraph(doc, now.anchor.start.blockId) || (now.lost && isCollapsedAnchor(now.anchor)))) {
     const { lost: _, ...rest } = now;
     return { ...rest, anchor };
   }
-  const comments = t.comments.map((c) => {
-    const me = quoted(c.author, options);
+  const comments = t.comments.map(({ mentions, ...c }) => {
+    const me = !options.same && options.author?.id !== c.author.id ? options.author : undefined;
     const style = c.body[0]?.style;
     return {
-      ...c, id: freshId(), ...(options.same ? { copyOf: c.id } : {}),
+      ...c, id: freshId(), ...(options.same ? { copyOf: c.id, ...(mentions ? { mentions } : {}) } : {}),
       ...(me && style ? { author: me, body: [{ text: `${userDisplayName(c.author)}: `, style }, ...c.body] } : me ? { author: me } : {}),
     };
   });
   return { ...t, id: freshId(), anchor, comments };
 }
 
-/** Whether a record is still in the review though what it is about was cut, and moves with it. */
+/** Whether what a record is about was cut, and it moves with that. */
 function wasCut(s: Suggestion, doc: Document, { cut, doc: part }: Excerpt, review: ReviewLayer): boolean {
   const now = review.suggestions.find((x) => x.id === s.id);
+  if (!s.structural) return cut === true && (!now || rangesOf(now).every((r) => isCollapsedAnchor(r) || !locateParagraph(doc, r.start.blockId)));
   if (!now?.structural) return false;
   if (!movesAlong(now, (id) => !!containerOf(doc, id) || !!locateParagraph(doc, id))) return true;
   const beside = (d: Document, { blockId, offset }: DocPosition): string => textOfRuns(blockById(d, blockId)?.runs ?? []).slice(Math.max(0, offset - 1), offset + 1);
@@ -240,11 +253,12 @@ function suggestionsHere(
       if (!movesAlong(s, (id) => id in ids.blocks) || (own && joined.has(s.structural.blockId) && !(isParagraphLook(s) && kept.has(s.structural.blockId)))) return [];
     }
     if (s.groupId !== undefined && !groups.has(s.groupId)) groups.set(s.groupId, freshId());
-    const me = quoted(s.author, options);
-    const moves = s.structural && options.same && wasCut(s, doc, taken, options.review);
-    const { copyOf: _, ...rest } = withRanges(s, rangesOf(s).map((r) => ({ start: place(r.start), end: place(r.end) })));
+    const moves = options.same && wasCut(s, doc, taken, options.review);
+    // A copy is a suggestion of whoever pastes it, if it matters under whose name.
+    const me = !moves && options.author?.id !== s.author.id ? options.author : undefined;
+    const rest = withRanges(s, rangesOf(s).map((r) => ({ start: place(r.start), end: place(r.end) })));
     return [{
-      ...rest, ...(moves ? {} : { id: freshId(), ...(options.same ? { copyOf: s.id } : {}) }), ...(me ? { author: me } : {}),
+      ...rest, ...(moves ? {} : { id: freshId() }), ...(me ? { author: me, createdAt: Date.now() } : {}),
       ...(s.groupId !== undefined ? { groupId: groups.get(s.groupId)! } : {}),
       ...(s.structural ? { structural: relocated(s.structural, place, block, (kind, id) => ids[kind][id] ?? id) } : {}),
     }];

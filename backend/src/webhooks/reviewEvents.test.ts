@@ -137,6 +137,14 @@ describe.each(kinds)("review events with %s", (_name, enabled, make, instances) 
     await post("ada", op);
     await post("ada", thread("t2", "New"));
     expect((await events(1)).map((e) => e.threadId)).toEqual(["t2"]);
+
+    // Nor is anybody told of a copy, pasted with its text, or mentioned again.
+    await post("ada", thread("m", "@Bob", [person("bob")]));
+    expect((await events(2)).map((e) => e.event).sort()).toEqual(["comment.created", "comment.mention"]);
+    const { t } = thread("m2", "@Bob", [person("bob")]) as Extract<ReviewOp, { type: "addThread" }>;
+    for (const who of ["ada", "eve"]) await post(who, { type: "addThread", t: { ...t, id: `m-${who}`, comments: [{ ...t.comments[0]!, id: `m-${who}-1`, copyOf: "m-1" }] } });
+    await post("ada", thread("t3", "New"));
+    expect((await events(1)).map((e) => e.threadId)).toEqual(["t3"]);
   });
 
   it.runIf(enabled)("sends nobody what they didn't ask for", async () => {
