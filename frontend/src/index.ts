@@ -198,6 +198,7 @@ import {
   setRowPropsCmd,
   setTablePropsAtSelectionCmd,
   besideFormChoice,
+  allSoFar,
   keepingFormField,
   overPlaceholder,
   selectedTemporary,
@@ -2723,7 +2724,7 @@ export function createEditor(
   const applyRemote = (next: Document, via: Op[], ownEnd: DocPosition | null = null, by?: string, typedNow: DocPosition | null = null): void => {
     takeBlank();
     const before = doc;
-    let sel = selection;
+    let sel = selection && allSoFar(doc, selection);
     const backwards = sel !== null && comparePositions(tree, sel.anchor, sel.focus, scope()) > 0;
     const typing = sel !== null && ownEnd !== null && isCollapsed(sel) && sel.focus.blockId === ownEnd.blockId && sel.focus.offset === ownEnd.offset;
     let inBody = activeStory && savedBodySelection; // where one goes back to from a header

@@ -326,6 +326,14 @@ function endOfText(doc: EditorState["doc"], { blockId }: DocPosition): DocPositi
   return last ? { blockId: last.id, offset: textOfRuns(last.runs).length } : null;
 }
 
+/** Everything that was selected, before others edit: what they make isn't in it. It ends with the text, not in a
+ *  note, where only "everything" can end. */
+export function allSoFar(doc: EditorState["doc"], sel: DocSelection): DocSelection {
+  if (!sel.all) return sel;
+  const { all: _, ...rest } = sel;
+  return { ...rest, anchor: endOfText(doc, sel.anchor) ?? sel.anchor, focus: endOfText(doc, sel.focus) ?? sel.focus };
+}
+
 /** The pictures and drawings above the first text and below the last, also in tables without text. */
 function besideText(doc: EditorState["doc"], from: DocPosition, to: DocPosition): Block[] {
   const [a, z] = [locateParagraph(doc, from.blockId), locateParagraph(doc, to.blockId)];

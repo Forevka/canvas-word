@@ -1,14 +1,14 @@
 // "Select all" means what has no letters as well.
 import { describe, expect, it } from "vitest";
 import {
-  applyOps, blankDocument, bodyParagraphs, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, excerptOf, isHiddenParagraph, rejectAllSuggestions, textOfRuns,
+  applyEdit, applyOps, blankDocument, bodyParagraphs, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, excerptOf, isHiddenParagraph, rejectAllSuggestions, textOfRuns,
   type Block, type DocSelection, type Document, type Op, type Paragraph, type TableBlock,
 } from "@cw/shared";
 import { copyRange } from "../input/clipboard";
 import { registerMediaBytes } from "../media/store";
 import { Suggesting } from "../review/test-suggesting";
 import { selectionIn, selectionPast } from "../sync/caret";
-import { deleteBackward, insertText } from "./commands";
+import { allSoFar, deleteBackward, insertText } from "./commands";
 
 const mediaId = await registerMediaBytes(new Uint8Array([1]), "image/png");
 const para = (id: string, text: string, hidden = false): Paragraph => ({ kind: "paragraph", id, revision: 0, runs: [{ text, style: { ...DEFAULT_CHAR_STYLE, ...(hidden ? { hidden } : {}) } }], style: DEFAULT_PARA_STYLE });
@@ -85,6 +85,15 @@ describe("everything is selected", () => {
     const op: Op = { type: "insertBlock", at: 5, block: picture("theirs") } as unknown as Op;
     expect(selectionPast(whole, op, (p) => p, null, false).all).toBeUndefined();
     expect(selectionIn(letter, letter, whole)?.all).toBeUndefined();
+  });
+  it("can still be deleted after somebody else's edit, though it ended in a note", () => {
+    const refers = para("a", "One");
+    refers.runs.push({ text: "1", style: { ...DEFAULT_CHAR_STYLE, footnoteRef: "f" } });
+    const doc: Document = { ...docOf(refers, para("b", "Two")), footnotes: { f: [para("n", "A note")] } };
+    const theirs: Op = { type: "insertText", at: { blockId: "b", offset: 1 }, text: "x" };
+    const done = applyEdit(doc, theirs);
+    const selection = selectionPast(allSoFar(doc, all("a", "n", 6)), theirs, done.mapPosition, null, false);
+    expect(after(done.doc, selection).blocks.map((b) => textOfRuns((b as Paragraph).runs))).toEqual([""]);
   });
   // What is cut is what is copied: nothing is lost, and nothing is there twice after pasting.
   it("cuts exactly what it copies, whatever the document is made of", () => {
