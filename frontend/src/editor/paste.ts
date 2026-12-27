@@ -317,10 +317,12 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
           };
         }),
       }));
-      const out: TableBlock = { kind: "table", id: freshId(), revision: 0, rows: built };
+      const out: TableBlock = { kind: "table", id: freshId(), revision: 0, rows: built, ...(t.align ? { align: t.align } : {}) };
       const grid = buildTableGrid(out);
       const widths = t.widthsPx?.length === grid.cols ? t.widthsPx : columnWidths(grid, (s) => t.rows[s.ri]![s.ci]![t.percent ? "widthPercent" : "widthPx"]);
       const lined = t.rows.some((r) => r.some((c) => c.borders));
+      // Without lines on purpose.
+      if (lined && t.rows.every((r) => r.every((c) => !c.borders || Object.keys(c.borders).length === 0))) out.defaultBorders = {};
       // Rows of different lengths get empty cells at their end.
       grid.slots.forEach((row, ri) => {
         for (let ci = 0; ci < grid.cols; ci++) {

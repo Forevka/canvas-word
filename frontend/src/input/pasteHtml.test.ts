@@ -160,6 +160,20 @@ describe("the lines and widths of a table", () => {
     expect(t.widthsPx).toEqual([80, 120, 100]);
   });
 
+  it("reads where a table stands from its margins and from what is around it, but not from centred text", () => {
+    const table = (attrs = ""): string => `<table ${attrs}><tr><td>a</td><td>b</td></tr></table>`;
+    const align = (html: string): string | undefined => tableOf(html).align;
+    expect(align(`<div align="center">${table()}</div>`)).toBe("center");
+    expect(align(`<div align="right"><div>${table()}</div></div>`)).toBe("right");
+    expect(align(`<center>${table()}</center>`)).toBe("center");
+    expect(align(`<div style="text-align: -webkit-center">${table()}</div>`)).toBe("center");
+    expect(align(table('align="center"'))).toBe("center");
+    for (const margin of ["margin: 0 auto", "margin: 1em auto 2em", "margin-left: auto; margin-right: auto", "margin: 0; margin-left: auto; margin-right: auto"]) expect(align(table(`style="${margin}"`)), margin).toBe("center");
+    for (const margin of ["margin-left: auto", "margin: 0 0 0 auto"]) expect(align(table(`style="${margin}"`)), margin).toBe("right");
+    for (const left of [table(), table('style="margin-right: auto"'), `<div style="text-align: center">${table()}</div>`, `<div align="center"><div align="left">${table()}</div></div>`]) expect(align(left), left).toBeUndefined();
+    expect((read(`<div align="center">a</div>${table()}`).blocks[1] as PastedTable).align).toBeUndefined();
+  });
+
   it("reads widths in percent, if all are", () => {
     const cells = `<tr><td width="30%" style="width:30.0%">a</td><td style="width:70.0%">b</td></tr>`;
     expect(tableOf(word(cells).replace("<table", '<table width="80%"'))).toMatchObject({ percent: 80, rows: [[{ widthPercent: 30 }, { widthPercent: 70 }]] });

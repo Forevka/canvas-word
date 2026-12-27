@@ -60,6 +60,7 @@ export interface PastedTable {
   widthsPx?: number[];
   /** Of the text's width, if the source counts that way for the cells as well. */
   percent?: number;
+  align?: "center" | "right";
 }
 
 /** A list of sources, which is made from what is cited where it goes. */
@@ -218,7 +219,7 @@ function declarations(text: string, into: Css = new Map()): Css {
 /** What `Reader` asks of a style sheet. A rule goes for thousands of elements, so the rest isn't kept. */
 const USED = new Set([
   "background", "background-color", "break-before", "color", "direction", "display", "font-family", "font-size", "font-style", "font-weight",
-  "list-style-type", "margin", "margin-bottom", "margin-left", "margin-top", "mso-element", "mso-hide", "mso-highlight", "mso-list", "mso-tab-count",
+  "list-style-type", "margin", "margin-bottom", "margin-left", "margin-right", "margin-top", "mso-element", "mso-hide", "mso-highlight", "mso-list", "mso-tab-count",
   "page-break-before", "text-align", "text-decoration", "text-decoration-line", "text-indent", "vertical-align", "white-space", "width", "height",
 ]);
 
@@ -350,6 +351,8 @@ class Reader {
   /** The HTML list that ended last, for one that goes on with `start`. */
   private lastList: { list: number; level: number; at: number } | null = null;
   private breakBefore = false;
+  /** The `align` of what is around, which goes for tables too. Centred text doesn't move them. */
+  private around = "";
   private readonly markers = new Map<HtmlNode, string>();
 
   constructor(private readonly sheet: Sheet, private readonly office: boolean) {}
@@ -469,6 +472,8 @@ class Reader {
     if (!BLOCKS.has(tag)) return this.children(node, inner, keep);
 
     this.end();
+    const { around } = this;
+    this.around = tag === "CENTER" ? "center" : /^-(?:webkit|moz)-(\w+)$/.exec(css.get("text-align") ?? "")?.[1] ?? (attr("align").toLowerCase() || around);
     this.next = this.paragraph(tag, css, attr, node);
     const targets = parseTargets(attr("data-cw-targets"));
     if (targets) this.next.targets = targets;
@@ -478,6 +483,7 @@ class Reader {
       for (const r of this.runs) r.style = headingStyle(r.style);
     } else this.children(node, inner, keep);
     this.end(tag === "P" || tag === "LI");
+    this.around = around;
   }
 
   private paragraph(tag: string, css: Css, attr: (name: string) => string, node: HtmlNode): Omit<PastedText, "kind" | "runs"> {
@@ -632,7 +638,8 @@ class Reader {
       for (const row of rows) for (const c of cellsOf(row)) this.children(c, style, false), this.end();
       return;
     }
-    const base = charOf("TABLE", this.css(node), style, null);
+    const css = this.css(node);
+    const base = charOf("TABLE", css, style, null);
     const out = rows.map((row) => {
       const rowStyle = charOf("TR", this.css(row), base, null);
       return cellsOf(row).map((c) => this.cell(c, rowStyle));
@@ -648,11 +655,16 @@ class Reader {
     const fits = count <= MAX_SPAN && spans.reduce((n, span) => n + span, 0) === count;
     const widths = fits ? cols.flatMap((c, i) => new Array<number | undefined>(spans[i]!).fill(widthOf(this.css(c), c.getAttribute?.("width") ?? "").widthPx)) : [];
     const known = widths.length === count && widths.every((w) => w !== undefined);
+    const sides = (css.get("margin") ?? "").split(/\s+/);
+    const right = css.get("margin-right") ?? sides[1] ?? sides[0];
+    const left = css.get("margin-left") ?? sides[3] ?? sides[1] ?? sides[0];
+    const align = left === "auto" ? (right === "auto" ? "center" : "right") : attr("align").toLowerCase() || this.around;
     this.out.push({
       kind: "table",
       rows: out,
+      ...(align === "center" || align === "right" ? { align } : {}),
       ...(known ? { widthsPx: widths as number[] } : {}),
-      ...(out.flat().every((c) => c.widthPercent) ? { percent: Math.min(100, widthOf(this.css(node), attr("width")).widthPercent ?? 100) } : {}),
+      ...(out.flat().every((c) => c.widthPercent) ? { percent: Math.min(100, widthOf(css, attr("width")).widthPercent ?? 100) } : {}),
     });
   }
 
