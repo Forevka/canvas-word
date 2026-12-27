@@ -102,7 +102,7 @@ export interface PaintCtx {
     family: string,
     bold: boolean,
     italic: boolean,
-  ) => Array<{ text: string; pdfkitName: string; widthAt: (sizePx: number) => number; /** A space that stays as wide as it is in a justified line. */ fixed?: boolean }>;
+  ) => Array<{ text: string; pdfkitName: string; widthAt: (sizePx: number) => number }>;
   /** Image bytes for a src, or undefined if unresolved/unsupported. */
   image: (src: string) => Uint8Array | undefined;
   warn: (code: string, detail?: string) => void;
@@ -144,7 +144,7 @@ function directions(text: string, level: number): { text: string; rtl: boolean }
  *  `level` is the bidi embedding level of a fragment in a line that has been reordered.
  *  `spaced` is the letter spacing of the run and the width that the text was laid out with. */
 function drawText(ctx: PaintCtx, text: string, family: string, s: { bold?: boolean; italic?: boolean }, sizePx: number, color: string, x: number, baselineY: number, wordSpacing = 0, level = 0, spaced?: { px: number; width: number; hang: number }): void {
-  const segments = (t: string) => ctx.textSegments?.(t, family, !!s.bold, !!s.italic) ?? [{ text: t, pdfkitName: ctx.font(family, !!s.bold, !!s.italic), widthAt: () => 0, fixed: false }];
+  const segments = (t: string) => ctx.textSegments?.(t, family, !!s.bold, !!s.italic) ?? [{ text: t, pdfkitName: ctx.font(family, !!s.bold, !!s.italic), widthAt: () => 0 }];
   // Tc is added after every glyph, and a mark that no letter has ready made is a glyph of its own.
   // Such text, and joined letters as on screen, is not spaced: its spaces are, and the whole is stretched.
   const stretched = !!spaced && (JOINED_SCRIPT.test(text) || /\p{M}/u.test(text.normalize("NFC")));
@@ -160,13 +160,18 @@ function drawText(ctx: PaintCtx, text: string, family: string, s: { bold?: boole
     const own = inColors(t).flatMap((piece) => {
       const words = wordSpacing ? piece.text.match(/[^ ]* |[^ ]+/g)! : [piece.text];
       const parts = spacing && RTL_CHAR.test(t) ? words.flatMap((w) => [...graphemes.segment(w)].map((g) => g.segment)) : words;
-      return parts.flatMap(segments).map((seg) => ({ ...seg, rtl, color: piece.color ?? color }));
+      return parts.flatMap((part, n) => {
+        // Kerning goes on across a space, and is in the width of the space only if the next letter is there.
+        const next = !rtl && part.endsWith(" ") ? /^[\p{L}\p{N}\p{P}]\p{M}*/u.exec(parts[n + 1] ?? "")?.[0] : undefined;
+        const both = next ? segments(part + next) : [];
+        // Counted here: a face without a non-breaking space draws an ordinary one, which isn't widened.
+        return (both.at(-1)?.text === next && next ? both.slice(0, -1) : segments(part)).map((seg, i, all) => ({ ...seg, rtl, color: piece.color ?? color, spaces: i === all.length - 1 && part.endsWith(" ") ? 1 : 0 }));
+      });
     });
     return rtl ? own.reverse() : own;
   });
-  const spaces = (seg: (typeof segs)[number]): number => (seg.fixed ? 0 : seg.text.split(" ").length - 1);
   if (stretched) {
-    const laid = segs.reduce((w, seg) => w + seg.widthAt(sizePx) + spaces(seg) * wordSpacing, 0);
+    const laid = segs.reduce((w, seg) => w + seg.widthAt(sizePx) + seg.spaces * wordSpacing, 0);
     ctx.doc.save().scale(spaced!.width / (laid || spaced!.width), 1, { origin: [x, baselineY] });
   }
   for (const seg of segs) {
@@ -181,7 +186,7 @@ function drawText(ctx: PaintCtx, text: string, family: string, s: { bold?: boole
     // A ligature would get one spacing where its letters were given one each.
     const features = spacing ? { features: { liga: false, clig: false, dlig: false }, characterSpacing: spacing } : turns ? { features: [] } : {};
     ctx.doc.font(seg.pdfkitName).fontSize(sizePx).fillColor(seg.color).text(drawn, x, baselineY, { lineBreak: false, baseline: "alphabetic", ...(features as { characterSpacing?: number }) });
-    x += seg.widthAt(sizePx) + spaces(seg) * wordSpacing + (spacing && spacing * countGraphemes(seg.text));
+    x += seg.widthAt(sizePx) + seg.spaces * wordSpacing + (spacing && spacing * countGraphemes(seg.text));
   }
   if (stretched) ctx.doc.restore();
 }

@@ -130,7 +130,7 @@ async function renderPdfInner(docs: Iterable<Document>, opts: RenderPdfOptions, 
     register(primary, family);
     return segmentByFace(text, primary).flatMap(dividedAtKerns).map((seg) => {
       if (seg.missing) missing.add(seg.missing);
-      return { text: seg.text, pdfkitName: register(seg.face, family), widthAt: (sizePx) => segmentWidth(seg, sizePx), ...(seg.em === undefined ? {} : { fixed: true }) };
+      return { text: seg.text, pdfkitName: register(seg.face, family), widthAt: (sizePx) => segmentWidth(seg, sizePx) };
     });
   };
 
