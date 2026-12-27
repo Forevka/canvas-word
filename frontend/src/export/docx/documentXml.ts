@@ -703,7 +703,7 @@ function continueCellXml(m: PendingMerge, read: XmlNode | undefined): string {
   const pr: string[] = [];
   const was = read && childOf(read, "w:tcPr");
   if (preferredWidth && (!was || m.width !== undefined)) pr.push(cellWidthXml(preferredWidth, m.width));
-  if (was) pr.push(...children(was).filter((c) => c.tagName !== "w:tcW" || m.width === undefined).map((c) => xmlOf(c, PLAIN) ?? ""));
+  if (was) pr.push(...children(was).filter((c) => c.tagName !== "w:tcBorders" && (c.tagName !== "w:tcW" || m.width === undefined)).map((c) => xmlOf(c, PLAIN) ?? ""));
   else if (margin) pr.push(cellMarginXml("w:tcMar", margin));
   if (m.span > 1) pr.push(el("w:gridSpan", { "w:val": m.span })); // gridSpan precedes vMerge per CT_TcPr
   pr.push(el("w:vMerge", { "w:val": "continue" }));
@@ -714,6 +714,14 @@ function continueCellXml(m: PendingMerge, read: XmlNode | undefined): string {
     if (borders.right) b.right = borders.right;
     if (isFinalBand && borders.bottom) b.bottom = borders.bottom;
     const none = m.none.filter((e) => e !== "top" && (e !== "bottom" || isFinalBand));
+    // A file may switch a line off beside one row of the merged cell only.
+    const said = was && childOf(was, "w:tcBorders");
+    for (const side of ["left", "right", "bottom"] as const) {
+      const edge = said && childOf(said, `w:${side}`);
+      if (!edge || !(edge.attributes["w:val"] === "nil" || (edge.attributes["w:val"] === "none" && Number(edge.attributes["w:sz"])))) continue;
+      delete b[side];
+      if (!none.includes(side)) none.push(side);
+    }
     if (b.left || b.right || b.bottom || none.length > 0) pr.push(bordersXml("w:tcBorders", b, none));
   }
   const p = read && childOf(read, "w:p");

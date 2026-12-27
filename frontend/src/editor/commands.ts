@@ -2730,6 +2730,13 @@ export interface BorderEdgeFlags {
   insideV?: boolean;
 }
 
+/** Without what a file said of the continued cells of its merged ones: lines set here are for all of them. */
+function withoutContinued(row: TableRow): TableRow {
+  if (row.props?.carried?.["w:tr"] === undefined) return row;
+  const { "w:tr": _, ...carried } = row.props.carried;
+  return { ...row, props: { ...row.props, carried } };
+}
+
 /** Apply (spec) or clear (spec=null) borders on the targeted edges of every cell
  *  in the range. Each cell's physical edge is an OUTER edge when it lies on the
  *  selection perimeter and an INTERIOR edge otherwise, so the same flag set drives
@@ -2767,7 +2774,7 @@ export function setCellsBordersCmd(spec: CellBorder | null, edges: BorderEdgeFla
       return { ...cell, borders };
     });
     if (!changed) return null;
-    return tr([structureOp(found.table, rows)], state.selection, "command");
+    return tr([structureOp(found.table, rows.map(withoutContinued))], state.selection, "command");
   };
 }
 
@@ -3561,7 +3568,7 @@ export function setTablePropsAtSelectionCmd(patch: TablePropsPatch): Command {
       };
       return { ...cell, borders: Object.fromEntries(Object.entries(edges).filter(([, line]) => line)) };
     });
-    return tr([{ type: "setTableProps", blockId: table.id, patch }, structureOp(table, rows)], state.selection, "command");
+    return tr([{ type: "setTableProps", blockId: table.id, patch }, structureOp(table, rows.map(withoutContinued))], state.selection, "command");
   };
 }
 

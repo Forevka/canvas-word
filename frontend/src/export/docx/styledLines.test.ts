@@ -2,7 +2,8 @@
 // What Word draws for each of these was measured in Word.
 import { strFromU8, unzipSync } from "fflate";
 import { describe, expect, it } from "vitest";
-import type { Document, TableBlock } from "@cw/shared";
+import { applyOp, type Document, type TableBlock } from "@cw/shared";
+import { setCellsBordersCmd } from "../../editor/commands";
 import { makeDocx, CONTENT_TYPES_XML, documentXml, relsXml, REL_TYPES } from "../../import/docx/fixture";
 import { runImport } from "../../import/docx/pipeline";
 import { writeDocx } from "./writeDocx";
@@ -66,5 +67,32 @@ describe("the lines of a table style that are switched off", () => {
     const bars = doc("BarsOnTop");
     expect((bars.blocks[0] as TableBlock).rows[0]!.cells[0]!.borders!.right!.style).toBe("double");
     expect(thrice(bars)).toEqual(same(GRID));
+  });
+});
+
+describe("a merged cell with a line switched off beside one of its rows only", () => {
+  const tc = (merge: string, lines = ""): string => `<w:tc><w:tcPr>${merge}${lines && `<w:tcBorders>${lines}</w:tcBorders>`}</w:tcPr><w:p/></w:tc>`;
+  const tbl = `<w:tbl><w:tblPr><w:tblBorders>${edges("single", ALL)}</w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr>${tc('<w:vMerge w:val="restart"/>')}</w:tr><w:tr>${tc("<w:vMerge/>", edges("nil", ["left"]))}</w:tr></w:tbl><w:p/>`;
+  const read = (): Document => runImport(makeDocx({ "[Content_Types].xml": CONTENT_TYPES_XML, "word/document.xml": documentXml(tbl) })).doc;
+  const below = (d: Document): string => /<w:vMerge w:val="continue"\/>.*?<\/w:tcPr>/.exec(xml(d))![0];
+
+  it("keeps it off there through saves", () => {
+    let d = read();
+    for (let i = 0; i < 3; i++) {
+      expect(below(d)).toContain('<w:left w:val="nil"/>');
+      d = runImport(writeDocx(d).bytes).doc;
+    }
+  });
+
+  it("has it again once lines are set here", () => {
+    const d = read();
+    const table = d.blocks[0] as TableBlock;
+    const first = table.rows[0]!.cells[0]!.blocks[0]!;
+    const all = { top: true, right: true, bottom: true, left: true, insideH: true, insideV: true };
+    const line = { color: "#ff0000", widthPx: 2 };
+    const sel = { tableId: table.id, anchor: { row: 0, col: 0 }, focus: { row: 0, col: 0 } };
+    const at = { blockId: first.id, offset: 0 };
+    const t = setCellsBordersCmd(line, all, sel)({ doc: d, selection: { anchor: at, focus: at } })!;
+    expect(below(t.ops.reduce((x, op) => applyOp(x, op).doc, d))).toContain('<w:left w:val="single"');
   });
 });

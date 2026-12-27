@@ -135,12 +135,12 @@ export function carryExceptions(tr: XmlNode, tblPr: XmlNode | undefined): Carrie
 }
 
 /** The cells of a row that continue one above, without what is in them: they count for how high
- *  the row is, and aren't in the model. */
+ *  the row is, and aren't in the model. Their lines say where one is off beside this row only. */
 export function carryContinued(tr: XmlNode): Carried | undefined {
   const cells = els(tr, "w:tc").flatMap((tc) => {
     const merge = el(el(tc, "w:tcPr") ?? tc, "w:vMerge");
     if (!merge || (attr(merge, "w:val") ?? "continue") !== "continue") return [];
-    const own = children(el(tc, "w:tcPr")!).filter((c) => /^w:(?:tcW|tcMar|vAlign)$/.test(c.tagName));
+    const own = children(el(tc, "w:tcPr")!).filter((c) => /^w:(?:tcW|tcBorders|tcMar|vAlign)$/.test(c.tagName));
     const p = el(tc, "w:p");
     const mark = p && children(p).filter((c) => c.tagName === "w:pPr").map((c) => ({ ...c, children: children(c).filter((x) => /^w:(?:pStyle|keepNext|keepLines|spacing|ind|contextualSpacing|snapToGrid|jc|rPr)$/.test(x.tagName)) }));
     return [{ ...tc, attributes: {}, children: [{ ...tc, tagName: "w:tcPr", attributes: {}, children: own }, ...(p ? [{ ...p, attributes: {}, children: mark! }] : [])] }];
