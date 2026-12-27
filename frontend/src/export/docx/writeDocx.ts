@@ -154,6 +154,7 @@ export function writeDocx(
     parts: carriedParts,
     mode,
     kerned,
+    tableStyles: doc.tableStyles,
     tableRoom: tableRoom(doc.blocks, (i) => (columnOfTable?.get(doc.blocks[i]!.id) ?? 0) * 15 || room(i)),
     ...(rowRoom ? { rowRoom } : {}),
     evenAndOdd,
@@ -206,6 +207,7 @@ export function writeDocx(
       ...(bandFields ? { fields: bandFields } : {}),
       mode,
       kerned,
+      tableStyles: doc.tableStyles,
       tableRoom: tableRoom(blocks, () => textWidth(section)),
       ...(rowRoom ? { rowRoom } : {}),
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands

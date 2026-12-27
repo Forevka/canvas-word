@@ -1933,10 +1933,8 @@ function parseTable(tbl: XmlNode, ctx: ParseCtx): IRTable {
   if (carried) table.carried = carried;
   const tblGrid = el(tbl, "w:tblGrid");
   if (tblGrid) {
-    const widths = els(tblGrid, "w:gridCol")
-      .map((col) => numAttr(col, "w:w"))
-      .filter((w): w is number => w !== undefined && w > 0);
-    if (widths.length > 0) {
+    const widths = els(tblGrid, "w:gridCol").map((col) => Math.max(0, numAttr(col, "w:w") ?? 0));
+    if (widths.some((w) => w > 0)) {
       table.colWidthsTwips = widths;
       table.carried = { ...table.carried, ...carriedGrid(widths), "w:tblLayout": "<w:tblLayout/>", ...carry(el(tbl, "w:tblPr"), CARRY.tableSize) };
     }

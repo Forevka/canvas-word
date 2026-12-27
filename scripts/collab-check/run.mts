@@ -139,11 +139,12 @@ const until = async (what: string, cond: () => Promise<boolean>, ms = 15_000): P
   }
 };
 /** Click into the first line. The page is the tall, wide canvas (the ribbon has some
- *  too), and a document that was only just set is painted a frame later. */
+ *  too), and a document that was only just set, or scrolled, is painted a frame later. */
 const clickText = async (p: Page): Promise<void> => {
   const find = (): Promise<{ x: number; y: number } | null> =>
     p.locator("#editor").evaluate((h) => {
-      const r = [...h.querySelectorAll("canvas")].map((c) => c.getBoundingClientRect()).find((c) => c.width > 500 && c.height > 500);
+      h.querySelector(".cw-app")!.scrollTop = 0;
+      const r = [...h.querySelectorAll("canvas")].map((c) => c.getBoundingClientRect()).find((c) => c.width > 500 && c.height > 500 && c.y > 0);
       return r ? { x: r.x, y: r.y } : null;
     });
   let box = await find();
@@ -979,6 +980,23 @@ try {
     await ada.evaluate(() => (window as any).editor.acceptAllSuggestions());
     await until("it accepted", async () => (await left(cy)) === 0 && !(await text(cy)).includes("line 5"));
     await ada.evaluate(() => (window as any).editor.setMode("edit"));
+  });
+
+  await step("what somebody else writes doesn't scroll the page away from what is being read", async () => {
+    await type(ada, Array.from({ length: 80 }, (_, i) => `\nmore ${i}`).join(""));
+    await until("the lines", async () => (await text(cy)).endsWith("more 79"));
+    await type(cy, "CYHERE");
+    await until("cy's word", async () => (await text(ada)).endsWith("CYHERE"));
+    const scrolled = (p: Page, to?: number): Promise<number> =>
+      p.locator("#editor .cw-app").evaluate((e, top) => { if (top !== undefined) e.scrollTop = top; return Math.round(e.scrollTop); }, to);
+    assert((await scrolled(cy)) > 500, "typing at the end shows the end");
+    await scrolled(cy, 0);
+    // In front of cy's caret, which goes along with it.
+    await ada.keyboard.press("Home");
+    await ada.keyboard.type("ADAFIRST ");
+    await until("it at the other end", async () => (await text(cy)).includes("ADAFIRST"));
+    await cy.waitForTimeout(200);
+    assert.equal(await scrolled(cy), 0);
   });
 
   assert.deepEqual(errors, []);

@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { strToU8, zipSync } from "fflate";
 import { build } from "vite-latest";
+import { checkCaretInView } from "./caret.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const frontend = join(here, "../../frontend");
@@ -590,6 +591,29 @@ try {
       await a.whenReady();
     });
     assert((await page.locator("#a canvas").count()) > 0);
+  });
+
+  await step("a message goes with the editor that showed it, and only that", async () => {
+    await page.evaluate(async () => {
+      window.b = new WordCanvas({ container: document.getElementById("b") });
+      await b.whenReady();
+    });
+    const messages = page.locator("body > div > [role=status]", { hasText: "Select the text to comment on first." });
+    for (const id of ["a", "b"]) {
+      await clickInto(id);
+      await page.keyboard.press("Control+End");
+      await page.keyboard.press("Enter"); // there is no word here to comment on
+      await page.keyboard.press("Control+Alt+m");
+    }
+    assert.equal(await messages.count(), 2);
+    await page.evaluate(() => b.destroy());
+    assert.equal(await messages.count(), 1);
+    await page.evaluate(() => a.destroy());
+    assert.equal(await messages.count(), 0);
+    await page.evaluate(async () => {
+      window.a = new WordCanvas({ container: document.getElementById("a") });
+      await a.whenReady();
+    });
   });
 
   await step("nothing keeps an editor in memory that is destroyed", async () => {
@@ -1253,6 +1277,14 @@ try {
     assert.deepEqual(failed, []);
     await bundled.close();
   });
+
+  const reading = await browser.newPage({ viewport: { width: 1300, height: 800 } });
+  await watch(reading);
+  reading.on("pageerror", (e) => errors.push(String(e)));
+  await reading.goto(origin);
+  await reading.waitForFunction(() => window.loaded);
+  await checkCaretInView(reading, step);
+  await reading.close();
 
   await step("nothing left the page's origin, and nothing threw", () => {
     assert.deepEqual(outside, []);

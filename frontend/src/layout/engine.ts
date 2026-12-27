@@ -13,8 +13,8 @@ import {
 } from "@chenglou/pretext/rich-inline";
 import type { Block, CellBorder, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, ObjectSpacing, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
-import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, makesRoom, resolveSections, sameSheet, sliceRuns, turnedBox, verticalRowHeights } from "@cw/shared";
-import { displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type DisplayDocument, type References, type ShownRange } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, resolveSections, sameSheet, sliceRuns, turnedBox, makesRoom, verticalRowHeights } from "@cw/shared";
+import { withTableLines, displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type DisplayDocument, type References, type ShownRange } from "@cw/shared";
 import { pagedBands, type PagedBands } from "./pageReferences";
 import { placeLists } from "./derivedText";
 // Section resolution moved to the shared model core; re-export so existing
@@ -25,7 +25,7 @@ import type { InlineFragment, LayoutTree, LineBox, Page, PlacedBlock, PlacedImag
 import { dividesWord, longestWord, PrepareCache, prepareRunSegment, setActiveCjkFallback, setActiveArabicFallback, setActiveHebrewFallback, applyCjkLocale, type PreparedSegment, type Spaces } from "./prepareCache";
 import { charStyleToFont, measureTextWidth } from "./metrics";
 import { placeWatermark } from "./watermark";
-import { widthScale, PARA_DECOR_OUTSET_PX } from "../paint/paintStyle";
+import { innerSpacingPx, widthScale, PARA_DECOR_OUTSET_PX } from "../paint/paintStyle";
 import { baseLevelFor, effectiveAlign, hasRtlChars, levelsFor, visualOrder } from "./bidi";
 import { setActiveFontRegistry, type CustomFontRegistry } from "../fonts/customRegistry";
 import { equationBox, EQUATION_DISPLAY_PX } from "./math/equationLayout";
@@ -786,7 +786,7 @@ function innerSpaces(seg: PreparedSegment, line: RichInlineLine): { count: numbe
   let [count, width, last] = [0, 0, 0];
   line.fragments.forEach((f, i) => {
     const { style } = seg.runs[f.itemIndex]!;
-    last = measureTextWidth(" ", charStyleToFont(style)) + (style.letterSpacingPx ?? 0);
+    last = measureTextWidth(" ", charStyleToFont(style)) * widthScale(style) + (style.letterSpacingPx ?? 0);
     const own = countSpaces(i === line.fragments.length - 1 ? f.text.trimEnd() : f.text);
     if (f.gapBefore > 0) count += seg.spaces?.get(f.itemIndex)?.reduce((n, s) => n + s.end - s.start, 0) ?? 1;
     count += own;
@@ -870,10 +870,7 @@ function breakNextLine(
       continue;
     }
     if (!BLANK.test(f.text)) extent = highest(extent, textExtent(p.style, run.tall ?? run.style, f.text));
-    // Character width scaling (w:w): pretext measures the natural advance; the run
-    // occupies that × the scale, so reserve the scaled width here and advance by it.
-    // scale === 1 (the common case) leaves occupiedWidth byte-identical.
-    const occupied = f.occupiedWidth * widthScale(run.style);
+    const occupied = f.occupiedWidth; // scaled text (w:w) was measured as wide as it is drawn, see scaleWidths
     if (f.text.length > 0) {
       const m = mapFragmentToRun(run.text, runCursors[f.itemIndex]!, f.text);
       runCursors[f.itemIndex] = m.end;
@@ -929,7 +926,7 @@ function setTrails(p: Paragraph, lines: EndedLine[]): void {
       const from = Math.max(0, start - at);
       const to = Math.min(text.length, end - at);
       if (from < to) {
-        const space = style.hidden ? 0 : (measureTextWidth(" ", charStyleToFont(style)) + (style.letterSpacingPx ?? 0)) * widthScale(style);
+        const space = style.hidden ? 0 : measureTextWidth(" ", charStyleToFont(style)) * widthScale(style) + (style.letterSpacingPx ?? 0);
         for (let k = from; k < to; k++) {
           if (text[k] === " ") x = rtl ? Math.min(x, Math.max(left - TRAIL_BEYOND, x - space)) : Math.max(x, Math.min(right + TRAIL_BEYOND, x + space));
           else if (text[k] === "\t") {
@@ -982,7 +979,7 @@ function decimalPrefixWidth(runs: Run[]): number {
   // period, so a thousands comma in "$1,234.50" doesn't hijack the alignment.
   let m = text.indexOf(".");
   if (m < 0) m = text.indexOf(",");
-  return measureTextWidth(m < 0 ? text : text.slice(0, m + 1), font);
+  return measureTextWidth(m < 0 ? text : text.slice(0, m + 1), font) * widthScale(runs[0]?.style ?? DEFAULT_DECIMAL_STYLE);
 }
 const DEFAULT_DECIMAL_STYLE = { fontFamily: "Georgia, serif", fontSizePx: 16 } as CharStyle;
 
@@ -1254,7 +1251,7 @@ function splitFragByLevel(rf: RawFrag, levels: Int8Array): RawFrag[] {
   bounds.push(e - s);
   const font = charStyleToFont(frag.style);
   // Letter spacing is counted per character, as pretext does; the measure alone omits it.
-  const spacing = frag.style.letterSpacingPx ?? 0;
+  const spacing = innerSpacingPx(frag.style);
   const natural = (text: string): number => measureTextWidth(text, font) + (spacing && spacing * [...graphemes.segment(text)].length);
   const shown = frag.text.length - hang;
   const fullW = natural(frag.text.slice(0, shown)) || frag.width;
@@ -3319,7 +3316,7 @@ function layoutDocument(
         const modelLen = frag.endOffset - frag.startOffset;
         const oldWidth = frag.width;
         frag.text = sub;
-        frag.width = measureTextWidth(sub, charStyleToFont(frag.style));
+        frag.width = measureTextWidth(sub, charStyleToFont(frag.style)) * widthScale(frag.style) + (frag.style.letterSpacingPx ?? 0) * [...sub].length;
         // Displayed text ({page} -> "3") is shorter than the model run: collapse
         // every displayed cluster onto the field's model range so a caret lands at
         // the field's start/end, never mid-token (reuses the pretext offsetMap path).
@@ -4128,12 +4125,13 @@ interface CellListCtx {
 const EMPTY_LIST_CTX: CellListCtx = { indentOf: () => 0, markers: new Map() };
 
 function measureTable(
-  t: TableBlock,
+  table: TableBlock,
   contentWidth: number,
   getLines: GetLines,
   listCtx: CellListCtx,
   standOut = false,
 ): { rows: MeasuredRow[]; colWidths: number[]; height: number; tableWidth: number; xOffset: number } {
+  const t = withTableLines(table);
   const mode = t.widthMode ?? "fixed";
   const outer = standOut && t.rows[0]?.cells.length ? { left: cellMargin(t.rows[0].cells[0]!).left, right: cellMargin(t.rows[0].cells.at(-1)!).right } : { left: 0, right: 0 };
   const whole = contentWidth + (t.preferredWidth?.type === "pct" || mode !== "fixed" ? outer.left + outer.right : 0);
