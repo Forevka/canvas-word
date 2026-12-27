@@ -593,6 +593,29 @@ try {
     assert((await page.locator("#a canvas").count()) > 0);
   });
 
+  await step("a message goes with the editor that showed it, and only that", async () => {
+    await page.evaluate(async () => {
+      window.b = new WordCanvas({ container: document.getElementById("b") });
+      await b.whenReady();
+    });
+    const messages = page.locator("body > div > [role=status]", { hasText: "Select the text to comment on first." });
+    for (const id of ["a", "b"]) {
+      await clickInto(id);
+      await page.keyboard.press("Control+End");
+      await page.keyboard.press("Enter"); // there is no word here to comment on
+      await page.keyboard.press("Control+Alt+m");
+    }
+    assert.equal(await messages.count(), 2);
+    await page.evaluate(() => b.destroy());
+    assert.equal(await messages.count(), 1);
+    await page.evaluate(() => a.destroy());
+    assert.equal(await messages.count(), 0);
+    await page.evaluate(async () => {
+      window.a = new WordCanvas({ container: document.getElementById("a") });
+      await a.whenReady();
+    });
+  });
+
   await step("nothing keeps an editor in memory that is destroyed", async () => {
     await page.evaluate(async () => {
       const host = document.getElementById("b");
