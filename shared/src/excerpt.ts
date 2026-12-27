@@ -10,7 +10,7 @@ import { BAND_CONTAINERS, type Block, type Document, type Paragraph, type Run, t
 import { containerBlocks, sliceRuns, type Container, type Op } from "./model/ops";
 import type { DocPosition } from "./model/position";
 import { buildTableGrid, normalizeRect, type GridRect } from "./model/tableGrid";
-import { blockById, locateParagraph, paragraphsOf, textOfRuns, type ParaLocation } from "./model/text";
+import { blockById, isHiddenParagraph, locateParagraph, paragraphsOf, textOfRuns, type ParaLocation } from "./model/text";
 import { emptyReview, rangesOf, type ReviewLayer, type StructuralChange, type Suggestion } from "./review/model";
 import { isParagraphLook } from "./review/pageLayout";
 import { withRanges } from "./review/rebase";
@@ -110,11 +110,18 @@ function storyAt(doc: Document, { blockId }: DocPosition): Block[] | null {
   return where && containerBlocks(doc, where);
 }
 
+/** Hidden paragraphs before the first text and after the last stay where they are, also when all is cut. */
+function withoutHiddenEnds(story: Block[]): Block[] {
+  const hidden = story.map((b) => b.kind === "paragraph" && isHiddenParagraph(b));
+  const text = story.flatMap((b, i) => ((b.kind === "paragraph" || b.kind === "table") && !hidden[i] ? [i] : []));
+  return story.filter((_, i) => !hidden[i] || (i > text[0]! && i < text.at(-1)!));
+}
+
 /** What is selected between two places. Null if that isn't side by side. `all`: everything is
  *  selected, also what stands before the first letter and after the last. */
 export function excerptOf(doc: Document, review: ReviewLayer, from: DocPosition, to: DocPosition, all = false): Excerpt | null {
   const story = all ? storyAt(doc, from) : null;
-  if (story && story.length > 1) return withAll(doc, review, story, new Map());
+  if (story && (story.length > 1 || story[0]?.kind === "table")) return withAll(doc, review, withoutHiddenEnds(story), new Map());
   const found = blocksBetween(doc, from, to);
   if (!found) return null;
   const starts = new Map<string, number>();

@@ -33,10 +33,11 @@ export interface UndoEntry {
   takeBack?: (changed: boolean) => void;
 }
 
-const moveSelection = (sel: DocSelection | null, past: Op[]): DocSelection | null =>
-  sel && past.length > 0
-    ? { ...sel, anchor: mapPositionThrough(sel.anchor, past), focus: mapPositionThrough(sel.focus, past) }
-    : sel;
+const moveSelection = (sel: DocSelection | null, past: Op[]): DocSelection | null => {
+  if (!sel || past.length === 0) return sel;
+  const { all: _, ...rest } = sel; // what others made since isn't selected
+  return { ...rest, anchor: mapPositionThrough(sel.anchor, past), focus: mapPositionThrough(sel.focus, past) };
+};
 
 /** What an op does to which record; anchors move, so ops can't be compared as they are. */
 const recordOf = (op: ReviewOp): string =>

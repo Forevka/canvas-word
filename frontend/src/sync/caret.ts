@@ -31,8 +31,9 @@ export function endPast(end: DocPosition, op: Op, mapPosition: MapPosition): Doc
 /** A selection through somebody else's `op`. `ownEnd`: where what its owner typed last ends. A caret there
  *  stays there: behind the others' text, two who write at one spot would get their letters mixed. Any
  *  other goes along, or it would be left in the middle of what somebody is writing. A range doesn't grow by
- *  what others put at its end; `backwards`: that is its anchor. */
-export function selectionPast(sel: DocSelection, op: Op, mapPosition: MapPosition, ownEnd: DocPosition | null, backwards: boolean): DocSelection {
+ *  what others put at its end; `backwards`: that is its anchor. It isn't everything any more: what they
+ *  made since isn't selected. */
+export function selectionPast({ all: _, ...sel }: DocSelection, op: Op, mapPosition: MapPosition, ownEnd: DocPosition | null, backwards: boolean): DocSelection {
   const { anchor, focus } = sel;
   if (same(anchor, focus)) {
     const caret = ownEnd && same(ownEnd, focus) ? endPast(focus, op, mapPosition) : mapPosition(focus);
@@ -74,7 +75,7 @@ export function positionIn(after: Document, before: Document, { blockId, offset 
 
 /** A selection of `before` in `after`, which has replaced it as a whole. Only the caret is left of one
  *  whose text isn't the same: what came back there would go with the next letter. */
-export function selectionIn(after: Document, before: Document, sel: DocSelection): DocSelection | null {
+export function selectionIn(after: Document, before: Document, { all: _, ...sel }: DocSelection): DocSelection | null {
   const [anchor, focus] = [positionIn(after, before, sel.anchor), positionIn(after, before, sel.focus)];
   if (!focus) return null;
   const said = (doc: Document, a: DocPosition, f: DocPosition): string | null => {

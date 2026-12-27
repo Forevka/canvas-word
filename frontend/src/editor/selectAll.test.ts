@@ -1,12 +1,13 @@
 // "Select all" means what has no letters as well.
 import { describe, expect, it } from "vitest";
 import {
-  applyOps, blankDocument, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, excerptOf, rejectAllSuggestions, textOfRuns,
-  type Block, type DocSelection, type Document, type Paragraph, type TableBlock,
+  applyOps, blankDocument, bodyParagraphs, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, excerptOf, isHiddenParagraph, rejectAllSuggestions, textOfRuns,
+  type Block, type DocSelection, type Document, type Op, type Paragraph, type TableBlock,
 } from "@cw/shared";
 import { copyRange } from "../input/clipboard";
 import { registerMediaBytes } from "../media/store";
 import { Suggesting } from "../review/test-suggesting";
+import { selectionIn, selectionPast } from "../sync/caret";
 import { deleteBackward, insertText } from "./commands";
 
 const mediaId = await registerMediaBytes(new Uint8Array([1]), "image/png");
@@ -79,6 +80,34 @@ describe("everything is selected", () => {
     expect(of).toContain("First");
     expect(of).not.toMatch(/Second|Body/);
     expect(ids(after(doc, all("one-text", "one-text", 5)).blocks)).toEqual(["one", "two", "a"]);
+  });
+  it("ends with what somebody else does, for what they made isn't selected", () => {
+    const op: Op = { type: "insertBlock", at: 5, block: picture("theirs") } as unknown as Op;
+    expect(selectionPast(whole, op, (p) => p, null, false).all).toBeUndefined();
+    expect(selectionIn(letter, letter, whole)?.all).toBeUndefined();
+  });
+  // What is cut is what is copied: nothing is lost, and nothing is there twice after pasting.
+  it("cuts exactly what it copies, whatever the document is made of", () => {
+    let seed = 7;
+    const pick = (n: number): number => (seed = (seed * 48271) % 2147483647) % n;
+    for (let i = 0; i < 400; i++) {
+      let n = 0;
+      const id = (): string => `x${n++}`;
+      const simple = (): Block => (pick(3) === 0 ? picture(id()) : para(id(), pick(5) === 0 ? "" : `text ${n}`, pick(7) === 0));
+      const cell = (): Block[] => Array.from({ length: 1 + pick(3) }, simple);
+      const doc = docOf(...Array.from({ length: 1 + pick(5) }, (): Block => (pick(4) === 0 ? table(id(), Array.from({ length: 1 + pick(3) }, cell)) : simple())));
+      const seen = bodyParagraphs(doc).filter((p) => !isHiddenParagraph(p));
+      const [first, last] = [seen[0], seen.at(-1)];
+      if (!first || !last || (first === last && textOfRuns(first.runs) === "")) continue;
+      const selection = all(first.id, last.id, textOfRuns(last.runs).length);
+      const things = (blocks: readonly Block[]): string[] => blocks.flatMap((b) => (b.kind === "table" ? b.rows.flatMap((r) => r.cells.flatMap((c) => things(c.blocks))) : b.kind === "image" ? [b.id] : textOfRuns((b as Paragraph).runs) && !isHiddenParagraph(b as Paragraph) ? [textOfRuns((b as Paragraph).runs)] : []));
+      const copied = excerptOf(doc, emptyReview("d"), selection.anchor, selection.focus, true);
+      const left = after(doc, selection);
+      expect(things(left.blocks), JSON.stringify(doc.blocks)).toEqual([]);
+      if (copied) expect(things(copied.doc.blocks)).toEqual(things(doc.blocks));
+      expect(pictures(html(doc, selection))).toBe(things(doc.blocks).filter((x) => x.startsWith("x")).length);
+      for (const b of left.blocks) if (b.kind === "table") for (const c of b.rows[0]!.cells) expect(c.blocks.some((x) => x.kind === "paragraph")).toBe(true);
+    }
   });
   it("is suggested to go while suggesting, and comes back when that is rejected", () => {
     const s = new Suggesting(letter);

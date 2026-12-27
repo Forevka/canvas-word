@@ -187,14 +187,17 @@ function withoutObjects(state: EditorState, table: TableBlock | undefined, objec
   if (!table || state.review || objects.size === 0) return ops;
   const rows = table.rows.flatMap((row, rowIndex): Op[] => {
     if (!row.cells.some((c) => c.blocks.some((b) => objects.has(b)))) return [];
-    return [{ type: "setTableRow", tableId: table.id, rowIndex, row: { ...row, cells: row.cells.map((c) => ({ ...c, blocks: c.blocks.filter((b) => !objects.has(b)) })) } }];
+    return [{ type: "setTableRow", tableId: table.id, rowIndex, row: { ...row, cells: row.cells.map((c) => {
+      const blocks = c.blocks.filter((b) => !objects.has(b));
+      return { ...c, blocks: blocks.length > 0 || c.blocks.length === 0 ? blocks : [emptyCellPara(undefined)] };
+    }) } }];
   });
   return [...rows, ...ops];
 }
 
 /** From one cell to another, or from the text into a table: what is selected goes, and the cells
- *  stay, so there is nothing to join. */
-function clearAcross(state: EditorState, from: DocPosition, to: DocPosition): Op[] | null {
+ *  stay, so there is nothing to join. `all`: so do pictures beside the first and last letter. */
+function clearAcross(state: EditorState, from: DocPosition, to: DocPosition, all: boolean): Op[] | null {
   const [a, z] = [locateParagraph(state.doc, from.blockId), locateParagraph(state.doc, to.blockId)];
   const storyOf = (loc: typeof a): "body" | (typeof BAND_CONTAINERS)[number] | null => (loc?.kind === "top" ? "body" : loc?.kind === "band" ? loc.band : loc?.kind === "cell" ? loc.where : null);
   const where = storyOf(a);
@@ -217,10 +220,12 @@ function clearAcross(state: EditorState, from: DocPosition, to: DocPosition): Op
     const inside: Op[] = [];
     const objects = new Set<Block>();
     b.rows.forEach((row, ri) => row.cells.forEach((cell, ci) => {
+      if (all) for (const x of cell.blocks) if (x.kind !== "paragraph") objects.add(x);
       const past = (loc: typeof a): number => (loc.kind === "cell" ? ri - loc.ri || ci - loc.ci : 0);
       if ((first && past(a) < 0) || (last && past(z) > 0)) return;
       const [head, tail] = endsOf(cell.blocks);
-      if (first && a.kind === "cell" && past(a) === 0) inside.push(...joinInside(state, cell.blocks, a.pi, from.offset, tail, textOfRuns((cell.blocks[tail] as Paragraph).runs).length, objects));
+      if (first && last && a.kind === "cell" && z.kind === "cell" && past(a) === 0 && past(z) === 0) inside.push(...joinInside(state, cell.blocks, a.pi, from.offset, z.pi, to.offset, objects));
+      else if (first && a.kind === "cell" && past(a) === 0) inside.push(...joinInside(state, cell.blocks, a.pi, from.offset, tail, textOfRuns((cell.blocks[tail] as Paragraph).runs).length, objects));
       else if (last && z.kind === "cell" && past(z) === 0) inside.push(...joinInside(state, cell.blocks, head, 0, z.pi, to.offset, objects));
       else inside.push(...emptyCell(state, cell, objects));
     }));
@@ -253,13 +258,14 @@ function deleteSelected(state: EditorState): Transaction | null {
 /** Ops that remove the selected range. Cross-block: trim first tail, trim last
  *  head, drop middles (ANY top-level block kind, images and tables included),
  *  merge first+last. Caret lands at the range start.
- *  Returns null for a range that isn't in one story. */
-function deleteRangeOps(state: EditorState, from: DocPosition, to: DocPosition): Op[] | null {
+ *  Returns null for a range that isn't in one story. `all`: it is everything in it. */
+function deleteRangeOps(state: EditorState, from: DocPosition, to: DocPosition, all = false): Op[] | null {
   // Part of such a field can't go: the whole field does.
   if (from.blockId !== to.blockId || from.offset !== to.offset) {
     from = { ...from, offset: wholeFieldAround(state.doc, from)?.start ?? from.offset };
     to = { ...to, offset: wholeFieldAround(state.doc, to)?.end ?? to.offset };
   }
+  if (all && innerOf(state.doc, from.blockId)?.table) return clearAcross(state, from, to, all);
   if (from.blockId === to.blockId) {
     if (from.offset === to.offset) return [];
     return [{ type: "deleteRange", blockId: from.blockId, start: from.offset, end: to.offset }];
@@ -271,7 +277,7 @@ function deleteRangeOps(state: EditorState, from: DocPosition, to: DocPosition):
     const ops = joinInside(state, a.blocks, a.at, from.offset, z.at, to.offset, objects);
     return withoutObjects(state, a.table, objects, ops);
   }
-  if (a || z) return clearAcross(state, from, to);
+  if (a || z) return clearAcross(state, from, to, all);
   const fromC = containerOf(state.doc, from.blockId);
   const toC = containerOf(state.doc, to.blockId);
   if (!fromC || !toC || fromC.where !== toC.where) return null;
@@ -320,13 +326,13 @@ function endOfText(doc: EditorState["doc"], { blockId }: DocPosition): DocPositi
   return last ? { blockId: last.id, offset: textOfRuns(last.runs).length } : null;
 }
 
-/** The pictures and drawings right above the first text and below the last. */
+/** The pictures and drawings above the first text and below the last, also in tables without text. */
 function besideText(doc: EditorState["doc"], from: DocPosition, to: DocPosition): Block[] {
   const [a, z] = [locateParagraph(doc, from.blockId), locateParagraph(doc, to.blockId)];
   const where = a?.kind === "top" ? "body" : a?.kind === "band" ? a.band : a?.kind === "cell" ? a.where : null;
   if (!where) return [];
   const blocks = containerBlocks(doc, where);
-  const hasText = (b: Block): boolean => b.kind === "table" || (b.kind === "paragraph" && !isHiddenParagraph(b));
+  const hasText = (b: Block): boolean => (b.kind === "table" ? b.rows.some((r) => r.cells.some((c) => c.blocks.some(hasText))) : b.kind === "paragraph" && !isHiddenParagraph(b));
   const first = blocks.findIndex(hasText);
   const last = blocks.map(hasText).lastIndexOf(true);
   const at = (loc: typeof a): number => (loc && "bi" in loc ? loc.bi : -1);
@@ -345,7 +351,7 @@ export function withSelectionDeleted(
   }
   const [from, last] = orderedRange(state, sel);
   const to = sel.all ? (endOfText(state.doc, last) ?? last) : last;
-  const ops = deleteRangeOps(state, from, to);
+  const ops = deleteRangeOps(state, from, to, sel.all);
   if (ops === null) return null;
   if (sel.all) ops.unshift(...besideText(state.doc, from, to).map((b): Op => ({ type: "removeBlock", blockId: b.id })));
   return { ops, at: { ...from, offset: wholeFieldAround(state.doc, from)?.start ?? from.offset } };
