@@ -379,16 +379,20 @@ class Rewriter {
   }
 
   /** The fields we are in, and what the changes were in which each began. */
-  private readonly fields: { by: ("ins" | "del")[]; separated: boolean; shown: boolean; partly: boolean }[] = [];
+  private readonly fields: { by: ("ins" | "del")[]; code: string; separated: boolean; shown: boolean; partly: boolean }[] = [];
   /** Only what a field shows is text here. Word may say that a field was added or deleted, but not
-   *  that this was, or a field shows nothing. */
+   *  that this was, or a field shows nothing. A page number is there also when it is empty, as our
+   *  writer leaves it. */
   private fieldsIn(r: XmlEl, inside: XmlEl[]): void {
     const by = [...new Set(inside.map((n) => (n.tagName === "w:del" || n.tagName === "w:moveFrom" ? ("del" as const) : ("ins" as const))))];
     for (const c of elsOf(r)) {
       const last = this.fields.at(-1);
       const type = c.tagName === "w:fldChar" ? attrOf(c, "w:fldCharType") : undefined;
-      if (type === "begin") this.fields.push({ by, separated: false, shown: false, partly: false });
-      else if (type === "separate" && last) last.separated = true;
+      if (type === "begin") this.fields.push({ by, code: "", separated: false, shown: false, partly: false });
+      else if (type === "separate" && last) {
+        last.separated = true;
+        last.shown = last.by.every((x) => by.includes(x)) && /^\s*(PAGE|NUMPAGES)(?![^\s\\])/i.test(last.code);
+      } else if (c.tagName === "w:instrText" && last) last.code += c.children.join("");
       else if (type === "end") {
         const field = this.fields.pop();
         if (field?.by.length && (!field.shown || field.partly)) this.warn("review-fields", "Some fields were added or deleted in tracked changes in a way that can't be shown. They are in the document as if nobody had changed them.");
