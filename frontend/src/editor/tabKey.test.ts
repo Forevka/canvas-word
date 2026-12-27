@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyOp, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, paragraphsOf, textOfRuns, type Document, type Paragraph, type ParaStyle } from "@cw/shared";
 import { everyPlace } from "../everyPlace";
-import { changeListLevel, insertText, tabIndent } from "./commands";
+import { changeListLevel, insertText, isParagraphSelected, tabIndent } from "./commands";
 import { setHeadingNumberingCmd } from "./referenceCommands";
 
 const para = (id: string, text: string, style: Partial<ParaStyle> = {}): Paragraph =>
@@ -30,6 +30,15 @@ describe("Tab at the start of a paragraph", () => {
     const doc = docOf(para("a", "x", { namedStyle: "Letter", indentLeftPx: 48 }));
     doc.stylesheet!.styles.push({ id: "Letter", name: "Letter", char: {}, para: { indentLeftPx: 48 } });
     expect(indents(tab(tab(doc, sel("a", 0)), sel("a", 0), -1), "a")).toEqual([0, 48]);
+  });
+  it("indents all of a paragraph that is selected from end to end, and its text stays", () => {
+    const doc = docOf(para("a", "Dear"), para("b", ""));
+    const done = tab(doc, sel("a", 0, "a", 4));
+    expect(indents(done, "a")).toEqual([0, 48]);
+    expect(textOfRuns(paragraphsOf(done)[0]!.runs)).toBe("Dear");
+    expect(indents(tab(done, sel("a", 4, "a", 0), -1), "a")).toEqual([0, 0]);
+    const selected = (at: ReturnType<typeof sel>): boolean => isParagraphSelected({ doc, selection: at });
+    expect([sel("a", 0, "a", 4), sel("a", 0, "a", 3), sel("a", 1, "a", 4), sel("b", 0), sel("a", 0, "b", 0)].map(selected)).toEqual([true, false, false, false, false]);
   });
   it("is undone in one step", () => {
     const doc = docOf(para("a", "x"));
