@@ -197,7 +197,8 @@ IME candidate windows pop up in the right place).
   API (the HTML flavor makes paste into real Word/Docs work).
   It is what is shown: suggestions count as made, and fields, notes and list numbers are
   text. What HTML has no word for (a numbered heading, "1.1", a footnote) is written as Word
-  writes it, with the number in the text for everybody else.
+  writes it, with the number in the text for everybody else. A formula is MathML, which Word reads too, and LaTeX in the
+  plain text; an object of another program is its name.
 - **Between our editors** a third type, `application/x-wordcanvas` (`input/ownClip.ts`, loaded when the document gets the focus), carries an
   `Excerpt` (`shared/src/excerpt.ts`): the selected part of the document with its notes, comments,
   suggestions, bookmarks and sources. It is a type of its own, and not in the HTML, so that no other
@@ -214,7 +215,8 @@ IME candidate windows pop up in the right place).
   Only a copy event can write the type and only a paste or drop event can read it, so the menu's Paste knows
   it just for what was copied on the same page.
 - **Paste:** sanitize incoming HTML → whitelist-map to runs/paragraph styles → insert as a
-  model fragment. Plain-text fallback always works.
+  model fragment. Plain-text fallback always works. Formulas come from `<math>`, or from the comment in which Word writes
+  its own (`input/pasteMath.ts`, loaded only for a clipboard that has one).
 
 ### Keymap / commands
 

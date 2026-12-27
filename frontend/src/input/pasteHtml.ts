@@ -2,7 +2,7 @@
 // of our model. Nothing here depends on the document it goes into: editor/paste.ts gives
 // the pieces its styles, lists and ids.
 
-import { cleanSource, isHiddenBookmark, levelIndentPx, type CellBorder, type CellBorders, type CharStyle, type ListNumberFormat, type ParaStyle, type Source } from "@cw/shared";
+import { cleanSource, isHiddenBookmark, levelIndentPx, type CellBorder, type CellBorders, type CharStyle, type EquationBlock, type ListNumberFormat, type MathEquation, type ParaStyle, type Source } from "@cw/shared";
 
 export interface PastedRun {
   text: string;
@@ -69,7 +69,14 @@ export interface PastedBibliography {
   all: boolean;
 }
 
-export type PastedBlock = PastedText | PastedImage | PastedTable | PastedBibliography;
+/** A formula on a line of its own. Elsewhere it is a character of the text. */
+export interface PastedEquation {
+  kind: "equation";
+  equation: MathEquation;
+  align?: EquationBlock["align"];
+}
+
+export type PastedBlock = PastedText | PastedImage | PastedTable | PastedBibliography | PastedEquation;
 
 export interface PastedLevel {
   format: ListNumberFormat;
@@ -314,7 +321,7 @@ const BLOCKS = new Set([
   "P", "DIV", "H1", "H2", "H3", "H4", "H5", "H6", "LI", "UL", "OL", "BLOCKQUOTE", "PRE", "ARTICLE", "SECTION", "HEADER",
   "FOOTER", "MAIN", "ASIDE", "NAV", "ADDRESS", "DL", "DT", "DD", "FIGURE", "FIGCAPTION", "DETAILS", "SUMMARY", "FORM", "CENTER",
 ]);
-const SKIPPED = new Set(["STYLE", "SCRIPT", "HEAD", "TITLE", "META", "LINK", "NOSCRIPT", "TEMPLATE", "SVG", "MATH", "IFRAME", "OBJECT", "BUTTON", "SELECT", "INPUT", "TEXTAREA"]);
+const SKIPPED = new Set(["STYLE", "SCRIPT", "HEAD", "TITLE", "META", "LINK", "NOSCRIPT", "TEMPLATE", "SVG", "IFRAME", "OBJECT", "BUTTON", "SELECT", "INPUT", "TEXTAREA"]);
 
 const CSS_FORMATS: Record<string, ListNumberFormat> = {
   "lower-alpha": "lowerLetter", "lower-latin": "lowerLetter", "upper-alpha": "upperLetter", "upper-latin": "upperLetter",
@@ -342,6 +349,15 @@ function wordLevel(css: Css | undefined, marker: string, level: number): PastedL
   return { format, ...(text.includes("%") ? { text } : {}), ...(start > 1 ? { start } : {}) };
 }
 
+/** pasteMath.ts, which is only loaded when there is a formula. */
+export interface MathReader {
+  fromMath(node: HtmlNode): MathEquation | null;
+  fromWord(comment: string): MathEquation | null;
+}
+export const hasMath = (html: string): boolean => /<(?:\w+:)?math\b|\[if gte msEquation/i.test(html);
+/** A formula in a line, which stands for one character. */
+export const formulaRun = (equation: MathEquation, style: Partial<CharStyle> = {}): PastedRun => ({ text: "\uFFFC", style: { ...style, equation: { ...equation, display: false } } });
+
 const isBlank = (runs: PastedRun[]): boolean => runs.every((r) => /^[ \u00a0\v]*$/.test(r.text));
 
 class Reader {
@@ -363,7 +379,7 @@ class Reader {
   private around = "";
   private readonly markers = new Map<HtmlNode, string>();
 
-  constructor(private readonly sheet: Sheet, private readonly office: boolean) {}
+  constructor(private readonly sheet: Sheet, private readonly office: boolean, private readonly math: MathReader | null) {}
 
   read(root: HtmlNode): Pasted {
     this.children(root, {}, false);
@@ -417,10 +433,30 @@ class Reader {
   }
 
   private children(node: HtmlNode, style: Partial<CharStyle>, pre: boolean): void {
-    for (const child of Array.from(node.childNodes)) this.node(child, style, pre);
+    let instead = false; // the picture of a formula, for programs that can't read Word's
+    for (const child of Array.from(node.childNodes)) {
+      const said = child.nodeType === 8 ? child.textContent ?? "" : "";
+      if (instead) instead = !said.startsWith("[endif]");
+      else if (said.startsWith("[if gte msEquation")) instead = this.formula(this.math?.fromWord(said), style);
+      else this.node(child, style, pre);
+    }
   }
 
-  private text(value: string, style: Partial<CharStyle>, pre: boolean): void {
+  private formula(equation: MathEquation | null | undefined, style: Partial<CharStyle>): boolean {
+    if (!equation) return false;
+    if (equation.display) {
+      const { align } = this.next.para;
+      this.end();
+      this.out.push({ kind: "equation", equation, ...(align === "left" || align === "right" ? { align } : {}) });
+    } else {
+      this.runs.push(formulaRun(equation, style));
+      this.afterBlank = false;
+    }
+    return true;
+  }
+
+  private text(said: string, style: Partial<CharStyle>, pre: boolean): void {
+    const value = said.replace(/\uFFFC/g, ""); // it stands for something that isn't here
     if (pre) return this.push(value.replace(/\r\n?|\n/g, "\v"), style);
     const text = value.replace(/[ \t\r\n\f]+/g, " ");
     const cut = this.runs.length === 0 || this.afterBlank ? text.replace(/^ /, "") : text;
@@ -447,6 +483,8 @@ class Reader {
       return;
     }
     if (tag === "IMG") return this.image(attr("src"), attr, css);
+    if (tag === "MATH") return void this.formula(this.math?.fromMath(node), style);
+    if (this.math && /\bkatex-html\b/.test(attr("class"))) return; // the same formula again, letter by letter
     if (tag === "TABLE") return this.table(node, style, attr);
     const list = attr("data-cw-bibliography");
     if (list) {
@@ -684,7 +722,7 @@ class Reader {
     this.children(node, charOf(node.nodeName.toUpperCase(), css, style, null), false);
     this.end();
     // A table in a cell becomes its lines.
-    const blocks = this.out.flatMap((b) => (b.kind === "table" ? b.rows.flatMap((r) => r.flatMap((c) => c.blocks)) : b.kind === "bibliography" ? [] : [b]));
+    const blocks = this.out.flatMap((b) => (b.kind === "table" ? b.rows.flatMap((r) => r.flatMap((c) => c.blocks)) : b.kind === "bibliography" ? [] : b.kind === "equation" ? [{ kind: "text" as const, runs: [formulaRun(b.equation)], para: b.align ? { align: b.align } : {} }] : [b]));
     this.out = outside.out;
     this.open = outside.open;
     this.lastList = null;
@@ -709,7 +747,7 @@ const [MAX_SPAN, MAX_ROWS] = [1000, 65534];
 const spanOf = (value: string | null | undefined, max = MAX_SPAN): number => Math.min(max, Math.max(1, Math.floor(Number(value)) || 1));
 
 function headingStyle(style: Partial<CharStyle>): Partial<CharStyle> {
-  const { italic, underline, strikethrough, verticalAlign, link, fieldId } = style;
+  const { italic, underline, strikethrough, verticalAlign, link, fieldId, equation } = style;
   return {
     ...(italic ? { italic } : {}),
     ...(underline ? { underline } : {}),
@@ -717,6 +755,7 @@ function headingStyle(style: Partial<CharStyle>): Partial<CharStyle> {
     ...(verticalAlign ? { verticalAlign } : {}),
     ...(link ? { link } : {}),
     ...(fieldId ? { fieldId } : {}),
+    ...(equation ? { equation } : {}),
   };
 }
 
@@ -749,12 +788,12 @@ function findAll(node: HtmlNode, tag: string, out: HtmlNode[] = []): HtmlNode[] 
 }
 
 /** `root` is the whole document of the HTML; null if there is nothing in it to paste. */
-export function readPasted(root: HtmlNode, html: string): Pasted | null {
+export function readPasted(root: HtmlNode, html: string, math: MathReader | null = null): Pasted | null {
   const office = /urn:schemas-microsoft-com|class="?Mso/i.test(html);
   // Only Office describes its text in a style sheet; a browser writes it on the elements.
   const sheet = readSheet(office ? findAll(root, "STYLE").map((s) => s.textContent ?? "").join("\n") : "");
-  const pasted = new Reader(sheet, office).read(findAll(root, "BODY")[0] ?? root);
+  const pasted = new Reader(sheet, office, math).read(findAll(root, "BODY")[0] ?? root);
   return pasted.blocks.length > 0 || pasted.missingImages > 0 ? pasted : null;
 }
 
-export const parsePasted = (html: string): Pasted | null => readPasted(new DOMParser().parseFromString(html, "text/html"), html);
+export const parsePasted = (html: string, math: MathReader | null): Pasted | null => readPasted(new DOMParser().parseFromString(html, "text/html"), html, math);

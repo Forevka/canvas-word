@@ -5,8 +5,13 @@ import {
   type Block, type CharStyle, type Document, type Excerpt, type Paragraph, type ReviewLayer, type Run,
 } from "@cw/shared";
 import { everyPlace } from "../everyPlace";
+import { copyRange } from "../input/clipboard";
 import { readOwn, writeOwn } from "../input/ownClip";
+import { readPasted } from "../input/pasteHtml";
+import * as pasteMath from "../input/pasteMath";
+import { dom } from "../input/test-dom";
 import { deleteBackward } from "./commands";
+import { insertPasted, plainLines } from "./paste";
 import { insertExcerpt } from "./pasteExcerpt";
 import type { Command, Transaction } from "./state";
 
@@ -123,12 +128,36 @@ describe("whatever is cut and pasted", () => {
   });
 });
 
-it("a part of a formula that is only kept as XML doesn't bring that along", () => {
+describe("a formula for other programs, and from them", () => {
   const { equation } = whole().blocks.find((b) => b.kind === "equation")! as Extract<Block, { kind: "equation" }>;
-  const root = { ...equation.root, children: [{ type: "unknown" as const, mathml: "<img src=x onerror=alert(1)>", omml: "<w:instrText>DDEAUTO c:\\cmd</w:instrText>" }] };
-  const { trn } = intoOther(taken(around(whole(), line("in", say("a"), say("\uFFFC", { equation: { root, display: false } })))));
-  expect(JSON.stringify(trn)).toContain('{"type":"unknown"}');
-  expect(JSON.stringify(trn)).not.toMatch(/onerror|DDEAUTO/);
+  const doc = around(whole(), line("in", say("So "), formula, say(" is, but "), object, say(" isn't")), { kind: "equation", id: "own-line", revision: 0, equation: { ...formula.style.equation!, display: true }, align: "center" }, line("mark", say("to 1")));
+  const { html, text } = copyRange(doc, emptyReview("d"), { blockId: "first", offset: 2 }, { blockId: "end", offset: 1 });
+
+  it("is MathML in the line and on its own, and an object is its name", () => {
+    expect(html).toMatch(/So <\/span><span[^>]*><math [^>]*display="inline"><mi>x<\/mi><\/math><\/span><span[^>]*>&#32;is, but <\/span>/);
+    expect(html).toMatch(/<p style="text-align:center"><math [^>]*display="block"><mi>x<\/mi><\/math><\/p>/);
+    expect(html).toContain(NAME);
+    expect(text).toBe(`rst\nSo x is, but ${NAME} isn't\nx\nto 1\nE`);
+    expect(html + text).not.toContain("\uFFFC");
+  });
+
+  it("comes back from there, also into a cell, and its text is only text", () => {
+    const said = (d: Document) => [...JSON.stringify(d.blocks).matchAll(/"display":(true|false)/g)].map((m) => m[1]);
+    const pasted = readPasted(dom(html), html, pasteMath)!;
+    const { doc: there } = run(elsewhere(), ["x", 2], ["x", 2], insertPasted(pasted));
+    expect(there.blocks.map((b) => (b.kind === "paragraph" ? textOfRuns(b.runs) : b.kind))).toEqual(["First", `So \uFFFC is, but ${NAME} isn't`, "equation", "to 1", "End"]);
+    expect(said(there)).toEqual(["false", "true"]);
+    const table: Document = { ...elsewhere(), blocks: [{ kind: "table", id: "t", revision: 0, rows: [{ cells: [{ id: "c", blocks: [line("x", say("Find"))] }] }] }] };
+    expect(said(run(table, ["x", 2], ["x", 2], insertPasted(pasted)).doc)).toEqual(["false", "false"]);
+    expect(plainLines("a\uFFFCb")[0]!.runs[0]!.text).toBe("ab");
+  });
+
+  it("never writes what a document has as the source of a part of it", () => {
+    const parts = { ...equation, root: { ...equation.root, children: [{ type: "unknown" as const, mathml: "<img src=x onerror=alert(1)>", omml: "<w:instrText>DDEAUTO c:\\cmd</w:instrText>" }] } };
+    const bad = around(whole(), line("in", say("a"), say("\uFFFC", { equation: { ...parts, display: false } })));
+    expect(copyRange(bad, emptyReview("d"), { blockId: "first", offset: 2 }, { blockId: "end", offset: 1 }).html).not.toContain("onerror");
+    expect(JSON.stringify(intoOther(taken(bad)).trn)).not.toMatch(/onerror|DDEAUTO/);
+  });
 });
 
 describe("an object of another program", () => {

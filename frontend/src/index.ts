@@ -62,7 +62,7 @@ import { clipOf, createImeProxy, type Clip } from "./input/imeProxy";
 import { createKeymapHandler, inField, type StyleKey } from "./input/keymap";
 import { copyCells, copyRange, type DocFragment, type Flavors } from "./input/clipboard";
 import { putOn, recall, remember, type Copied } from "./input/ownClipboard";
-import { parsePasted, type Pasted } from "./input/pasteHtml";
+import { hasMath, parsePasted, type MathReader, type Pasted } from "./input/pasteHtml";
 import { storeImage, storePasted } from "./input/pasteImages";
 import { insertPasted, pastedImages, plainLines, plainTable } from "./editor/paste";
 import { linkOf } from "./editor/links";
@@ -91,6 +91,8 @@ const withTocProperties = lazyDialog(() => import("./ui/tocProperties"), true);
 // right after that comes after it.
 let ownClip: typeof import("./input/ownClip") | null = null;
 const loadOwnClip = (): Promise<void> => import("./input/ownClip").then((m) => void (ownClip = m), () => {});
+/** What reads formulas; null if it couldn't be loaded. */
+let pasteMath: MathReader | null | undefined;
 import { captionSuggestion, equationHasNumber, numberEquationCmd, removeCaptionListCmd, updateCaptionListCmd } from "./editor/referenceCommands";
 import type { StyleManagerHandle } from "./ui/styleManager";
 import type { BorderStyleName, CellTextDir, TablePropertiesHandle } from "./ui/tableProperties";
@@ -3479,7 +3481,11 @@ export function createEditor(
     if (own === true) return;
     if (own) return void own.then((done) => done || pasteClip({ ...clip, own: null }));
 
-    const pasted = !plain && clip.html ? parsePasted(clip.html) : null;
+    if (!plain && clip.html && !pasteMath && hasMath(clip.html)) {
+      if (pasteMath === undefined) return void import("./input/pasteMath").catch(() => null).then((m) => ((pasteMath = m), pasteClip({ ...clip, own: null })));
+      pasteMath = undefined; // the next time it may be there
+    }
+    const pasted = !plain && clip.html ? parsePasted(clip.html, pasteMath ?? null) : null;
     const pictures = plain ? [] : clip.files.filter((f) => f.type.startsWith("image/"));
     // A picture copied in a browser comes both as itself and as HTML with its address;
     // cells copied in Excel come both as a table and as a picture of it.
