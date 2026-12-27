@@ -56,6 +56,7 @@ import {
 import type { ReviewOpEnvelope } from "../index";
 import { rightsIn, type DocumentRights, type DocumentRole } from "./collab";
 import { opsOf, pastOthers, placeEdits, undoing, type Edit } from "./edits";
+import { lostText, takesParagraphs } from "./lostText";
 
 export interface SyncEditor {
   /** The document as shown: every local edit applied. */
@@ -128,6 +129,9 @@ export interface SyncClientOptions {
     | undefined;
   /** Notified on every applied remote change (e.g. activity panel). */
   onRemote?: ((change: Change) => void) | undefined;
+  /** The change took away paragraphs with text that was typed here and wasn't saved yet, so it
+   *  is nowhere else. `by`: who made it, if they are here. */
+  onLost?: ((text: string, change: Change, by: UserInfo | undefined) => void) | undefined;
   onStatus?: ((status: ConnectionStatus) => void) | undefined;
   /** False: the comments and suggestions couldn't be loaded, though we are connected, so the
    *  overlay lacks some. It is tried again until this says true. */
@@ -274,6 +278,7 @@ export class SyncClient {
   private readonly outboundReview = new Map<string, OutboundReview>();
   /** How often the server failed to store an edit or review op of ours, by id. */
   private readonly failures = new Map<string, number>();
+  private unsavedLong = false;
 
   constructor(opts: SyncClientOptions) {
     this.opts = opts;
@@ -301,11 +306,13 @@ export class SyncClient {
 
   status(): ConnectionStatus {
     const tries = this.state === "failed" ? 0 : Math.max(0, ...this.failures.values());
+    // Later it may not even let us in, so the tries to connect count as well. They begin anew
+    // once it does, but what has been unsaved for long still is.
+    this.unsavedLong = tries > 0 && (this.unsavedLong || Math.max(tries, this.attempts) >= LONG_UNSAVED);
     return {
       state: this.state,
       pending: (this.inflight?.edits.length ?? 0) + this.buffer.length + this.outboundReview.size,
-      // Later it may not even let us in, so the tries to connect count as well.
-      ...(tries > 0 ? { unsaved: Math.max(tries, this.attempts) < LONG_UNSAVED ? "briefly" : "long" } : {}),
+      ...(tries > 0 ? { unsaved: this.unsavedLong ? "long" : "briefly" } : {}),
     };
   }
 
@@ -339,12 +346,7 @@ export class SyncClient {
     const ws = new WebSocket(`${this.opts.wsUrl}/ws?doc=${encodeURIComponent(this.opts.docId)}`);
     this.ws = ws;
     this.largest = 0;
-    this.readyTimer = setTimeout(() => {
-      // Closing a socket that gets no answer can take its time as well.
-      if (this.ws !== ws) return;
-      this.onClose(1006, "");
-      ws.close();
-    }, READY_TIMEOUT_MS);
+    this.readyTimer = setTimeout(() => this.giveUp(ws), READY_TIMEOUT_MS);
     ws.onopen = () => {
       this.sendMsg({ type: WS_MSG.Hello, protocol: PROTOCOL_VERSION, siteId: currentSiteId(), user: this.opts.user, ...(token ? { token } : {}) });
       if (this.lastSelection) this.localPresence(this.lastSelection);
@@ -365,7 +367,16 @@ export class SyncClient {
     if (code === WS_CLOSE.Unauthorized && ++this.refusedTokens > 1) return this.fail(code, reason);
     // A message was too large for it, or for something on the way there.
     if (code === 1009 && this.largest > 0) this.maxMessage = Math.min(this.maxMessage, this.largest - 1);
-    this.scheduleRetry(code === WS_CLOSE.Unauthorized);
+    // With a new token it lets us in, however long we were away.
+    if (code === WS_CLOSE.Unauthorized) return this.scheduleRetry(true, pauseBefore(1));
+    this.scheduleRetry(false);
+  }
+
+  /** It doesn't answer. Closing it can take half a minute then, which nobody has to wait for. */
+  private giveUp(ws: WebSocket): void {
+    if (this.ws !== ws) return;
+    this.onClose(1006, "");
+    ws.close();
   }
 
   /** Forget the connection. */
@@ -385,11 +396,11 @@ export class SyncClient {
     this.opts.onRefused?.(code, reason || "the server refused the connection");
   }
 
-  private scheduleRetry(renewToken: boolean): void {
+  private scheduleRetry(renewToken: boolean, pause?: number): void {
     if (this.destroyed) return;
     this.attempts++;
     this.setState(this.attempts > OFFLINE_AFTER ? "offline" : "reconnecting");
-    this.retryTimer = setTimeout(() => void this.open(renewToken), pauseBefore(this.attempts));
+    this.retryTimer = setTimeout(() => void this.open(renewToken), pause ?? pauseBefore(this.attempts));
   }
 
   private sendMsg(msg: object): void {
@@ -713,6 +724,8 @@ export class SyncClient {
     // as those ops leave it.
     const restored = change.ops.some((op) => op.type === "setDocument" && op.replaced);
     const undecided = restored ? this.beforeRestore() : [];
+    const [saved, pending] = [this.confirmed, this.opts.onLost && takesParagraphs(change.ops) ? this.pendingOps() : []];
+    const mine = pending.length > 0 ? this.withPending() : undefined;
     const [inflight, pastInflight] = pastOthers(this.inflight?.edits ?? [], change.ops);
     let [buffer, via] = pastOthers(this.buffer, pastInflight);
     // What we typed is still ours to delete, though it was sent.
@@ -730,6 +743,8 @@ export class SyncClient {
     this.show(via);
     this.shareConfirmed();
     this.opts.onRemote?.(change);
+    const lost = mine && lostText(saved, mine, undoing(saved, pending), via, applyOps(this.confirmed, this.pendingOps()));
+    if (lost) this.opts.onLost!(lost, change, [...this.peers.values()].find((u) => u && u.id === change.userId) ?? this.peers.get(change.siteId));
     this.takeBack(undecided);
   }
 
@@ -853,7 +868,7 @@ export class SyncClient {
       const text = this.fit({ type: WS_MSG.Submit, change });
       if (text === undefined) return;
       ws.send(text);
-      this.ackTimer = setTimeout(() => ws.close(), ACK_TIMEOUT_MS + text.length / SLOW_LINE);
+      this.ackTimer = setTimeout(() => this.giveUp(ws), ACK_TIMEOUT_MS + text.length / SLOW_LINE);
     };
     const upload = this.opts.media?.upload(opsOf(this.inflight!.edits));
     if (!upload) return send();

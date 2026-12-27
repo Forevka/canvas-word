@@ -131,6 +131,7 @@ describe("in the PDF", () => {
     // Not widened, also where the font has none of its own, as Calibri.
     "\u2705\u00a0a tick, 5\u00a0kg \u274c\u00a0and\u2003words ",
     { kerned: "To Vera, 5 of 7 Tables. A V, Your Text " },
+    { kerned: "word \u2705 AV To \u274c\u00a0Your 7 " },
   ];
   it.each(FONTS.flatMap((family) => LINES.map((part) => ({ family, part }))))("$family: a justified line ends at the margin, whatever spaces are in it: $part", async ({ family, part }) => {
     const text = (typeof part === "string" ? part : part.kerned).repeat(40).trim();

@@ -5,7 +5,7 @@
 // everything it understands (even what the model can't hold yet); mapToModel
 // decides what survives and emits an ImportWarning for every lossy decision.
 
-import type { Carried, SdtProps } from "@cw/shared";
+import type { Carried, SdtProps, ShapeTextBody } from "@cw/shared";
 import type { Document, FieldDef, MathRow, PageNumFmt, ShapePath, ReviewLayer } from "@cw/shared";
 
 export type ImportPhase = "unzip" | "styles" | "parse" | "map";
@@ -131,6 +131,10 @@ export interface IRRunProps {
   letterSpacingTwips?: number;
   /** w:rFonts w:ascii. */
   fontAscii?: string;
+  /** The whole w:rFonts element, where it refers to a theme font. */
+  themeFonts?: string;
+  /** The theme that it was read with, see fontSchemeId. */
+  themeId?: string;
   /** w:rFonts w:asciiTheme — theme font slot ("minorHAnsi", "majorHAnsi", …). */
   fontThemeAscii?: string;
   /** w:rFonts w:hAnsi / w:hAnsiTheme — high-ANSI (Latin) slot. Falls back to the
@@ -342,6 +346,8 @@ export type IRInline =
       /** wps:txbx → w:txbxContent block flow (the text box body) — mapped to
        *  ShapeBlock.text (paragraphs only; PR 3). Absent = no text box. */
       text?: IRBlock[];
+      /** Margins and vertical place of the text box. */
+      body?: Pick<ShapeTextBody, "insetsPx" | "anchor">;
       /** wpg:wgp group container — the member drawings in their child coordinate
        *  space. Maps to ShapeBlock.group (mapShape). Absent = a leaf shape. */
       group?: IRShapeGroup;
@@ -398,6 +404,8 @@ export interface IRShapeChild {
   fill?: { color: string } | { none: true };
   stroke?: { color: string; widthPt: number; dash?: string } | { none: true };
   text?: IRBlock[];
+  /** Margins and vertical place of the text box. */
+  body?: Pick<ShapeTextBody, "insetsPx" | "anchor">;
   /** Set when this member is itself a nested group. */
   group?: IRShapeGroup;
 }

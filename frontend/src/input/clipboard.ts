@@ -3,14 +3,16 @@
 // the HTML flavor is what makes paste into real Word / Google Docs keep styles.
 // Paste is in pasteHtml.ts.
 
-import type { Block, BookmarkRange, CellBorder, CellBorders, CharStyle, CustomBlock, Document, GridRect, GridSlot, ListDefinition, ListLevel, ListNumberFormat, ParaStyle, Paragraph, ReviewLayer, Run, TableBlock, TableCell, TableRow } from "@cw/shared";
-import type { DocPosition } from "@cw/shared";
-import { BAND_CONTAINERS, bakeSuggestions, bandParagraphIds, blockById, bodyParagraphs, buildTableGrid, bytesToBase64, citationItems, containerBlocks, DEFAULT_CHAR_STYLE, displayDocument, headingLevels, isAddinField, isCollapsed, isHiddenBookmark, isHiddenParagraph, markerPattern, markerText, normalizeRect, paragraphsOf, shapeTextParagraphIds, sliceRuns, sourcesOf, toShownOffset } from "@cw/shared";
+import type { Block, BookmarkRange, CharStyle, CustomBlock, Document, GridRect, GridSlot, ListDefinition, ListLevel, ListNumberFormat, ParaStyle, Paragraph, ReviewLayer, Run, TableBlock, TableCell, TableRow } from "@cw/shared";
+import type { DocPosition, MathEquation } from "@cw/shared";
+import { BAND_CONTAINERS, bakeSuggestions, bandParagraphIds, blockById, bodyParagraphs, buildTableGrid, bytesToBase64, citationItems, containerBlocks, DEFAULT_CHAR_STYLE, displayDocument, headingLevels, isAddinField, isCollapsed, isHiddenBookmark, isHiddenParagraph, markerPattern, markerText, mathToPlainText, normalizeRect, paragraphsOf, shapeTextParagraphIds, sliceRuns, sourcesOf, toShownOffset, withTableLines } from "@cw/shared";
 import { textOfRuns } from "@cw/shared";
 import { headingLevelOf } from "../a11y/mirror";
 import { findTableById } from "../editor/commands";
 import { cellCss, read, safeLink, type Marker, type Note, type Reading } from "../export/text/common";
 import { bodyRoom, columnWidths, DEFAULT_CELL_MARGIN, eachTable, textWidth } from "../import/docx/tableWidth";
+import { serializeMathml } from "../mathml/serialize";
+import { mathToLatex } from "../mathml/toLatex";
 import { mediaStore } from "../media/store";
 import type { PasteTarget } from "./pasteHtml";
 
@@ -197,10 +199,13 @@ function charCss(s: CharStyle): string {
   return css.join(";");
 }
 
+/** The name of an object that only another program can read, such as a formula of MathType. */
+const nameOf = (e: MathEquation): string | undefined => (e.object ? mathToPlainText(e.root) : undefined);
+
 function runToHtml(run: Run, c: Copied): string {
   const s = run.style;
   // Soft line breaks ("\v") become <br> inside the span, and Word has a way to write tabs.
-  const inner = escapeHtml(run.text).replace(/\v/g, "<br>").replace(/\t/g, '<span style="mso-tab-count:1">&nbsp;&nbsp; </span>');
+  const inner = s.equation && !s.equation.object ? serializeMathml(s.equation) : escapeHtml(s.equation ? nameOf(s.equation)! : run.text).replace(/\v/g, "<br>").replace(/\t/g, '<span style="mso-tab-count:1">&nbsp;&nbsp; </span>');
   const field = s.fieldId !== undefined ? c.doc.fields?.[s.fieldId] : undefined;
   const lives = field && (field.spec || (isAddinField(field) && (field.kind === "builtin" || c.whole.has(field.id))));
   const span = `<span${attribute("style", charCss(s))}${attribute("data-cw-field", lives ? `${field.id}|${field.instruction}` : undefined)}${sourcesAttribute(s.fieldId, c)}>${inner}</span>`;
@@ -215,7 +220,8 @@ function runToHtml(run: Run, c: Copied): string {
 function innerHtml(p: Paragraph, c: Copied): string {
   const shown = shownRuns(p.runs);
   if (shown.length < p.runs.length) c.hidden = true;
-  return shown.map((r) => runToHtml(r, c)).join("");
+  // Word leaves out a blank after a formula, unless it is written like this.
+  return shown.map((r) => runToHtml(r, c)).join("").replace(/(<\/math>(?:<[^>]*>)*) /g, "$1&#32;");
 }
 
 // Notes, in the way that Word writes them and takes them for notes. Elsewhere they are numbers
@@ -325,6 +331,7 @@ function blocksToHtml(blocks: Block[], c: Copied, mark = ""): string {
       const media = b.mediaId ? mediaStore().get(b.mediaId) : undefined;
       if (media) out.push(`<img${attribute("src", `data:${media.mime};base64,${bytesToBase64(media.bytes)}`)}${attribute("width", `${b.widthPx}`)}${attribute("height", `${b.heightPx}`)}${attribute("alt", b.alt ?? "")}>`);
     }
+    else if (b.kind === "equation") out.push(`<p${attribute("style", `text-align:${b.align ?? "center"}`)}>${serializeMathml({ ...b.equation, display: true })}</p>`);
     if (b.kind !== "paragraph") continue;
     const inner = mark + innerHtml(b, c);
     mark = "";
@@ -365,6 +372,7 @@ function blocksToText(blocks: Block[], c: Copied): string {
   return blocks
     .flatMap((b): string[] => {
       if (b.kind === "table") return [tableToText(b, wholeOf(b), c)];
+      if (b.kind === "equation") return [mathToLatex(b.equation.root)];
       if (b.kind !== "paragraph" || isHiddenParagraph(b)) return [];
       const item = c.reading.markers.get(b.id);
       return [`${item?.text ? `${"  ".repeat(item.level)}${item.text} ` : ""}${lineOf(b, c)}`];
@@ -376,7 +384,8 @@ function lineOf(p: Paragraph, c: Copied): string {
     .map((r) => {
       const note = c.reading.noteOf(r);
       if (note) c.notes.add(note);
-      return note ? `[${note.label}]` : r.text.replace(/\v/g, "\n");
+      const { equation } = r.style;
+      return note ? `[${note.label}]` : equation ? nameOf(equation) ?? mathToLatex(equation.root) : r.text.replace(/\v/g, "\n");
     })
     .join("");
 }
@@ -434,25 +443,24 @@ function cellsIn(table: TableBlock, rect: GridRect): (GridSlot | null | undefine
   );
 }
 
-const LINE: CellBorder = { color: "#bfbfbf", widthPx: 1 };
-/** What a cell that says nothing of its lines is drawn with. */
-const GRID: CellBorders = { top: LINE, right: LINE, bottom: LINE, left: LINE };
 
-function tableToHtml(table: TableBlock, rect: GridRect, c: Copied): string {
+function tableToHtml(source: TableBlock, rect: GridRect, c: Copied): string {
+  const table = withTableLines(source);
   const { r0, c0, c1 } = normalizeRect(buildTableGrid(table), rect);
   const widths = c.widths.get(table.id);
   const wide = (from: number, to: number): string[] => (widths ? [`width:${pt(widths.slice(from, to).reduce((a, b) => a + b, 0))}`] : []);
   const cell = (s: GridSlot | undefined): string => {
     if (!s) return "<td></td>";
     const span = (name: string, n: number): string => attribute(name, n > 1 ? `${n}` : undefined);
-    const { margin = DEFAULT_CELL_MARGIN, borders = GRID } = s.cell;
+    // A cell that says nothing of its lines has none; said, or the program that pastes may add some.
+    const { margin = DEFAULT_CELL_MARGIN, borders = {} } = s.cell;
     const padding = (["top", "right", "bottom", "left"] as const).map((side) => pt(margin[side])).join(" ");
     const css = ["vertical-align:top", ...cellCss({ ...s.cell, borders }, pt), `padding:${padding}`, ...wide(s.originCol, s.originCol + s.colSpan)];
     return `<td${span("colspan", s.colSpan)}${span("rowspan", s.rowSpan)}${attribute("style", css.join(";"))}>${blocksToHtml(s.cell.blocks, c)}</td>`;
   };
   const rows = cellsIn(table, rect).map((row, i) => {
     const height = table.rows[r0 + i]!.props?.height;
-    const css = height && `height:${pt(height.value)}${height.rule === "exact" ? ";mso-height-rule:exactly" : ""}`;
+    const css = height && `height:${pt(height.value)};mso-height-rule:${height.rule === "exact" ? "exactly" : "at-least"}`;
     return `<tr${attribute("style", css)}>${row.flatMap((s) => (s === null ? [] : [cell(s)])).join("")}</tr>`;
   });
   const cols = widths?.slice(c0, c1 + 1).map((_, i) => `<col style="${wide(c0 + i, c0 + i + 1).join("")}">`) ?? [];

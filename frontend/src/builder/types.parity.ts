@@ -61,7 +61,7 @@ export type BuilderPublicSurfaceParity = [
   Assert<AssignableTo<Rt.FieldSpec, Pub.FieldSpec>>,
   Assert<Has<Rt.SectionBreakOptions, Pub.SectionBreakOptions>>,
   // What build() returns, and what goes into it.
-  Assert<Has<Model.CharStyle, PubModel.CharStyle>>,
+  Assert<Has<Model.CharStyle, PubModel.CharStyle, Unknown>>,
   Assert<Has<Model.ParaStyle, PubModel.ParaStyle, Unknown>>,
   Assert<Has<Model.TabStop, PubModel.TabStop>>,
   Assert<Has<Model.TableBlock, PubModel.TableBlock, Unknown>>,

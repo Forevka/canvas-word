@@ -29,7 +29,8 @@ export function commentEvent(first: ReviewLayer | undefined, log: readonly Store
   const { op } = log[at]!;
   if (op.type === "addThread") {
     const comment = op.t.comments[0];
-    return comment && !known.has(comment.id) ? { event: WEBHOOK_EVENT.CommentCreated, threadId: op.t.id, comment, participants: [] } : null;
+    // Of a copy, pasted with its text, everybody was told when it was written.
+    return comment && !known.has(comment.id) && !known.has(comment.copyOf ?? "") ? { event: WEBHOOK_EVENT.CommentCreated, threadId: op.t.id, comment, participants: [] } : null;
   }
   if (op.type !== "addComment" && op.type !== "setThreadStatus") return null;
   const thread = layer.threads.find((t) => t.id === op.threadId);

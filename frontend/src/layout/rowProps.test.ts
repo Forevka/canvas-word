@@ -26,7 +26,7 @@ const para = (text: string): Paragraph => ({
 });
 const cell = (text: string): TableCell => ({ id: fresh(), blocks: [para(text)] });
 const row = (cells: TableCell[], props?: TableRow["props"]): TableRow => ({ cells, ...(props ? { props } : {}) });
-const table = (rows: TableRow[]): TableBlock => ({ kind: "table", id: fresh(), revision: 0, rows });
+const table = (rows: TableRow[]): TableBlock => ({ kind: "table", id: fresh(), revision: 0, defaultBorders: {}, rows });
 const doc = (t: TableBlock): Document => ({ section: SECTION, blocks: [t] });
 
 const firstTable = (pb: { table?: unknown }) => pb.table as

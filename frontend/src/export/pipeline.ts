@@ -2,7 +2,7 @@
 // Image bytes must already be resolved (the main thread does that; blob: URLs are
 // invalid here).
 
-import { partMarks, soundDocument, type Block, type Document, type StruckText } from "@cw/shared";
+import { partMarks, soundDocument, type Block, type Document, type StruckText, getTables, makesRoom } from "@cw/shared";
 import type { ExportFormat, ExportResult, ImageBytes } from "./types";
 import { renderPdf } from "./pdf/renderPdf";
 import { writeDocx } from "./docx/writeDocx";
@@ -16,7 +16,7 @@ import {
 } from "../fonts/customRegistry";
 import { createLayoutEngine, type LayoutEngineOptions } from "../layout/engine";
 import { ARABIC_FONT_FAMILY, CJK_FONT_FAMILY, HEBREW_FONT_FAMILY } from "../fonts/clones";
-import type { LayoutTree } from "../layout/layoutTree";
+import type { LayoutTree, PlacedBlock } from "../layout/layoutTree";
 import { pageOfBlockMap } from "../recalc/recalcToc";
 import { tablesInUnequalColumns } from "../import/docx/tableWidth";
 
@@ -57,6 +57,25 @@ function columnOfTableMap(tree: LayoutTree): Map<string, number> {
       const column = regions.find((r) => b.y >= r.top - 1 && b.y < r.bottom)?.columns.find((c) => b.x < c.x + c.width);
       if (column) out.set(b.blockId, column.width);
     }
+  return out;
+}
+
+/** Does it have vertical text that makes its rows higher, which Word doesn't do by itself? */
+const hasRoomForVertical = (doc: Document): boolean => getTables(doc).some(({ rows }) => rows.some((row, r) => row.cells.some((c) => makesRoom(rows, r, c))));
+
+/** How high such rows are, by the id of their table. */
+function rowRoomMap(tree: LayoutTree): Map<string, number[]> {
+  const out = new Map<string, number[]>();
+  const scan = (blocks: readonly PlacedBlock[] = []): void => {
+    for (const { blockId, table } of blocks)
+      for (const cell of table?.rows.flatMap((r) => r.cells) ?? []) {
+        const rows = out.get(blockId) ?? [];
+        cell.rowRoom?.forEach((px, i) => (rows[cell.originRow + i] = Math.max(rows[cell.originRow + i] ?? 0, Math.ceil(px * 15 - 0.001) / 15)));
+        if (cell.rowRoom) out.set(blockId, rows);
+        scan(cell.blocks);
+      }
+  };
+  for (const { blocks, header, footer } of tree.pages) [blocks, header, footer].forEach((b) => scan(b));
   return out;
 }
 
@@ -102,7 +121,7 @@ async function runExportInner(
   // DOCX writes family names verbatim, but a live TOC field export still needs a
   // layout pass for each heading's real page (cached PAGEREF result). Scope that
   // pass's custom fonts to a per-job registry, just like the PDF path.
-  if (!hasTocEntries(doc) && !hasPageReferences(doc) && !tablesInUnequalColumns(doc)) return writeDocx(doc, images, undefined, undefined, struck);
+  if (!hasTocEntries(doc) && !hasPageReferences(doc) && !tablesInUnequalColumns(doc) && !hasRoomForVertical(doc)) return writeDocx(doc, images, undefined, undefined, undefined, struck);
   await installMeasureHost(); // idempotent; awaited BEFORE the synchronous font span
   if (cjkOpts.cjkFallback !== "") await loadCjkFor(doc);
   const fontReg = createFontRegistry();
@@ -111,7 +130,7 @@ async function runExportInner(
   if (fonts) registerCustomFontBytes(fonts.faces);
   try {
     const tree = createLayoutEngine(fontReg, cjkOpts).layout(doc);
-    return writeDocx(doc, images, pageOfBlockMap(tree), columnOfTableMap(tree), struck);
+    return writeDocx(doc, images, pageOfBlockMap(tree), columnOfTableMap(tree), rowRoomMap(tree), struck);
   } finally {
     clearCustomFontBytes(fontReg);
     setActiveFontRegistry(defaultFontRegistry());

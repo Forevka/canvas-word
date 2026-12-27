@@ -10,8 +10,11 @@ import {
 import type { CarriedPart } from "../model/carried";
 import type { ListDefinition } from "../model/lists";
 import { foldRegistries, reconcileSource } from "../model/merge";
+import { noteFromFile } from "../model/notes";
 import { gridColumnCount, normalizeRuns, sliceRuns } from "../model/ops";
+import { DEFAULT_CHAR_STYLE } from "../model/defaults";
 import { effectiveSection } from "../model/sections";
+import { textOfRuns } from "../model/text";
 import { sourcesOf } from "../citations/clean";
 import { sameSource } from "../citations/sources";
 import { isAddinField } from "../fields";
@@ -242,7 +245,16 @@ class Comparer {
         return { key: text, sort: "", ...bagOf(text) };
       };
       const pairs = align(as.map(describe), bs.map(describe));
-      const put = (i: number, j: number): void => void this.notes[kind].set(bs[j]!, as[i]!);
+      const put = (i: number, j: number): void => {
+        const [was, now] = [as[i]!, bs[j]!];
+        this.notes[kind].set(now, was);
+        // The space after the number is in the text of a note from a file only.
+        if (noteFromFile(was) === noteFromFile(now)) return;
+        const [own, other] = noteFromFile(was) ? [now, was] : [was, now];
+        const [first, ...rest] = this.b[all][own] ?? [];
+        const space = this.b[all][other]?.[0]?.runs[0];
+        if (first && space?.text.startsWith(" ") && !/^\s/.test(textOfRuns(first.runs))) this.b[all][own] = [{ ...first, runs: normalizeRuns([{ ...space, text: " " }, ...first.runs], DEFAULT_CHAR_STYLE) }, ...rest];
+      };
       for (const gap of gapsOf(pairs, as.length, bs.length)) if (gap.a1 - gap.a0 === 1 && gap.b1 - gap.b0 === 1) put(gap.a0, gap.b0);
       for (const [i, j] of pairs) put(i, j);
     }

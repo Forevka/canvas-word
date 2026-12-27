@@ -143,7 +143,14 @@ export function fillJustified(ctx: CanvasRenderingContext2D, text: string, x: nu
  *  layout reserves the scaled advance; the painters stretch the glyphs to match. */
 export function widthScale(style: CharStyle): number {
   const pct = style.widthScalePct;
-  return pct !== undefined && pct > 0 ? pct / 100 : 1;
+  // Within what Word takes: a scale of nearly nothing would make for spacing beyond all numbers.
+  return pct !== undefined && pct > 0 ? Math.min(6, Math.max(0.01, pct / 100)) : 1;
+}
+
+/** What to measure and draw with inside a run that is scaled by widthScale: w:w widens the letters,
+ *  not the space that w:spacing puts after each, so this comes out as the run's own letter spacing. */
+export function innerSpacingPx(style: CharStyle): number {
+  return (style.letterSpacingPx ?? 0) / widthScale(style);
 }
 
 /** The two rule offsets (px, relative to the baseline) of a double strikethrough
@@ -421,11 +428,15 @@ export const inColors = (text: string): { text: string; color?: string }[] =>
  *  `wordSpacingPx`, which the canvas has already, see fillJustified. */
 export function fillInColors(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, color: string, rtl = false, wordSpacingPx = 0): void {
   const pieces = inColors(text);
+  let rest = text;
   for (const piece of pieces) {
     ctx.fillStyle = piece.color ?? color;
     fillJustified(ctx, piece.text, x, y, wordSpacingPx, rtl);
     if (pieces.length === 1) break;
-    x += (rtl ? -1 : 1) * justifiedWidth(ctx, piece.text, wordSpacingPx);
+    // With what follows, as kerning goes on across a space.
+    const before = justifiedWidth(ctx, rest, wordSpacingPx);
+    rest = rest.slice(piece.text.length);
+    x += (rtl ? -1 : 1) * (before - (rest ? justifiedWidth(ctx, rest, wordSpacingPx) : 0));
     (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = `${wordSpacingPx}px`;
   }
   ctx.fillStyle = color;
