@@ -320,6 +320,42 @@ try {
     assert.deepEqual(seen, ["The new", "The new", "The new", "The old", "The old", "The new", 2, "The old", "The new"]);
   });
 
+  await step("before a PDF somebody is asked about outdated contents, once, and a reader is told", async () => {
+    const seen = await page.evaluate(async () => {
+      const until = async (what) => { for (let i = 0; i < 400 && !what(); i++) await new Promise((r) => setTimeout(r, 25)); return what(); };
+      const files = [];
+      const w = new WordCanvas({ container: document.getElementById("b"), onSave: (f) => void files.push(f) });
+      const h = await w.whenReady();
+      const paragraph = (id, text, namedStyle) => ({ kind: "paragraph", id, revision: 0, runs: [{ text, style: { ...h.getDocument().blocks[0].runs[0].style } }], style: { ...h.getDocument().blocks[0].style, namedStyle } });
+      const heading = async (text) => {
+        const doc = structuredClone(h.getDocument());
+        doc.blocks.find((b) => b.id === "one").runs[0].text = text;
+        await w.setDocument(doc);
+      };
+      const press = (title) => [...document.querySelectorAll("#b button")].find((b) => b.title.startsWith(title)).click();
+      const dialog = () => document.querySelector(".cw-mm-modal");
+      const contents = () => h.getDocument().blocks.filter((b) => b.style?.tocEntry).map((b) => b.runs.map((r) => r.text).join("")).join("|");
+      const saved = async () => { const n = files.length; press("Export to PDF"); return (await until(() => files.length > n || dialog())) && (dialog() ? "asked" : "saved"); };
+      const choose = async (text) => { const n = files.length; [...dialog().querySelectorAll("button")].find((b) => b.textContent === text).click(); await until(() => files.length > n); return files.length - n; };
+      await w.setDocument({ ...h.getDocument(), blocks: [paragraph("one", "Methods", "Heading1"), paragraph("text", "Text", "Normal")] });
+      press("Insert / update table of contents");
+      const said = [await saved()];
+      await heading("Material");
+      said.push(await saved(), dialog().textContent.includes("table of contents is out of date"), document.activeElement.textContent);
+      document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      said.push(!dialog(), files.length);
+      said.push(await saved(), await choose("Leave as it is"), contents(), await saved());
+      await heading("Findings");
+      said.push(await saved(), await choose("Update"), contents(), await saved());
+      await heading("Results");
+      await w.setMode("view");
+      said.push(await saved(), document.body.textContent.includes("out of date in this document, and so in the PDF"));
+      w.destroy();
+      return said;
+    });
+    assert.deepEqual(seen, ["saved", "asked", true, "Update", true, 1, "asked", 1, "Methods", "saved", "asked", 1, "Findings", "saved", "saved", true]);
+  });
+
   await step("copied text has suggestions as made, and no comments", async () => {
     await page.evaluate(async (bytes) => {
       window.b3 = new WordCanvas({ container: document.getElementById("b") });

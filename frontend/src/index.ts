@@ -380,7 +380,7 @@ export interface Editor {
   /** Update every TOC entry's page number to its target's current page (the
    *  imported pre-calculated numbers are shown until the user asks for this), and
    *  its text to what the heading says once all suggestions are accepted. Contents that came with
-   *  a file only follow suggestions; no line loses its look.
+   *  a file only follow what has changed since; no line loses its look.
    *  Returns the count of entries that changed. */
   recalculateToc(): number;
   /** Drop all cached layout and re-lay-out + repaint. Call after a FontFace the

@@ -16,6 +16,7 @@
 // C# binding unions the two `cw-media` byte maps at the boundary.
 
 import { BAND_CONTAINERS } from "./document";
+import { READ_UNLISTED } from "../toc";
 import type {
   Block,
   CharStyle,
@@ -172,6 +173,8 @@ function cloneParaStyle(style: ParaStyle, ctx: Ctx): ParaStyle {
   if (s.tocEntry) {
     s.tocEntry = { ...s.tocEntry, targetId: remap(ctx.blocks, s.tocEntry.targetId) };
     if (s.tocEntry.tocId !== undefined) s.tocEntry.tocId = remap(ctx.tocs, s.tocEntry.tocId);
+    const unlisted = s.carried?.[READ_UNLISTED];
+    if (unlisted) s.carried = { ...s.carried, [READ_UNLISTED]: unlisted.split(" ").map((id) => remap(ctx.blocks, id)).join(" ") };
   }
   if (s.sectionBreak) {
     s.sectionBreak = { type: s.sectionBreak.type, props: cloneSectionPatch(s.sectionBreak.props, ctx) };

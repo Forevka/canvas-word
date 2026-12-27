@@ -3,7 +3,7 @@
 // pipeline runs under vitest in Node; worker.ts is just transport around this.
 
 import type { Block, BandContainer, Document, FieldDef, Paragraph, SectionProps, TextWatermark, Watermark } from "@cw/shared";
-import { BAND_CONTAINERS, effectiveSection, markImportedTocEntries, paragraphsOf, parseTocInstruction, textOfRuns, TOC_ENTRY_NUMBER } from "@cw/shared";
+import { BAND_CONTAINERS, effectiveSection, markImportedTocEntries, paragraphsOf, rememberListed, parseTocInstruction, textOfRuns, TOC_ENTRY_NUMBER } from "@cw/shared";
 import { amountBefore, READ_PAGE } from "../../export/docx/wordPages";
 import { watermarkSize } from "../../layout/watermark";
 import type { Carried } from "@cw/shared";
@@ -267,6 +267,7 @@ export function runImport(
   if (Object.keys(sources.sources).length > 0) doc.sources = sources.sources;
   if (sources.settings) doc.citationSettings = sources.settings;
   settleReferences(doc);
+  if (tocFields.length > 0) rememberListed({ ...doc }); // a copy, because the references of a document are worked out once
 
   // Document-level settings.xml bits: a non-default tab interval honored at layout,
   // and compat triples round-tripped verbatim.

@@ -8,7 +8,7 @@ import {
   DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, HEADING_LIST_ID,
   applyOps, bodyParagraphs, buildCaptionList, buildInstruction, buildTocInstruction, captionAt, captionNumberSpec, captionTextAfterNumber,
   freshId, freshReferenceName, headingStyles, isHiddenBookmark, keepTocBreaks, locateBlock, locateParagraph, numberedEquation,
-  resolveReferences, resolveStyle, sequenceName, struckText, textOfRuns, withCaptionStyle, withNumberedHeadings,
+  resolveReferences, resolveStyle, sequenceName, sinceRead, struckText, textOfRuns, withCaptionStyle, withNumberedHeadings,
 } from "@cw/shared";
 import { caret, fieldBaseStyle, replaceEntriesOps, sheetOf, tr, withSelectionDeleted } from "./commands";
 import { splitBreakOps } from "./sectionOps";
@@ -249,6 +249,21 @@ function updateListOps(doc: Doc, agreed: Doc, tocId: string): { ops: Op[]; first
   const was = old.map(({ block }) => block);
   keepTocBreaks(was, fresh);
   return replaceEntriesOps(doc, was, fresh, tocId, old[0]!.index);
+}
+
+/** What a list of captions would say if it were updated, or null if that is what it says, or what it
+ *  said in the file it came with while the captions were the same. */
+export function outdatedCaptionList(doc: Doc, tocId: string): string | null {
+  const instruction = doc.tocs?.[tocId]?.instruction;
+  if (instruction === undefined || !updateListOps(doc, doc, tocId)) return null;
+  const old = entriesOf(doc, tocId).map(({ block }) => block);
+  const fresh = buildCaptionList(doc, tocId, instruction).map((p) => ({ id: p.style.tocEntry!.targetId, text: textOfRuns(p.runs) }));
+  const listed = new Set(old.map((e) => e.style.tocEntry!.targetId));
+  const since = sinceRead(doc, tocId);
+  // One that has nothing to list says so in the words of the program that made it.
+  const outdated = listed.size === 1 && listed.has("") ? fresh.some((e) => e.id !== "")
+    : since.madeHere || old.some(since.isChanged) || fresh.some((e) => !listed.has(e.id) && since.isNew(e.id));
+  return outdated ? fresh.map((e) => `${e.id} ${e.text}`).join("\n") : null;
 }
 
 /** Update a list of captions: those that are new come in, those that are gone go. */

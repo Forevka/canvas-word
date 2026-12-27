@@ -248,8 +248,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - Where a heading had suggestions, the table of contents ran the old and the new words together, also in the PDF, and went on
   doing so after "Accept all". Now the contents, cross-references and lists of figures say what will be there once all is
   accepted, as in Word, and so does the Headings pane; a file or print without the suggestions has its headings as they are
-  there. "Recalculate TOC page numbers" lets the contents go along with suggestions too, line by line; their look and
+  there. "Recalculate TOC page numbers" brings in what has changed in the headings too, line by line; their look and
   what else a file has in them stay ("Insert / update table of contents" lists them anew). Words suggested to go aren't counted any more.
+- **A PDF or print went out with an outdated table of contents or list of figures, and nobody was told.** The PDF and Print buttons
+  ask first now, with "Update" and "Leave as it is"; somebody who can only read gets a note. Documents that were opened from a
+  .docx with an earlier version aren't asked about. The numbers of notes in a heading are no longer in the contents, as in Word.
 - **EMF, WMF and TIFF pictures of a .docx were left out, and gone in the file that was saved.** They stay in the document now, with a box
   that says what they are, and are there again in Word.
 - **Formulas of MathType and other embedded objects of a .docx were left out, and gone in the file that was saved.** They stay

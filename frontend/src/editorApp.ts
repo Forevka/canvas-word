@@ -156,6 +156,7 @@ import {
   pageSetupAt,
 } from "./editor/commands";
 import { setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd } from "./editor/referenceCommands";
+import { outdatedIn, updateOutdatedCmd } from "./editor/outdated";
 import { headingNumberingOf, isHiddenBookmark, listMarkers, shownSuggestions, suggestionCards, struckText } from "@cw/shared";
 import { defaultStylesheet, styleById, styleType, WORD_COMPAT } from "@cw/shared";
 import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
@@ -168,6 +169,7 @@ import { readRecent, pushRecent } from "./ui/recentList";
 const withStyleManager = lazyDialog(() => import("./ui/styleManager"));
 const withPageLayout = lazyDialog(() => import("./ui/pageLayout"));
 const withWatermarkDialog = lazyDialog(() => import("./ui/watermarkDialog"));
+const withOutdatedDialog = lazyDialog(() => import("./ui/outdatedDialog"), true);
 const withOrganizePages = lazyDialog(() => import("./ui/organizePages"));
 const withDevPanel = lazyDialog(() => import("./ui/devPanel"));
 // Small ones that are asked for from the keyboard or a menu; fetched when the browser is idle.
@@ -1239,11 +1241,39 @@ const print = async (): Promise<void> => {
     busy.done();
   }
 };
+/** What somebody has decided about already: to leave it, or that updating doesn't change it. */
+let knownOutdated: string | undefined;
+/** Before a PDF is made for a person: are its contents and lists of captions up to date? */
+const withCurrentLists = (go: () => void): void => {
+  const look = (): ReturnType<typeof outdatedIn> => outdatedIn(bakeReview(editor.getDocument(), editor.getReview(), "reject"));
+  const outdated = look();
+  if (!outdated || outdated.state === knownOutdated) return go();
+  const { contents, lists } = outdated;
+  const what = [...(contents ? ["table of contents"] : []), ...(lists.length > 0 ? [`list${lists.length === 1 ? "" : "s"} of figures or tables`] : [])];
+  const says = `The ${what.join(" and the ")} ${what.length > 1 || lists.length > 1 ? "are" : "is"} out of date`;
+  if (editor.getMode() === "view") {
+    knownOutdated = outdated.state;
+    showNotice(`${says} in this document, and so in the PDF.`, "info");
+    return go();
+  }
+  withOutdatedDialog(({ openOutdatedDialog }) => openOutdatedDialog({
+    surfaces, says,
+    onUpdate: () => {
+      editor.dispatch(updateOutdatedCmd(outdated));
+      knownOutdated = look()?.state;
+      go();
+    },
+    onLeave: () => {
+      knownOutdated = outdated.state;
+      go();
+    },
+  }));
+};
 const showPrint = runtime.view?.print ?? true;
-const printFromUi = (): void => void print().catch((e) => {
+const printFromUi = (): void => withCurrentLists(() => void print().catch((e) => {
   console.error("[print] failed", e);
   showNotice("This document couldn't be prepared for printing.", "warning");
-});
+}));
 teardown.signal.addEventListener("abort", forgetPrinted);
 if (showPrint) {
   window.addEventListener(
@@ -2451,7 +2481,7 @@ if (toolbar) {
   const showExportText = runtime.view?.exportText ?? (showExportPdf || showExportDocx);
   if (showExportPdf || showExportDocx || showExportText) {
     group(fileTab, "Export");
-    if (showExportPdf) txtBtn("PDF", "Export to PDF", () => void exportAs("pdf"), "font-size:11px;font-weight:600;");
+    if (showExportPdf) txtBtn("PDF", "Export to PDF", () => withCurrentLists(() => void exportAs("pdf")), "font-size:11px;font-weight:600;");
     if (showExportDocx) txtBtn("DOCX", toolbarExport === "keep" ? "Export to .docx, with suggestions and comments" : "Export to .docx", () => void exportAs("docx"), "font-size:11px;font-weight:600;");
     if (showExportText) {
       const more = txtBtn(

@@ -1134,8 +1134,8 @@ export function updateTocFieldCmd(): Command {
   return (state) => insertTocCmd(tocOptionsFromExisting(state.doc))(state);
 }
 
-/** The part of "Recalculate TOC page numbers" that isn't numbers: the lines go along with suggestions,
- *  in place. Nothing is listed anew, which would take the look and the lines that a file has. */
+/** The part of "Recalculate TOC page numbers" that isn't numbers: the lines go along with suggestions
+ *  and with what has changed in the headings since, in place. Nothing is listed anew, which would take the look and the lines that a file has. */
 export function updateTocTextCmd(): Command {
   return (state) => {
     const { doc, selection } = state;

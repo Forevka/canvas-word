@@ -278,6 +278,10 @@ export function tocEntryStyle(
     };
   }
   for (const key of ["sectionBreak", "pageBreakBefore", "pageBreakOnly", "columnBreakBefore", "markShown"] as const) delete para[key]; // of one place, not of every entry
+  if (para.carried) {
+    const { [READ_TARGET]: _, [READ_UNLISTED]: __, ...carried } = para.carried;
+    para.carried = carried;
+  }
   if (leader !== "none" && contentWidthPx > 0) para.tabStops = [{ posPx: contentWidthPx, align: "right", leader }];
   else delete para.tabStops; // leader:"none" overrides any inherited leader tab
   return { char, para };
@@ -343,7 +347,7 @@ export function contentsLines(doc: Document, deepest?: number): ContentsLine[] {
   const markers = listMarkers(doc);
   // Scan body AND table-cell paragraphs so headings inside tables are listed.
   return detectTocHeadings(doc, sw, deepest ?? sw?.outlineRange?.to ?? TOC_LEVELS).flatMap(({ block, level }) => {
-    const text = displayText(doc, block).replace(/\v/g, " ").trim();
+    const text = displayText(doc, block, true).replace(/\v/g, " ").trim();
     const number = markers.get(block.id);
     return text.length > 0 ? [{ targetId: block.id, level, text, ...(number ? { number } : {}) }] : [];
   });
@@ -414,11 +418,65 @@ const isReadLabel = (e: Paragraph, from: number): boolean => sliceRuns(e.runs, f
 
 const unlinked = ({ link: _, ...style }: CharStyle): CharStyle => style;
 
+/** In `carried` of a line that came with a file: what its heading or caption said there; and of the
+ *  first line of a list, which ones the list left out. A list of Word may differ from them on
+ *  purpose, so only what has changed since makes it out of date. */
+const READ_TARGET = "cw:target";
+export const READ_UNLISTED = "cw:unlisted";
+const said = (text: string | undefined): string => oneSpace(text ?? "").slice(0, 300);
+
+/** What a list has to say, by paragraph: the headings, or for a list of captions (of any label)
+ *  the captions. */
+function listedTexts(doc: Document, tocId: string | undefined): Map<string, string> {
+  if (tocId === undefined) return new Map(contentsLines(doc).map((l) => [l.targetId, l.text]));
+  const isCaption = (p: Paragraph): boolean => p.runs.some((r) => r.style.fieldId !== undefined && doc.fields?.[r.style.fieldId]?.spec?.type === "SEQ");
+  return new Map(bodyParagraphs(doc).filter(isCaption).map((p) => [p.id, displayText(doc, p, true)]));
+}
+
+const linesOfList = (doc: Document, tocId: string | undefined): Paragraph[] =>
+  doc.blocks.filter((b): b is Paragraph => b.kind === "paragraph" && b.style.tocEntry !== undefined && b.style.tocEntry.tocId === tocId);
+
+/** Note in the lists of a document that was just read what they lead to. Changes `doc`. */
+export function rememberListed(doc: Document): void {
+  for (const tocId of [undefined, ...Object.keys(doc.tocs ?? {})]) {
+    const entries = linesOfList(doc, tocId).filter((e) => e.style.tocEntry!.targetId !== "");
+    if (entries.length === 0) continue;
+    const now = listedTexts(doc, tocId);
+    const targets = new Set(entries.map((e) => e.style.tocEntry!.targetId));
+    const unlisted = [...now.keys()].filter((id) => !targets.has(id));
+    entries.forEach((e, i) => {
+      const more = i === 0 && unlisted.length <= 500 ? { [READ_UNLISTED]: unlisted.join(" ") } : {};
+      e.style.carried = { ...e.style.carried, [READ_TARGET]: said(now.get(e.style.tocEntry!.targetId)), ...more };
+    });
+  }
+}
+
+/** What has changed since a list was read from a file. One made here has it all to say. */
+export function sinceRead(doc: Document, tocId: string | undefined, now = listedTexts(doc, tocId)): { madeHere: boolean; isChanged(e: Paragraph): boolean; isNew(targetId: string): boolean } {
+  const entries = linesOfList(doc, tocId);
+  const madeHere = !entries.some((e) => isReadLabel(e, 0) || e.style.carried?.[READ_TARGET] !== undefined);
+  const unlisted = entries.map((e) => e.style.carried?.[READ_UNLISTED]).find((ids) => ids !== undefined)?.split(" ");
+  return {
+    madeHere,
+    isChanged: (e) => e.style.carried?.[READ_TARGET] !== undefined && e.style.carried[READ_TARGET] !== said(now.get(e.style.tocEntry!.targetId)),
+    isNew: (id) => madeHere || (unlisted !== undefined && !unlisted.includes(id)),
+  };
+}
+
+/** Do the contents say something else than the headings, other than they did in the file they came with? */
+export function contentsOutdated(doc: Document): boolean {
+  const entries = doc.blocks.filter(isContentsEntry);
+  if (entries.length === 0) return false;
+  const order = (ids: string[]): string => ids.join(" ");
+  return contentsOps(doc, [doc], doc).length > 0 ||
+    (sinceRead(doc, undefined).madeHere && order(entries.map((e) => e.style.tocEntry!.targetId)) !== order(contentsLines(doc).map((l) => l.targetId)));
+}
+
 /** The ops that let the contents of `doc` go along with its headings when suggestions have been
  *  settled in it. `views` are the same document with them open, and settled the other way. A
  *  line that says what its heading says in one of them says what it says now; one that says
  *  anything else was written by hand, or is out of date anyway. With `agreed`, somebody asked for
- *  it: the lines say what the headings say there, and those made here do so in any case. */
+ *  it: the lines say what the headings say there, except where a file had it otherwise. */
 export function contentsOps(doc: Document, views: readonly Document[], agreed?: Document): Op[] {
   const entries = doc.blocks.filter(isContentsEntry);
   const lines = contentsLines(agreed ?? doc);
@@ -434,16 +492,18 @@ export function contentsOps(doc: Document, views: readonly Document[], agreed?: 
     if (own) Object.assign(para, own.para.tabStops ? { tabStops: own.para.tabStops } : {});
     return { ...entryOf(line, char, para), id: `toc-${line.targetId}` };
   };
+  const since = sinceRead(doc, undefined, new Map(lines.map((l) => [l.targetId, l.text])));
   const ops: Op[] = [];
   const order = doc.blocks.map((b) => b.id);
   const place = new Map<string, Paragraph>(); // by heading
-  let follow = false;
+  let follow = agreed !== undefined;
   for (const e of entries) {
     const { targetId, level } = e.style.tocEntry!;
     const [stored, from] = [textOfRuns(e.runs), labelStart(e)];
     const label = oneSpace(stored.slice(from));
     const line = now.get(targetId);
-    if (!all.some((v) => oneSpace(v.get(targetId)?.text ?? "") === label) && !(agreed && !isReadLabel(e, from))) {
+    const own = agreed !== undefined && !isReadLabel(e, from);
+    if (!all.some((v) => oneSpace(v.get(targetId)?.text ?? "") === label) && !own && !(agreed && since.isChanged(e))) {
       if (line) place.set(targetId, e);
       continue;
     }
@@ -452,8 +512,9 @@ export function contentsOps(doc: Document, views: readonly Document[], agreed?: 
       if (e.style.sectionBreak || order.length === 1) continue;
       ops.push({ type: "removeBlock", blockId: e.id });
       order.splice(order.indexOf(e.id), 1);
-    } else if (line.level !== level && all.some((v) => v.get(targetId)?.level === level)) {
+    } else if (line.level !== level && ((agreed && since.madeHere) || all.some((v) => v.get(targetId)?.level === level))) {
       const fresh = { ...entry(line), id: e.id };
+      if (e.style.carried) fresh.style.carried = e.style.carried;
       keepTocBreaks([e], [fresh]);
       const unset = (Object.keys(e.style) as (keyof ParaStyle)[]).filter((k) => fresh.style[k] === undefined);
       ops.push({ type: "setParaStyle", blockId: e.id, patch: fresh.style, unset }, { type: "setRuns", blockId: e.id, runs: fresh.runs, range: { start: 0, end: stored.length } });
@@ -471,7 +532,7 @@ export function contentsOps(doc: Document, views: readonly Document[], agreed?: 
   for (const line of lines) {
     const own = place.get(line.targetId);
     if (own) index = order.indexOf(own.id) + 1;
-    else if (all.some((v) => !v.has(line.targetId)) && !order.includes(`toc-${line.targetId}`)) {
+    else if ((all.some((v) => !v.has(line.targetId)) || (agreed && since.isNew(line.targetId))) && !order.includes(`toc-${line.targetId}`)) {
       const fresh = entry(line);
       ops.push({ type: "insertBlock", index, block: fresh });
       order.splice(index++, 0, fresh.id);

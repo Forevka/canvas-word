@@ -21,6 +21,7 @@
 import type { Block, Document, FieldSpec, PageNumFmt, Paragraph, RefShow, Run, SectionPatch, SectionProps } from "./model/document";
 import { BAND_CONTAINERS } from "./model/document";
 import { countListItem, formatListNumber, markerPattern, markerText, MAX_LIST_NUMBER, type ListDefinition, type ListNumberFormat } from "./model/lists";
+import { noteOf } from "./model/marks";
 import { sliceRuns } from "./model/ops";
 import { soundDocument } from "./sound";
 import { paragraphsOf, textOfRuns } from "./model/text";
@@ -636,10 +637,12 @@ export function withoutStruck({ doc, ranges }: References, struck: StruckText): 
   return paragraphs.size > 0 ? withParagraphs(doc, paragraphs, new Map()) : doc;
 }
 
-/** The text of a paragraph of the model as it reads. */
-export function displayText(doc: Document, p: Paragraph): string {
+/** The text of a paragraph of the model as it reads, or as a list of headings has it: without the
+ *  numbers of its notes. */
+export function displayText(doc: Document, p: Paragraph, listed = false): string {
   const ranges = resolveReferences(doc).ranges.get(p.id);
-  return textOfRuns(ranges ? asShown(p, ranges).runs : p.runs);
+  const { runs } = ranges ? asShown(p, ranges) : p;
+  return textOfRuns(listed ? runs.filter((r) => noteOf(r.style) === undefined) : runs);
 }
 
 function asShown(p: Paragraph, ranges: ShownRange[]): Paragraph {
