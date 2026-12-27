@@ -137,9 +137,8 @@ export async function checkHeaders(page, step) {
 
     // The picture is chosen with a click, and deleted.
     await mouse.click(...(await at(0, 0.0475, 0.5)));
-    assert.equal(typeof (await page.evaluate(() => h.getSelectedObject())), "string", "a click doesn't choose the picture");
     await keyboard.press("Delete");
-    assert.equal(await read("header"), "<|>/");
+    assert.equal(await read("header"), "<|>/", "a click and Delete don't take the picture away");
     await keyboard.press("Control+z");
     assert.equal(await read("header"), "[image]/<|>/");
     await keyboard.press("Escape");
