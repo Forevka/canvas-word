@@ -94,9 +94,11 @@ services:
       EXPORT_LINK_TTL_MS: "${EXPORT_LINK_TTL_MS:-86400000}"
       WS_MAX_PAYLOAD: "${WS_MAX_PAYLOAD:-16777216}"
       WS_HEARTBEAT_MS: "${WS_HEARTBEAT_MS:-30000}"
+      MIN_PROTOCOL: "${MIN_PROTOCOL:-1}"
       # Public origin used to build the .docx/.pdf download links in webhook payloads.
       PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-http://localhost:8787}"
       SESSION_END_DEBOUNCE_MS: "${SESSION_END_DEBOUNCE_MS:-8000}"
+      SUGGESTION_QUIET_MS: "${SUGGESTION_QUIET_MS:-120000}"
     expose:
       - "8787"
     depends_on:

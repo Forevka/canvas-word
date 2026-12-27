@@ -8,14 +8,16 @@
 // machinery (that lives in the frontend and is UI-coupled). It is a plain data
 // facade usable from Node, the browser, and — later — the C# bindings.
 
-import type { BandContainer, Block, CharStyle, Document, Paragraph, ParaStyle, Run, SdtProps, TableCell, TableRow } from "./document";
+import type { BandContainer, Block, CharStyle, Document, Paragraph, ParaStyle, Run, SdtProps, TableCell, TableRow, Watermark } from "./document";
 import { resolveSections } from "./sections";
-import { applyOp, applyStylePatchToRuns, containerOf, gridColumnCount, type Op } from "./ops";
+import { applyOp, applyStylePatchToRuns, containerOf, gridColumnCount, styleInPlaceOf, type Op } from "./ops";
 import { findParagraphs, getBlockById, getParagraphById, getSdt, getSdtBlocks, getTableById, textOfCell, walk, type ParagraphMatch } from "./query";
-import { ancestryThrough, removeSdt as stripSdtFromPath } from "./sdt";
+import { ancestryThrough, filledSdtStyle, holdsEmptySdt, removeSdt as stripSdtFromPath } from "./sdt";
 import { foldRegistries, mergeDocuments, reconcileSource, type MergeOptions, type MergeResult } from "./merge";
 import { resolveStyle } from "./stylesheet";
 import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "./defaults";
+import { linesOf } from "./tableLines";
+import { lineOpFor } from "../transformTables";
 import { freshId } from "../ids";
 
 /** One undoable step: the forward ops and their inverses (already in
@@ -28,7 +30,7 @@ interface Commit {
 /** Structural/positional paragraph-style markers that must NOT be inherited by a
  *  freshly inserted paragraph (they'd conjure a spurious section/page/column
  *  break or a stale TOC entry). */
-const NON_INHERITED_STYLE_KEYS = ["sectionBreak", "pageBreakBefore", "columnBreakBefore", "tocEntry"] as const;
+const NON_INHERITED_STYLE_KEYS = ["sectionBreak", "pageBreakBefore", "pageBreakOnly", "columnBreakBefore", "markShown", "tocEntry"] as const;
 
 export interface InsertParagraphOptions {
   /** Insert before or after the reference block (default "after"). */
@@ -94,6 +96,7 @@ export class DocumentEditor {
    *  (delete + insert as one undoable step). */
   replaceText(blockId: string, start: number, end: number, text: string, style?: CharStyle): this {
     const ops: Op[] = [{ type: "deleteRange", blockId, start, end }];
+    style ??= styleInPlaceOf(this.mustParagraph(blockId).runs, start, end);
     if (text.length > 0) ops.push({ type: "insertText", at: { blockId, offset: start }, text, ...(style ? { style } : {}) });
     return this.commit(ops);
   }
@@ -324,8 +327,8 @@ export class DocumentEditor {
     const dest = Math.max(0, Math.min(toIndex, this._doc.blocks.length - 1));
     if (dest === from) return this;
     return this.commit([
-      { type: "removeBlock", blockId },
-      { type: "insertBlock", index: dest, block, where: "body" },
+      { type: "removeBlock", blockId, moved: true, index: from },
+      { type: "insertBlock", index: dest, block, where: "body", moved: true },
     ]);
   }
 
@@ -353,7 +356,7 @@ export class DocumentEditor {
       return { id: freshId(), blocks: [paragraph] };
     });
     const at = Math.max(0, Math.min(rowIndex, table.rows.length));
-    return this.commit([{ type: "insertTableRow", tableId, rowIndex: at, row: { cells } }]);
+    return this.commit([lineOpFor(table, { type: "insertTableRow", tableId, rowIndex: at, row: { cells } })]);
   }
 
   /** Delete the column whose header (first-row cell text) equals `headerText`.
@@ -362,9 +365,9 @@ export class DocumentEditor {
     const table = getTableById(this._doc, tableId);
     if (!table) throw new Error(`deleteColumnByHeader: table ${tableId} not found`);
     const header = table.rows[0];
-    const col = header ? header.cells.findIndex((cell) => textOfCell(cell) === headerText) : -1;
+    const col = header ? (linesOf(table.rows, "row")[0]?.findIndex((cell) => cell && textOfCell(cell) === headerText) ?? -1) : -1;
     if (col === -1) throw new Error(`deleteColumnByHeader: no column headed "${headerText}" in table ${tableId}`);
-    return this.commit([{ type: "removeTableColumn", tableId, colIndex: col }]);
+    return this.commit([lineOpFor(table, { type: "removeTableColumn", tableId, colIndex: col })]);
   }
 
   /** Find the single paragraph holding the contiguous run span tagged with the
@@ -383,7 +386,9 @@ export class DocumentEditor {
           to = i + 1;
         }
       });
-      if (from !== -1) found = { para: block, from, to, baseStyle: block.runs[from]!.style };
+      if (from === -1) return;
+      const { text, style } = block.runs[from]!;
+      found = { para: block, from, to, baseStyle: to === from + 1 && holdsEmptySdt(text, style) ? filledSdtStyle(style) : style };
     });
     return found;
   }
@@ -522,6 +527,11 @@ export class DocumentEditor {
   /** Set (or clear) a section's default header band. See `setSectionBand`. */
   setSectionHeader(sectionIndex: number, blocks: Block[] | null): this {
     return this.setSectionBand(sectionIndex, "header", blocks);
+  }
+
+  /** Put text or a picture behind the text of every page, or take it away with null. */
+  setWatermark(watermark: Watermark | null): this {
+    return this.commit([{ type: "setWatermark", watermark }]);
   }
 
   // --- convenience queries ----------------------------------------------------

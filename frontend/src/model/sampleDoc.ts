@@ -5,13 +5,14 @@
 // Built as plain model data (the same Document the editor/exporter/collab consume).
 
 import type {
-  BookmarkRange, CellBorder, CellMargin, CharStyle, Document, EquationBlock, FieldDef, FieldSpec, ImageBlock, ParaStyle, Paragraph, RowProps, Run, SdtProps, ShapeBlock, ShapeFill, ShapePath, ShapePreset, ShapeStroke, TableBlock, TableCell,
+  Block, BookmarkRange, CellBorder, CellMargin, CharStyle, CitationItem, Document, EquationBlock, FieldDef, FieldSpec, ImageBlock, ParaStyle, Paragraph, RowProps, Run, SdtProps, ShapeBlock, ShapeFill, ShapePath, ShapePreset, ShapeStroke, Source, TableBlock, TableCell,
 } from "@cw/shared";
-import { buildInstruction, buildTocParagraphs, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, evaluateIf, formatFieldDate } from "@cw/shared";
+import { BIBLIOGRAPHY_BLOCK, buildInstruction, buildTocParagraphs, captionNumberSpec, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, evaluateIf, formatFieldDate, numberedEquation, resolveStyle, withCaptionStyle, withTableLines, WORD_COMPAT } from "@cw/shared";
 import { defaultListDefinition, DEFAULT_BULLET_LIST_ID, DEFAULT_NUMBER_LIST_ID } from "@cw/shared";
 import { parseMathml } from "../mathml/parse";
 
-const BODY: CharStyle = DEFAULT_CHAR_STYLE;
+const SHEET = defaultStylesheet();
+const BODY: CharStyle = { ...DEFAULT_CHAR_STYLE, ...resolveStyle(SHEET, SHEET.defaultStyleId).char };
 const PARA: ParaStyle = DEFAULT_PARA_STYLE;
 
 let nextId = 0;
@@ -33,6 +34,14 @@ const fieldRun = (spec: FieldSpec, text: string, patch: Partial<CharStyle> = {})
   const fid = `fld${fldN++}`;
   fields[fid] = { id: fid, instruction: buildInstruction(spec), name: spec.type, kind: "builtin", spec };
   return { text, style: { ...BODY, ...patch, fieldId: fid } };
+};
+const citation = (...items: CitationItem[]): Run => fieldRun({ type: "CITATION", items }, "(citation)");
+const sources: Record<string, Source> = {
+  Marsh2021: {
+    tag: "Marsh2021", type: "article", title: "How long documents get written", author: [{ family: "Marsh", given: "Elena" }, { family: "Oduya", given: "Tobias" }],
+    containerTitle: "Journal of Invented Studies", year: "2021", volume: "14", issue: "2", pages: "101–118",
+  },
+  Halloran2018: { tag: "Halloran2018", type: "book", title: "The patient page: Writing for people who read", author: [{ family: "Halloran", given: "Ruth" }], publisher: "Harbour Press", year: "2018" },
 };
 const pageField = (): Run => fieldRun({ type: "PAGE" }, "{page}");
 const dateField = (fmt: string): Run => fieldRun({ type: "DATE", format: fmt }, formatFieldDate(new Date(), fmt));
@@ -214,7 +223,7 @@ const advancedPropsTable = (): TableBlock => ({
       cell("Rank 1", { bold: true, color: "#fff" }, { shading: "#9c27b0", noWrap: true }),
       cell("Rank 2", { bold: true, color: "#fff" }, { shading: "#9c27b0", noWrap: true }),
       cell("Rank 3", { bold: true, color: "#fff" }, { shading: "#9c27b0", noWrap: true }),
-    ] },
+    ], props: { height: { value: 96, rule: "atLeast" } } },
     { cells: [
       cell("Points", { bold: true }),
       cell("980", { color: "#188038" }, { hideMark: true }),
@@ -227,19 +236,19 @@ const advancedPropsTable = (): TableBlock => ({
 /** Vertical cell text (issue #100, w:textDirection): the first column's headers are
  *  rotated 90° — `tbRl` (top→bottom, 90° clockwise) and `btLr` (bottom→top, 90°
  *  counter-clockwise). In AutoFit-to-Contents the rotated column auto-sizes NARROW
- *  (a stack of line heights) while each row grows TALL (the text length), exactly
- *  like a Word vertical table header. */
+ *  (a stack of line heights). Its rows have a height: Word doesn't make one taller for
+ *  vertical text, but breaks the text into the height there is. */
 const verticalTextTable = (): TableBlock => ({
   kind: "table", id: id(), revision: 0, widthMode: "autofitContents",
   rows: [
     { cells: [
       cell("Top→bottom (tbRl)", { bold: true, color: "#fff" }, { shading: "#00897b", textDirection: "tbRl" }),
       cell("North"), cell("South"), cell("East"),
-    ] },
+    ], props: { height: { value: 160, rule: "atLeast" } } },
     { cells: [
       cell("Bottom→top (btLr)", { bold: true, color: "#fff" }, { shading: "#00897b", textDirection: "btLr" }),
       cell("120"), cell("96"), cell("141"),
-    ] },
+    ], props: { height: { value: 160, rule: "atLeast" } } },
   ],
 });
 
@@ -356,6 +365,32 @@ const tableDefaultsTable = (): TableBlock => {
   };
 };
 
+/** Captions, a list of them, a numbered equation, and references that follow the numbers. */
+function captionsDemo(): (Paragraph | ImageBlock | TableBlock)[] {
+  const look = { fontSizePx: 12, italic: true, color: "#44546a" };
+  const caption = (text: string): Paragraph =>
+    para([run("Figure ", look), fieldRun(captionNumberSpec("Figure"), "1", look), run(`: ${text}`, look)], { namedStyle: "Caption", align: "center", spaceAfterPx: 13 });
+  const captions = [caption("A gradient"), caption("The same, turned")];
+  const number = para([run("("), fieldRun(captionNumberSpec("Equation"), "1"), run(")")], { spaceBeforePx: 0, spaceAfterPx: 0 });
+  // "Figure 2" and "(1)": the label and number, without the text.
+  const upTo = (p: Paragraph, offset: number): BookmarkRange => ({ start: { blockId: p.id, offset: 0 }, end: { blockId: p.id, offset } });
+  bookmarks["_Ref900000001"] = upTo(captions[1]!, 8);
+  bookmarks["_Ref900000002"] = upTo(number, 3);
+  return [
+    heading("Captions and cross-references", 1),
+    para([
+      run("Captions number themselves, and what refers to them follows: "), fieldRun({ type: "REF", bookmark: "_Ref900000001" }, "Figure 2"),
+      run(" is on page "), fieldRun({ type: "PAGEREF", bookmark: "_Ref900000001" }, "1"), run(", and equation "),
+      fieldRun({ type: "REF", bookmark: "_Ref900000002" }, "(1)"), run(" is "), fieldRun({ type: "REF", bookmark: "_Ref900000002", show: "position" }, "below"),
+      run(". Insert another figure before them and see. All of them are in this list:"),
+    ], { spaceAfterPx: 6 }),
+    ...captions.map((c) => para([run("Figure 1", { fontSizePx: 13 })], { tocEntry: { targetId: c.id, level: 1, tocId: "figures" }, tabStops: [{ posPx: 624, align: "right", leader: "dot" }], spaceAfterPx: 2 })),
+    image(240, 60, "center"), captions[0]!,
+    image(240, 60, "center", undefined, 180), captions[1]!,
+    numberedEquation(eq(MATH_EULER), number, id),
+  ];
+}
+
 // MathML sources for the equations demo (Presentation MathML, the W3C standard).
 const MATH_QUADRATIC =
   "<math><mi>x</mi><mo>=</mo><mfrac><mrow><mo>-</mo><mi>b</mi><mo>±</mo>" +
@@ -380,9 +415,9 @@ const LOREM = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do e
 
 export function sampleDoc(): Document {
   // Footnote body referenced by a marker run below.
-  footnotes["fn1"] = [para([run("Footnotes lay out at the bottom of their page, with a separator rule — just like Word.", { fontSizePx: 12 })], { spaceAfterPx: 0 })];
+  footnotes["fn_sample"] = [para([run("Footnotes lay out at the bottom of their page, with a separator rule — just like Word.", { fontSizePx: 12 })], { spaceAfterPx: 0 })];
   // Endnote body referenced by a marker run below — collected at the document end.
-  endnotes["en1"] = [para([run("Endnotes collect at the very end of the document, under their own separator rule — Word's “end of document” placement.", { fontSizePx: 12 })], { spaceAfterPx: 0 })];
+  endnotes["en_sample"] = [para([run("Endnotes collect at the very end of the document, under their own separator rule — Word's “end of document” placement.", { fontSizePx: 12 })], { spaceAfterPx: 0 })];
 
   // --- body content (headings register themselves for the TOC) -----------------
   const fieldsHeading = heading("Fields", 1);
@@ -457,12 +492,12 @@ export function sampleDoc(): Document {
 
   const richHeading = heading("Rich text, lists & images", 1);
 
-  const bodyBlocks: (Paragraph | TableBlock | ImageBlock | EquationBlock | ShapeBlock)[] = [
+  const bodyBlocks: Block[] = [
     fieldsHeading,
     fieldsPara,
     para([
       run("Footnotes", { bold: true }), run(" are supported too"),
-      run("1", { footnoteRef: "fn1", verticalAlign: "super", fontSizePx: 11 }),
+      run("1", { footnoteRef: "fn_sample", verticalAlign: "super", fontSizePx: 11 }),
       run(". So is "), run("hidden metadata", { hidden: true }), run("bookmarked text", {}),
       run(" and inline formatting: "),
       run("bold", { bold: true }), run(", "), run("italic", { italic: true }), run(", "),
@@ -503,7 +538,7 @@ export function sampleDoc(): Document {
       run("emboss", { emboss: true }), run(", "), run("imprint", { imprint: true }), run(", a "),
       run("bordered", { runBorder: { color: "#1a73e8", widthPx: 1 } }), run(" run, a "),
       run("grid-snap-off", { snapToGrid: false }), run(" run (w:snapToGrid), a "),
-      run("French-tagged", { lang: { val: "fr-FR" } }), run(" run (w:lang), and "),
+      run("French-tagged", { lang: { val: "fr-FR" } }), run(" run (w:lang), a name kept out of spellcheck ("), run("Wordcanvas", { noProof: true }), run(", w:noProof), and "),
       run("fitText", { fitTextPx: 60 }),
       run(" — all round-trip through Word's w:rPr."),
     ]),
@@ -529,7 +564,7 @@ export function sampleDoc(): Document {
     vAlignTable(),
     para([run("Minor & advanced table props (w:tblInd indent, w:bidiVisual right-to-left columns, w:textDirection / w:noWrap cells, plus caption/description alt text):")], { spaceBeforePx: 10, spaceAfterPx: 6 }),
     advancedPropsTable(),
-    para([run("Vertical cell text (w:textDirection) — the first column's headers are rotated 90°: tbRl (top→bottom, clockwise) and btLr (bottom→top, counter-clockwise). AutoFit keeps the rotated column narrow while its row grows tall:")], { spaceBeforePx: 10, spaceAfterPx: 6 }),
+    para([run("Vertical cell text (w:textDirection) — the first column's headers are rotated 90°: tbRl (top→bottom, clockwise) and btLr (bottom→top, counter-clockwise). AutoFit keeps the rotated column narrow; the height of its rows is set:")], { spaceBeforePx: 10, spaceAfterPx: 6 }),
     verticalTextTable(),
     para([run("Fields work inside table cells too:")], { spaceBeforePx: 10, spaceAfterPx: 6 }),
     fieldInCellTable,
@@ -832,10 +867,24 @@ export function sampleDoc(): Document {
     // the body lays out at the very end of the document under a separator rule.
     para([
       run("Endnotes", { bold: true }), run(" round-trip too"),
-      run("1", { endnoteRef: "en1", verticalAlign: "super", fontSizePx: 11 }),
+      run("1", { endnoteRef: "en_sample", verticalAlign: "super", fontSizePx: 11 }),
       run(" — like footnotes, but parked at the document end."),
     ], { spaceBeforePx: 6 }),
+    ...captionsDemo(),
     // --- Fixed line spacing (w:lineRule exact/atLeast) -------------------------
+    // --- Sources, citations and the list of sources (CITATION, BIBLIOGRAPHY) ----
+    heading("Sources & citations", 1),
+    para([
+      run("Sources live in the document (References ▸ Sources), and are cited in the text "),
+      citation({ tag: "Marsh2021", locator: "104" }),
+      run(", several at once if need be "),
+      citation({ tag: "Halloran2018" }, { tag: "Marsh2021" }),
+      run(". Where the sentence names them, as in Halloran "),
+      citation({ tag: "Halloran2018", suppressAuthor: true }),
+      run(", the citation leaves the author out. Another citation style rewrites all of them, and the list below follows by itself."),
+    ], { spaceAfterPx: 8 }),
+    heading("References", 2),
+    { kind: "custom", id: id(), revision: 0, customType: BIBLIOGRAPHY_BLOCK, data: {} },
     heading("Fixed line spacing", 1),
     para([
       run("Line spacing is usually a "),
@@ -871,6 +920,19 @@ export function sampleDoc(): Document {
       sectionBreak: { type: "oddPage", props: { lineNumbering: { countBy: 1, restart: "newPage" } } },
     }),
 
+    // --- Columns on the same page (w:type continuous, w:cols) --------------------
+    heading("Columns in the middle of a page", 1),
+    para([run("Continuous section breaks let a part of a page have columns of its own, as under the abstract of a paper. The columns below are as long as each other, and the text goes on across the page after them. Choose Layout ▸ Columns with some text selected to do the same.")], {
+      spaceAfterPx: 6,
+      sectionBreak: { type: "nextPage", props: {} },
+    }),
+    para([run(LOREM.repeat(3))], { align: "justify", spaceAfterPx: 6 }),
+    para([run(LOREM.repeat(2))], { align: "justify", spaceAfterPx: 6 }),
+    para([run(LOREM.repeat(2))], {
+      align: "justify", spaceAfterPx: 6,
+      sectionBreak: { type: "continuous", props: { columns: { count: 2, gapPx: 36, sep: true } } },
+    }),
+
     para([run("— a tour of canvas-word —", { italic: true, color: "#5f6368" })], { align: "center", spaceBeforePx: 20 }),
   ];
 
@@ -898,25 +960,32 @@ export function sampleDoc(): Document {
     id: "Callout", name: "Callout", type: "paragraph", basedOn: "Normal",
     char: {}, para: { shading: "#d9ead3", spaceBeforePx: 8, spaceAfterPx: 8 },
   });
+  stylesheet.styles.push(withCaptionStyle(stylesheet).style);
 
   const doc: Document = {
     stylesheet,
     lists: { [DEFAULT_BULLET_LIST_ID]: defaultListDefinition("bullet"), [DEFAULT_NUMBER_LIST_ID]: defaultListDefinition("decimal") },
     section: {
       pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 },
-      header: [para([run("canvas-word", { fontFamily: "Arial, sans-serif", fontSizePx: 11, bold: true, color: "#5f6368" }), run("  ·  feature showcase", { fontFamily: "Arial, sans-serif", fontSizePx: 11, color: "#9aa0a6" })], { spaceAfterPx: 0 })],
+      breakType: "continuous",
+      header: [para([run("canvas-word", { fontFamily: "Arial, sans-serif", fontSizePx: 11, bold: true, color: "#5f6368" }), run("  ·  feature showcase  ·  ", { fontFamily: "Arial, sans-serif", fontSizePx: 11, color: "#9aa0a6" }), fieldRun({ type: "STYLEREF", level: 1 }, "Fields", { fontFamily: "Arial, sans-serif", fontSizePx: 11, color: "#9aa0a6" })], { spaceAfterPx: 0 })],
       footer: [para([run("Page {page} of {pages}", { fontFamily: "Arial, sans-serif", fontSizePx: 11, color: "#9aa0a6" })], { align: "center", spaceAfterPx: 0 })],
     },
-    blocks,
+    blocks: blocks.map((b) => (b.kind === "table" ? withTableLines(b) : b)),
     fields,
+    sources,
+    citationSettings: { style: "apa" },
     sdts,
     footnotes,
     endnotes,
     bookmarks,
     tocInstruction: ' TOC \\o "1-3" \\h \\z ',
+    tocs: { figures: { instruction: ' TOC \\h \\z \\c "Figure" ' } },
     // Document-level default tab interval (w:defaultTabStop) — 0.75in instead of the
     // engine's 0.5in fallback, so the tab-stop demo above visibly honors it (#63).
     defaultTabStopPx: 72,
+    wordGoal: 5000,
+    compatSettings: WORD_COMPAT,
   };
   return doc;
 }

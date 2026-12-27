@@ -22,6 +22,13 @@ const sug = (id: string, s: number, e: number): Suggestion => ({ id, kind: "dele
 const env = (op: ReviewOpEnvelope["op"], dependsOnSeq: number): ReviewOpEnvelope => ({ op, dependsOnSeq, author: alice });
 
 describe("rehydrateReview — fast-forward anchors to head", () => {
+  it("follows an anchor through one change with very many ops", () => {
+    const n = 150_000;
+    const ops = Array.from({ length: n }, (): Op => ({ type: "insertText", at: pos(0), text: "x" }));
+    const layer = rehydrateReview("d", snap(docOf(para("p", "Hello world"))), 0, [change(0, ops)], [env({ type: "addThread", t: thread("t1", 6, 11) }, 0)]);
+    expect(layer.threads[0]!.anchor).toEqual({ start: pos(n + 6), end: pos(n + 11) });
+  }, 30_000);
+
   it("maps a comment authored BEFORE later edits forward to head", () => {
     const base = snap(docOf(para("p", "Hello world")));
     // seq0 inserts "XX" at offset 0 → head text "XXHello world".
@@ -40,6 +47,21 @@ describe("rehydrateReview — fast-forward anchors to head", () => {
     expect(rehydrateReview("d", base, 0, changes, [s]).suggestions).toEqual([]);
     const checkpoint = { layer: rehydrateReview("d", base, 0, [], [s]), version: 0 };
     expect(rehydrateReview("d", base, 0, changes, [], checkpoint).suggestions).toEqual([]);
+  });
+
+  it("takes out of a stored deletion what was suggested behind it since", () => {
+    const base = snap(docOf(para("p", "30 days60 days")));
+    const layer = { ...rehydrateReview("d", base, 0, [], []), suggestions: [sug("s1", 0, 14), { ...sug("s2", 7, 14), kind: "insert" as const, createdAt: 2 }] };
+    const after = [change(0, [{ type: "insertText", at: pos(0), text: "in " }])];
+    expect(rehydrateReview("d", base, 0, after, [], { layer, version: 0 }).suggestions.map((s) => s.anchor)).toEqual([{ start: pos(3), end: pos(10) }, { start: pos(10), end: pos(17) }]);
+  });
+
+  it("leaves out of a stored suggestion what was put between the halves of its paragraph since", () => {
+    const base = snap(docOf(para("p", "HelloWorld")));
+    const changes = [change(0, [{ type: "splitParagraph", at: pos(5), newBlockId: "q" }]), change(1, [{ type: "insertBlock", index: 1, block: para("n", "Not suggested") }])];
+    const stored: Suggestion = { ...sug("s1", 2, 8), anchor: { start: pos(2), end: { blockId: "q", offset: 3 } } };
+    const layer = { ...rehydrateReview("d", base, 0, [], []), suggestions: [stored] };
+    expect(rehydrateReview("d", base, 0, changes, [], { layer, version: 1 }).suggestions[0]!.parts).toEqual([{ start: pos(2), end: pos(5) }, { start: { blockId: "q", offset: 0 }, end: { blockId: "q", offset: 3 } }]);
   });
 
   it("leaves an anchor authored AFTER the edit untouched", () => {

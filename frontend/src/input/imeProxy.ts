@@ -11,6 +11,24 @@
 //   as TRANSIENT model edits outside the undo stack and commits the final text
 //   as one real insert on compositionend.
 
+import { OWN_TYPE } from "./ownClipboard";
+
+/** What a paste or a drop brings. */
+export interface Clip {
+  html: string | null;
+  text: string | null;
+  files: File[];
+  /** A part of a document, from an editor like this one (ownClipboard.ts). */
+  own?: string | null;
+}
+
+export const clipOf = (data: DataTransfer | null): Clip => ({
+  html: data?.getData("text/html") || null,
+  text: data?.getData("text/plain") || null,
+  files: [...(data?.files ?? [])],
+  own: data?.getData(OWN_TYPE) || null,
+});
+
 export interface ImeProxyDeps {
   /** View-only mode: keep the proxy focusable (so the copy/keyboard path still
    *  works) but suppress the soft keyboard and announce read-only to AT. The
@@ -19,10 +37,10 @@ export interface ImeProxyDeps {
   /** Whether Alt+F10 has a toolbar to go to. */
   hasToolbar?: boolean;
   onInsertText(text: string): void;
-  onDeleteBackward(): void;
-  onDeleteForward(): void;
+  onDeleteBackward(by?: "word"): void;
+  onDeleteForward(by?: "word"): void;
   onSplitParagraph(): void;
-  onPaste(payload: { html: string | null; text: string | null }): void;
+  onPaste(payload: Clip): void;
   onCompositionStart(): void;
   onCompositionUpdate(data: string): void;
   onCompositionEnd(data: string): void;
@@ -95,7 +113,17 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
     sel.addRange(r);
   };
 
+  // A key that closes a dialog, as Enter does, gives the focus back before the browser is done
+  // with it. It would end up here, in place of what is selected.
+  let pressedElsewhere = false;
+  const onKey = (ev: KeyboardEvent): void => {
+    if (!ev.repeat) pressedElsewhere = ev.type === "keydown" && ev.target !== el; // held down, it is still the same key
+  };
+  window.addEventListener("keydown", onKey, true);
+  window.addEventListener("keyup", onKey, true);
+
   const onBeforeInput = (ev: InputEvent): void => {
+    if (pressedElsewhere) return ev.preventDefault();
     // All real edits are prevented below, so the sentinel never actually changes;
     // re-pin the caret after each handled key (skipped during composition).
     if (coarse) queueMicrotask(seed);
@@ -114,20 +142,19 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
         deps.onInsertText("\v");
         return;
       case "deleteContentBackward":
+      case "deleteWordBackward":
         if (composing) return; // IME deletions arrive via compositionupdate
         ev.preventDefault();
-        deps.onDeleteBackward();
+        deps.onDeleteBackward(ev.inputType === "deleteWordBackward" ? "word" : undefined);
         return;
       case "deleteContentForward":
+      case "deleteWordForward":
         ev.preventDefault();
-        deps.onDeleteForward();
+        deps.onDeleteForward(ev.inputType === "deleteWordForward" ? "word" : undefined);
         return;
       case "insertFromPaste": {
         ev.preventDefault();
-        deps.onPaste({
-          html: ev.dataTransfer?.getData("text/html") || null,
-          text: ev.dataTransfer?.getData("text/plain") || null,
-        });
+        deps.onPaste(clipOf(ev.dataTransfer));
         return;
       }
       case "insertCompositionText":
@@ -135,6 +162,12 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
       default:
         ev.preventDefault(); // never let the proxy accumulate arbitrary edits
     }
+  };
+
+  // The input event above has no files, so it only counts where there is no paste event.
+  const onPaste = (ev: ClipboardEvent): void => {
+    ev.preventDefault();
+    deps.onPaste(clipOf(ev.clipboardData));
   };
 
   const onCompositionStart = (): void => {
@@ -154,6 +187,7 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
   };
 
   el.addEventListener("beforeinput", onBeforeInput);
+  el.addEventListener("paste", onPaste);
   el.addEventListener("compositionstart", onCompositionStart);
   el.addEventListener("compositionupdate", onCompositionUpdate);
   el.addEventListener("compositionend", onCompositionEnd);
@@ -175,6 +209,8 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
       el.style.height = `${Math.max(height, 12)}px`;
     },
     destroy(): void {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keyup", onKey, true);
       el.remove();
     },
   };

@@ -19,4 +19,12 @@ describe("numberListDefinition", () => {
     expect(markerText(numberListDefinition("n", "lowerRoman", "."), 0, [4])).toBe("iv.");
     expect(markerText(numberListDefinition("n", "upperRoman", "."), 0, [9])).toBe("IX.");
   });
+
+  it("is in digits above the highest number that can be chosen, and never long", () => {
+    const roman = numberListDefinition("n", "upperRoman", ".");
+    expect(markerText(roman, 0, [32767])).toBe(`${"M".repeat(32)}DCCLXVII.`);
+    expect(markerText(roman, 0, [32768])).toBe("32768.");
+    const long = { ...roman, levels: [{ ...roman.levels[0]!, text: "%1".repeat(100_000) }] };
+    expect(markerText(long, 0, [32767]).length).toBe(255);
+  });
 });

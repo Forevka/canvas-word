@@ -6,6 +6,7 @@
 // destructive styling, optional leading icons. Dismisses on outside-press,
 // Escape, blur, or after an item runs. Clamps inside the viewport.
 
+import type { Feature } from "../features";
 import { injectCssOnce } from "./styles";
 
 export interface MenuItem {
@@ -15,6 +16,8 @@ export interface MenuItem {
   shortcut?: string;
   disabled?: boolean;
   danger?: boolean;
+  /** Not offered by a host that leaves this out (`Features.menu`). */
+  feature?: Feature;
   onClick: () => void;
 }
 
@@ -59,7 +62,7 @@ const MENU_CSS = `
 .cw-menu-header{padding:5px 10px 2px;font-size:11px;color:#80868b;text-transform:uppercase;letter-spacing:.04em;}`;
 
 /** A button that was pressed with a key has a click without a count. */
-const pressedByKey = (): boolean => {
+export const pressedByKey = (): boolean => {
   const ev = window.event;
   return ev instanceof MouseEvent && ev.type === "click" && ev.detail === 0;
 };
@@ -72,18 +75,20 @@ export function showContextMenu(
   clientX: number,
   clientY: number,
   entries: MenuEntry[],
-  { focus = pressedByKey() }: { focus?: boolean } = {},
+  { focus = pressedByKey(), onClose }: { focus?: boolean; onClose?: (menu: HTMLElement, chosen: boolean) => void } = {},
 ): ContextMenuHandle {
   injectCssOnce("cw-menu-styles", MENU_CSS);
   let submenuEl: HTMLElement | null = null;
   const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
-  const root = buildPanel(entries, () => close(), true);
+  const root = buildPanel(entries, () => close(true), true);
   document.body.appendChild(root);
   placeAt(root, clientX, clientY);
 
-  function close(): void {
+  function close(chosen = false): void {
+    if (!root.isConnected) return;
     if (hasFocus()) before?.focus({ preventScroll: true });
+    onClose?.(root, chosen);
     submenuEl?.remove();
     submenuEl = null;
     root.remove();
@@ -98,7 +103,10 @@ export function showContextMenu(
     if (root.contains(t) || submenuEl?.contains(t)) return;
     close();
   };
+  let typed = "";
+  let typedAt = 0;
   const onKey = (ev: KeyboardEvent): void => {
+    if (ev.timeStamp - typedAt > 1000) typed = "";
     const row = hasFocus() ? (document.activeElement as HTMLElement) : null;
     const panel = row?.parentElement ?? root;
     const rows = [...panel.querySelectorAll<HTMLElement>("[role=menuitem]")];
@@ -116,10 +124,15 @@ export function showContextMenu(
         closeSubmenu();
         parent?.focus();
       }
-    } else if (ev.key === "Enter" || ev.key === " " || (ev.key === "ArrowRight" && row.hasAttribute("aria-haspopup"))) {
+    } else if (ev.key === "Enter" || (ev.key === " " && !typed) || (ev.key === "ArrowRight" && row.hasAttribute("aria-haspopup"))) {
       row.dispatchEvent(new CustomEvent("choose"));
     } else if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
-      const next = [...rows.slice(at + 1), ...rows.slice(0, at + 1)].find((r) => r.querySelector(".cw-menu-lbl")?.textContent?.toLowerCase().startsWith(ev.key.toLowerCase()));
+      // The beginning of a name, or one letter again and again for the next row with it.
+      const key = ev.key.toLowerCase();
+      typed = typed === key ? key : typed + key;
+      typedAt = ev.timeStamp;
+      const from = typed === key ? at + 1 : at;
+      const next = [...rows.slice(from), ...rows.slice(0, from)].find((r) => r.querySelector(".cw-menu-lbl")?.textContent?.toLowerCase().startsWith(typed));
       next?.focus();
     } else if (ev.key !== "ArrowRight") return;
     ev.preventDefault();
@@ -129,6 +142,7 @@ export function showContextMenu(
 
   // Defer listener attach a tick so the opening right-click doesn't self-close.
   setTimeout(() => {
+    if (!root.isConnected) return; // closed or replaced already
     window.addEventListener("mousedown", onOutside, true);
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("blur", onBlurClose);
@@ -143,7 +157,7 @@ export function showContextMenu(
     row.setAttribute("aria-expanded", "false");
     const open = (): HTMLElement => {
       closeSubmenu();
-      const panel = (submenuEl = buildPanel(sub.items, () => close(), false));
+      const panel = (submenuEl = buildPanel(sub.items, () => close(true), false));
       panel.setAttribute("aria-label", sub.label);
       row.setAttribute("aria-expanded", "true");
       document.body.appendChild(panel);

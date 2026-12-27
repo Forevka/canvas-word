@@ -72,6 +72,21 @@ describe("PDF export — happy path", () => {
     expect(bytes.length).toBeGreaterThan(500);
   });
 
+  it("says what it is: title, author and language", async () => {
+    const core = (xml: string): Partial<Document> => ({ parts: [{ path: "docProps/core.xml", contentType: "", relType: "", text: `<cp:coreProperties xmlns:cp="c" xmlns:dc="d">${xml}</cp:coreProperties>` }] });
+    const read = async (doc: Document): Promise<string> => Buffer.from((await renderPdf(doc)).bytes).toString("latin1");
+    const doc = docOf(para("Plan", {}, { namedStyle: "Heading1" }), para("Hallo", { lang: { val: "de-DE" } }));
+    const own = await read(doc);
+    expect(own).toContain("\n(Plan)\n");
+    expect(own).toContain("/Lang (de-DE)");
+    expect(own).toContain("/DisplayDocTitle true");
+    expect(own).not.toContain("/Author");
+    const file = await read({ ...doc, ...core("<dc:title>R &amp; D</dc:title><dc:creator>Ada Lovelace</dc:creator>") });
+    expect(file).toContain("\n(R & D)\n");
+    expect(file).toContain("\n(Ada Lovelace)\n");
+    expect(await read(docOf(para("no headings")))).not.toContain("/DisplayDocTitle");
+  });
+
   it("produces one PDF page per laid-out page", async () => {
     const { createLayoutEngine } = await import("../../layout/engine");
     const doc = sampleDoc();
@@ -152,7 +167,7 @@ describe("PDF export — internal navigation", () => {
       kind: "paragraph",
       id: "h1",
       revision: 0,
-      runs: [{ text: "Chapter One", style: { ...CHAR } }],
+      runs: [{ text: "Chapter\vOne", style: { ...CHAR } }],
       style: { ...PARA, namedStyle: "heading1" },
     };
     const entry: Paragraph = {
@@ -169,6 +184,7 @@ describe("PDF export — internal navigation", () => {
     expect(text).toContain("b_h1"); // named destination for the heading
     expect(text).toContain("/Dests"); // names tree carrying the destination
     expect(text).toContain("/Outlines"); // bookmarks panel built from headings
+    expect(text).toContain("/Title (Chapter One)"); // in one line, whatever the heading takes
   });
 
   it("emits a GoTo for an in-document #anchor link", async () => {

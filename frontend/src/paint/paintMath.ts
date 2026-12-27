@@ -3,14 +3,15 @@
 // Glyph coordinates are relative to the equation baseline; the caller passes the
 // absolute baseline Y (= block.y + equation.baseline).
 
-import { cloneFamilyFor, firstFamilyToken } from "../fonts/clones";
+import { cloneFamilyFor, firstFamilyToken, standInsFor } from "../fonts/clones";
 import type { PlacedEquation } from "../layout/layoutTree";
+import { fillInColors } from "./paintStyle";
 
 /** Canvas font string for a math glyph, using the same metric clone the layout
  *  measured with so painted widths match the reserved boxes exactly. */
 export function mathGlyphFont(family: string, sizePx: number, italic: boolean, bold: boolean): string {
   const clone = cloneFamilyFor(firstFamilyToken(family)).clone;
-  return `${italic ? "italic " : ""}${bold ? "700" : "400"} ${sizePx}px ${clone}`;
+  return `${italic ? "italic " : ""}${bold ? "700" : "400"} ${sizePx}px ${[clone, ...standInsFor(clone)].join(", ")}`;
 }
 
 import type { MathBox } from "../layout/math/mathBox";
@@ -32,7 +33,15 @@ export function paintMathBoxCanvasRaw(
   for (const r of box.rules) ctx.fillRect(originX + r.x, baselineY + r.y, r.w, r.h);
   for (const g of box.glyphs) {
     ctx.font = mathGlyphFont(family, g.sizePx, g.italic, g.bold);
-    ctx.fillText(g.text, originX + g.x, baselineY + g.y);
+    if (g.stretch === undefined) {
+      fillInColors(ctx, g.text, originX + g.x, baselineY + g.y, color);
+      continue;
+    }
+    ctx.save();
+    ctx.translate(originX + g.x, baselineY + g.y);
+    ctx.scale(g.stretch, 1);
+    fillInColors(ctx, g.text, 0, 0, color);
+    ctx.restore();
   }
 }
 

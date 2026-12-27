@@ -8,7 +8,23 @@
 // for every id live in `Document.sdts`. Paths are treated as immutable (always
 // replaced, never mutated in place) and are never stored as `[]` — use undefined.
 
-import type { Block, CharStyle } from "./document";
+import type { Block, CharStyle, SdtProps } from "./document";
+
+/** Whether a control is a form field of Word's older kind (FORMTEXT, FORMCHECKBOX,
+ *  FORMDROPDOWN): `carried` has what its field begins with, and a .docx has that field again. */
+export const isFormField = (props: SdtProps | undefined): boolean => typeof props?.carried?.["w:fldChar"] === "string";
+
+/** What a text field shows that nobody has filled in, as in Word. */
+export const FORM_BLANK = "\u2002".repeat(5);
+
+/** An in-line control can have no content in Word, and takes no room then. A hidden space holds its place. */
+export const holdsEmptySdt = (text: string, style: CharStyle): boolean => text === " " && style.hidden === true && innermostSdtId(style) !== undefined;
+
+/** The look of what is put into a control, which is that of what it had. */
+export function filledSdtStyle(style: CharStyle): CharStyle {
+  const { hidden: _, ...shown } = style;
+  return shown;
+}
 
 /** The innermost (most specific) inline control id at a run, or undefined. */
 export function innermostSdtId(style: CharStyle): string | undefined {

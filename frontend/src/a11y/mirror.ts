@@ -12,7 +12,7 @@
 
 import type { EditorState } from "../editor/state";
 import type { Block, Document, ImageBlock } from "@cw/shared";
-import { CARRIED_OBJECT, type CarriedObject, isCollapsed, styleById, textOfBlock, textOfRuns } from "@cw/shared";
+import { bibliographyParagraphs, blockById, CARRIED_OBJECT, type CarriedObject, deriveCitations, isBibliography, isCollapsed, resolveReferences, sliceRuns, struckText, styleById, textOfRuns, withTokenNames } from "@cw/shared";
 
 export interface A11yMirror {
   /** Take over the document and selection, after a moment: on a long document this must not
@@ -26,24 +26,25 @@ export interface A11yMirror {
 
 // sr-only: present for assistive tech, invisible and layout-neutral. Pinned to
 // the origin at 1px + clip (the broadly-supported idiom) so it never adds scroll
-// height. `user-select:none` keeps it out of mouse selections.
+// height. `user-select:none` keeps it out of mouse selections. `nowrap`: 1px wide, every
+// word would be a line of its own, which in a long document takes 70 ms after each Enter.
 const SR_ONLY =
   "position:absolute;top:0;left:0;width:1px;height:1px;margin:0;padding:0;overflow:hidden;" +
-  "clip:rect(0,0,0,0);white-space:normal;pointer-events:none;user-select:none;color:#000;";
+  "clip:rect(0,0,0,0);white-space:nowrap;pointer-events:none;user-select:none;color:#000;";
 
 const SYNC_AFTER_MS = 120;
 const NAME_CAP = 80; // cap a selection announcement so it isn't a paragraph long
 
 let mirrorSeq = 0;
 
-/** "Heading 3" / "heading3" → 3; "Title" → 0; else null. Mirrors editorApp's
+/** "Heading 3" / "heading3" → 3; "Heading" → 1; "Title" → 0; else null, also for "Table heading 1". Mirrors editorApp's
  *  labelLevel so the mirror's heading roles match the outline. */
 function labelLevel(label: string | undefined): number | null {
   if (!label) return null;
-  const m = /(?:^|\s)heading\s*([1-9])/i.exec(label);
+  const m = /^\s*heading\s*([1-9])/i.exec(label);
   if (m) return Number(m[1]);
   if (/^\s*title\s*$/i.test(label)) return 0;
-  if (/(?:^|\s)heading(?:\s|$)/i.test(label)) return 1;
+  if (/^\s*heading\s*$/i.test(label)) return 1;
   return null;
 }
 
@@ -91,7 +92,7 @@ export function describe(doc: Document, blocks: Block[], out: Node[]): void {
     list(b.kind === "paragraph" && !!b.style.list && level === null);
     if (b.kind === "paragraph") {
       const role = level !== null ? "heading" : inList ? "item" : "paragraph";
-      out.push({ blockId: b.id, role, level: level ?? (inList ? b.style.list!.level : undefined), text: textOfRuns(b.runs) });
+      out.push({ blockId: b.id, role, level: level ?? (inList ? b.style.list!.level : undefined), text: textOfRuns(withTokenNames(doc, b)) });
     } else if (b.kind === "table") {
       out.push({ blockId: null, role: "table-open", text: b.description ?? b.caption });
       for (const row of b.rows) {
@@ -112,6 +113,9 @@ export function describe(doc: Document, blocks: Block[], out: Node[]): void {
     else if (b.kind === "custom" && b.customType === CARRIED_OBJECT) {
       const { label, alt } = b.data as CarriedObject;
       out.push({ blockId: b.id, role: "object", text: alt ? `${label}: ${alt}` : label });
+    }
+    else if (isBibliography(b)) {
+      out.push({ blockId: b.id, role: "object", text: ["List of sources", ...bibliographyParagraphs(doc, b, deriveCitations(doc)).map((p) => textOfRuns(p.runs))].join("\n") });
     }
     // Shapes (floating, anchored) and other custom blocks are announced through the
     // F6 drawing-object layer, not the in-flow reading mirror.
@@ -165,9 +169,9 @@ export function createA11yMirror(proxyEl: HTMLElement): A11yMirror {
    *  the STRUCTURE changes (blocks added/removed/reordered, heading level changed);
    *  a plain text edit patches just the affected node, so typing doesn't recreate
    *  hundreds of nodes per keystroke on a large document. */
-  const rebuild = (doc: Document): void => {
+  const rebuild = ({ doc, suggested }: EditorState): void => {
     const nodes: Node[] = [];
-    describe(doc, doc.blocks, nodes);
+    describe(doc, resolveReferences(doc, struckText(suggested)).doc.blocks, nodes);
     // Structure signature excludes text — a text edit patches in place below.
     const structSig = nodes.map((n) => `${n.role}:${n.blockId ?? ""}:${n.level ?? ""}:${n.role === "table-open" ? (n.text ?? "") : ""}`).join("\n");
     if (structSig === lastStructSig) {
@@ -280,10 +284,10 @@ export function createA11yMirror(proxyEl: HTMLElement): A11yMirror {
     announceTimer = setTimeout(() => {
       let msg: string;
       if (sel.anchor.blockId === sel.focus.blockId) {
-        const text = textOfBlock(doc, sel.anchor.blockId);
+        const p = blockById(doc, sel.anchor.blockId);
         const a = Math.min(sel.anchor.offset, sel.focus.offset);
         const b = Math.max(sel.anchor.offset, sel.focus.offset);
-        const excerpt = text.slice(a, b);
+        const excerpt = p ? textOfRuns(withTokenNames(doc, p, sliceRuns(p.runs, a, b))) : "";
         if (excerpt.trim() === "") return;
         msg = `Selected: ${excerpt.length > NAME_CAP ? excerpt.slice(0, NAME_CAP) + "…" : excerpt}`;
       } else {
@@ -301,7 +305,7 @@ export function createA11yMirror(proxyEl: HTMLElement): A11yMirror {
   const syncNow = (): void => {
     syncTimer = null;
     if (!latest) return;
-    rebuild(latest.doc);
+    rebuild(latest);
     reflect(latest);
   };
   let placeTimer: ReturnType<typeof setTimeout> | null = null;

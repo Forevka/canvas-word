@@ -2,11 +2,11 @@
 // Image bytes must already be resolved (the main thread does that; blob: URLs are
 // invalid here).
 
-import type { Block, Document } from "@cw/shared";
+import { partMarks, soundDocument, type Block, type Document, type StruckText, getTables, makesRoom } from "@cw/shared";
 import type { ExportFormat, ExportResult, ImageBytes } from "./types";
 import { renderPdf } from "./pdf/renderPdf";
 import { writeDocx } from "./docx/writeDocx";
-import { installMeasureHost } from "./shared/measureHost";
+import { installMeasureHost, loadCjkFor } from "./shared/measureHost";
 import { registerCustomFontBytes, clearCustomFontBytes } from "./shared/fontRegistry";
 import {
   createFontRegistry,
@@ -16,7 +16,9 @@ import {
 } from "../fonts/customRegistry";
 import { createLayoutEngine, type LayoutEngineOptions } from "../layout/engine";
 import { ARABIC_FONT_FAMILY, CJK_FONT_FAMILY, HEBREW_FONT_FAMILY } from "../fonts/clones";
+import type { LayoutTree, PlacedBlock } from "../layout/layoutTree";
 import { pageOfBlockMap } from "../recalc/recalcToc";
+import { tablesInUnequalColumns } from "../import/docx/tableWidth";
 
 /** CJK + Arabic tuning for an export job (mirror of the editor's `cjk` config). The
  *  CJK fallback defaults to the bundled `NotoSansSC` face, the Arabic fallback to
@@ -29,6 +31,9 @@ export interface CjkExportConfig {
   arabicFallbackFont?: string;
   hebrewFallbackFont?: string;
 }
+
+/** Does it have page numbers in its text, which only the layout knows? */
+const hasPageReferences = (doc: Document): boolean => Object.values(doc.fields ?? {}).some((f) => f.spec?.type === "PAGEREF");
 
 /** Does the doc carry a generated table of contents (tocEntry paragraphs)? Their
  *  page numbers are paint-only in the model, so docx export needs a layout pass to
@@ -43,12 +48,45 @@ function hasTocEntries(doc: Document): boolean {
   return scan(doc.blocks);
 }
 
+/** How wide the column is that a table begins in. */
+function columnOfTableMap(tree: LayoutTree): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const { blocks, regions } of tree.pages)
+    for (const b of blocks) {
+      if (!b.table || !regions || out.has(b.blockId)) continue;
+      const column = regions.find((r) => b.y >= r.top - 1 && b.y < r.bottom)?.columns.find((c) => b.x < c.x + c.width);
+      if (column) out.set(b.blockId, column.width);
+    }
+  return out;
+}
+
+/** Does it have vertical text that makes its rows higher, which Word doesn't do by itself? */
+const hasRoomForVertical = (doc: Document): boolean => getTables(doc).some(({ rows }) => rows.some((row, r) => row.cells.some((c) => makesRoom(rows, r, c))));
+
+/** How high such rows are, by the id of their table. */
+function rowRoomMap(tree: LayoutTree): Map<string, number[]> {
+  const out = new Map<string, number[]>();
+  const scan = (blocks: readonly PlacedBlock[] = []): void => {
+    for (const { blockId, table } of blocks)
+      for (const cell of table?.rows.flatMap((r) => r.cells) ?? []) {
+        const rows = out.get(blockId) ?? [];
+        cell.rowRoom?.forEach((px, i) => (rows[cell.originRow + i] = Math.max(rows[cell.originRow + i] ?? 0, Math.ceil(px * 15 - 0.001) / 15)));
+        if (cell.rowRoom) out.set(blockId, rows);
+        scan(cell.blocks);
+      }
+  };
+  for (const { blocks, header, footer } of tree.pages) [blocks, header, footer].forEach((b) => scan(b));
+  return out;
+}
+
 export async function runExport(
   doc: Document,
   format: ExportFormat,
   images: ImageBytes = {},
   fonts?: CustomFontPayload,
   cjk?: CjkExportConfig,
+  /** For a .docx that keeps its suggestions: see writeDocx. */
+  struck?: StruckText,
 ): Promise<ExportResult> {
   // Resolve the CJK config once and THREAD it into every layout this job runs
   // (renderPdf's layout + the docx live-TOC pass). No process-global state and no
@@ -57,14 +95,15 @@ export async function runExport(
   // contaminate. The fallback defaults to the bundled CJK face so a consumer that
   // calls runExport without a cjk config still gets Chinese glyphs (not tofu);
   // `fallbackFont: ""` opts out (the engine treats empty as "no fallback").
-  const cjkOpts: LayoutEngineOptions = {
-    cjkFallback: cjk?.fallbackFont ?? CJK_FONT_FAMILY,
-    arabicFallback: cjk?.arabicFallbackFont ?? ARABIC_FONT_FAMILY,
-    hebrewFallback: cjk?.hebrewFallbackFont ?? HEBREW_FONT_FAMILY,
-    ...(cjk?.locale !== undefined ? { cjkLocale: cjk.locale } : {}),
-  };
-  return runExportInner(doc, format, images, cjkOpts, fonts);
+  return runExportInner(partMarks(soundDocument(doc)), format, images, layoutOptions(cjk), fonts, struck);
 }
+
+export const layoutOptions = (cjk?: CjkExportConfig): LayoutEngineOptions => ({
+  cjkFallback: cjk?.fallbackFont ?? CJK_FONT_FAMILY,
+  arabicFallback: cjk?.arabicFallbackFont ?? ARABIC_FONT_FAMILY,
+  hebrewFallback: cjk?.hebrewFallbackFont ?? HEBREW_FONT_FAMILY,
+  ...(cjk?.locale !== undefined ? { cjkLocale: cjk.locale } : {}),
+});
 
 async function runExportInner(
   doc: Document,
@@ -72,6 +111,7 @@ async function runExportInner(
   images: ImageBytes,
   cjkOpts: LayoutEngineOptions,
   fonts?: CustomFontPayload,
+  struck?: StruckText,
 ): Promise<ExportResult> {
   // Each job owns its custom-font state: renderPdf builds + tears down a per-job
   // CustomFontRegistry internally, so a later export that omits a family can't
@@ -81,15 +121,16 @@ async function runExportInner(
   // DOCX writes family names verbatim, but a live TOC field export still needs a
   // layout pass for each heading's real page (cached PAGEREF result). Scope that
   // pass's custom fonts to a per-job registry, just like the PDF path.
-  if (!hasTocEntries(doc)) return writeDocx(doc, images);
+  if (!hasTocEntries(doc) && !hasPageReferences(doc) && !tablesInUnequalColumns(doc) && !hasRoomForVertical(doc)) return writeDocx(doc, images, undefined, undefined, undefined, struck);
   await installMeasureHost(); // idempotent; awaited BEFORE the synchronous font span
+  if (cjkOpts.cjkFallback !== "") await loadCjkFor(doc);
   const fontReg = createFontRegistry();
   if (fonts) fontReg.register(fonts.defs);
   setActiveFontRegistry(fontReg);
   if (fonts) registerCustomFontBytes(fonts.faces);
   try {
-    const tocPages = pageOfBlockMap(createLayoutEngine(fontReg, cjkOpts).layout(doc));
-    return await writeDocx(doc, images, tocPages);
+    const tree = createLayoutEngine(fontReg, cjkOpts).layout(doc);
+    return writeDocx(doc, images, pageOfBlockMap(tree), columnOfTableMap(tree), rowRoomMap(tree), struck);
   } finally {
     clearCustomFontBytes(fontReg);
     setActiveFontRegistry(defaultFontRegistry());

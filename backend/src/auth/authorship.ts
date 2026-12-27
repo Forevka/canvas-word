@@ -1,7 +1,8 @@
 // Attribution for writes that come with a verified identity: the client's claims
 // about who wrote something are replaced, not trusted.
-import { applyReviewOp, emptyReview, type Change, type Comment, type ReviewOp, type ReviewOpEnvelope, type Suggestion } from "@cw/shared";
+import { applyReviewOps, emptyReview, soundReview, soundReviewOp, type Change, type Comment, type ReviewLayer, type ReviewOp, type ReviewOpEnvelope } from "@cw/shared";
 import type { ChangeStore } from "../store/ChangeStore";
+import { withStored } from "../store/refused";
 import { allows, type Principal } from "./access";
 
 /** Thrown when a role does not cover a write. */
@@ -9,18 +10,26 @@ export class ForbiddenError extends Error {
   readonly statusCode = 403;
 }
 
-/** Everything the log says was written, by id, as last edited, whether or not it has
- *  been removed since; and the overlay as it stands. */
-function recall(docId: string, log: ReviewOpEnvelope[]) {
-  const suggestions = new Map<string, Suggestion>();
-  const comments = new Map<string, Comment>();
-  let layer = emptyReview(docId);
+/** Thrown for a reply, or another change, to something that is not there any more. Accepted,
+ *  it would do nothing, and what somebody wrote would be lost. They get to read this. */
+export class DeletedError extends Error {
+  readonly statusCode = 409;
+}
+
+/** Everything that was ever written, by id, as last edited, whether or not it has been
+ *  removed since; and the overlay as it stands. `first` is what the document was created
+ *  with: comments of a Word file, or of the document it is a copy of. */
+function recall(docId: string, first: ReviewLayer | undefined, log: ReviewOpEnvelope[]) {
+  const start = first ? soundReview(first) : emptyReview(docId);
+  const ops = log.flatMap((env) => soundReviewOp(env.op) ?? []);
+  const layer = applyReviewOps(start, ops);
+  const suggestions = new Map(start.suggestions.map((s) => [s.id, s]));
+  const comments = new Map(start.threads.flatMap((t) => t.comments).map((c) => [c.id, c]));
   const keep = (c: Comment): void => {
     const known = comments.get(c.id);
     if (!known || known.author.id === c.author.id) comments.set(c.id, c);
   };
-  for (const { op } of log) {
-    layer = applyReviewOp(layer, op).layer;
+  for (const op of ops) {
     if (op.type === "addSuggestion" && !suggestions.has(op.s.id)) suggestions.set(op.s.id, op.s);
     else if (op.type === "addComment") keep(op.c);
     else if (op.type === "addThread") op.t.comments.forEach(keep);
@@ -29,17 +38,18 @@ function recall(docId: string, log: ReviewOpEnvelope[]) {
       if (c) comments.set(c.id, { ...c, body: op.body });
     }
   }
-  return { suggestions, comments, threads: new Map(layer.threads.map((t) => [t.id, t])) };
+  return { suggestions, comments, ids: new Set(log.map((env) => env.id)), threads: new Map(layer.threads.map((t) => [t.id, t])) };
 }
 
-/** The envelope as it may be stored, or a ForbiddenError. Without a verified user
- *  the envelope is only checked against the role. */
+/** The envelope as it may be stored, or a ForbiddenError or DeletedError. Without a verified
+ *  user nobody's words are checked, only the role. `seen` is there if that depends on the ops
+ *  stored before: it holds as long as the one with this serial is the last. */
 export async function authoriseReviewOp(
   store: ChangeStore,
   docId: string,
   p: Principal,
   env: ReviewOpEnvelope,
-): Promise<ReviewOpEnvelope> {
+): Promise<{ env: ReviewOpEnvelope; seen?: number }> {
   // An anchor can't refer to a version that does not exist. Editors from before 0.13
   // count their own edits here, which can come out higher.
   const dependsOnSeq = Math.min(Math.max(0, Math.trunc(Number(env.dependsOnSeq)) || 0), (await store.getHead(docId)) ?? 0);
@@ -47,22 +57,43 @@ export async function authoriseReviewOp(
   const canWrite = allows(p, "write");
   if (!canWrite && /Suggestion$/.test(op.type)) throw new ForbiddenError("your role can only comment");
   const user = p.user;
+  let seen: { seen?: number } = {};
+  const load = async () => {
+    const log = await store.getReviewOps(docId);
+    seen = { seen: log.at(-1)?.serial ?? 0 };
+    const first = (await store.getReviewSnapshot(docId, 0))?.layer;
+    return withStored(() => recall(docId, first, log));
+  };
+  /** Removing what is gone is fine. So is what was stored before and comes again, since the
+   *  confirmation got lost, whatever happened to the thread in between. */
+  const mustBeThere = ({ threads, ids }: Awaited<ReturnType<typeof load>>): void => {
+    if (op.type !== "addComment" && op.type !== "editComment" && op.type !== "setThreadStatus") return;
+    if (env.id && ids.has(env.id)) return;
+    const thread = threads.get(op.threadId);
+    if (!thread || (op.type === "editComment" && !thread.comments.some((c) => c.id === op.commentId))) throw new DeletedError("This comment was deleted.");
+  };
+  const pointsToThread = "threadId" in op && op.type !== "removeComment";
   if (!user) {
     if (!canWrite && /^(remove|edit)/.test(op.type)) throw new ForbiddenError("your role can only add comments");
-    return { ...env, dependsOnSeq };
+    if (pointsToThread) mustBeThere(await load());
+    return { env: { ...env, dependsOnSeq }, ...seen };
   }
 
   // Most ops add something new of the user's own, or touch nobody's words. Those need
   // no look at the log.
   const claims = op.type === "addSuggestion" ? [op.s.author] : op.type === "addComment" ? [op.c.author] : op.type === "addThread" ? op.t.comments.map((c) => c.author) : [];
-  const simple = canWrite && op.type !== "editComment" && claims.every((c) => c?.id === user.id);
-  const known = recall(docId, simple ? [] : await store.getReviewOps(docId));
+  const copies = op.type === "addThread" ? op.t.comments.some((c) => c.copyOf) : op.type === "addComment" && !!op.c.copyOf;
+  const simple = canWrite && !pointsToThread && !copies && claims.every((c) => c?.id === user.id);
+  const known = simple ? recall(docId, undefined, []) : await load();
 
   const mine = (c: Comment | undefined): boolean => !c || c.author.id === user.id;
   /** A comment being added. Undoing a removal re-adds what somebody else wrote: that
-   *  is put back as they wrote it. */
-  const comment = (c: Comment): Comment => {
+   *  is put back as they wrote it. So is a copy, pasted with its text; nothing else counts as
+   *  one, since nobody is told of a copy. */
+  const comment = ({ copyOf, ...c }: Comment): Comment => {
     const old = known.comments.get(c.id);
+    const copied = !old && canWrite && copyOf ? known.comments.get(copyOf) : undefined;
+    if (copied) return { ...copied, id: c.id, copyOf: copied.id };
     if (mine(old)) return { ...c, author: user };
     if (!canWrite) throw new ForbiddenError("you can only change your own comments");
     return old!;
@@ -76,8 +107,11 @@ export async function authoriseReviewOp(
   let stamped: ReviewOp = op;
   switch (op.type) {
     case "addSuggestion": {
+      // One that comes back, by an undo or with text that was cut and pasted, stays its author's.
+      // Anything else is the sender's, whatever it says.
       const old = known.suggestions.get(op.s.id);
-      stamped = { ...op, s: { ...op.s, author: old && old.author.id !== user.id ? old.author : user } };
+      const same = old?.kind === op.s.kind && old.structural?.op.type === op.s.structural?.op.type;
+      stamped = { ...op, s: { ...op.s, author: old && same && old.author.id !== user.id ? old.author : user } };
       break;
     }
     case "addComment":
@@ -97,7 +131,8 @@ export async function authoriseReviewOp(
       if (!mine(known.comments.get(op.commentId))) throw new ForbiddenError("you can only change your own comments");
       break;
   }
-  return { ...env, dependsOnSeq, op: stamped, author: user };
+  mustBeThere(known);
+  return { env: { ...env, dependsOnSeq, op: stamped, author: user }, ...seen };
 }
 
 /** The change as it may be stored, or a ForbiddenError. */

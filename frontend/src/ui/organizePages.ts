@@ -24,7 +24,7 @@ import type { Document } from "@cw/shared";
  *  whole Editor type and its cycle). */
 export interface OrganizePagesEditor {
   getDocument(): Document;
-  getLayoutTree(): LayoutTree;
+  getDocumentPages(): LayoutTree;
   dispatch(cmd: Command): void;
   revealBlock(blockId: string): void;
 }
@@ -169,7 +169,7 @@ export function showOrganizePages(opts: OrganizePagesOptions): OrganizePagesHand
   // first block) can't loop forever.
   const repairPagination = (): void => {
     for (let iter = 0; iter < 12; iter++) {
-      const groups = computePageGroups(editor.getDocument(), editor.getLayoutTree());
+      const groups = computePageGroups(editor.getDocument(), editor.getDocumentPages());
       const merged = groups.find((g) => g.pageIndices.length === 0 && g.blockIds.length > 0);
       if (!merged) return;
       const before = editor.getDocument();
@@ -185,7 +185,7 @@ export function showOrganizePages(opts: OrganizePagesOptions): OrganizePagesHand
     for (const el of [...grid.children]) if (el !== marker) el.remove();
 
     const doc = editor.getDocument();
-    const tree = editor.getLayoutTree();
+    const tree = editor.getDocumentPages();
     const groups = computePageGroups(doc, tree);
     units = groups;
 
@@ -225,7 +225,7 @@ export function showOrganizePages(opts: OrganizePagesOptions): OrganizePagesHand
     groupEl.dataset["group"] = String(g.index);
     // Keyboard reorder: focus a unit and press Ctrl+Arrow to move it (a keyboard
     // equivalent for the pointer drag). Delete/jump already use real controls.
-    const pageNums = g.pageIndices.map((pi) => tree.pages[pi]!.number);
+    const pageNums = g.pageIndices.map((pi) => tree.pages[pi]!.label);
     const label = pageNums.length > 1 ? `Pages ${pageNums[0]}–${pageNums[pageNums.length - 1]}` : pageNums.length === 1 ? `Page ${pageNums[0]}` : "Page";
     groupEl.tabIndex = 0;
     groupEl.setAttribute("role", "listitem");
@@ -272,7 +272,7 @@ export function showOrganizePages(opts: OrganizePagesOptions): OrganizePagesHand
         tile.dataset["page"] = String(pi);
         const firstBlock = page.blocks[0]?.blockId;
         if (firstBlock) tile.dataset["block"] = firstBlock;
-        num.textContent = String(page.number);
+        num.textContent = page.label;
         if (renderBudget > 0) { renderThumb(thumb, tree, pi); renderBudget--; }
       } else {
         thumb.classList.add("ph");
@@ -287,8 +287,8 @@ export function showOrganizePages(opts: OrganizePagesOptions): OrganizePagesHand
     if (g.pageIndices.length > 1) {
       const badge = document.createElement("div");
       badge.className = "cw-orgpg-badge";
-      const first = tree.pages[g.pageIndices[0]!]!.number;
-      const last = tree.pages[g.pageIndices[g.pageIndices.length - 1]!]!.number;
+      const first = tree.pages[g.pageIndices[0]!]!.label;
+      const last = tree.pages[g.pageIndices[g.pageIndices.length - 1]!]!.label;
       badge.textContent = `Pages ${first}–${last}`;
       badge.title = "These pages have no break between them, so they move together.";
       groupEl.appendChild(badge);

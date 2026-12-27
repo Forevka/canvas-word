@@ -288,7 +288,7 @@ Viewing). In Suggesting mode edits become attributed proposals (author-colored
 underlines for inserts, strikethroughs for deletes, **non-destructive** until
 accepted, with margin change-bars). Comments thread on a range with
 reply/resolve and @-mentions (from an embedder `knownUsers` roster; the backend
-fires a `comment.mention` webhook), a floating composer, and a docked Review
+fires webhooks for these and for comments and suggestions in general), a floating composer, and a docked Review
 pane with Accept/Reject (+ all) and click-to-scroll. Everything syncs in real
 time and rehydrates on join. **Word's tracked changes and comments** are read and
 written, with authors, dates, replies and resolved state. It's an **overlay
@@ -355,7 +355,7 @@ npm run dev:multi      # multiple editors on one page
 - `/?stress=1000` — generate a ~1000-page perf-probe document and log timings.
 - `/?docx=<url>` — fetch and import a .docx.
 - `window.__cw` — dev hook exposing `{ doc, tree, engine, editor, … }`.
-- Keys: Ctrl+B/I/U, Ctrl+Z/Y, Ctrl+Enter (page break), Tab in tables, Esc
+- Keys: Ctrl+/ lists them. Ctrl+B/I/U, Ctrl+Z/Y, Ctrl+Enter (page break), Tab in tables, Esc
   (exit header mode / deselect), Ctrl+A/Home/End, Shift+arrows.
 
 ## Roadmap & status
@@ -368,10 +368,10 @@ vector PDF path.
 
 - Real IME tested via synthetic events only — needs a hands-on CJK keyboard pass.
 - A11y mirror is minimal (aria-label sync + live region).
-- Header rows repeat on continuation pages (`w:tblHeader`), except in a table
-  with a vertical merge. A rowSpan table taller than a page splits at a row
-  boundary, leaving the merged cell on the first page (one that fits whole moves
-  intact to the next page instead).
+- Header rows repeat on continuation pages (`w:tblHeader`), except when a merged
+  cell reaches from them into the rows below.
+- Footnotes in a section with columns are set across the page, and endnotes after
+  columns begin on a page of their own. Word sets both as wide as a column.
 - **Autofit table export is hint-based.** The writer emits
   `w:tblLayout="autofit"` and lets Word re-autofit from the `w:gridCol`
   snapshot rather than writing solved widths; a non-Word consumer may not
@@ -380,10 +380,16 @@ vector PDF path.
 - Bundled font fallbacks default on for PDF export (zero config): CJK (Noto Sans
   SC), Arabic (Noto Sans Arabic, with shaping), and Hebrew (Noto Sans Hebrew),
   so complex-script text no longer exports as tofu. The CJK face is a
-  common-Chinese subset — rarer hanzi or fuller CJK coverage still need a
-  registered font (`cjk.fallbackFont` / `fonts`); each fallback is a single
+  common-Chinese subset, and a second one, fetched only for a document that needs
+  it, adds the rest of the common Simplified and Traditional Chinese characters
+  and the Japanese ones. Japanese text is drawn with the Chinese shapes of its
+  characters. Korean and rarer hanzi still need a registered font
+  (`cjk.fallbackFont` / `fonts`); each fallback is a single
   Regular face (no bold/italic outlines). DOCX export embeds no fonts: it keeps
   the document's own family names and relies on the reader (Word) having them.
+- A copied picture keeps its alignment, crop and rotation in another tab only while the
+  tab it was copied in is open, on the same site; otherwise it is pasted as other
+  programs see it.
 - **Math equations are a focused subset** — Presentation MathML, STIX Two Math
   typesetting, OMML round-trip (inline + display), MathML/LaTeX input (common
   command set, no AsciiMath). Stretchy delimiters use glyph size-scaling, not
@@ -395,5 +401,6 @@ vector PDF path.
   block & table row/col ops, cross-paragraph paste). Gaps: comment bodies are
   plain text, overlapping suggestions resolve by documented precedence, a
   structural suggestion's inverse isn't re-indexed under heavy intervening edits.
+- Enter in a paragraph with "page break before" starts no other page. In Word the second half has that setting too.
 - Table styles bake per-cell formatting when applied in the editor; on import
   the definition and reference round-trip but conditional bands aren't re-baked.

@@ -4,8 +4,8 @@
 // Pure Node — no DOM. `now` is injected so date/time fields are deterministic.
 
 import { describe, expect, it } from "vitest";
-import type { FieldDef, Paragraph, TableBlock } from "@cw/shared";
-import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, formatFieldDate } from "@cw/shared";
+import type { Block, Document, FieldDef, Paragraph, TableBlock } from "@cw/shared";
+import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, formatFieldDate, resolveReferences, textOfRuns } from "@cw/shared";
 import { DocumentBuilder } from "./index";
 
 const para = (b: unknown): Paragraph => b as Paragraph;
@@ -32,6 +32,20 @@ describe("inline fields", () => {
   it("dateField materializes via the shared formatter (deterministic now)", () => {
     const doc = DocumentBuilder.create().paragraph().dateField("MMMM d, yyyy", { now: NOW }).build();
     expect(para(doc.blocks[0]).runs[0]!.text).toBe(formatFieldDate(NOW, "MMMM d, yyyy"));
+  });
+
+  it("chapterField names the chapter in a header, and stores a name that an older editor can show", () => {
+    const b = DocumentBuilder.create({ idSeed: "chapter" });
+    b.header((s) => s.paragraph("In ").chapterField().text(", ").chapterField(2, { number: true, last: true }));
+    b.paragraph("Rivers").withStyle("Heading1").paragraph("Text.").sectionBreak({ header: (s) => s.paragraph("").chapterField() });
+    b.paragraph("Seas").withStyle("Heading1").paragraph("Here: ").chapterField();
+    const doc = b.build();
+    expect(Object.values(doc.fields!).map((f) => f.instruction).sort()).toEqual([" STYLEREF 1 ", " STYLEREF 1 ", " STYLEREF 1 ", " STYLEREF 2 \\n \\l "]);
+    const texts = (blocks: Block[] | undefined): string[] => blocks!.map((x) => textOfRuns(para(x).runs));
+    expect(texts(doc.section.header)[0]).toMatch(/^In Seas, /);
+    expect(texts(para(doc.blocks[1]).style.sectionBreak!.props.header)).toEqual(["Rivers"]);
+    expect(texts(doc.blocks)).toEqual(["Rivers", "Text.", "Seas", "Here: Seas"]);
+    expect(b.build()).toEqual(doc);
   });
 
   it("ifField materializes the chosen plain-text branch", () => {
@@ -182,6 +196,17 @@ describe("table of contents", () => {
 });
 
 describe("sections and columns", () => {
+  it("a break before or after a table of contents happens once", () => {
+    const doc = DocumentBuilder.create()
+      .paragraph("Cover").pageBreak().tableOfContents({ title: { text: "Contents" } }).sectionBreak({ pageNumberStart: 1 })
+      .paragraph("One").withStyle("Heading1").paragraph("Two").withStyle("Heading1").paragraph("Three").withStyle("Heading1").build();
+    const entries = doc.blocks.filter((b) => para(b).style.tocEntry);
+    expect(entries).toHaveLength(3);
+    expect(doc.blocks.filter((b) => para(b).style.sectionBreak)).toEqual([entries[2]]);
+    expect(doc.blocks.filter((b) => para(b).style.pageBreakBefore)).toEqual([doc.blocks[1]]);
+    expect(para(doc.blocks[1]).runs[0]!.text).toBe("Contents");
+  });
+
   it("sectionBreak sets the break + column patch on the last paragraph", () => {
     const doc = DocumentBuilder.create()
       .paragraph("section one")
@@ -392,5 +417,62 @@ describe("paragraph.effects — minor run typography & effects", () => {
     check({ widthScalePct: 700 }, "effects-width-scale-invalid", "widthScalePct");
     check({ fitTextPx: 0 }, "effects-fit-text-invalid", "fitTextPx");
     check({ fitTextPx: -1 }, "effects-fit-text-invalid", "fitTextPx");
+  });
+});
+
+describe("watermarks", () => {
+  it("look like Word's DRAFT unless told otherwise", () => {
+    const plain = DocumentBuilder.create().paragraph("Text").watermark("DRAFT").build();
+    expect(plain.watermark).toEqual({ kind: "text", text: "DRAFT", fontFamily: "Calibri", color: "#c0c0c0", diagonal: true, semitransparent: true });
+    const own = DocumentBuilder.create().watermark({ text: "Copy", color: "#c00000", diagonal: false, fontSizePx: 96 }).build();
+    expect(own.watermark).toMatchObject({ text: "Copy", color: "#c00000", diagonal: false, fontSizePx: 96 });
+  });
+
+  it("may be a picture", () => {
+    const doc = DocumentBuilder.create().watermark({ src: { data: new Uint8Array([1, 2, 3]), mime: "image/png" }, widthPx: 300, heightPx: 200 }).build();
+    expect(doc.watermark).toEqual({ kind: "picture", src: "data:image/png;base64,AQID", widthPx: 300, heightPx: 200, washout: true });
+  });
+
+  it("are skipped with a warning when there is nothing to show", () => {
+    const b = DocumentBuilder.create().watermark(" ").watermark({ src: "https://example.com/a.png", widthPx: 0, heightPx: 10 });
+    expect(b.build().watermark).toBeUndefined();
+    expect(b.warnings.map((w) => w.code)).toEqual(["watermark-invalid"]);
+  });
+});
+
+describe("captions, lists of them and what refers to them", () => {
+  const read = (doc: Document): string[] =>
+    resolveReferences(doc).doc.blocks.flatMap((b) =>
+      b.kind === "paragraph" ? [textOfRuns(b.runs)] : b.kind === "table" ? [b.rows.map((r) => r.cells.flatMap((c) => c.blocks.map((x) => (x.kind === "paragraph" ? textOfRuns(x.runs) : `<${x.kind}>`))).join("|")).join("/")] : [`<${b.kind}>`]);
+  const report = (): Document =>
+    DocumentBuilder.create({ idSeed: "t" })
+      .numberHeadings()
+      .tableOfContents()
+      .listOfCaptions()
+      .listOfCaptions("Table")
+      .paragraph("Methods").withStyle("Heading1")
+      .image("data:image/png;base64,AA", { widthPx: 100, heightPx: 50, align: "center" })
+      .caption("Figure", "A bridge", { chapterLevel: 1, bookmark: "bridge" })
+      .caption("Table", "Costs", { above: true })
+      .table([["a", "b"]])
+      .equation("x^2", { numbered: true, bookmark: "square" })
+      .paragraph("See ").crossReference("bridge").text(", ").crossReference("square").text(" ").crossReference("square", { kind: "position" })
+      .build();
+
+  it("count, list and refer", () => {
+    const doc = report();
+    expect(read(doc)).toEqual([
+      expect.stringMatching(/^1\sMethods$/), "Figure 1-1: A bridge", "Table 1: Costs", "Methods", "<image>", "Figure 1-1: A bridge", "Table 1: Costs", "a|b", "|<equation>|(1)", "See Figure 1-1, (1) above",
+    ]);
+    const caption = doc.blocks.filter((b): b is Paragraph => b.kind === "paragraph" && b.style.namedStyle === "Caption");
+    expect(caption.map((p) => [p.style.align, p.style.keepWithNext ?? false])).toEqual([["center", false], ["left", true]]);
+    expect(doc.stylesheet!.styles.filter((s) => s.name === "caption")).toHaveLength(1);
+  });
+
+  it("can be built twice from one builder, and say so when there is nothing to list", () => {
+    const b = DocumentBuilder.create().listOfCaptions();
+    expect(read(b.build())).toEqual(["No captions found."]);
+    b.caption("Figure", "Late");
+    expect(read(b.build())).toEqual(["Figure 1: Late", "Figure 1: Late"]);
   });
 });

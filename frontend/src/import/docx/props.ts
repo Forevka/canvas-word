@@ -2,12 +2,13 @@
 // (direct formatting on runs/paragraphs) and styles.ts (the same bags appear
 // inside w:style and w:docDefaults). Decode only; no resolution here.
 
+import { PAGE_NUMBER_FORMATS, type PageNumFmt } from "@cw/shared";
 import { decodeShdFill } from "./borders";
-import { carrySection } from "./carry";
-import type { IRLineNumbering, IRParaBorders, IRParaProps, IRRawBorder, IRRunProps } from "./types";
+import { carry, carrySection } from "./carry";
+import type { BandRefs, IRLineNumbering, IRParaBorders, IRParaProps, IRRawBorder, IRRunProps } from "./types";
 import { WarningSink } from "./types";
 import { lineAutoToMultiplier } from "./units";
-import { attr, el, els, indexChildren, numAttr, onOff, val, type XmlNode } from "./xml";
+import { attr, el, els, indexChildren, isOff, numAttr, onOff, val, type XmlNode } from "./xml";
 
 /** `val()` against a pre-built child index (see indexChildren). */
 const bagVal = (bag: Map<string, XmlNode>, tagName: string): string | undefined => {
@@ -15,7 +16,9 @@ const bagVal = (bag: Map<string, XmlNode>, tagName: string): string | undefined 
   return child ? attr(child, "w:val") : undefined;
 };
 
-export function decodeRunProps(rPr: XmlNode): IRRunProps {
+/** `ofCharStyle`: of a character style, where Word draws the shading and leaves the highlight out.
+ *  In paragraph styles, the defaults and the text itself it draws the highlight. */
+export function decodeRunProps(rPr: XmlNode, ofCharStyle = false): IRRunProps {
   // ~26 tag probes per run bag — index the children once (O(1) per probe)
   // instead of a linear children scan per probe.
   const bag = indexChildren(rPr);
@@ -75,10 +78,14 @@ export function decodeRunProps(rPr: XmlNode): IRRunProps {
     if (eastAsia) props.fontEastAsia = eastAsia;
     const eastAsiaTheme = attr(rFonts, "w:eastAsiaTheme");
     if (eastAsiaTheme) props.fontThemeEastAsia = eastAsiaTheme;
+    if (themeFont || hAnsiTheme || csTheme || eastAsiaTheme) {
+      const xml = carry(rPr, ["w:rFonts"])?.["w:rFonts"];
+      if (xml) props.themeFonts = xml;
+    }
   }
   // Tri-state (issue #155): "none" is an explicit clear (overrides a character
   // style's highlight), kept as null so mergeProps propagates it; absent = inherit.
-  const highlight = bagVal(bag, "w:highlight");
+  const highlight = ofCharStyle && decodeShdFill(bag.get("w:shd")) ? undefined : bagVal(bag, "w:highlight");
   if (highlight === "none") props.highlight = null;
   else if (highlight) props.highlight = highlight;
   // Shading of text looks like a highlight, and is one here.
@@ -109,7 +116,7 @@ export function decodeRunProps(rPr: XmlNode): IRRunProps {
     const raw = attr(w, "w:val");
     if (raw !== undefined) {
       const pct = Number(raw.replace("%", ""));
-      if (Number.isFinite(pct) && pct > 0) props.widthScalePct = pct;
+      if (Number.isFinite(pct) && pct > 0) props.widthScalePct = Math.min(600, Math.max(1, pct));
     }
   }
   const em = bagVal(bag, "w:em");
@@ -122,6 +129,8 @@ export function decodeRunProps(rPr: XmlNode): IRRunProps {
   if (emboss !== undefined) props.emboss = emboss;
   const imprint = onOff(bag.get("w:imprint"));
   if (imprint !== undefined) props.imprint = imprint;
+  const noProof = onOff(bag.get("w:noProof"));
+  if (noProof !== undefined) props.noProof = noProof;
   const snapToGrid = onOff(bag.get("w:snapToGrid"));
   if (snapToGrid !== undefined) props.snapToGrid = snapToGrid;
   // w:lang — proofing language (issue #168). Round-trip only; keep whichever of the
@@ -160,6 +169,10 @@ const JC_MAP: Record<string, IRParaProps["align"]> = {
   end: "right",
   both: "justify",
   distribute: "justify",
+  thaiDistribute: "justify",
+  lowKashida: "justify",
+  mediumKashida: "justify",
+  highKashida: "justify",
 };
 
 export function decodeParaProps(pPr: XmlNode, warnings: WarningSink): IRParaProps {
@@ -184,9 +197,9 @@ export function decodeParaProps(pPr: XmlNode, warnings: WarningSink): IRParaProp
     // Word computes the space itself. Kept as a flag; the mapper bakes a concrete px.
     // These are ATTRIBUTES of w:spacing (like w:before), not child on/off elements.
     const beforeAuto = attr(spacing, "w:beforeAutospacing");
-    if (beforeAuto !== undefined) props.spaceBeforeAuto = beforeAuto !== "0" && beforeAuto !== "false";
+    if (beforeAuto !== undefined) props.spaceBeforeAuto = !isOff(beforeAuto);
     const afterAuto = attr(spacing, "w:afterAutospacing");
-    if (afterAuto !== undefined) props.spaceAfterAuto = afterAuto !== "0" && afterAuto !== "false";
+    if (afterAuto !== undefined) props.spaceAfterAuto = !isOff(afterAuto);
     const line = numAttr(spacing, "w:line");
     const rule = attr(spacing, "w:lineRule") ?? "auto";
     if (line !== undefined) {
@@ -281,6 +294,7 @@ export function decodeParaProps(pPr: XmlNode, warnings: WarningSink): IRParaProp
       if (sz !== undefined) raw.sizeEighthPt = sz;
       const color = attr(e, "w:color");
       if (color) raw.color = color;
+      raw.spacePt = numAttr(e, "w:space") ?? 0;
       borders[key] = raw;
     };
     edge("top", "w:top");
@@ -340,9 +354,6 @@ export function decodeParaProps(pPr: XmlNode, warnings: WarningSink): IRParaProp
   if (sectPr) {
     const carried = carrySection(sectPr);
     if (carried) props.sectionCarried = carried;
-    // Page geometry of non-last sections is still lossy (last wins), but the
-    // page boundary the break implies IS respected via pageBreakBefore — when
-    // the geometry actually changes (mapToModel compares sectionPgSize).
     const sectType = val(sectPr, "w:type");
     props.sectionBreak = sectType === "continuous" ? "continuous" : "page";
     if (sectType === "evenPage" || sectType === "oddPage") props.sectionBreakType = sectType;
@@ -407,13 +418,27 @@ export function decodeParaProps(pPr: XmlNode, warnings: WarningSink): IRParaProp
       edge("left");
       if (borders.top || borders.right || borders.bottom || borders.left) props.sectionPgBorders = borders;
     }
-    const pgNumStart = numAttr(el(sectPr, "w:pgNumType"), "w:start");
+    const pgNumStart = pageNumberStart(sectPr);
     if (pgNumStart !== undefined) props.sectionPageNumberStart = pgNumStart;
-    if (els(sectPr, "w:headerReference").length > 0 || els(sectPr, "w:footerReference").length > 0) {
-      props.sectionHasBands = true;
-    }
+    const pgNumFormat = pageNumberFormat(sectPr);
+    if (pgNumFormat) props.sectionPageNumberFormat = pgNumFormat;
+    const headerRefs = bandRefs(els(sectPr, "w:headerReference"));
+    const footerRefs = bandRefs(els(sectPr, "w:footerReference"));
+    if (headerRefs || footerRefs) props.sectionHasBands = true;
+    props.sectionBands = { titlePg: !!el(sectPr, "w:titlePg"), ...(headerRefs ? { headerRefs } : {}), ...(footerRefs ? { footerRefs } : {}) };
   }
   return props;
+}
+
+/** The number a section's pages start at. Some programs write it in an element of its own, after
+ *  the one with the format, and Word goes by both. */
+export const pageNumberStart = (sectPr: XmlNode): number | undefined =>
+  els(sectPr, "w:pgNumType").map((n) => numAttr(n, "w:start")).filter((n) => n !== undefined).at(-1);
+
+/** Roman numbers or letters as a section's page numbers; the usual 1, 2, 3 is no format. */
+export function pageNumberFormat(sectPr: XmlNode): PageNumFmt | undefined {
+  const fmt = attr(el(sectPr, "w:pgNumType") ?? sectPr, "w:fmt");
+  return (["roman", "Roman", "alpha", "Alpha"] as const).find((f) => PAGE_NUMBER_FORMATS[f] === fmt);
 }
 
 /** Decode w:lnNumType (line numbering) into raw OOXML units. Returns undefined
@@ -430,4 +455,19 @@ export function decodeLineNumbering(lnNumType: XmlNode | undefined): IRLineNumbe
   const restart = attr(lnNumType, "w:restart");
   if (restart === "continuous" || restart === "newPage" || restart === "newSection") out.restart = restart;
   return out;
+}
+
+/** Collect w:headerReference / w:footerReference by w:type (default/first/even). */
+export function bandRefs(refs: XmlNode[]): BandRefs | undefined {
+  if (refs.length === 0) return undefined;
+  const out: BandRefs = {};
+  for (const ref of refs) {
+    const id = attr(ref, "r:id");
+    if (!id) continue;
+    const type = attr(ref, "w:type") ?? "default";
+    if (type === "first") out.first = id;
+    else if (type === "even") out.even = id;
+    else out.default = id;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }

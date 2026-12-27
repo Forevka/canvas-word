@@ -110,6 +110,26 @@ for each block:  lines = linesOf(block, contentWidth)
 - **Line-level breaking** is what makes this Word-like: a 200-line paragraph spans pages
   mid-paragraph, which contenteditable-based editors struggle to do honestly.
 
+### Citations are worked out, not written
+
+What a citation says ("[7]") and the list of sources depend on the whole document, so neither is stored as text
+(`shared/src/citations/derive.ts`). A citation is a field that holds its sources, and the list is one block.
+`resolveReferences(doc)` puts in what citations say, as it does with caption numbers and cross-references, and
+`displayDocument(doc)` also writes lists of sources out as paragraphs. Layout lays that out and puts the offsets of the
+lines back into the model's. Copying, text export and the word count read the same.
+
+Commands never rewrite other citations. If they did, two people citing at the same moment would each rewrite what the
+other had, and their texts would end up different or doubled. This way they agree as soon as they have the same
+citations, and undo, deleting text and accepting a suggestion need nothing more. The text in a citation's runs is what
+it said when it was made. It is shown if its source is missing, and code that reads only text finds it: use
+`displayText` or `displayDocument` for what the reader sees.
+
+Read sources with `sourcesOf(doc)` and what a citation cites with `itemsOf(spec)` or `citationItems(doc, fieldId)`, not
+from `doc.sources` and `spec.items`: a file or another editor can put anything there. They leave out what is no source and
+cut a field at 5,000 characters. What citations, references and further lists of
+sources show is bounded by the size of the document (`MIN_WORK`): beyond that a citation shows its stored text, as does one of
+more than 20,000 characters, and a list only says that the first has the same.
+
 ### Incrementality
 
 - Ops mark blocks dirty. Re-layout starts at the **first dirty block's page** and walks
@@ -175,8 +195,31 @@ IME candidate windows pop up in the right place).
 
 - **Copy/cut:** serialize selection to `text/html` + `text/plain` via the async Clipboard
   API (the HTML flavor makes paste into real Word/Docs work).
+  It is what is shown: suggestions count as made, and fields, notes and list numbers are
+  text. What HTML has no word for (a numbered heading, "1.1", a footnote) is written as Word
+  writes it, with the number in the text for everybody else. A formula is MathML, which Word reads too, and LaTeX in the
+  plain text; an object of another program is its name.
+- **Between our editors** a third type, `application/x-wordcanvas` (`input/ownClip.ts`, loaded when the document gets the focus), carries an
+  `Excerpt` (`shared/src/excerpt.ts`): the selected part of the document with its notes, comments,
+  suggestions, bookmarks and sources. It is a type of its own, and not in the HTML, so that no other
+  program gets a comment or text that somebody suggested to delete. What comes back is untrusted: it goes
+  through `soundDocument` and `soundReview`, and picture addresses that the document doesn't have are dropped.
+  `editor/pasteExcerpt.ts` gives everything new ids and makes one transaction of it. After a cut in the same
+  document, comments and suggestions move and keep their ids. A copied comment stays its author's and says of which it is
+  a copy (`copyOf`): the server takes its words from there, and tells nobody. A copied suggestion is the paster's. Fields
+  are limited to those the editor makes, those of add-ins and those the document has (`fieldHere`); the export writes none
+  that `actsOnOpening`, and nothing that has Word read another file into the text (`w:altChunk`). An object of another program
+  (MathType) comes back only where the document has the same one (`embeddedHere`), and is its name anywhere else. Where the
+  excerpt can't stand, the HTML is taken.
+  `editor/pasteEverything.test.ts` cuts and pastes everything that `everyPlace` has: a new kind of thing is in it by itself.
+  Only a copy event can write the type and only a paste or drop event can read it, so the menu's Paste knows
+  it just for what was copied on the same page.
+  A selected picture is written a second time, with a PNG beside the HTML, which only the asynchronous clipboard can do,
+  and that can't have our type. So the HTML of selected objects has an id (`data-cw-copy`), and an editor that is given it
+  asks the page or tab that copied it (`recallCopy`, a `BroadcastChannel`, so only of the same site). Without an answer it takes the HTML.
 - **Paste:** sanitize incoming HTML → whitelist-map to runs/paragraph styles → insert as a
-  model fragment. Plain-text fallback always works.
+  model fragment. Plain-text fallback always works. Formulas come from `<math>`, or from the comment in which Word writes
+  its own (`input/pasteMath.ts`, loaded only for a clipboard that has one).
 
 ### Keymap / commands
 

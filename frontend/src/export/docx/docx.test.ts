@@ -3,8 +3,9 @@
 // the oracle, so anything the writer mis-encodes shows up as drift.
 
 import { describe, expect, it } from "vitest";
-import { strFromU8, unzipSync } from "fflate";
-import type { Block, Document, Paragraph, TableBlock } from "@cw/shared";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, type Block, type CharStyle, type Document, type Paragraph, type SectionPatch, type TableBlock } from "@cw/shared";
+import { pageBorderSegments } from "../../paint/paintStyle";
 import { runImport } from "../../import/docx/pipeline";
 import {
   CONTENT_TYPES_XML,
@@ -423,6 +424,8 @@ describe("DOCX export — round trip", () => {
     expect(b.section.pageBorders?.top?.style).toBe("single");
     expect(b.section.pageBorders?.top?.color.toLowerCase()).toBe("#ff0000");
     expect(b.section.pageBorders?.top?.widthPx).toBeCloseTo(2, 1);
+    // One of the editor's own says nothing of its distance: that is the one it is drawn at.
+    expect(pageBorderSegments(b.section.pageBorders!, 816, 1056, b.section.marginPx)).toEqual(pageBorderSegments(a.section.pageBorders, 816, 1056, a.section.marginPx));
   });
 
   it("preserves external and in-document hyperlinks", () => {
@@ -445,18 +448,23 @@ describe("DOCX export — round trip", () => {
     const footnotes =
       `<?xml version="1.0"?><w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">` +
       `<w:footnote w:id="2"><w:p><w:r><w:t>the note</w:t></w:r></w:p></w:footnote></w:footnotes>`;
-    const docx = makeDocx({
+    const docx = (notes: string): Uint8Array => makeDocx({
       "[Content_Types].xml": CONTENT_TYPES_XML,
       "word/document.xml": documentXml(`<w:p><w:r><w:t>body</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p>`),
       "word/_rels/document.xml.rels": relsXml([{ id: "rId1", type: REL_TYPES.footnotes, target: "footnotes.xml" }]),
-      "word/footnotes.xml": footnotes,
+      "word/footnotes.xml": notes,
     });
-    const a = runImport(docx).doc;
+    const a = runImport(docx(footnotes)).doc;
     const b = roundTrip(a);
     const refRun = paras(b)[0]!.runs.find((r) => r.style.footnoteRef);
     expect(refRun).toBeDefined();
     const noteId = refRun!.style.footnoteRef!;
     expect(b.footnotes?.[noteId]?.[0] && text(b.footnotes[noteId][0] as Paragraph)).toBe("the note");
+    // Word writes the number in front, which the editor draws itself. What comes after it is text, however often it is saved.
+    for (const raw of ["the note", " the note", ". the note", "  two"]) {
+      const once = runImport(docx(footnotes.replace("<w:r><w:t>the note", `<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve">${raw}`))).doc;
+      for (const d of [once, roundTrip(once)]) expect(text(Object.values(d.footnotes!)[0]![0] as Paragraph)).toBe(raw);
+    }
   });
 
   it("preserves endnotes", () => {
@@ -495,6 +503,17 @@ describe("DOCX export — round trip", () => {
     const img = b.blocks.find((bl) => bl.kind === "image");
     expect(img).toBeDefined();
     expect((img as Extract<Block, { kind: "image" }>).widthPx).toBeCloseTo(96, 0);
+  });
+
+  it("saves an SVG picture as one, and knows it by what it is, not by its name", () => {
+    const svg = strToU8('<?xml version="1.0"?>\n<!-- made up -->\n<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>');
+    const doc: Document = { section: { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } }, blocks: [{ kind: "image", id: "i", revision: 0, src: "blob:svg", widthPx: 9, heightPx: 9, align: "left" }] };
+    const parts = unzipSync(writeDocx(doc, { "blob:svg": svg }).bytes);
+    expect(parts["word/media/image1.svg"]).toEqual(svg);
+    expect(strFromU8(parts["[Content_Types].xml"]!)).toContain('Extension="svg" ContentType="image/svg+xml"');
+    // As it was saved before, with the name of a PNG.
+    const old = zipSync({ ...parts, "word/media/image1.png": svg, "word/_rels/document.xml.rels": strToU8(strFromU8(parts["word/_rels/document.xml.rels"]!).replace("image1.svg", "image1.png")) });
+    expect(runImport(old, undefined, { collectMediaBytes: true }).media.map((x) => x.mime)).toEqual(["image/svg+xml"]);
   });
 
   it("round-trips a behind-text anchored (wrapNone) background image as wp:anchor", () => {
@@ -664,6 +683,37 @@ describe("DOCX export — round trip", () => {
     const secret = p.runs.find((r) => r.text === "secret")!;
     expect(secret.style.hidden).toBe(true);
     expect(p.runs.find((r) => r.text === "shown")!.style.hidden).toBeUndefined();
+  });
+
+  it("numbers notes the way Word can read them, and leaves out a reference to nothing", () => {
+    const text = (runs: Partial<CharStyle>[]): Paragraph => ({ kind: "paragraph", id: "p", revision: 0, runs: runs.map((s) => ({ text: "1", style: { ...DEFAULT_CHAR_STYLE, ...s } })), style: { ...DEFAULT_PARA_STYLE } });
+    const { bytes } = writeDocx({
+      section: { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } },
+      blocks: [text([{ footnoteRef: "a3f9-1c" }, { footnoteRef: "fn7" }, { footnoteRef: "gone" }, { endnoteRef: "a3f9-1d" }])],
+      footnotes: { "a3f9-1c": [text([{}])], fn7: [text([{}])] }, endnotes: { "a3f9-1d": [text([{}])] },
+    });
+    const ids = (part: string, tag: string): string[] => [...strFromU8(unzipSync(bytes)[`word/${part}.xml`]!).matchAll(new RegExp(`<w:${tag} (?:w:type="[^"]*" )?w:id="([^"]*)"`, "g"))].map((m) => m[1]!);
+    expect(ids("document", "footnoteReference")).toEqual(["8", "7"]);
+    expect(ids("footnotes", "footnote")).toEqual(["-1", "0", "8", "7"]);
+    expect([ids("document", "endnoteReference"), ids("endnotes", "endnote")]).toEqual([["1"], ["-1", "0", "1"]]);
+  });
+
+  it("gives each section its own headers, and one without any the document's", () => {
+    const line = (text: string, props?: SectionPatch): Paragraph => ({
+      kind: "paragraph", id: text, revision: 0, runs: [{ text, style: { ...DEFAULT_CHAR_STYLE } }],
+      style: { ...DEFAULT_PARA_STYLE, ...(props ? { sectionBreak: { type: "nextPage" as const, props } } : {}) },
+    });
+    const section = { pageWidthPx: 794, pageHeightPx: 1123, marginPx: { top: 96, right: 96, bottom: 96, left: 96 }, header: [line("last")] };
+    const { bytes } = writeDocx({ section, blocks: [line("a", { header: [line("first")], footer: [line("foot")] }), line("b", {}), line("c")] });
+    const parts = unzipSync(bytes);
+    const rels = strFromU8(parts["word/_rels/document.xml.rels"]!);
+    const bands = strFromU8(parts["word/document.xml"]!).split("<w:sectPr").slice(1).map((s) => [...s.matchAll(/<w:(header|footer)Reference [^>]*r:id="([^"]+)"/g)].map(([, kind, id]) => {
+      const target = new RegExp(`<Relationship [^>]*Id="${id}"[^>]*>`).exec(rels)![0].match(/Target="([^"]+)"/)![1]!;
+      return `${kind}: ${strFromU8(parts[`word/${target}`]!).replace(/<[^>]+>/g, "").trim()}`;
+    }));
+    // The last has none of its own to name: they are those of the section before.
+    expect(bands).toEqual([["header: first", "footer: foot"], ["header: last", "footer: "], []]);
+    expect(strFromU8(parts["word/document.xml"]!).match(/<w:pgSz w:w="11910" w:h="16845"\/><w:pgMar w:top="1440"/g)).toHaveLength(3);
   });
 
   it("produces an archive the importer reads without error", () => {

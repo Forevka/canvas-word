@@ -67,7 +67,7 @@ One instance is enough for most installations. To run more behind a load balance
 - Point them all at the same database, and set the same `REDIS_URL` on each. Redis is how
   people on different instances see each other's edits as they happen. Without it their
   documents still agree, but only after a reconnect.
-- Use the same `ADMIN_TOKEN_SECRET`, `AUTH_SECRET` or `AUTH_KEYS`, and `PUBLIC_BASE_URL`.
+- Use the same `ADMIN_TOKEN_SECRET`, `EXPORT_LINK_SECRET`, `AUTH_SECRET` or `AUTH_KEYS`, and `PUBLIC_BASE_URL`.
 - Let the balancer pass WebSocket upgrades on `/ws`. Sticky sessions are not needed.
 
 Redis holds nothing that has to be backed up. If it stops, people keep editing and nothing
@@ -98,12 +98,25 @@ good, along with images no other document uses. Contents of webhook deliveries a
 
 ## Files from strangers
 
-Importing and exporting happens in separate processes, `EXPORT_CONCURRENCY` (2) at a time, so that a damaged or malicious
-file can't hold up or bring down the server. A file is refused when it takes longer than `FILE_JOB_TIMEOUT_MS`
-(60000), needs more memory than `FILE_JOB_MEMORY_MB` (1024), or claims to unpack to more than `FILE_MAX_UNPACKED_MB`
-(300). `FILE_JOB_MEMORY_MB` limits JavaScript's heap. Images and unpacked files are held outside of it, so a process can
+Importing, exporting, working out a document's text and accepting or rejecting all suggestions for a copy happen in
+separate processes, `EXPORT_CONCURRENCY` (2) at a time, so that a damaged or malicious file can't hold up or bring down
+the server. A text may take 20 seconds. A file is refused when it takes longer than `FILE_JOB_TIMEOUT_MS`
+(60000), needs more memory than `FILE_JOB_MEMORY_MB` (1024), or unpacks to more than `FILE_MAX_UNPACKED_MB`
+(300). The answer is 422 then, with the reason. For a very long text the memory is what counts: 1024 MB are enough for about 66 MB
+of text and formatting (`word/document.xml` in the file, unpacked), and a higher `FILE_JOB_MEMORY_MB` allows more. It limits JavaScript's heap. Images and unpacked files are held outside of it, so a process can
 take that much more: count on `FILE_JOB_MEMORY_MB` plus twice `FILE_MAX_UNPACKED_MB` for each, next to the server. Where
 the machine can't have that, set a memory limit on the container too.
+
+Embedded objects of a .docx (a MathType formula, a spreadsheet, any other file) are kept as they are, up to 2 MB for each
+document, and go back into the .docx that is saved. The server never runs, unpacks or serves them on their own, but a
+stored document can carry a stranger's file this way. A virus scan has to look at the exported .docx: in the database the
+bytes are base64 inside the document's JSON.
+
+## Documents with very many edits
+
+Known limit: in a document with tens of thousands of edits, a rare request stops the server for seconds, for everybody. With
+40,000 edits in 2,000 paragraphs, a tab that came back with 200 edits took 5 to 6 s. Opening, typing and exporting
+kept others waiting for less than 0.3 s, though the PDF itself took 6 s.
 
 ## Going back to an earlier server version
 
@@ -113,12 +126,51 @@ writes fail, and it ignores permissions. So before upgrading, back up the databa
 (`pg_dump`). To go back, stop the new server and restore that backup along with the old
 version; edits made in between are lost, so export anything you need first.
 
+Migrations V10 to V13 only add: a table, `review_batches`, a column that says when a webhook is
+tried again, one that says which version of the protocol a snapshot was written with, and one that
+says which suggestions there were when a version was named. A server
+from 0.13 runs on that database too, so going back to it needs no backup, and both can run during an
+upgrade. V13 waits for a backup that is running, and whoever opens a list of versions waits for V13,
+so don't make one during the update. A server from 0.13 leaves out what it doesn't know: watermarks, word goals, sources, the citation style and
+what a list of figures collects. Whoever opens a document through it doesn't see those, but they
+stay in the history, and the new server shows them again. Two things keep only what the old server
+knew, so do them again on the new one: a copy of a document, and going back to an earlier version.
+And a line break within a paragraph, which Word files now keep when they are opened, makes a `.docx` that Word can't
+open when a 0.13 server or editor saves it.
+This lists the documents that an old server created after the upgrade, copies among them:
+
+```sql
+SELECT doc_id FROM snapshots WHERE version = 0 AND protocol IS NULL;
+```
+
+### Closing tabs with an old editor
+
+A tab that was opened before the upgrade keeps its old editor until somebody reloads it. It
+can go on working, and the server gives it the whole document anew when somebody uses what it doesn't
+know, such as sources or new styles. But when several people change the same table or move the same page, words
+can get lost while one of them has a 0.13 editor. To end that:
+
+1. Upgrade the server.
+2. Update the editor in every app that connects to it.
+3. Set `MIN_PROTOCOL=2` (or the option `minProtocol`) and restart the server.
+
+Old tabs then become read-only and ask for a reload. What somebody had not sent yet stays in
+the tab, and they can download a copy; reloading loses it, and the browser asks first. So wait a day or
+two before step 3: most tabs are reloaded by then. If an app still has the old editor, a reload doesn't help and
+nobody can edit there, so leave the setting at 1 until all are updated. It concerns
+editors only, not calls of the HTTP API. The server doesn't start with a number above its own
+version of the protocol, so lower it before you go back to an older server.
+
+### Editors from before 0.13
+
 Update the editor in your app at the same time. An editor from before 0.13 works with this
 server, but if somebody there rejects a formatting change that came from a Word file, the
 formatting can stay.
 
-The webhook for the end of a session can be missed when a server is stopped, and, like every
-webhook, can arrive twice when an answer to it got lost. One instance on its own forgets the
+The webhook for the end of a session can be missed when a server is stopped, and so can one about
+a comment when it crashes before the first try. One that was tried is
+[tried again](../backend/README.md#webhooks) by the next server. Suggestions are announced with the
+end of the next session instead. Like every webhook, they can arrive twice when an answer got lost. One instance on its own forgets the
 sessions that were open, or had just ended, when it stops. With Redis another instance takes
 over, except in the moment between noting the end and sending it. Documents are not affected.
 

@@ -43,8 +43,8 @@ Conventions:
   - Tests: Playwright
 
 - [x] **AutoCorrect (typographic)**
-  - Hook before `insertText`, triggered on word delimiters: straight→curly quotes (by left context), `--`→—, `(c)`→©, `(tm)`→™, optional capitalize-after-period (default off). Extra ops ride the same typing transaction, so they coalesce into one undo step.
-  - Tests: Playwright
+  - [`autoformat.ts`](../frontend/src/editor/autoformat.ts) looks at what stands before the caret after a key went in: quotes, dashes, signs, fractions, links, lists, lines. The change is a transaction of its own, so undo gives back what was typed. Switches in Settings, defaults from `behavior.autoformat`.
+  - Tests: [`autoformat.test.ts`](../frontend/src/editor/autoformat.test.ts)
 
 - [x] **Soft line break (Shift+Enter)**
   - Model: a `"\v"` sentinel inside run text = hard line break within the paragraph (1 UTF-16 unit, no caret/backspace special-casing). Engine: `paragraphLines` splits runs into `\v`-delimited segments, lays out each as its own pretext prepare+break; a `\v`-terminated line counts as paragraph-last (ragged under justify). Export/import: `w:br`; HTML clipboard `<br>` both ways.
@@ -68,7 +68,9 @@ Conventions:
   - Tests: [`sectionLayout.test.ts`](frontend/src/editor/sectionLayout.test.ts), [`engine.test.ts`](frontend/src/layout/engine.test.ts), [`multiSection.test.ts`](frontend/src/import/docx/multiSection.test.ts)
 
 - [x] **Newspaper columns**
-  - `SectionProps.columns { count, gapPx }` (patch `null` = off vs absent = inherit). Flow: `newPage()` → next column → hard page; floats clamp to their column; tables/images measure at column width. Column break = Ctrl+Shift+Enter (`ParaStyle.columnBreakBefore`). Last-page balancing deferred (Word only balances continuous-section ends).
+  - `SectionProps.columns { count, gapPx }` (patch `null` = off vs absent = inherit). Flow: `newPage()` → next column → hard page; floats clamp to their column; tables/images measure at column width. Column break = Ctrl+Shift+Enter (`ParaStyle.columnBreakBefore`).
+  - Continuous sections: a page is a stack of column regions (`Page.regions`). The columns before a continuous break are balanced by searching for the shortest height that holds them, with the same walk that fills pages, so widows, keep-with-next, tables, floats and column breaks count. Columns at the end of the document or before a new page are not balanced, as in Word. A break that changes the paper starts a new page.
+  - The page's size, header, footer and number come from the section that starts it. A section that starts in mid-page restarts numbering on the first page it starts itself. Footnotes of all sections share one area at the bottom, across the page.
   - Tests: [`engine.test.ts`](frontend/src/layout/engine.test.ts), [`sectionLayout.test.ts`](frontend/src/editor/sectionLayout.test.ts)
 
 - [x] **First / odd / even headers & footers**

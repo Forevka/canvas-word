@@ -137,6 +137,8 @@ DocumentBuilder.fromTemplate(docx, opts?: { keepBody, idSeed })  // async (the o
 .pageBreak()                         // next block starts a new page
 .columnBreak()                       // next block starts a new newspaper column
 .bookmarkRange(name, s => …)         // bookmark every paragraph the callback adds
+.caption(label, text, { above?, chapterLevel?, bookmark? })  // "Figure 1: text", numbers itself
+.equation(source, { numbered?, bookmark?, … })               // numbered: "(1)" at the right margin
 
 // paragraph scope (plus all block-scope methods, which pop back):
 .withStyle(id) .text(t, patch?) .bold() .italic() .underline() .strikethrough()
@@ -145,21 +147,28 @@ DocumentBuilder.fromTemplate(docx, opts?: { keepBody, idSeed })  // async (the o
 .align(a) .spacing({ before, after, lineHeight }) .indent({ left, right, firstLine })
 .keepWithNext() .end()
 // inline fields (tagged result run + registered FieldDef):
-.field(spec) .pageField(numFmt?) .numPagesField(numFmt?) .dateField(fmt?) .timeField(fmt?)
+.field(spec) .pageField(numFmt?) .numPagesField(numFmt?) .chapterField(level?, { number?, last? }) .dateField(fmt?) .timeField(fmt?)
 .ifField(a, op, b, ifTrue, ifFalse) .customField(instr, resultText, { name? })
-.crossReference(bookmarkName, { kind: "ref" | "pageRef" })
+.crossReference(bookmarkName, { kind: "ref" | "pageRef" | "number" | "position" }) .mergeField(name)
 // inline content controls (SDT):
 .contentControl(props, text) .richTextControl(t) .plainTextControl(t) .checkbox(checked)
 .dropDown(sel, items) .comboBox(sel, items) .dateControl(t, fmt?)
+.citation(tag | [tag | { tag, locator?, prefix?, suffix?, suppressAuthor? }, …])
 // inline notes + bookmarks:
 .footnote(text | (s => …))           // auto-numbered marker + note body
 .bookmark(name, text)                // bookmark exactly the appended run
 
 // document scope only:
 .header(s => …, { variant: "default" | "first" | "even" }) .footer(…)
-.pageSetup({ pageSize, orientation, margins, columns, headerDistancePx, footerDistancePx, pageNumberStart })
+.pageSetup({ pageSize, orientation, margins, columns, headerDistancePx, footerDistancePx, pageNumberStart, breakType })
+.watermark(text | { text, fontFamily?, fontSizePx?, color?, diagonal?, … } | { src, widthPx, heightPx, washout? })  // behind every page
 .tableOfContents({ maxLevel?, hyperlink?, title?, leader?, levels? })  // resolved at build()
-.sectionBreak({ pageSize?, orientation?, margins?, columns?, pageNumberStart?, header?, footer?, … })
+.sources(source | [source, …] | bibtexRisOrCslJsonText) .citationStyle("apa" | "mla" | …)
+.bibliography({ all?, heading? })  // lists what is cited, also after this call
+.listOfCaptions(label, { leader?, … })  // a list of figures; resolved at build()
+.numberHeadings("decimal" | "outline" | "chapter")  // number Heading 1–9 (call before them)
+                          // one without a number: .paragraph("Preface").withStyle("Heading1").clearList()
+.sectionBreak({ pageSize?, orientation?, margins?, columns?, pageNumberStart?, pageNumberFormat?, breakType?, header?, footer?, … })
 .style(namedStyle)            // register a named style (before use)
 .defaultStyle(id)             // set + inherit the document default style (call early)
 .listDefinition(id, spec)     // custom bullet/number/multilevel/levels list
@@ -186,8 +195,11 @@ b.paragraph("Page ").pageField().text(" of ").numPagesField()    // {page} / {pa
 re-resolves per page (in the body **and** in bands);
 `dateField`/`timeField`/`ifField` materialize their result once (pass `{ now }` for
 a deterministic date in tests). `customField(instruction, resultText)` is the escape
-hatch for any other field (`SEQ`, `STYLEREF`, …); `crossReference(name)` is sugar over
+hatch for any other field; `crossReference(name)` is sugar over
 it for `REF`/`PAGEREF` to a bookmark. IF branch results are plain text.
+`mergeField("First Name")` stands for a column of the list of recipients of a letter;
+an `ifField` can hold one in braces, as in
+`ifField("{ MERGEFIELD Title }", "=", "", "Hello", "Dear { MERGEFIELD Title }")`.
 
 ### Content controls (SDT)
 
@@ -216,12 +228,73 @@ headings, so headings added *after* the call are still included. Mark headings w
 `.withStyle("Heading1")` (or an outline level). The entries are live (page numbers resolve
 at layout) and round-trip to `.docx` as a real `TOC` field.
 
+### Sources & citations
+
+```ts
+b.sources(bibtexText)                       // or Source objects
+ .citationStyle("ieee")
+ .paragraph("Rivers are slow ").citation({ tag: "reed2021", locator: "12" }).text(".")
+ .end().bibliography()
+```
+
+Citations are numbered and the list is made from the whole document, whatever the order of the calls. They stay live in
+the editor and in Word. A tag without a source gives a warning (`source-missing:<tag>`).
+
+### Captions & what refers to them
+
+```ts
+b.numberHeadings("decimal")
+ .paragraph("Bridges").withStyle("Heading1")
+ .paragraph("See ").crossReference("bridge").text(" on page ").crossReference("bridge", { kind: "pageRef" })
+ .image(url, { widthPx: 300, heightPx: 200 }).caption("Figure", "A bridge", { bookmark: "bridge" })
+ .listOfCaptions("Figure")
+```
+
+A caption comes after its object, or before it with `above: true`. Its `bookmark` covers the label and number, so a
+reference reads "Figure 1". Numbers are worked out at layout and by `build()`: never write them yourself.
+
 ### Sections & columns
 
-`sectionBreak(opts)` ends the current section and starts a new one on the next page, with its
-own page size/orientation/margins, **newspaper columns** (`columns: { count, gapPx? }`),
-page-number restart, and header/footer band callbacks. `columnBreak()` starts the next
-newspaper column (like `pageBreak()`, it applies to the following block).
+`sectionBreak(opts)` ends the current section; `opts` describe **the section it ends**: its page
+size/orientation/margins, **newspaper columns** (`columns: { count, gapPx? }`, `null` for one),
+page-number restart, header/footer band callbacks, and how it began (`breakType`: `"nextPage"`,
+`"evenPage"`, `"oddPage"` or `"continuous"`, right below the section before it). The last section
+is `pageSetup()`. `columnBreak()` starts the next newspaper column (like `pageBreak()`, it applies
+to the following block).
+
+A title across the page with two columns of text under it, and full width again after them:
+
+```ts
+b.paragraph("Title").withStyle("Title")
+  .sectionBreak({ columns: null })
+  .paragraph(text1).paragraph(text2)
+  .sectionBreak({ columns: { count: 2 }, breakType: "continuous" })
+  .pageSetup({ breakType: "continuous" })
+  .paragraph("References");
+```
+
+Roman page numbers in front of the text, and arabic ones from 1 after it:
+
+```ts
+b.footer((s) => s.paragraph("").pageField())
+  .pageSetup({ pageNumberStart: 1 })                  // the last section: the text
+  .paragraph("Preface").tableOfContents()
+  .sectionBreak({ pageNumberStart: 1, pageNumberFormat: "roman" })  // the front, in the contents too
+  .paragraph("Introduction").withStyle("Heading1");
+```
+
+A page number given a format itself, `pageField("arabic")`, keeps it in any section.
+
+The name of the chapter in the header, on each page its own:
+
+```ts
+b.header((s) => s.paragraph("").chapterField())       // the first "Heading 1" on the page, else the last before it
+b.header((s) => s.paragraph("").chapterField(1, { number: true }).text(" ").chapterField(2, { last: true }))
+b.header((s) => s.paragraph("").field({ type: "STYLEREF", level: 0, style: "Part Title" }))  // a style of your own, by name
+```
+
+A page before the first chapter has the name of that one, as in Word. All pages of a section leave room for the
+longest name in it.
 
 ### Custom styles, list definitions & table-style presets
 

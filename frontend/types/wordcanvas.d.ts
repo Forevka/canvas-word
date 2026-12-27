@@ -2,8 +2,10 @@
 // Hand-written so the published types stay small, self-contained, and stable
 // regardless of internal refactors — no dependency on internal workspace types.
 
+import type { CitationStyleId, Source } from "./citations.js";
 import type { Block, CharStyle, DocPosition, Document, ParaStyle, Run } from "./model.js";
 
+export type { CitationStyleId, Source } from "./citations.js";
 export type { Document } from "./model.js";
 
 /** Caller-supplied identity, used for change attribution and presence. */
@@ -35,6 +37,8 @@ export interface DocSelection {
   focus: DocPosition;
   /** Preserved X column for Up/Down caret movement; usually ignorable. */
   goalX?: number;
+  /** "Select all": what has no letters is meant too, such as a picture above the first line. */
+  all?: true;
 }
 
 // ===== Review layer (track changes + comments) =============================
@@ -72,6 +76,11 @@ export interface Suggestion {
   kind: SuggestionKind;
   /** Covers text present in the live document. */
   anchor: ReviewAnchor;
+  /** insert and delete only: where its text is, if there is other text between the ends of
+   *  `anchor`, which somebody typed there. */
+  parts?: ReviewAnchor[];
+  /** insert and delete only: text typed right behind it isn't part of it by itself. */
+  exact?: boolean;
   /** Attribution (the embedder owns identity; the layer just presents it). */
   author: UserInfo;
   /** Wall-clock ms; display/sort only. */
@@ -103,6 +112,8 @@ export interface CommentThread {
   id: string;
   /** Highlighted span; `start === end` ⇒ point comment. */
   anchor: ReviewAnchor;
+  /** Where its ends were in text that is deleted, for when that is put back. Keep it as it is. */
+  lost?: unknown;
   status: ThreadStatus;
   /** Ordered; `comments[0]` is the root, the rest are replies. */
   comments: Comment[];
@@ -184,6 +195,31 @@ export interface EditorBehavior {
   indentStepPx?: number;
   /** Default drawing-grid spacing in px (view.gridSpacingPx still overrides). Default 24. */
   gridSpacingPx?: number;
+  /** What the editor may change while somebody types; each is a step of undo of its own.
+   *  `false` for nothing. The user can choose otherwise in Settings. */
+  autoformat?: AutoformatConfig | false;
+}
+
+/** On unless said otherwise, except `ordinals` and `headings`. */
+export interface AutoformatConfig {
+  /** Straight quotes become curly ones. */
+  quotes?: boolean;
+  /** `--` becomes a dash. */
+  dashes?: boolean;
+  /** `(c)`, `(r)`, `(tm)` and `->` become ©, ®, ™ and →. */
+  symbols?: boolean;
+  /** `1/2`, `1/4` and `3/4` become ½, ¼ and ¾. */
+  fractions?: boolean;
+  /** The letters of `1st` are raised. Default false. */
+  ordinals?: boolean;
+  /** Web and e-mail addresses become links. */
+  links?: boolean;
+  /** `- `, `* ` and `1. ` start a list. */
+  lists?: boolean;
+  /** `# ` to `###### ` make a heading. Default false. */
+  headings?: boolean;
+  /** `---` and Enter draw a line. */
+  lines?: boolean;
 }
 
 // ===== Custom fonts (see WordCanvasOptions.fonts) ===========================
@@ -240,6 +276,11 @@ export interface DefaultStyleOverrides {
 /** A ready-made dark-canvas theme (darkens the chrome/gutter; pages stay white
  *  for print fidelity). Spread + tweak it for your own theme. */
 export declare const darkCanvasTheme: EditorTheme;
+
+/** Something the editor can do without (see `WordCanvasOptions.features`). */
+export type Feature = "captions" | "citations" | "watermark" | "mailMerge" | "compare";
+/** Those that are false are left out. */
+export type FeatureOptions = Partial<Record<Feature, boolean>>;
 
 // ===== Ribbon customization (see WordCanvasOptions.customizeRibbon) =========
 
@@ -677,7 +718,8 @@ export interface WordCanvasOptions {
    *  update it later with `setKnownUsers`. */
   knownUsers?: UserInfo[];
   /** Underline misspelled words, and offer corrections when one is right-clicked. You supply
-   *  the spelling: `check` gets the words of the pages on screen and returns the wrong ones.
+   *  the spelling: `check` gets the words of the pages on screen, or all when
+   *  somebody goes through them with F7, and returns the wrong ones.
    *  For a dictionary in the browser, see `@forevka/wordcanvas/spellcheck`. Off by default,
    *  so no text leaves the page unless you send it somewhere. Change it later with
    *  `setSpellcheck`. */
@@ -696,6 +738,9 @@ export interface WordCanvasOptions {
    *  embedders that don't opt in. Connect an agent via the WebMCP browser
    *  extension / Chrome DevTools MCP. */
   agentTools?: boolean | AgentToolsOptions;
+  /** Where sources come from and how they are cited, besides what the document holds.
+   *  Citing works without it. */
+  citations?: CitationsOptions;
   /** Initial view-chrome state — what the reader sees on open (rulers, grid,
    *  panels, ribbon, status bar, the Export buttons, zoom). Omit any field to keep
    *  its default. See WordCanvasViewOptions. */
@@ -729,6 +774,18 @@ export interface WordCanvasOptions {
    *  `getSelection`/`insertText`/`emit`/`registerCleanup`) — for macros, config
    *  popups, and informational popups. */
   customizeRibbon?: CustomizeRibbon;
+  /** Leave whole features out: with `false`, nothing in the editor offers to make one. What a
+   *  document already has stays, and can be deleted. All are on by default. `captions` is captions,
+   *  their lists, cross-references, equation numbers and heading numbers; `mailMerge` is the
+   *  Mailings tab; `compare` is Review ▸ Compare and "Compare with now" of the version history;
+   *  `citations` is sources, citations and bibliographies; `watermark` is Layout ▸ Watermark, which
+   *  only removes one then. Your own calls, such as `compareWith()`, work
+   *  all the same. Change it later with `setFeatures`. */
+  features?: FeatureOptions;
+  /** Somebody used one of these features: put in a caption, list, cross-reference, number,
+   *  citation, bibliography or watermark, finished letters, or opened a comparison. Called at most once for each while this editor
+   *  lives, and never for undo, an opened file or what others do. */
+  onFeatureUsed?: (feature: Feature) => void;
   /** Track first-load progress so you can show a loader while the big chunks
    *  stream. Fires for the editor JS chunk download (`phase: "bundle"`,
    *  indeterminate) and the bundled font fetch (`phase: "fonts"`, the dominant
@@ -779,7 +836,8 @@ export interface WordCanvasOptions {
    *  ribbon button gets, so a macro is interchangeable between a keystroke, a
    *  button, and `handle.runCommand(id)`. Bindings use "Mod+Shift+K" syntax
    *  (`Mod` = Ctrl on Windows/Linux, Cmd on macOS); the built-in editing chords
-   *  (Ctrl+B/I/U/Z/Y, Ctrl+Enter) always take precedence. */
+   *  (Ctrl+B/I/U/Z/Y, Ctrl+Enter) always take precedence; the editor's other
+   *  shortcuts give way to yours. */
   commands?: EditorCommand[];
 }
 
@@ -822,6 +880,12 @@ export interface WordCanvasViewOptions {
    *  embedder ships its own export/save pipeline (e.g. via `onSave` or the
    *  `exportDocx()` method) and doesn't want the built-in button. */
   exportDocx?: boolean;
+  /** Show File ▸ Export ▸ More: a web page, Markdown or plain text, as a download. By default
+   *  shown if one of the two buttons above is. */
+  exportText?: boolean;
+  /** File ▸ Print and Ctrl+P. Default true. Set false to leave printing to your own UI (the
+   *  `print()` method keeps working) or Ctrl+P to the browser. */
+  print?: boolean;
   /** Initial presentational zoom (1 = 100%, clamped to [0.25, 5]). Default 1. */
   zoom?: number;
 }
@@ -838,6 +902,23 @@ export interface LoadProgress {
    *  count. Informational: use `percent` for a progress bar. */
   loaded: number;
   total: number;
+}
+
+/** What the host gives for citing sources (see WordCanvasOptions.citations). */
+export interface CitationsOptions {
+  /** Finds sources by a DOI, an ISBN, an arXiv id, a web address or a title. The editor makes no
+   *  request of its own: without this, it does not offer to look a source up. */
+  lookup?: (query: string) => Promise<Source[]>;
+  /** The user's own sources, which the host keeps for all of their documents: to cite from, and
+   *  to save a document's sources to. */
+  library?: {
+    list(query?: string): Promise<Source[]>;
+    add(source: Source): Promise<void>;
+  };
+  /** The citation styles to choose from. All of them if left out. */
+  styles?: CitationStyleId[];
+  /** The style of a document that cites nothing yet. Default: "apa". */
+  defaultStyle?: CitationStyleId;
 }
 
 /** Opt-in WebMCP agent tooling (see WordCanvasOptions.agentTools). */
@@ -968,6 +1049,13 @@ export interface WordCanvasEventMap {
   /** The server refused the user: 401 (no valid token; sign in again) or 403 (not
    *  allowed). `docId` is null when sharing a new document was refused. */
   authError: { docId: string | null; status: 401 | 403; message: string };
+  /** The server refused a comment, a reply, a suggestion or something done with one (`other`,
+   *  such as resolving it). `status` is 403 for missing rights, 429 for a limit, and the like. If
+   *  it had text, `text` is what this user wrote. The page still shows it, as a draft or in a
+   *  message, but it is nowhere else: `settled` resolves once the user has sent it again, copied
+   *  it or discarded it. A refused edit of the text ends the connection instead: see
+   *  `connectionChanged`, with the state `failed`. */
+  refused: { docId: string; status: number; message: string; what: "comment" | "reply" | "suggestion" | "other"; text?: string; settled?: Promise<void> };
   /** The document named by `docId` could not be opened. The editor shows an empty,
    *  view-only page. */
   loadError: { docId: string; status?: number; message: string };
@@ -975,7 +1063,35 @@ export interface WordCanvasEventMap {
   custom: { name: string; payload?: unknown };
 }
 
+/** One difference between two documents. */
+export interface CompareChange {
+  /** "other": something that has no tracked change in Word; `what` says what. */
+  kind: "insert" | "delete" | "replace" | "format" | "move" | "other";
+  where: "body" | "header" | "footer" | "footnote" | "endnote";
+  /** What was there and what there is now, shortened. A line for each paragraph. */
+  before: string;
+  after: string;
+  /** Where it begins in the document that has both versions; `from` is where moved text was. */
+  at: DocPosition;
+  from?: DocPosition;
+  what?: "tableFormat" | "objectFormat" | "pageSetup" | "contents" | "watermark";
+  /** For "format": what it was and is, as far as it differs. */
+  text?: { before: Partial<CharStyle>; after: Partial<CharStyle> };
+  paragraph?: { before: Partial<ParaStyle>; after: Partial<ParaStyle> };
+}
+
+/** What a comparison found (see `compareWith`). */
+export interface CompareResult {
+  changes: CompareChange[];
+  /** Both versions in one Word file, where every difference is a tracked change. */
+  exportDocx(): Promise<Blob>;
+  /** Close the view, if the user hasn't yet. */
+  close(): void;
+}
+
 /** Handle resolved once the editor is mounted (via `whenReady()`). */
+/** What `exportText` can write. */
+export type TextFormat = "txt" | "md" | "html";
 /** What an export does with suggestions: see EditorHandle.exportDocx. */
 export type TrackedExport = "reject" | "accept" | "keep";
 export interface ExportDocxOptions {
@@ -1000,12 +1116,28 @@ export interface EditorHandle {
   exportDocx(options?: ExportDocxOptions): Promise<Blob>;
   /** Export the current document to a PDF Blob (see `exportDocx`). */
   exportPdf(): Promise<Blob>;
+  /** Export the current document as plain text ("txt"), Markdown ("md") or one web page with
+   *  its styles and pictures in it ("html"), without suggestions. Markdown leaves pictures
+   *  out but for their description. */
+  exportText(format: TextFormat): Promise<Blob>;
+  /** Open the browser's print dialog on the PDF. In Firefox and Safari the PDF opens in a new
+   *  tab instead, so call it from a click. */
+  print(): Promise<void>;
+  /** Show what is different in another document, or a Word file, over the editor: this one is
+   *  the older version, the other the newer. The document stays as it is; suggestions in either
+   *  count as accepted. Resolves when the result is shown. */
+  compareWith(other: Document | ArrayBuffer | File): Promise<CompareResult>;
+  /** Open the version history beside the document (online, with the toolbar), for a menu of your
+   *  own. False if there is none, or if the user may not see it. */
+  showHistory(): boolean;
   /** Publish the current document and resolve its shareable link (online only). */
   share(): Promise<string>;
   getDocId(): string | null;
   getShareLink(): string | null;
   /** The current selection/caret, or null when the editor isn't focused. */
   getSelection(): DocSelection | null;
+  /** Put the keyboard into the text: at the caret, or at the start if there is none yet. */
+  focus(): void;
   /** Insert plain text at the caret, replacing any selection. */
   insertText(text: string): void;
   // ---- review layer (track changes + comments) ----------------------------
@@ -1019,8 +1151,12 @@ export interface EditorHandle {
   getKnownUsers(): UserInfo[];
   /** Replace the configured base roster (live editors stay merged on top). */
   setKnownUsers(users: UserInfo[]): void;
+  /** The document has another name now. The next downloads get it. */
+  setDocumentTitle(title: string): void;
   /** Turn spellcheck on with another source, or off with null. */
   setSpellcheck(spellcheck: SpellcheckOptions | null): void;
+  /** Leave other features out. Replaces what `features` or the last call said. */
+  setFeatures(features: FeatureOptions): void;
   acceptSuggestion(id: string): void;
   rejectSuggestion(id: string): void;
   acceptAllSuggestions(): void;
@@ -1074,6 +1210,20 @@ export declare class WordCanvas {
   exportDocx(options?: ExportDocxOptions): Promise<Blob>;
   /** Export the current document to a PDF Blob (see `exportDocx`). */
   exportPdf(): Promise<Blob>;
+  /** Export the current document as plain text ("txt"), Markdown ("md") or one web page with
+   *  its styles and pictures in it ("html"), without suggestions. Markdown leaves pictures
+   *  out but for their description. */
+  exportText(format: TextFormat): Promise<Blob>;
+  /** Open the browser's print dialog on the PDF. In Firefox and Safari the PDF opens in a new
+   *  tab instead, so call it from a click. */
+  print(): Promise<void>;
+  /** Show what is different in another document, or a Word file, over the editor: this one is
+   *  the older version, the other the newer. The document stays as it is; suggestions in either
+   *  count as accepted. Resolves when the result is shown. */
+  compareWith(other: Document | ArrayBuffer | File): Promise<CompareResult>;
+  /** Open the version history beside the document (online, with the toolbar), for a menu of your
+   *  own. False if there is none, or if the user may not see it. */
+  showHistory(): Promise<boolean>;
   /** Replace the open document with a programmatically-built one (e.g. a
    *  DocumentBuilder result). The input is cloned. Like openDocx, this starts a
    *  NEW document: undo history and any live collab session are dropped (the
@@ -1093,8 +1243,12 @@ export declare class WordCanvas {
   getKnownUsers(): Promise<UserInfo[]>;
   /** Replace the configured base roster (live editors stay merged on top). */
   setKnownUsers(users: UserInfo[]): Promise<void>;
+  /** The document has another name now. The next downloads get it. */
+  setDocumentTitle(title: string): Promise<void>;
   /** Turn spellcheck on with another source, or off with null. */
   setSpellcheck(spellcheck: SpellcheckOptions | null): Promise<void>;
+  /** Leave other features out. Replaces what `features` or the last call said. */
+  setFeatures(features: FeatureOptions): Promise<void>;
   acceptSuggestion(id: string): Promise<void>;
   rejectSuggestion(id: string): Promise<void>;
   acceptAllSuggestions(): Promise<void>;
@@ -1106,6 +1260,8 @@ export declare class WordCanvas {
   resolveThread(threadId: string, resolved?: boolean): Promise<void>;
   /** Current selection/caret. Returns null before ready or when unfocused. */
   getSelection(): DocSelection | null;
+  /** Put the keyboard into the text: at the caret, or at the start if there is none yet. */
+  focus(): Promise<void>;
   /** Insert plain text at the caret (replacing any selection). */
   insertText(text: string): Promise<void>;
   getDocId(): string | null;

@@ -141,6 +141,9 @@ export interface MathNary {
   sup?: MathNode;
   body: MathNode;
   hideOp?: boolean;
+  /** In a line of its own: the limits below and above the sign (true) or beside it (false).
+   *  Without it a sum has them around it and an integral beside it. */
+  around?: boolean;
 }
 
 /** Matrix / array / cases (MathML `mtable`, OMML `m:m`). Row-major. */
@@ -148,6 +151,9 @@ export interface MathMatrix {
   type: "matrix";
   rows: MathNode[][];
   colAlign?: ("left" | "center" | "right")[];
+  /** Equations below one another (OMML `m:eqArr`): the columns meet where its `&` are, and
+   *  if "numbered" the last one has the numbers behind its `#`. */
+  equations?: "aligned" | "numbered";
 }
 
 /** Phantom — occupies space but paints nothing (MathML `mphantom`). */
@@ -156,10 +162,10 @@ export interface MathPhantom {
   child: MathNode;
 }
 
-/** Integrity net for constructs outside the supported set: the original source
- *  is kept verbatim so export re-emits it losslessly and nothing is silently
- *  dropped. The typesetter renders a visible placeholder. Reaching this in
- *  practice is a coverage bug to fix, not an accepted fallback. */
+/** Integrity net for constructs outside the supported set. The typesetter renders
+ *  a visible placeholder, and so does every export: `omml` and `mathml` aren't
+ *  written, as whoever can edit the document can have put anything there. Reaching
+ *  this in practice is a coverage bug to fix, not an accepted fallback. */
 export interface MathUnknown {
   type: "unknown";
   omml?: string;
@@ -188,6 +194,19 @@ export type MathNode =
 export interface MathEquation {
   root: MathRow;
   display: boolean;
+  /** This is an object of another program in a Word file, such as a formula of MathType. It can't
+   *  be shown or edited: a box as large as it has the text of `root`, which says what it is. */
+  object?: EmbeddedObject;
+}
+
+export interface EmbeddedObject {
+  /** The key in `Document.sdts` of what the file has for it (`SdtProps.object`). It is not in the
+   *  run, which is copied with every edit of its paragraph. */
+  objectRef: string;
+  widthPx: number;
+  heightPx: number;
+  /** How far its lower edge is above the baseline; below it if negative (w:position). */
+  raisePx?: number;
 }
 
 // ── Constructors / guards ────────────────────────────────────────────────────
@@ -291,9 +310,10 @@ export function mathToPlainText(n: MathNode): string {
   switch (n.type) {
     case "ident":
     case "number":
-    case "op":
     case "text":
       return n.text;
+    case "op":
+      return n.text === "\u2061" ? "" : n.text; // between a function and what it is of
     case "space":
       return " ";
     case "frac":

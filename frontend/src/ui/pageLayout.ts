@@ -14,13 +14,16 @@ import type {
   Document,
   LineNumbering,
   PageBorders,
+  PageNumFmt,
   SectionBreakType,
   SectionGeometry,
 } from "@cw/shared";
-import { applyPageSetup, pageSetupAt, setBandVariantEnabled } from "../editor/commands";
+import { applyPageSetup, pageSetupAt, setBandVariantEnabled, type SectionScope } from "../editor/commands";
+import { isCollapsed } from "@cw/shared";
 import { createDialogShell } from "./dialogShell";
+import { NUM_FMTS } from "./fieldConstructor";
 import type { SurfaceManager } from "./surfaceManager";
-import { formatUnit, unitToPx, type LengthUnit } from "./units";
+import { formatUnit, lengthUnit, parseLength, setLengthUnit, type LengthUnit } from "./units";
 
 /** The slice of the editor the dialog needs (the full Editor satisfies it). */
 export interface PageLayoutEditor {
@@ -34,6 +37,10 @@ export interface PageLayoutOptions {
   /** The owning editor's surface manager. */
   surfaces: SurfaceManager;
   editor: PageLayoutEditor;
+  /** Open at the columns, applying to the selected text when there is any. */
+  columns?: boolean;
+  /** The server is too old to know the format of page numbers, and would lose it. */
+  oldServer?: boolean;
   onClose?: () => void;
 }
 
@@ -66,7 +73,7 @@ const CSS = `
 .cw-pl-body{display:flex;min-height:0;flex:1 1 auto;}
 .cw-pl-main{flex:1 1 auto;display:flex;flex-direction:column;min-width:0;}
 .cw-pl-tabs{display:flex;gap:2px;padding:8px 12px 0;border-bottom:1px solid #e6e8eb;}
-.cw-pl-tab{border:none;background:transparent;padding:7px 11px;font-size:12px;color:#5f6368;cursor:pointer;border-radius:6px 6px 0 0;border-bottom:2px solid transparent;}
+.cw-pl-tab{border:none;background:transparent;padding:7px 9px;font-size:12px;color:#5f6368;cursor:pointer;border-radius:6px 6px 0 0;border-bottom:2px solid transparent;}
 .cw-pl-tab.active{color:#1a73e8;border-bottom-color:#1a73e8;font-weight:600;}
 .cw-pl-pane{padding:14px 16px;overflow:auto;display:none;flex-direction:column;gap:12px;flex:1 1 auto;}
 .cw-pl-pane.active{display:flex;}
@@ -85,6 +92,9 @@ const CSS = `
 .cw-pl-cols{display:flex;flex-direction:column;gap:6px;}
 .cw-pl-foot{display:flex;align-items:center;gap:8px;padding:11px 16px;border-top:1px solid #e6e8eb;}
 .cw-pl-foot .spacer{flex:1 1 auto;}
+.cw-pl-scope{display:flex;align-items:center;gap:6px;font-size:12px;color:#3c4043;min-width:0;}
+.cw-pl-scope select{height:30px;min-width:0;border:1px solid #d0d4d9;border-radius:6px;padding:0 6px;font:13px Arial,sans-serif;}
+@media (max-width:520px){.cw-pl-right{display:none;}.cw-pl-tabs{flex-wrap:wrap;}}
 .cw-pl-btn{height:30px;padding:0 14px;border:1px solid #d0d4d9;border-radius:6px;background:#fff;cursor:pointer;font-size:13px;color:#3c4043;}
 .cw-pl-btn:hover{background:#f1f3f4;}
 .cw-pl-btn.primary{border-color:#1a73e8;background:#1a73e8;color:#fff;}
@@ -124,7 +134,7 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
 
   // ---- draft state (seeded from the caret's section) ------------------------
   const geo0 = pageSetupAt({ doc: editor.getDocument(), selection: editor.getSelection() });
-  let unit: LengthUnit = "in";
+  let unit: LengthUnit = lengthUnit();
   const draft = {
     pageWidthPx: geo0.pageWidthPx,
     pageHeightPx: geo0.pageHeightPx,
@@ -133,6 +143,7 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
       ? { ...geo0.columns, ...(geo0.columns.cols ? { cols: geo0.columns.cols.map((c) => ({ ...c })) } : {}) }
       : null,
     pageNumberStart: geo0.pageNumberStart,
+    pageNumberFormat: geo0.pageNumberFormat ?? null,
     headerDistancePx: geo0.headerDistancePx,
     footerDistancePx: geo0.footerDistancePx,
     pageColorHex: geo0.pageColorHex,
@@ -144,13 +155,12 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   const numFields: NumField[] = [];
   const makeNum = (px: number, onChange: (px: number) => void, min = 0): NumField => {
     const input = el("input");
-    input.type = "number";
-    input.step = "0.01";
-    input.min = String(min);
+    input.type = "text";
+    input.inputMode = "decimal";
     input.value = formatUnit(px, unit);
     const read = (): number => {
-      const v = Number(input.value);
-      return Number.isFinite(v) ? Math.max(min, unitToPx(v, unit)) : px;
+      const typed = parseLength(input.value, unit);
+      return typed === undefined ? px : Math.max(min, typed);
     };
     input.addEventListener("input", () => {
       px = read();
@@ -181,6 +191,7 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   const unitWrap = el("div", "cw-pl-unit");
   const unitSel = el("select");
   unitSel.append(option("in", "inches"), option("cm", "cm"));
+  unitSel.value = unit;
   unitWrap.append(el("span", undefined, "Units"), unitSel);
   // The unit dropdown is excluded from drag — otherwise the header's mousedown
   // preventDefault swallows the native <select> open.
@@ -352,6 +363,12 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
     const t = startInput.value.trim();
     draft.pageNumberStart = t === "" ? null : Math.max(0, Number(t) || 0);
   });
+  const formatSel = el("select");
+  formatSel.setAttribute("aria-label", "Page number format");
+  for (const f of NUM_FMTS) formatSel.append(option(f.value, f.label));
+  formatSel.value = draft.pageNumberFormat ?? "arabic";
+  formatSel.disabled = opts.oldServer === true;
+  formatSel.addEventListener("change", () => { draft.pageNumberFormat = formatSel.value === "arabic" ? null : (formatSel.value as PageNumFmt); });
   const sec = editor.getDocument().section;
   const firstCheck = checkbox("Different first page");
   const evenCheck = checkbox("Different odd & even pages");
@@ -360,12 +377,10 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   firstCheck.input.addEventListener("change", () => editor.dispatch(setBandVariantEnabled("first", firstCheck.input.checked)));
   evenCheck.input.addEventListener("change", () => editor.dispatch(setBandVariantEnabled("even", evenCheck.input.checked)));
 
-  // Section start (w:sectPr/w:type) — forces this section's first page onto an
-  // even/odd page number. The model represents nextPage (the default), evenPage
-  // and oddPage; Word's "Continuous" is flowed inline by the importer and so has
-  // no breakType to set here.
+  // Section start (w:sectPr/w:type): on a new page, an even or odd one, or right below
+  // the section before.
   const sectionStartSel = el("select");
-  sectionStartSel.append(option("nextPage", "New page"), option("evenPage", "Even page"), option("oddPage", "Odd page"));
+  sectionStartSel.append(option("nextPage", "New page"), option("continuous", "Continuous"), option("evenPage", "Even page"), option("oddPage", "Odd page"));
   sectionStartSel.value = draft.breakType ?? "nextPage";
   sectionStartSel.addEventListener("change", () => { draft.breakType = sectionStartSel.value as SectionBreakType; });
 
@@ -416,7 +431,7 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
 
   layoutPane.append(
     rowOf(relabel(headerNum, "Header from top"), relabel(footerNum, "Footer from bottom")),
-    labelled("Start page number at", startInput),
+    rowOf(labelled("Page number format", formatSel), labelled("Start page number at", startInput)),
     labelled("Section start", sectionStartSel),
     firstCheck.row,
     evenCheck.row,
@@ -450,16 +465,19 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   const offsetSel = el("select");
   offsetSel.append(option("page", "From page edge"), option("text", "From text"));
   offsetSel.value = draft.pageBorders?.offsetFrom ?? "page";
-  borderCheck.input.checked = draft.pageBorders !== null;
+  const edges = draft.pageBorders; // none at all where a section says that it has no border
+  borderCheck.input.checked = !!(edges?.top ?? edges?.right ?? edges?.bottom ?? edges?.left);
   if (draft.pageBorders?.top) borderStyleSel.value = draft.pageBorders.top.style;
   const updateBorders = (): void => {
     if (!borderCheck.input.checked) {
       draft.pageBorders = null;
     } else {
+      const space = draft.pageBorders?.top?.spacePx;
       const edge = {
         style: borderStyleSel.value as NonNullable<PageBorders["top"]>["style"],
         widthPx: borderWidthNum.getPx(),
         color: borderColorInput.value,
+        ...(space !== undefined ? { spacePx: space } : {}),
       };
       draft.pageBorders = {
         offsetFrom: offsetSel.value as "page" | "text",
@@ -563,14 +581,22 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   // ---- unit toggle ----------------------------------------------------------
   unitSel.addEventListener("change", () => {
     unit = unitSel.value as LengthUnit;
+    setLengthUnit(unit);
     for (const nf of numFields) nf.refreshUnit();
   });
 
   // ---- footer ---------------------------------------------------------------
   const spacer = el("div", "spacer");
   const cancel = el("button", "cw-pl-btn", "Cancel");
-  const apply = el("button", "cw-pl-btn primary", "Apply to this section");
-  foot.append(spacer, cancel, apply);
+  const apply = el("button", "cw-pl-btn primary", "Apply");
+  const scopeSel = el("select");
+  const selection = editor.getSelection();
+  const selected = !!selection && !isCollapsed(selection);
+  scopeSel.append(option("section", "This section"), ...(selected ? [option("selection", "Selected text")] : []), option("fromHere", "From here on"), option("document", "Whole document"));
+  scopeSel.value = selected && opts.columns ? "selection" : "section";
+  const scopeWrap = el("label", "cw-pl-scope");
+  scopeWrap.append(el("span", undefined, "Apply to"), scopeSel);
+  foot.append(scopeWrap, spacer, cancel, apply);
 
   bodyWrap.append(mainCol, right);
   mainCol.insertBefore(tabsBar, mainCol.firstChild);
@@ -583,14 +609,14 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
       const s = SIZES[k]!;
       return (s.w === draft.pageWidthPx && s.h === draft.pageHeightPx) || (s.h === draft.pageWidthPx && s.w === draft.pageHeightPx);
     }) ?? "Custom";
-  selectTab("page");
+  selectTab(opts.columns ? "columns" : "page");
   requestAnimationFrame(redrawPreview);
 
   // ---- lifecycle ------------------------------------------------------------
   const handle: PageLayoutHandle = { close: shell.close };
   cancel.addEventListener("click", shell.close);
   apply.addEventListener("click", () => {
-    editor.dispatch(applyPageSetup(buildGeometry()));
+    editor.dispatch(applyPageSetup(buildGeometry(), scopeSel.value as SectionScope));
     shell.close();
     editor.focus();
   });
@@ -604,6 +630,7 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
         ? { ...draft.columns, ...(draft.columns.cols ? { cols: draft.columns.cols.map((c) => ({ ...c })) } : {}) }
         : null,
       pageNumberStart: draft.pageNumberStart,
+      pageNumberFormat: draft.pageNumberFormat,
       headerDistancePx: draft.headerDistancePx,
       footerDistancePx: draft.footerDistancePx,
       pageColorHex: draft.pageColorHex,

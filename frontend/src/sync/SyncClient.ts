@@ -33,37 +33,48 @@ import {
   applyReviewOp,
   currentSiteId,
   freshId,
-  mapReviewAnchorsAll,
+  insertedBy,
   mappersOf,
+  mapReviewAnchorsAll,
+  mappersOn,
+  isCollapsedAnchor,
+  rangesOf,
   mapReviewOpAnchors,
-  transformBoth,
   wireOps,
   PROTOCOL_VERSION,
   WS_CLOSE,
   WS_MSG,
   type Change,
+  type DocPosition,
   type DocSelection,
   type Document,
+  type MapPosition,
   type Op,
   type ReviewLayer,
   type ReviewOp,
   type UserInfo,
+  soundReview,
+  soundReviewOp,
 } from "@cw/shared";
 import type { ReviewOpEnvelope } from "../index";
-import type { DocumentRole } from "./collab";
+import { endOfTyped, endPast, type PeerSelection } from "./caret";
+import { rightsIn, type DocumentRights, type DocumentRole } from "./collab";
+import { opsOf, pastOthers, placeEdits, undoing, type Edit } from "./edits";
+import { lostText, takesParagraphs } from "./lostText";
 
 export interface SyncEditor {
   /** The document as shown: every local edit applied. */
   getDocument(): Document;
   /** Show `next`, which differs by a collaborator's change. `via` is that change in
-   *  terms of the current document, for moving carets and anchors along. */
-  applyRemote(next: Document, via: Op[]): void;
+   *  terms of the current document, for moving carets and anchors along. `typedNow`: where in
+   *  `next` ends what was typed and isn't saved yet. */
+  applyRemote(next: Document, via: Op[], ownEnd?: DocPosition | null, by?: string, typedNow?: DocPosition | null): void;
   /** Replace the review overlay with the server's. */
   seedReview(layer: ReviewLayer): void;
   /** Apply a review op (suggestion/comment) from a collaborator. */
   applyRemoteReviewOp(op: ReviewOp): void;
   /** Upsert a peer's caret (the editor rebases it through edits + renders it). */
-  setPeerPresence(siteId: string, user: UserInfo | undefined, selection: DocSelection | null): void;
+  setPeerPresence(siteId: string, user: UserInfo | undefined, selection: PeerSelection | null): void;
   /** Remove a peer's caret (they left). */
   removePeer(siteId: string): void;
 }
@@ -79,6 +90,9 @@ export interface ConnectionStatus {
   state: ConnectionState;
   /** Edits and comments the server has not confirmed yet. */
   pending: number;
+  /** The server failed to store what we sent: a moment ago, or that has gone on for
+   *  minutes. It is sent again until that works. */
+  unsaved?: "briefly" | "long" | undefined;
 }
 
 export interface SyncClientOptions {
@@ -102,6 +116,9 @@ export interface SyncClientOptions {
   /** The editor's overlay is already right for the first connection (the document
    *  was just shared from here), so only fetch it after a reconnect. */
   reviewSeeded?: boolean | undefined;
+  /** Send what is too large for a socket. Resolves with the change as it is stored; throws
+   *  an error with the `status` of the answer. */
+  post?: ((what: Large) => Promise<Change | undefined>) | undefined;
   /** Images travel separately from the ops that place them. */
   media?:
     | {
@@ -117,25 +134,38 @@ export interface SyncClientOptions {
     | undefined;
   /** Notified on every applied remote change (e.g. activity panel). */
   onRemote?: ((change: Change) => void) | undefined;
+  /** The change took away paragraphs with text that was typed here and wasn't saved yet, so it
+   *  is nowhere else. `by`: who made it, if they are here. */
+  onLost?: ((text: string, change: Change, by: UserInfo | undefined) => void) | undefined;
   onStatus?: ((status: ConnectionStatus) => void) | undefined;
+  /** False: the comments and suggestions couldn't be loaded, though we are connected, so the
+   *  overlay lacks some. It is tried again until this says true. */
+  onReviewLoaded?: ((loaded: boolean) => void) | undefined;
   /** The server granted this role (on connect, and again after a token refresh). */
-  onRole?: ((role: DocumentRole) => void) | undefined;
-  /** The server refused the connection (state becomes "failed") or an edit. */
-  onRefused?: ((code: number, message: string) => void) | undefined;
+  onRole?: ((role: DocumentRole, rights: DocumentRights) => void) | undefined;
+  /** The server refused the connection or an edit (state becomes "failed"), or this
+   *  review op, which is not sent again. The overlay is loaded anew afterwards. */
+  onRefused?: ((code: number, message: string, op?: ReviewOp) => void) | undefined;
   onUserEntered?: ((siteId: string, user: UserInfo | undefined) => void) | undefined;
   onUserLeave?: ((siteId: string, user: UserInfo | undefined) => void) | undefined;
   onPresence?: ((participants: Array<{ siteId: string; user?: UserInfo | undefined }>) => void) | undefined;
 }
 
+export type Large = { change: Change } | { review: ReviewOpEnvelope };
+
 interface ServerMsg {
+  protocol?: number;
+  maxMessage?: number;
   type: string;
   change?: Change;
   review?: ReviewOpEnvelope;
   siteId?: string;
   user?: UserInfo;
-  selection?: DocSelection | null;
-  entries?: Array<{ siteId: string; user?: UserInfo; selection?: DocSelection | null }>;
+  selection?: PeerSelection | null;
+  entries?: Array<{ siteId: string; user?: UserInfo; selection?: PeerSelection | null }>;
   role?: DocumentRole;
+  history?: boolean;
+  comments?: boolean;
   expiresAt?: number;
   head?: number;
   code?: number;
@@ -150,6 +180,8 @@ interface OutboundReview {
   env: ReviewOpEnvelope;
   /** The last local edit it builds on is: on the server / in flight / in the buffer. */
   after: "confirmed" | "inflight" | "buffer";
+  /** The number of that edit. */
+  edit: number;
   sentOn?: WebSocket;
 }
 
@@ -158,23 +190,47 @@ const RECENT_CHANGES = 500;
 const PRESENCE_THROTTLE_MS = 80;
 const BACKOFF_BASE_MS = 500;
 const BACKOFF_MAX_MS = 30_000;
+/** Longer each time, with jitter, so a server restart isn't followed by every client at the same instant. */
+const pauseBefore = (attempt: number): number => Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** (attempt - 1)) * (0.5 + Math.random() / 2);
 /** Failed attempts before "reconnecting" is honestly "offline". */
 const OFFLINE_AFTER = 4;
 /** A socket can look open long after the network is gone. No answer to an edit for
  *  this long means it is dead. */
 const ACK_TIMEOUT_MS = 15_000;
+/** And as much longer as a slow line takes to send it: 50 bytes a millisecond. */
+const SLOW_LINE = 50;
+/** The largest message that a server takes, in bytes, if it doesn't say. */
+const MAX_MESSAGE = 16 * 1024 * 1024;
+/** The same for a server that doesn't let us in, and doesn't refuse either. */
+const READY_TIMEOUT_MS = 30_000;
+/** Failed tries before something has been unsaved for "long": some three minutes. */
+const LONG_UNSAVED = 12;
+/** Before version 2 a server also said that it failed when it was the edit that can't be
+ *  stored. There it is taken for refused after this many tries, which take half an hour. */
+const OLD_SERVER_TRIES = 90;
 /** Renew a token this long before it expires. */
 const RENEW_MARGIN_MS = 30_000;
+
+/** An HTTP request that failed, as the socket would say it. No answer, a token that has run
+ *  out and a limit say nothing about what was sent. */
+const failure = (e: unknown, about: { changeId?: string; reviewId?: string }): ServerMsg => {
+  const status = (e as { status?: number }).status ?? 500;
+  const code = [401, 408, 429].includes(status) ? 500 : status;
+  return { type: WS_MSG.Error, code, message: code === 413 ? "it is too large" : (e as Error).message, ...about };
+};
 
 export class SyncClient {
   private ws: WebSocket | null = null;
   private version: number;
   /** The server's document at `version`. */
   private confirmed: Document;
-  private inflight: { id: string; ops: Op[]; sentOn?: WebSocket } | null = null;
-  private buffer: Op[] = [];
-  /** Local edits since the last ack, for the pending count: [in flight, queued]. */
-  private edits: [number, number] = [0, 0];
+  private inflight: { id: string; edits: Edit[]; sentOn?: WebSocket } | null = null;
+  private buffer: Edit[] = [];
+  private lastEdit = 0;
+  /** What we typed last, in the document as it is shown: text put right behind it continues it. */
+  private typed: { start: DocPosition; end: DocPosition } | null = null;
+  /** How many edits may be sent as one change: fewer after one with several was refused. */
+  private together = Infinity;
   private readonly opts: SyncClientOptions;
 
   private state: ConnectionState = "connecting";
@@ -183,15 +239,25 @@ export class SyncClient {
   private admitted = false;
   /** The server is new enough to confirm review ops. */
   private confirmsReview = false;
+  /** What the server speaks. An older one must not be sent what it doesn't know. */
+  serverProtocol = 1;
+  private maxMessage = MAX_MESSAGE;
+  /** The size of the largest message given to this socket. */
+  private largest = 0;
+  /** What is being posted because it is too large for a socket. That goes on when the socket is lost. */
+  private readonly posting = new Set<string>();
+  /** The edit in flight was refused. Without it, everything else could go on. */
+  refusedEdit = false;
   private attempts = 0;
   private refusedTokens = 0;
   private destroyed = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private renewTimer: ReturnType<typeof setTimeout> | null = null;
   private ackTimer: ReturnType<typeof setTimeout> | null = null;
+  private readyTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly listeners = new AbortController();
 
-  /** Live changes that have to wait: for a catch-up to finish, or for the editor. */
+  /** Live changes that have to wait: for "ready", for a catch-up to finish, or for the editor. */
   private held: Change[] = [];
   private catchingUp = false;
   private paused = false;
@@ -200,7 +266,7 @@ export class SyncClient {
   private incoming: Promise<void> | null = null;
 
   /** The latest applied changes, oldest first. */
-  private readonly recent: Change[] = [];
+  private readonly recent: { seq: number; mappers: MapPosition[] }[] = [];
   // Known peers (for entered/left dedup + the participants list).
   private readonly peers = new Map<string, UserInfo | undefined>();
   private presenceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -210,8 +276,16 @@ export class SyncClient {
   private reviewBuffer: ReviewOpEnvelope[] = [];
   private reviewReady: boolean;
   private loadingReview = false;
+  private reviewTimer: ReturnType<typeof setTimeout> | null = null;
+  /** How often in a row the overlay couldn't be loaded. */
+  private reviewTries = 0;
+  /** Whether the server lets us have comments; unknown until it says so. */
+  private comments: boolean | undefined;
   private storedWhileLoading: OutboundReview[] = [];
   private readonly outboundReview = new Map<string, OutboundReview>();
+  /** How often the server failed to store an edit or review op of ours, by id. */
+  private readonly failures = new Map<string, number>();
+  private unsavedLong = false;
 
   constructor(opts: SyncClientOptions) {
     this.opts = opts;
@@ -221,7 +295,7 @@ export class SyncClient {
     if (typeof window !== "undefined") {
       const signal = this.listeners.signal;
       window.addEventListener("online", () => this.retryNow(), { signal });
-      window.addEventListener("offline", () => this.ws?.close(), { signal });
+      window.addEventListener("offline", () => this.ws && this.giveUp(this.ws), { signal });
     }
   }
 
@@ -238,7 +312,15 @@ export class SyncClient {
   }
 
   status(): ConnectionStatus {
-    return { state: this.state, pending: this.edits[0] + this.edits[1] + this.outboundReview.size };
+    const tries = this.state === "failed" ? 0 : Math.max(0, ...this.failures.values());
+    // Later it may not even let us in, so the tries to connect count as well. They begin anew
+    // once it does, but what has been unsaved for long still is.
+    this.unsavedLong = tries > 0 && (this.unsavedLong || Math.max(tries, this.attempts) >= LONG_UNSAVED);
+    return {
+      state: this.state,
+      pending: (this.inflight?.edits.length ?? 0) + this.buffer.length + this.outboundReview.size,
+      ...(tries > 0 ? { unsaved: this.unsavedLong ? "long" : "briefly" } : {}),
+    };
   }
 
   private setState(state: ConnectionState): void {
@@ -248,7 +330,7 @@ export class SyncClient {
 
   private notify(): void {
     const s = this.status();
-    const key = `${s.state}:${s.pending}`;
+    const key = `${s.state}:${s.pending}:${s.unsaved}`;
     if (key === this.lastStatus) return;
     this.lastStatus = key;
     this.opts.onStatus?.(s);
@@ -270,6 +352,8 @@ export class SyncClient {
     if (this.destroyed || this.ws || this.state === "failed") return;
     const ws = new WebSocket(`${this.opts.wsUrl}/ws?doc=${encodeURIComponent(this.opts.docId)}`);
     this.ws = ws;
+    this.largest = 0;
+    this.readyTimer = setTimeout(() => this.giveUp(ws), READY_TIMEOUT_MS);
     ws.onopen = () => {
       this.sendMsg({ type: WS_MSG.Hello, protocol: PROTOCOL_VERSION, siteId: currentSiteId(), user: this.opts.user, ...(token ? { token } : {}) });
       if (this.lastSelection) this.localPresence(this.lastSelection);
@@ -283,19 +367,35 @@ export class SyncClient {
   }
 
   private onClose(code: number, reason: string): void {
+    this.reset();
+    if (this.destroyed) return;
+    if (code === WS_CLOSE.Forbidden || code === WS_CLOSE.NotFound || code === WS_CLOSE.UpgradeRequired) return this.fail(code, reason);
+    // An expired token is routine. A brand-new one being refused twice is not.
+    if (code === WS_CLOSE.Unauthorized && ++this.refusedTokens > 1) return this.fail(code, reason);
+    // A message was too large for it, or for something on the way there.
+    if (code === 1009 && this.largest > 0) this.maxMessage = Math.min(this.maxMessage, this.largest - 1);
+    // With a new token it lets us in, however long we were away.
+    if (code === WS_CLOSE.Unauthorized) return this.scheduleRetry(true, pauseBefore(1));
+    this.scheduleRetry(false);
+  }
+
+  /** It doesn't answer. Closing it can take half a minute then, which nobody has to wait for. */
+  private giveUp(ws: WebSocket): void {
+    if (this.ws !== ws) return;
+    this.onClose(1006, "");
+    ws.close();
+  }
+
+  /** Forget the connection. */
+  private reset(): void {
     this.ws = null;
     this.admitted = false;
     this.held = [];
     this.catchingUp = false;
     if (this.opts.fetchReview && this.state !== "connecting") this.reviewReady = false;
-    for (const t of [this.renewTimer, this.ackTimer]) if (t) clearTimeout(t);
-    this.renewTimer = this.ackTimer = null;
+    for (const t of [this.renewTimer, this.ackTimer, this.readyTimer, this.reviewTimer]) if (t) clearTimeout(t);
+    this.renewTimer = this.ackTimer = this.readyTimer = this.reviewTimer = null;
     for (const siteId of [...this.peers.keys()]) this.removePeer(siteId);
-    if (this.destroyed) return;
-    if (code === WS_CLOSE.Forbidden || code === WS_CLOSE.NotFound || code === WS_CLOSE.UpgradeRequired) return this.fail(code, reason);
-    // An expired token is routine. A brand-new one being refused twice is not.
-    if (code === WS_CLOSE.Unauthorized && ++this.refusedTokens > 1) return this.fail(code, reason);
-    this.scheduleRetry(code === WS_CLOSE.Unauthorized);
   }
 
   private fail(code: number, reason: string): void {
@@ -303,13 +403,11 @@ export class SyncClient {
     this.opts.onRefused?.(code, reason || "the server refused the connection");
   }
 
-  private scheduleRetry(renewToken: boolean): void {
+  private scheduleRetry(renewToken: boolean, pause?: number): void {
     if (this.destroyed) return;
     this.attempts++;
     this.setState(this.attempts > OFFLINE_AFTER ? "offline" : "reconnecting");
-    // Jitter, so a server restart isn't followed by every client at the same instant.
-    const ceiling = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** (this.attempts - 1));
-    this.retryTimer = setTimeout(() => void this.open(renewToken), ceiling * (0.5 + Math.random() / 2));
+    this.retryTimer = setTimeout(() => void this.open(renewToken), pause ?? pauseBefore(this.attempts));
   }
 
   private sendMsg(msg: object): void {
@@ -320,9 +418,13 @@ export class SyncClient {
     switch (msg.type) {
       case WS_MSG.Ready:
         this.confirmsReview = true;
-        if (msg.role) this.opts.onRole?.(msg.role);
+        this.serverProtocol = msg.protocol ?? 1;
+        if (this.serverProtocol < 2) this.continueNothing();
+        if (msg.maxMessage) this.maxMessage = msg.maxMessage;
+        if (msg.role) this.opts.onRole?.(msg.role, rightsIn(msg));
         this.scheduleRenewal(msg.expiresAt);
         this.onAdmitted(msg.head);
+        this.onComments(rightsIn(msg).comments);
         break;
       case WS_MSG.Roster:
         this.onAdmitted(undefined); // servers that predate Ready
@@ -350,24 +452,111 @@ export class SyncClient {
   }
 
   private onError(msg: ServerMsg): void {
-    const [code, message] = [msg.code ?? 500, msg.message ?? "refused"];
-    if (code >= 500 && (msg.reviewId || msg.changeId)) {
+    const code = msg.code ?? 500;
+    let message = msg.message ?? "refused";
+    const id = msg.reviewId ?? msg.changeId;
+    if (code >= 500 && id) {
       // The server failed to store it, which says nothing about the edit: keep it, and
       // try again on a new connection.
-      this.ws?.close();
-    } else if (msg.reviewId) {
+      const tries = (this.failures.get(id) ?? 0) + 1;
+      this.failures.set(id, tries);
+      if (this.serverProtocol > 1 || tries < OLD_SERVER_TRIES) return this.ws?.close();
+      message = msg.reviewId ? "the server could not store it" : "the server could not store your last change";
+    }
+    if (msg.reviewId) {
       // Refused. Nothing builds on a review op, so drop it and carry on.
+      const op = this.outboundReview.get(msg.reviewId)?.env.op;
       this.outboundReview.delete(msg.reviewId);
+      this.settled(msg.reviewId);
+      this.opts.onRefused?.(code, message, op); // first: "nothing pending" would sound as if it was saved
       this.notify();
-      this.opts.onRefused?.(code, message);
+      this.reloadReview();
     } else if (msg.changeId && msg.changeId === this.inflight?.id) {
+      if (code !== 401 && code !== 403 && code !== 404 && this.divide()) return;
       // Everything after this edit builds on it, so this document can no longer be
       // synchronised.
       const ws = this.ws;
-      this.ws = null;
+      this.reset();
       ws?.close();
+      this.refusedEdit = true;
       this.fail(code, message);
     }
+  }
+
+  /** A change with several edits was refused, and nothing of it is stored. Most of them are
+   *  sound: send them in smaller parts, until the one that is refused is by itself. */
+  private divide(): boolean {
+    const { id, edits: all } = this.inflight!;
+    const edits = all.filter((e) => e.ops.length > 0);
+    if (edits.length < 2) return false;
+    this.moveAnchors("inflight", applyOps(this.confirmed, opsOf(edits)), opsOf(this.buffer));
+    for (const o of this.outboundReview.values()) if (o.after === "inflight") o.after = "buffer";
+    this.together = edits.length >> 1;
+    this.buffer = [...edits, ...this.buffer];
+    this.inflight = null;
+    this.settled(id);
+    this.stopAckTimer();
+    this.flush();
+    this.notify();
+    return true;
+  }
+
+  /** Go on as if the refused edit had been undone at once: what came after it stays, but for
+   *  what was done to what it had put in. */
+  leaveOutRefused(): void {
+    if (!this.refusedEdit || !this.inflight || this.destroyed) return;
+    const { id } = this.inflight;
+    const ops = opsOf(this.inflight.edits);
+    const back = undoing(this.confirmed, ops);
+    const [moved, via] = pastOthers(this.buffer, back);
+    const rest = placeEdits(this.confirmed, moved);
+    for (const [key, o] of this.outboundReview) {
+      // Suggestions that it made, accepted or rejected are as they were. Comments stay.
+      if (o.after === "inflight" && /Suggestion/.test(o.env.op.type)) this.outboundReview.delete(key);
+    }
+    this.moveAnchors("inflight", applyOps(this.confirmed, ops), back);
+    this.moveAnchors("buffer", null, via);
+    this.settled(id);
+    this.inflight = null;
+    this.buffer = rest;
+    for (const o of this.outboundReview.values()) if (o.after === "inflight") this.settleReview(o, "confirmed");
+    if (rest.length === 0) this.bufferGone();
+    this.show(via);
+    this.shareConfirmed();
+    this.refusedEdit = false;
+    this.attempts = 0;
+    if (this.opts.fetchReview) this.reviewReady = false;
+    this.setState("reconnecting");
+    this.connect();
+  }
+
+  /** The text of a message, unless it is too large for the socket: that is posted. */
+  private fit(msg: { type: string } & Large): string | undefined {
+    const text = JSON.stringify(msg);
+    // A character takes three bytes at most, so most needn't be measured.
+    const bytes = text.length * 3 > this.maxMessage ? new TextEncoder().encode(text).length : text.length;
+    if (bytes > this.maxMessage && this.opts.post) return void this.post(msg);
+    this.largest = Math.max(this.largest, bytes);
+    return text;
+  }
+
+  private async post(what: Large): Promise<void> {
+    const about = "change" in what ? { changeId: what.change.id } : { reviewId: what.review.id! };
+    const id = about.changeId ?? about.reviewId;
+    if (this.posting.has(id)) return;
+    this.posting.add(id);
+    let failed: ServerMsg | undefined;
+    const stored = await this.opts.post!(what).catch((e: unknown) => void (failed = failure(e, about)));
+    this.posting.delete(id);
+    if (this.destroyed || this.state === "failed") return;
+    if (failed) this.onError(failed);
+    else if (about.reviewId) this.reviewStored(about.reviewId);
+    else if (stored && this.admitted) this.receive(stored); // or else catching up brings it
+  }
+
+  /** No longer sent, so it can't be what keeps failing. */
+  private settled(id: string): void {
+    if (this.failures.delete(id) && this.failures.size === 0) this.attempts = 0;
   }
 
   private scheduleRenewal(expiresAt: number | undefined): void {
@@ -389,10 +578,25 @@ export class SyncClient {
     }, Math.min(wait, 2 ** 31 - 1));
   }
 
+  /** Comments were taken away or given: the overlay here has too many or too few. */
+  private onComments(comments: boolean): void {
+    const changed = this.comments !== undefined && this.comments !== comments;
+    this.comments = comments;
+    if (changed) this.reloadReview();
+  }
+
+  private reloadReview(): void {
+    if (!this.opts.fetchReview) return;
+    this.reviewReady = false;
+    if (!this.catchingUp) void this.loadReview(); // or else the end of that does
+  }
+
   /** In the room: from here on nothing is missed, so close the gap behind us. */
   private onAdmitted(head: number | undefined): void {
     if (this.admitted) return;
     this.admitted = true;
+    if (this.readyTimer) clearTimeout(this.readyTimer);
+    this.readyTimer = null;
     this.refusedTokens = 0;
     if (head !== undefined && head < this.version) {
       return this.fail(409, "the server has an older version of this document");
@@ -413,7 +617,11 @@ export class SyncClient {
         }
       } catch (e) {
         console.warn("[collab] catch-up failed", e);
-        if (this.ws === ws) ws?.close();
+        if (this.ws !== ws) return;
+        if ((e as { status?: number }).status !== 403) return ws ? this.giveUp(ws) : undefined;
+        // Refused: what we missed is not for us, and asking again won't change that.
+        this.onClose(WS_CLOSE.Forbidden, (e as Error).message);
+        ws?.close();
         return;
       }
     }
@@ -423,7 +631,7 @@ export class SyncClient {
     this.deliverHeld();
     await this.incoming;
     if (this.ws !== ws || this.catchingUp) return;
-    this.attempts = 0;
+    this.attempts = Math.max(0, ...this.failures.values()); // or it would be sent twice a second
     this.setState("online");
     // Whatever this socket hasn't been given yet: what earlier ones left unconfirmed,
     // and what came up while we were catching up.
@@ -438,10 +646,12 @@ export class SyncClient {
   private receive(change: Change): void {
     if (change.id === this.inflight?.id) this.stopAckTimer(); // the server is alive
     this.held.push(change);
-    if (!this.catchingUp && !this.paused) this.deliverHeld();
+    this.deliverHeld();
   }
 
   private deliverHeld(): void {
+    // One can come before "ready", and be newer than the head that says.
+    if (!this.admitted || this.catchingUp || this.paused) return;
     for (const c of this.held.splice(0)) this.deliver(c);
   }
 
@@ -452,7 +662,7 @@ export class SyncClient {
     this.paused = paused;
     if (paused) return;
     for (const w of this.resumeWaiters.splice(0)) w();
-    if (!this.catchingUp) this.deliverHeld();
+    this.deliverHeld();
   }
 
   private whenResumed(): Promise<void> | void {
@@ -489,21 +699,26 @@ export class SyncClient {
     }
     this.opts.media?.fromWire(change.ops);
     this.version = seq + 1;
-    this.recent.push(change);
-    if (this.recent.length > RECENT_CHANGES) this.recent.shift();
-
     if (this.inflight && change.id === this.inflight.id) this.onAck(change);
     else this.onRemoteChange(change);
     this.drainReview();
   }
 
+  private confirm(change: Change): void {
+    const { doc, mappers } = mappersOn(this.confirmed, change.ops);
+    this.confirmed = doc;
+    this.recent.push({ seq: this.version - 1, mappers });
+    if (this.recent.length > RECENT_CHANGES) this.recent.shift();
+  }
+
   /** Our in-flight change took its place in the log. */
   private onAck(change: Change): void {
-    const expected = JSON.stringify(wireOps(this.inflight!.ops));
+    const expected = JSON.stringify(wireOps(opsOf(this.inflight!.edits)));
+    this.settled(change.id);
     this.inflight = null;
-    this.edits[0] = 0;
+    this.together *= 2;
     this.stopAckTimer();
-    this.confirmed = applyOps(this.confirmed, change.ops);
+    this.confirm(change);
     // The server rebased it as we did, so the user already sees the result. If not
     // (another version of the transform), the log is right.
     if (JSON.stringify(change.ops) !== expected) this.show([]);
@@ -516,25 +731,65 @@ export class SyncClient {
   private onRemoteChange(change: Change): void {
     // The buffer was made on top of the in-flight ops, so it meets the remote change
     // as those ops leave it.
-    const [inflight, pastInflight] = transformBoth(this.inflight?.ops ?? [], change.ops, "right");
-    const [buffer, via] = transformBoth(this.buffer, pastInflight, "right");
-    if (this.inflight) this.inflight.ops = inflight;
-    this.buffer = buffer;
-    this.confirmed = applyOps(this.confirmed, change.ops);
-    for (const o of this.outboundReview.values()) {
-      if (o.after === "inflight") this.moveAnchors(o, pastInflight);
-      else if (o.after === "buffer") this.moveAnchors(o, via);
+    const restored = change.ops.some((op) => op.type === "setDocument" && op.replaced);
+    const undecided = restored ? this.beforeRestore() : [];
+    const [saved, pending] = [this.confirmed, this.opts.onLost && takesParagraphs(change.ops) ? this.pendingOps() : []];
+    const mine = pending.length > 0 ? this.withPending() : undefined;
+    const [inflight, pastInflight] = pastOthers(this.inflight?.edits ?? [], change.ops);
+    let [buffer, via] = pastOthers(this.buffer, pastInflight);
+    // What we typed is still ours to delete, though it was sent.
+    if (restored) buffer = pastOthers([...(this.inflight?.edits ?? []), ...this.buffer], change.ops)[0].slice(inflight.length);
+    if (this.outboundReview.size > 0) {
+      const sent = applyOps(this.confirmed, opsOf(this.inflight?.edits));
+      this.moveAnchors("inflight", sent, pastInflight);
+      this.moveAnchors("buffer", applyOps(sent, opsOf(this.buffer)), via);
     }
-    if (buffer.length === 0) this.bufferGone();
-    this.show(via);
+    this.confirm(change);
+    const placed = placeEdits(this.confirmed, inflight);
+    if (this.inflight) this.inflight.edits = placed;
+    this.buffer = placeEdits(applyOps(this.confirmed, opsOf(placed)), buffer).filter((e) => e.ops.length > 0);
+    if (this.buffer.length === 0) this.bufferGone();
+    this.show(via, change.siteId);
     this.shareConfirmed();
     this.opts.onRemote?.(change);
+    const lost = mine && lostText(saved, mine, undoing(saved, pending), via, applyOps(this.confirmed, this.pendingOps()));
+    if (lost) this.opts.onLost!(lost, change, [...this.peers.values()].find((u) => u && u.id === change.userId) ?? this.peers.get(change.siteId));
+    this.takeBack(undecided);
+  }
+
+  /** What was decided about suggestions, or suggested, and waits for our edits: an earlier
+   *  version comes back with its own. What we typed since stays, and so does that it is suggested. */
+  private beforeRestore(): OutboundReview[] {
+    const ofOurs = new Map<string, boolean>();
+    return [...this.outboundReview.values()].filter(({ env: { op }, after }) => {
+      if (op.type !== "addSuggestion" && op.type !== "removeSuggestion" && op.type !== "growSuggestion") return false;
+      const id = op.type === "addSuggestion" ? op.s.id : op.id;
+      if (!ofOurs.has(id)) ofOurs.set(id, op.type === "addSuggestion" && op.s.kind === "insert" && this.typedByUs(op, after));
+      return after !== "confirmed" && !ofOurs.get(id);
+    });
+  }
+
+  /** Whether nothing is left of a suggestion's text without our unconfirmed edits. */
+  private typedByUs(op: Extract<ReviewOp, { type: "addSuggestion" }>, after: OutboundReview["after"]): boolean {
+    const ops = [...(after === "confirmed" ? [] : opsOf(this.inflight?.edits)), ...(after === "buffer" ? opsOf(this.buffer) : [])];
+    const was = mapReviewOpAnchors(op, ...mappersOn(applyOps(this.confirmed, ops), undoing(this.confirmed, ops)).mappers);
+    return was.type === "addSuggestion" && rangesOf(was.s).every(isCollapsedAnchor);
+  }
+
+  private takeBack(ops: readonly OutboundReview[]): void {
+    if (ops.length === 0) return;
+    for (const { env } of ops) {
+      this.outboundReview.delete(env.id!);
+      this.settled(env.id!);
+      this.opts.onRefused?.(409, "An earlier version was restored meanwhile.", env.op);
+    }
+    this.notify();
+    this.reloadReview();
   }
 
   /** A remote change can leave nothing of our queued edits (it deleted what they
-   *  deleted). Then there is nothing to wait for either. */
+   *  deleted, or put back what they put back). Then there is nothing to wait for either. */
   private bufferGone(): void {
-    this.edits[1] = 0;
     for (const o of this.outboundReview.values()) if (o.after === "buffer") this.settleReview(o, this.inflight ? "inflight" : "confirmed");
     this.notify();
   }
@@ -553,11 +808,14 @@ export class SyncClient {
   }
 
   private pendingOps(): Op[] {
-    return [...(this.inflight?.ops ?? []), ...this.buffer];
+    return [...opsOf(this.inflight?.edits), ...opsOf(this.buffer)];
   }
 
-  private show(via: Op[]): void {
-    this.opts.editor.applyRemote(applyOps(this.confirmed, this.pendingOps()), via);
+  private show(via: Op[], by?: string): void {
+    const ownEnd = this.typed?.end ?? null;
+    this.typedPast(via);
+    const pending = this.pendingOps();
+    this.opts.editor.applyRemote(applyOps(this.confirmed, pending), via, ownEnd, by, via.some((op) => op.type === "setDocument") ? endOfTyped(pending) : null);
   }
 
   /** With nothing pending the visible document is the confirmed one; use the same
@@ -571,12 +829,49 @@ export class SyncClient {
   /** Feed local edits (the editor's recorded ops) into the sync pipeline. */
   localEdit(ops: Op[]): void {
     if (ops.length === 0) return;
+    ops = ops.map((op) => this.continuing(op));
     // A comment waiting on the buffer will be sent after all of it.
-    for (const o of this.outboundReview.values()) if (o.after === "buffer") this.moveAnchors(o, ops);
-    this.buffer.push(...ops);
-    this.edits[1]++;
+    const next = this.moveAnchors("buffer", null, ops);
+    this.buffer.push({ no: ++this.lastEdit, ops });
+    this.keepLatest(next);
     this.flush();
     this.notify();
+  }
+
+  /** `op`, saying so if it continues what we typed. A server of version 1 would order it otherwise. */
+  private continuing(op: Op): Op {
+    const put = insertedBy(op);
+    if (!put || put.length === 0) {
+      this.typedPast([op]);
+      return op;
+    }
+    const { at, length } = put;
+    const before = this.typed?.end.blockId === at.blockId && this.typed.end.offset === at.offset ? this.typed : null;
+    this.typed = { start: before?.start ?? at, end: { ...at, offset: at.offset + length } };
+    return before && this.serverProtocol > 1 ? ({ ...op, continues: true } as Op) : op;
+  }
+
+  /** A server of version 1 has come back meanwhile: what waits is ordered as it does that, or a deletion
+   *  of ours would take what somebody else put there. */
+  private continueNothing(): void {
+    for (const e of [...(this.inflight?.edits ?? []), ...this.buffer]) {
+      e.ops = e.ops.map((op) => {
+        if ((op.type !== "insertText" && op.type !== "insertRuns") || !op.continues) return op;
+        const { continues: _, ...rest } = op;
+        return rest;
+      });
+    }
+  }
+
+  /** Our text goes along with other edits. */
+  private typedPast(ops: readonly Op[]): void {
+    for (const op of ops) {
+      if (!this.typed) return;
+      const [mapPosition] = mappersOf([op]);
+      const [start, end] = [mapPosition!(this.typed.start), endPast(this.typed.end, op, mapPosition!)];
+      const from = start.blockId === end.blockId ? start.offset : 0; // it was divided
+      this.typed = op.type !== "setDocument" && from < end.offset ? { start: { ...end, offset: from }, end } : null;
+    }
   }
 
   private get canSend(): boolean {
@@ -585,10 +880,17 @@ export class SyncClient {
 
   private flush(): void {
     if (this.inflight || this.buffer.length === 0 || !this.canSend) return;
-    this.inflight = { id: freshId(), ops: this.buffer };
-    this.edits = [this.edits[1], 0];
-    this.buffer = [];
-    for (const o of this.outboundReview.values()) if (o.after === "buffer") o.after = "inflight";
+    const edits = this.buffer.slice(0, this.together);
+    const later = this.buffer.slice(this.together);
+    const next = later[0]?.no ?? Infinity;
+    this.inflight = { id: freshId(), edits };
+    this.buffer = later;
+    for (const o of this.outboundReview.values()) if (o.after === "buffer" && o.edit < next) o.after = "inflight";
+    if (later.length > 0) {
+      // Their anchors are in the document with all edits, and now go without the later ones.
+      const sent = applyOps(this.confirmed, opsOf(edits));
+      this.moveAnchors("inflight", applyOps(sent, opsOf(later)), undoing(sent, opsOf(later)));
+    }
     this.transmit();
   }
 
@@ -600,7 +902,7 @@ export class SyncClient {
       // An upload takes time: read the ops and version as they are now.
       if (!ws || this.ws !== ws || this.inflight?.id !== id || !this.canSend || this.inflight.sentOn === ws) return;
       this.inflight.sentOn = ws;
-      const ops = wireOps(this.inflight.ops);
+      const ops = wireOps(opsOf(this.inflight.edits));
       const change: Change = {
         id,
         docId: this.opts.docId,
@@ -611,15 +913,17 @@ export class SyncClient {
         ts: Date.now(),
         ops: this.opts.media?.toWire(ops) ?? ops,
       };
-      this.sendMsg({ type: WS_MSG.Submit, change });
       if (this.ackTimer) clearTimeout(this.ackTimer);
-      this.ackTimer = setTimeout(() => ws.close(), ACK_TIMEOUT_MS);
+      const text = this.fit({ type: WS_MSG.Submit, change });
+      if (text === undefined) return;
+      ws.send(text);
+      this.ackTimer = setTimeout(() => this.giveUp(ws), ACK_TIMEOUT_MS + text.length / SLOW_LINE);
     };
-    const upload = this.opts.media?.upload(this.inflight!.ops);
+    const upload = this.opts.media?.upload(opsOf(this.inflight!.edits));
     if (!upload) return send();
     upload.then(send, (e: unknown) => {
       console.warn("[collab] image upload failed", e);
-      if (this.ws === ws) ws?.close(); // retried with everything else on reconnect
+      if (this.ws === ws) this.onError(failure(e, { changeId: id })); // retried on a new connection, or refused
     });
   }
 
@@ -629,7 +933,9 @@ export class SyncClient {
     if (this.presenceTimer) return;
     this.presenceTimer = setTimeout(() => {
       this.presenceTimer = null;
-      this.sendMsg({ type: WS_MSG.Presence, siteId: currentSiteId(), user: this.opts.user, selection: this.lastSelection });
+      const ahead = this.inflight || this.buffer.length > 0;
+      const selection = this.lastSelection && ahead ? { ...this.lastSelection, ahead: true } : this.lastSelection;
+      this.sendMsg({ type: WS_MSG.Presence, siteId: currentSiteId(), user: this.opts.user, selection });
     }, PRESENCE_THROTTLE_MS);
   }
 
@@ -640,7 +946,7 @@ export class SyncClient {
   localReviewOp(op: ReviewOp): void {
     const id = freshId();
     const env: ReviewOpEnvelope = { id, op, dependsOnSeq: this.version, ...(this.opts.user ? { author: this.opts.user } : {}) };
-    const o: OutboundReview = { env, after: this.buffer.length > 0 ? "buffer" : this.inflight ? "inflight" : "confirmed" };
+    const o: OutboundReview = { env, edit: this.lastEdit, after: this.buffer.length > 0 ? "buffer" : this.inflight ? "inflight" : "confirmed" };
     this.outboundReview.set(id, o);
     this.transmitReview(o);
     this.notify();
@@ -649,7 +955,9 @@ export class SyncClient {
   private transmitReview(o: OutboundReview): void {
     if (o.after !== "confirmed" || !this.canSend || o.sentOn === this.ws) return;
     o.sentOn = this.ws!;
-    this.sendMsg({ type: WS_MSG.Review, review: o.env });
+    const text = this.fit({ type: WS_MSG.Review, review: o.env });
+    if (text === undefined) return;
+    this.ws!.send(text);
     if (!this.confirmsReview) this.outboundReview.delete(o.env.id!);
   }
 
@@ -658,16 +966,38 @@ export class SyncClient {
     // An overlay on its way here may have been read before this op was stored.
     if (o && this.loadingReview) this.storedWhileLoading.push(o);
     this.outboundReview.delete(id);
+    this.settled(id);
     this.notify();
   }
 
-  private moveAnchors(o: OutboundReview, ops: Op[]): void {
-    o.env = { ...o.env, op: mapReviewOpAnchors(o.env.op, ...mappersOf(ops)) };
+  /** `on` is the document that the ops apply to; null: with all that is pending. Returns the
+   *  one after them, if anything waits. */
+  private moveAnchors(after: OutboundReview["after"], on: Document | null, ops: Op[]): Document | undefined {
+    const waiting = [...this.outboundReview.values()].filter((o) => o.after === after);
+    if (waiting.length === 0) return undefined;
+    const { doc, mappers } = mappersOn(on ?? this.withPending(), ops);
+    for (const o of waiting) o.env = { ...o.env, op: mapReviewOpAnchors(o.env.op, ...mappers) };
+    return doc;
   }
 
-  /** Everything between the server's document at `version` and the one on screen. */
-  private opsSince(version: number): Op[] {
-    return [...this.recent.filter((c) => c.seq! >= version).flatMap((c) => c.ops), ...this.pendingOps()];
+  /** The document with all that is pending. Kept while somebody types, as applying all of it at
+   *  every key gets slower with each one; anything else that happens makes it out of date. */
+  private latest: { doc: Document; of: readonly unknown[] } | undefined;
+  private withPending(): Document {
+    const now = this.pendingState();
+    const kept = this.latest;
+    return kept && kept.of.every((x, i) => x === now[i]) ? kept.doc : applyOps(this.confirmed, this.pendingOps());
+  }
+  private keepLatest(doc: Document | undefined): void {
+    this.latest = doc && { doc, of: this.pendingState() };
+  }
+  private pendingState(): unknown[] {
+    return [this.confirmed, this.inflight?.edits, this.buffer, this.buffer.length];
+  }
+
+  /** What leads from the server's document at `version` to the one on screen. */
+  private since(version: number): MapPosition[] {
+    return [...this.recent.filter((c) => c.seq >= version).flatMap((c) => c.mappers), ...mappersOn(this.confirmed, this.pendingOps()).mappers];
   }
 
   private onServerReview(env: ReviewOpEnvelope): void {
@@ -682,8 +1012,17 @@ export class SyncClient {
     const ready = this.reviewBuffer.filter((e) => e.dependsOnSeq <= this.version);
     this.reviewBuffer = this.reviewBuffer.filter((e) => e.dependsOnSeq > this.version);
     for (const env of ready) {
-      const ops = this.opsSince(env.dependsOnSeq);
-      this.opts.editor.applyRemoteReviewOp(mapReviewOpAnchors(env.op, ...mappersOf(ops)));
+      const op = soundReviewOp(env.op);
+      if (!op) continue;
+      const { editor } = this.opts;
+      editor.applyRemoteReviewOp(mapReviewOpAnchors(op, ...this.since(env.dependsOnSeq)));
+      if (!("threadId" in op)) continue;
+      // What we have said there and isn't stored yet comes after it for everybody else.
+      for (const { env: { op: own } } of this.outboundReview.values()) {
+        if (!("threadId" in own) || own.threadId !== op.threadId) continue;
+        if (own.type === "addComment") editor.applyRemoteReviewOp({ type: "removeComment", threadId: own.threadId, commentId: own.c.id });
+        editor.applyRemoteReviewOp(own);
+      }
     }
   }
 
@@ -692,33 +1031,52 @@ export class SyncClient {
    *  the fetched overlay does no harm. */
   private async loadReview(): Promise<void> {
     if (this.loadingReview) return;
+    if (this.reviewTimer) clearTimeout(this.reviewTimer);
+    this.reviewTimer = null;
     this.loadingReview = true;
-    const ws = this.ws;
+    let loaded = false;
+    const [ws, comments] = [this.ws, this.comments];
     try {
       let { layer, version } = await this.opts.fetchReview!();
-      if (version > this.version) await this.catchUp();
+      if (this.ws === ws && version > this.version) await this.catchUp();
       if (this.ws !== ws || version > this.version) return;
-      const ops = this.opsSince(version);
-      layer = mapReviewAnchorsAll(layer, mappersOf(ops));
+      layer = mapReviewAnchorsAll(soundReview(layer), this.since(version));
+      // Resolved before a reply that is in it: applied once more, that would last, since the reply
+      // doesn't open the thread a second time.
+      const has = new Set(layer.threads.flatMap((t) => t.comments.map((c) => c.id)));
+      this.reviewBuffer = this.reviewBuffer.filter(({ op }, i, all) => op.type !== "setThreadStatus"
+        || !all.slice(i + 1).some(({ op: later }) => later.type === "addComment" && later.threadId === op.threadId && has.has(later.c.id)));
       for (const { env, after } of [...this.storedWhileLoading, ...this.outboundReview.values()]) {
-        const since = after === "confirmed" ? this.opsSince(env.dependsOnSeq) : after === "inflight" ? this.buffer : [];
-        layer = applyReviewOp(layer, mapReviewOpAnchors(env.op, ...mappersOf(since))).layer;
+        const since = after === "confirmed" ? this.since(env.dependsOnSeq)
+          : after === "inflight" ? mappersOn(applyOps(this.confirmed, opsOf(this.inflight?.edits)), opsOf(this.buffer)).mappers : [];
+        layer = applyReviewOp(layer, mapReviewOpAnchors(env.op, ...since)).layer;
       }
       this.opts.editor.seedReview(layer);
+      loaded = true;
     } catch (e) {
       console.error("[collab] comments could not be loaded", e);
     } finally {
       this.storedWhileLoading = [];
       this.loadingReview = false;
+      // The next connection loads them, unless it is there already and left it to this.
+      if (this.ws && this.ws !== ws && this.state === "online") void this.loadReview();
     }
-    if (this.ws !== ws) return; // the next connection loads them
+    if (this.ws !== ws) return;
+    if (this.comments !== comments) return this.loadReview();
+    if (!loaded) {
+      this.reviewTimer = setTimeout(() => void this.loadReview(), pauseBefore(++this.reviewTries));
+      this.opts.onReviewLoaded?.(false);
+      return;
+    }
+    if (this.reviewTries > 0) this.opts.onReviewLoaded?.(true);
+    this.reviewTries = 0;
     this.reviewReady = true;
     this.drainReview();
   }
 
   // ---- presence ---------------------------------------------------------------
 
-  private applyPeer(siteId: string, user: UserInfo | undefined, selection: DocSelection | null): void {
+  private applyPeer(siteId: string, user: UserInfo | undefined, selection: PeerSelection | null): void {
     if (siteId === currentSiteId()) return; // never show our own caret
     const isNew = !this.peers.has(siteId);
     this.peers.set(siteId, user);
@@ -746,7 +1104,7 @@ export class SyncClient {
   destroy(): void {
     this.destroyed = true;
     this.listeners.abort();
-    for (const t of [this.presenceTimer, this.retryTimer, this.renewTimer, this.ackTimer]) if (t) clearTimeout(t);
+    for (const t of [this.presenceTimer, this.retryTimer, this.renewTimer, this.ackTimer, this.readyTimer, this.reviewTimer]) if (t) clearTimeout(t);
     const ws = this.ws;
     this.ws = null;
     ws?.close();

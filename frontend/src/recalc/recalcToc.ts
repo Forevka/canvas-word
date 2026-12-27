@@ -17,9 +17,11 @@ import {
   applyOp,
   styleAtRuns,
   textOfRuns,
+  TOC_ENTRY_NUMBER,
   type CharStyle,
   type Document,
   type Op,
+  soundDocument,
 } from "@cw/shared";
 import { createLayoutEngine } from "../layout/engine";
 import type { LayoutTree, PlacedBlock } from "../layout/layoutTree";
@@ -37,17 +39,17 @@ export interface TocEdit {
   style?: CharStyle | undefined;
 }
 
-/** blockId → displayed page number of the FIRST page it appears on (body only,
+/** blockId → page number, as it is printed, of the FIRST page it appears on (body only,
  *  recursing into table cells so headings inside tables resolve too). */
-export function pageOfBlockMap(tree: LayoutTree): Map<string, number> {
-  const pageOfBlock = new Map<string, number>();
-  const scan = (blocks: PlacedBlock[], pageNum: number): void => {
+export function pageOfBlockMap(tree: LayoutTree): Map<string, string> {
+  const pageOfBlock = new Map<string, string>();
+  const scan = (blocks: PlacedBlock[], pageNum: string): void => {
     for (const pb of blocks) {
       if (!pageOfBlock.has(pb.blockId)) pageOfBlock.set(pb.blockId, pageNum);
       if (pb.table) for (const row of pb.table.rows) for (const cell of row.cells) scan(cell.blocks, pageNum);
     }
   };
-  for (const pg of tree.pages) scan(pg.blocks, pg.number);
+  for (const pg of tree.pages) scan(pg.blocks, pg.label);
   return pageOfBlock;
 }
 
@@ -67,15 +69,15 @@ export function computeTocEdits(doc: Document, tree: LayoutTree): TocEdit[] {
     const num = pageOfBlock.get(targetId);
     if (num === undefined) continue; // dangling entry: heading was deleted
     const full = textOfRuns(b.runs);
-    const m = full.match(/\t(\d+)(\s*)$/); // trailing tab + page number
+    const m = full.match(TOC_ENTRY_NUMBER);
     if (!m) continue;
-    if (m[1] === String(num)) continue; // already current
-    const numStart = full.length - m[2]!.length - m[1]!.length;
+    if (m[1] === num) continue; // already current
+    const numStart = full.length - m[3]!.length - m[1]!.length;
     edits.push({
       blockId: b.id,
       start: numStart,
       end: numStart + m[1]!.length,
-      text: String(num),
+      text: num,
       style: styleAtRuns(b.runs, numStart) ?? b.runs[0]?.style,
     });
   }
@@ -108,7 +110,8 @@ export function tocEditsToOps(edits: readonly TocEdit[]): Op[] {
 /** Lay out, compute edits, and apply them to the model. Returns the updated
  *  document (applyOp is immutable) and the number of entries changed. For the
  *  stateless route. The caller MUST have awaited installMeasureHost() first. */
-export function recalcToc(doc: Document): { doc: Document; changed: number } {
+export function recalcToc(model: Document): { doc: Document; changed: number } {
+  const doc = soundDocument(model);
   const edits = computeTocEditsWithLayout(doc);
   if (edits.length === 0) return { doc, changed: 0 };
   let next = doc;

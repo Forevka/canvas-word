@@ -2,27 +2,45 @@
 // DOM-free, so it runs in the worker and on Node. Image bytes are supplied by the
 // caller (blob: URLs resolve only on the main thread).
 
+import { fontSchemeId } from "../../import/docx/theme";
 import { strToU8, zipSync, type Zippable } from "fflate";
-import type { Block, Document } from "@cw/shared";
+import { deriveCitations, fullPageToken, isCaptionStyle, partMarks, resolveReferences, soundDocument, textOfRuns, withPageNumbers, type Block, type Document, type StruckText, noteFromFile, actsOnOpening, parseFieldInstruction, bodyParagraphs, isCounted, noteRefsIn, withOneReference } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
+import { soundWatermark, watermarkSize } from "../../layout/watermark";
+import { watermarkRunXml } from "./watermarkXml";
 import { buildDocumentXml, type AddBandPart, type ExportBookmarkMark, type PartCtx } from "./documentXml";
 import { contentTypesXml, CT } from "./contentTypes";
 import { footnotesXml } from "./footnotesXml";
 import { endnotesXml } from "./endnotesXml";
+import { noteNumbers } from "./noteNumber";
 import { headerFooterXml } from "./headerFooterXml";
 import { MediaManager } from "./mediaPack";
 import { numberingXml } from "./numberingXml";
 import { REL, RelManager, relsXml } from "./relationships";
 import { settingsXml } from "./settingsXml";
-import { stylesXml } from "./stylesXml";
+import { partsWithSources } from "./sourcesXml";
+import { stylesKern, stylesXml } from "./stylesXml";
 import { OWN_PARTS, PartWriter } from "./carry";
+import { setAutoIgnored } from "./styleProps";
+import { pagesInWord } from "./wordPages";
+import { bodyRoom, eachTable, hasOwnWidth, textWidth } from "../../import/docx/tableWidth";
 
 export function writeDocx(
-  doc: Document,
+  model: Document,
   images: ImageBytes = {},
-  tocPages?: Map<string, number>,
+  tocPages?: Map<string, string>,
+  /** How wide the column is that a table stands in, where columns differ. In px, by its id. */
+  columnOfTable?: ReadonlyMap<string, number>,
+  /** The heights of rows that vertical text makes higher. In px, by the id of the table. */
+  rowRoom?: ReadonlyMap<string, readonly number[]>,
+  /** What is suggested to go: what refers to it leaves it out, as Word does. */
+  struck?: StruckText,
 ): ExportResult {
+  // What captions, cross-references and lists read now becomes the result of their fields.
+  const pageOf = pagesInWord(soundDocument(model), tocPages);
+  const doc = withPageNumbers(withOneReference(resolveReferences(partMarks(model), struck).doc), pageOf);
+  setAutoIgnored(doc.sumParagraphSpacing === true);
   const warnings = new WarningSink();
   const parts: Record<string, string | Uint8Array> = {};
   const overrides: [string, string][] = [["/word/document.xml", CT.document]];
@@ -45,39 +63,57 @@ export function writeDocx(
     list.push(mark);
     bookmarksByBlock.set(blockId, list);
   };
-  for (const [name, range] of Object.entries(doc.bookmarks ?? {})) {
-    const id = bmId++;
-    pushMark(range.start.blockId, { id, name, kind: "start", offset: range.start.offset });
-    pushMark(range.end.blockId, { id, kind: "end", offset: range.end.offset });
-  }
 
   // TOC export: each entry's PAGEREF needs a bookmark on its target heading. Reuse
   // an existing one (imported docs have _Toc bookmarks) or synthesize a point
   // bookmark — but only for headings that actually exist (dangling entries skip).
-  const paraIds = new Set<string>();
+  const paraIds = new Map<string, number>(); // and how long they are
   const collectIds = (blocks: Block[]): void => {
     for (const b of blocks) {
-      if (b.kind === "paragraph") paraIds.add(b.id);
+      if (b.kind === "paragraph") paraIds.set(b.id, textOfRuns(b.runs).length);
       else if (b.kind === "table") for (const r of b.rows) for (const c of r.cells) collectIds(c.blocks);
     }
   };
   collectIds(doc.blocks);
+  const orderOf = new Map([...paraIds.keys()].map((id, i) => [id, i]));
   const bmNameByBlock = new Map<string, string>();
   for (const [name, range] of Object.entries(doc.bookmarks ?? {})) {
-    if (!bmNameByBlock.has(range.start.blockId)) bmNameByBlock.set(range.start.blockId, name);
+    let start = range.whole ? { ...range.start, offset: 0 } : range.start;
+    let end = range.whole ? { ...range.start, offset: paraIds.get(range.start.blockId) ?? 0 } : range.end;
+    const [from, to] = [orderOf.get(start.blockId), orderOf.get(end.blockId)];
+    // Word has no use for half a bookmark. One turned around, as by moving paragraphs, is turned back.
+    if ((from === undefined) !== (to === undefined)) continue;
+    if (start.blockId === end.blockId ? start.offset > end.offset : from! > to!) [start, end] = [end, start];
+    const id = bmId++;
+    const point = start.blockId === end.blockId && start.offset === end.offset;
+    pushMark(start.blockId, { id, name, kind: "start", offset: start.offset });
+    pushMark(end.blockId, { id, kind: "end", offset: end.offset, point });
+    // Those of cross-references are looked for by their name when the file is read, and those
+    // that stand for tracked changes are gone in the end.
+    if (!bmNameByBlock.has(start.blockId) && !/^_(?:Ref|cwrev)/.test(name)) bmNameByBlock.set(start.blockId, name);
   }
   let synthBm = 0;
   const ensureTocBookmark = (blockId: string): string | undefined => {
     if (!paraIds.has(blockId)) return undefined; // dangling target
     const existing = bmNameByBlock.get(blockId);
     if (existing) return existing;
-    const name = `_Toc9${String(synthBm++).padStart(8, "0")}`; // avoid clashing with real _TocNNN
+    let name: string;
+    do name = `_Toc9${String(synthBm++).padStart(8, "0")}`; // avoid clashing with real _TocNNN
+    while (doc.bookmarks && name in doc.bookmarks); // or with ours from an earlier save
     bmNameByBlock.set(blockId, name);
     const id = bmId++;
     pushMark(blockId, { id, name, kind: "start", offset: 0 });
-    pushMark(blockId, { id, kind: "end", offset: 0 });
+    pushMark(blockId, { id, kind: "end", offset: 0, point: true });
     return name;
   };
+  // Now, as a list can come after what it lists, which is written by then.
+  for (const b of doc.blocks) if (b.kind === "paragraph" && b.style.tocEntry) ensureTocBookmark(b.style.tocEntry.targetId);
+
+  const acting = Object.values(doc.fields ?? {}).filter((def) => actsOnOpening(def?.instruction));
+  for (const { instruction } of acting) warnings.warn("field-as-text", parseFieldInstruction(instruction).name);
+  const fields = acting.length > 0 ? Object.fromEntries(Object.entries(doc.fields!).filter(([, def]) => !acting.includes(def))) : doc.fields;
+  const isToc = (instr: string | undefined): boolean => typeof instr === "string" && parseFieldInstruction(instr).name === "TOC";
+  const tocInstruction = isToc(doc.tocInstruction) ? doc.tocInstruction : undefined;
 
   const sdts = doc.sdts ?? {};
   const bodyRels = new RelManager();
@@ -96,6 +132,18 @@ export function writeDocx(
   // Shared across body + all header/footer parts — paraIds/drawing ids are unique per document.
   const seenParaIds = new Set<string>();
   const seenDrawingIds = new Set<string>();
+  const citing = { doc, derived: deriveCitations(doc) };
+  const evenAndOdd = sectionsHaveEvenBands(doc);
+  const endnoteIds = Object.keys(doc.endnotes ?? {});
+  const said = doc.compatSettings?.find((c) => c.name === "compatibilityMode")?.val;
+  const mode = { value: Number(said ?? 12), said: said !== undefined };
+  const kerned = stylesKern(doc.stylesheet);
+  const themeXml = doc.parts?.find((part) => /(^|\/)theme\d*\.xml$/.test(part.path))?.text;
+  const theme = themeXml === undefined ? undefined : fontSchemeId(themeXml);
+  const room = bodyRoom(doc);
+  const emptyToc = tocInstruction !== undefined && !doc.blocks.some((b) => b.kind === "paragraph" && b.style.tocEntry && b.style.tocEntry.tocId === undefined)
+    ? doc.blocks.find((b) => b.kind === "paragraph" && b.id === doc.tocAnchorBlockId)
+    : undefined;
   const bodyCtx: PartCtx = {
     rels: bodyRels,
     media: bodyMedia,
@@ -106,16 +154,56 @@ export function writeDocx(
     listIdMap,
     seenParaIds,
     seenDrawingIds,
-    ...(tocPages ? { tocPages } : {}),
-    ...(doc.tocInstruction ? { tocInstruction: doc.tocInstruction } : {}),
-    ...(doc.fields ? { fields: doc.fields } : {}),
+    pageOf,
+    ...(emptyToc ? { emptyToc } : {}),
+    ...(tocInstruction ? { tocInstruction } : {}),
+    ...(doc.tocs ? { tocs: Object.fromEntries(Object.entries(doc.tocs).filter(([, t]) => isToc(t?.instruction))) } : {}),
+    captionStyles: new Set(doc.stylesheet?.styles.filter((s) => isCaptionStyle(doc, s.id)).map((s) => s.id)),
+    ...(fields ? { fields } : {}),
+    citing,
     ensureTocBookmark,
+    noteIds: noteNumbers(doc.footnotes, doc.endnotes),
+    ownMarks: new Set((["footnoteRef", "endnoteRef"] as const).flatMap((key) => noteRefsIn(bodyParagraphs(doc), key).filter((r) => !isCounted(r)).map((r) => r.id))),
     parts: carriedParts,
+    mode,
+    kerned,
+    ...(theme !== undefined ? { theme } : {}),
+    tableStyles: doc.tableStyles,
+    tableRoom: tableRoom(doc.blocks, (i) => (columnOfTable?.get(doc.blocks[i]!.id) ?? 0) * 15 || room(i)),
+    ...(rowRoom ? { rowRoom } : {}),
+    evenAndOdd,
+    ownEndnotes: endnoteIds.length > 0 && !endnoteIds.some(noteFromFile),
+    ...(doc.watermark ? { watermark: { even: evenAndOdd, notOnFirst: !!doc.watermark.notOnFirst } } : {}),
   };
 
+  // In a header or footer page numbers are written by their tokens, unless those don't say all.
+  const bandFields = fields && Object.fromEntries(Object.entries(fields).filter(([, def]) => (def?.spec?.type !== "PAGE" && def?.spec?.type !== "NUMPAGES") || fullPageToken("{page}{pages}", def.spec) !== "{page}{pages}"));
+
   // Header/footer part factory — each band part gets its own rels + media.
+  // Sections that have the same story, but for the ids of its blocks, refer to one part.
   let bandCounter = 0;
-  const addBand: AddBandPart = (blocks: Block[], kind: "header" | "footer"): string => {
+  const imageTypes = new Map<string, string>();
+  const bandIds = new Map<string, string>();
+  const saidBy = new WeakMap<Block[], string>();
+  const mark = doc.watermark && soundWatermark(doc.watermark);
+  const addBand: AddBandPart = (blocks, kind, section, watermarked) => {
+    const says = saidBy.get(blocks) ?? JSON.stringify(blocks, (k, v: unknown) => (k === "revision" || (k === "id" && !bookmarksByBlock.has(v as string)) ? undefined : v));
+    saidBy.set(blocks, says);
+    const size = watermarked && mark?.kind === "text" ? JSON.stringify(watermarkSize(mark, section)) : watermarked;
+    // A table is as wide as the page of its section lets it be, unless its file has said how wide.
+    const width = blocks.some((b) => b.kind === "table" && !hasOwnWidth(b)) ? Math.round(textWidth(section)) : "";
+    const key = `${kind} ${size} ${width} ${says}`;
+    const id = bandIds.get(key) ?? newBand(blocks, kind, section, watermarked);
+    bandIds.set(key, id);
+    return id;
+  };
+  /** The links and pictures of a part besides the body. */
+  const writeReferences = (file: string, rels: RelManager, media: MediaManager): void => {
+    if (!rels.isEmpty()) parts[`word/_rels/${file}.rels`] = relsXml(rels.list());
+    for (const [path, bytes] of media.parts()) parts[`word/${path}`] = bytes;
+    for (const [ext, type] of media.extensions()) imageTypes.set(ext, type);
+  };
+  const newBand: AddBandPart = (blocks, kind, section, watermarked) => {
     const idx = ++bandCounter;
     const file = `${kind}${idx}.xml`;
     const bandRels = new RelManager();
@@ -131,68 +219,76 @@ export function writeDocx(
       seenParaIds, // same set — paraIds are unique across body + bands
       seenDrawingIds, // same set — drawing ids are unique across body + bands
       parts: carriedParts,
+      ...(bandFields ? { fields: bandFields } : {}),
+      mode,
+      kerned,
+      ...(theme !== undefined ? { theme } : {}),
+      tableStyles: doc.tableStyles,
+      tableRoom: tableRoom(blocks, () => textWidth(section)),
+      ...(rowRoom ? { rowRoom } : {}),
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
+      citing,
     };
-    parts[`word/${file}`] = headerFooterXml(blocks, kind, bandCtx);
+    let watermark: string | undefined;
+    if (watermarked && mark) {
+      const target = mark.kind === "picture" ? bandMedia.resolve(mark.src) : null;
+      if (mark.kind === "picture" && !target) warnings.warn("image-unresolved", mark.src);
+      else watermark = watermarkRunXml(mark, section, idx, target ? bandRels.add(REL.image, target) : undefined);
+    }
+    parts[`word/${file}`] = headerFooterXml(blocks, kind, bandCtx, watermark);
     overrides.push([`/word/${file}`, kind === "header" ? CT.header : CT.footer]);
-    if (!bandRels.isEmpty()) parts[`word/_rels/${file}.rels`] = relsXml(bandRels.list());
-    for (const [path, bytes] of bandMedia.parts()) parts[`word/${path}`] = bytes;
+    writeReferences(file, bandRels, bandMedia);
     return bodyRels.add(kind === "header" ? REL.header : REL.footer, file);
   };
 
   // Body — also resolves mid-document section bands (writes their parts too).
   parts["word/document.xml"] = buildDocumentXml(doc.blocks, doc.section, bodyCtx, addBand);
 
-  // styles.xml — paragraph/character styles plus table styles.
-  const hasNamed = !!doc.stylesheet && doc.stylesheet.styles.length > 0;
-  const hasTableStyles = !!doc.tableStyles && Object.keys(doc.tableStyles).length > 0;
-  if (hasNamed || hasTableStyles) {
-    parts["word/styles.xml"] = stylesXml(doc.stylesheet, doc.tableStyles);
-    overrides.push(["/word/styles.xml", CT.styles]);
-    bodyRels.add(REL.styles, "styles.xml");
-  }
+  // styles.xml — paragraph/character styles plus table styles. Also without any, for the defaults.
+  parts["word/styles.xml"] = stylesXml(doc.stylesheet, doc.tableStyles, doc.lists, listIdMap);
+  overrides.push(["/word/styles.xml", CT.styles]);
+  bodyRels.add(REL.styles, "styles.xml");
 
   // numbering.xml
   if (doc.lists && Object.keys(doc.lists).length > 0) {
-    parts["word/numbering.xml"] = numberingXml(doc.lists, listIdMap);
+    parts["word/numbering.xml"] = numberingXml(doc.lists, listIdMap, doc.stylesheet);
     overrides.push(["/word/numbering.xml", CT.numbering]);
     bodyRels.add(REL.numbering, "numbering.xml");
   }
 
-  // footnotes.xml
-  if (doc.footnotes && Object.keys(doc.footnotes).length > 0) {
-    parts["word/footnotes.xml"] = footnotesXml(doc.footnotes, bodyCtx);
-    overrides.push(["/word/footnotes.xml", CT.footnotes]);
-    bodyRels.add(REL.footnotes, "footnotes.xml");
-  }
-
-  // endnotes.xml
-  if (doc.endnotes && Object.keys(doc.endnotes).length > 0) {
-    parts["word/endnotes.xml"] = endnotesXml(doc.endnotes, bodyCtx);
-    overrides.push(["/word/endnotes.xml", CT.endnotes]);
-    bodyRels.add(REL.endnotes, "endnotes.xml");
+  // footnotes.xml and endnotes.xml
+  for (const [kind, notesXml] of [["footnotes", footnotesXml], ["endnotes", endnotesXml]] as const) {
+    const notes = doc[kind];
+    if (!notes || Object.keys(notes).length === 0) continue;
+    const [rels, media] = [new RelManager(), new MediaManager(images, place)];
+    parts[`word/${kind}.xml`] = notesXml(notes, { ...bodyCtx, rels, media });
+    writeReferences(`${kind}.xml`, rels, media);
+    overrides.push([`/word/${kind}.xml`, CT[kind]]);
+    bodyRels.add(REL[kind], `${kind}.xml`);
   }
 
   // settings.xml (always — carries the even/odd flag, background-display flag, a
   // non-default tab interval, and any round-tripped compat settings).
-  const evenAndOdd = sectionsHaveEvenBands(doc);
   parts["word/settings.xml"] = settingsXml({
     evenAndOdd,
     displayBackgroundShape: doc.section.pageColorHex !== undefined,
     ...(doc.defaultTabStopPx !== undefined ? { defaultTabStopPx: doc.defaultTabStopPx } : {}),
     ...(doc.compatSettings ? { compatSettings: doc.compatSettings } : {}),
+    ...(doc.sumParagraphSpacing ? { sumParagraphSpacing: true } : {}),
     ...(doc.docId ? { docId: doc.docId } : {}),
+    ...(doc.wordGoal !== undefined ? { wordGoal: doc.wordGoal } : {}),
     ...(doc.carried ? { carried: doc.carried } : {}),
   });
   overrides.push(["/word/settings.xml", CT.settings]);
   bodyRels.add(REL.settings, "settings.xml");
 
-  // What the document had besides: its properties belong to the package, the rest to it.
+  // What the document had besides: its properties and the panes of add-ins belong to the
+  // package, the rest to it.
   const packageRels = new RelManager();
   packageRels.add(REL.officeDocument, "word/document.xml");
-  for (const part of doc.parts ?? []) {
+  for (const part of partsWithSources(doc)) {
     const path = carriedParts.add(part);
-    if (path) (path.startsWith("docProps/") ? packageRels : bodyRels).add(part.relType, `/${path}`);
+    if (path) (path.startsWith("docProps/") || /\/webextensiontaskpanes$/.test(part.relType) ? packageRels : bodyRels).add(part.relType, `/${path}`);
     else warnings.warn("part-dropped", part.path);
   }
 
@@ -201,7 +297,7 @@ export function writeDocx(
   parts["word/_rels/document.xml.rels"] = relsXml(bodyRels.list());
 
   // Package-level parts.
-  parts["[Content_Types].xml"] = contentTypesXml(overrides, bodyMedia.extensions());
+  parts["[Content_Types].xml"] = contentTypesXml(overrides, [...new Map([...bodyMedia.extensions(), ...imageTypes])]);
   parts["_rels/.rels"] = relsXml(packageRels.list());
 
   const zippable: Zippable = {};
@@ -215,6 +311,12 @@ export function writeDocx(
   }
   const bytes = zipSync(zippable);
   return { bytes, warnings: warnings.list() };
+}
+
+function tableRoom(blocks: Block[], room: (index: number) => number): Map<string, number> {
+  const out = new Map<string, number>();
+  eachTable(blocks, room, (t, twips) => out.set(t.id, twips));
+  return out;
 }
 
 function sectionsHaveEvenBands(doc: Document): boolean {

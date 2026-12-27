@@ -4,16 +4,19 @@
 // dash patterns — so a page in the PDF matches the canvas pixel-for-pixel (modulo
 // metric-clone glyph shapes). pdfkit shares y-down, top-left coords with canvas.
 
-import type { CellBorder } from "@cw/shared";
+import type { CellBorder, CharStyle } from "@cw/shared";
 import { DEFAULT_CHAR_STYLE } from "@cw/shared";
-import type { LineBox, Page, PlacedBlock, PlacedShape, PlacedTableCell } from "../../layout/layoutTree";
+import type { LineBox, Page, PlacedBlock, PlacedShape, PlacedTableCell, PlacedWatermark } from "../../layout/layoutTree";
 import type { MathBox } from "../../layout/math/mathBox";
-import { MATH_FONT_FAMILY } from "../../fonts/clones";
+import { isHuge } from "../../media/imageSize";
+import { oldPicture } from "../../media/oldPictures";
+import { readPng, type Pixels } from "./png";
+import { drawnFamily, MATH_FONT_FAMILY, KERNED } from "../../fonts/clones";
+import { JOINED_SCRIPT, levelsFor, visualOrder } from "../../layout/bidi";
 import {
   cellBorderDash,
   cellBorderWidth,
   decorationThickness,
-  DEFAULT_GRID_COLOR,
   doubleBorderGap,
   IMAGE_PLACEHOLDER_COLOR,
   leaderDash,
@@ -32,12 +35,14 @@ import {
   underlineWavePoints,
   runVerticalShift,
   widthScale,
+  innerSpacingPx,
   doubleStrikeOffsets,
   bulletShapeFor,
   paraDecorBox,
+  inColors,
 } from "../../paint/paintStyle";
 import type { RunPaint, BulletShape } from "../../paint/paintStyle";
-import { getBlockType } from "../../blockRegistry";
+import { boxFor, getBlockType } from "../../blockRegistry";
 import { renderCustomBlockPdf } from "./canvasToPdf";
 
 /** Stroke a run's underline into the PDF. "single" keeps the historical filled
@@ -86,11 +91,11 @@ export interface PaintCtx {
   /**
    * Split `text` into face-homogeneous segments, registering every face used
    * (including fallbacks) with pdfkit so they are subset-embedded. Returns an
-   * array of `{ text, pdfkitName, font }` tuples; paintLine paints each tuple
+   * array of `{ text, pdfkitName, widthAt }` tuples; drawText paints each tuple
    * in sequence at the right x position.
    *
    * Optional so tests that only exercise non-text paint paths (markers, bullets)
-   * can supply a minimal PaintCtx. When absent, paintLine falls back to a
+   * can supply a minimal PaintCtx. When absent, drawText falls back to a
    * single-segment paint using `ctx.font()`.
    */
   textSegments?: (
@@ -98,7 +103,7 @@ export interface PaintCtx {
     family: string,
     bold: boolean,
     italic: boolean,
-  ) => Array<{ text: string; pdfkitName: string; font: import("fontkit").Font }>;
+  ) => Array<{ text: string; pdfkitName: string; widthAt: (sizePx: number) => number }>;
   /** Image bytes for a src, or undefined if unresolved/unsupported. */
   image: (src: string) => Uint8Array | undefined;
   warn: (code: string, detail?: string) => void;
@@ -108,6 +113,92 @@ export interface PaintCtx {
   destName?: (ref: { blockId?: string; anchor?: string }) => string | undefined;
 }
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const countGraphemes = (text: string): number => [...graphemes.segment(text)].length;
+const RTL_CHAR = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/;
+const LTR_LETTER = /(?![\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc])\p{L}/u;
+/** In pairs: each looks like the other of its pair in text read from the right. */
+const MIRRORED = "()[]{}<>\u00ab\u00bb\u2039\u203a";
+const mirrored = (c: string): string => {
+  const i = MIRRORED.indexOf(c);
+  return i < 0 ? c : MIRRORED[i ^ 1]!;
+};
+
+/** `text` of embedding level `level` in pieces that each read one way, in the order they are seen. A
+ *  line is reordered only as a whole paragraph is laid out: list labels, what follows a tab and field
+ *  results can hold both directions at once. */
+function directions(text: string, level: number): { text: string; rtl: boolean }[] {
+  const base = (level & 1) as 0 | 1;
+  const levels = RTL_CHAR.test(text) ? levelsFor(text, base) : null;
+  // Latin letters in a run marked right-to-left are still read from the left.
+  if (!levels) return [{ text, rtl: base === 1 && !LTR_LETTER.test(text) }];
+  const runs: { text: string; level: number }[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const last = runs.at(-1);
+    if (last?.level === levels[i]) last!.text += text[i];
+    else runs.push({ text: text[i]!, level: levels[i]! });
+  }
+  return visualOrder(runs.map((r) => r.level)).map((i) => ({ text: runs[i]!.text, rtl: (runs[i]!.level & 1) === 1 }));
+}
+
+/** Draw text on one line. What the face lacks comes from its stand-ins (see segmentByFace), as it was measured.
+ *  `level` is the bidi embedding level of a fragment in a line that has been reordered.
+ *  `spaced` is the letter spacing of the run and the width that the text was laid out with. */
+function drawText(ctx: PaintCtx, text: string, family: string, s: { bold?: boolean; italic?: boolean }, sizePx: number, color: string, x: number, baselineY: number, wordSpacing = 0, level = 0, spaced?: { px: number; width: number; hang: number }): void {
+  const segments = (t: string) => ctx.textSegments?.(t, family, !!s.bold, !!s.italic) ?? [{ text: t, pdfkitName: ctx.font(family, !!s.bold, !!s.italic), widthAt: () => 0 }];
+  const kerned = family.endsWith(KERNED);
+  const width = (t: string): number => segments(t).reduce((w, seg) => w + seg.widthAt(sizePx), 0);
+  // Tc is added after every glyph, and a mark that no letter has ready made is a glyph of its own.
+  // Such text, and joined letters as on screen, is not spaced: its spaces are, and the whole is stretched.
+  const stretched = !!spaced && (JOINED_SCRIPT.test(text) || /\p{M}/u.test(text.normalize("NFC")));
+  // Spaces beyond the end of a line are not in the width to stretch to.
+  if (spaced) text = (stretched && spaced.hang ? text.slice(0, -spaced.hang) : text).normalize("NFC");
+  const spacing = stretched ? 0 : spaced?.px ?? 0;
+  if (stretched) wordSpacing += spaced!.px;
+  // pdfkit's own word spacing drops the spaces at the ends and keeps the words in logical order,
+  // so the words are placed here, each with the space after it.
+  const segs = directions(text, level).flatMap(({ text: t, rtl }) => {
+    // A font that shifts a glyph makes pdfkit place the next one itself, without the letter spacing:
+    // letters of a right-to-left script are placed one at a time.
+    const own = inColors(t).flatMap((piece, p, pieces) => {
+      const words = wordSpacing ? piece.text.match(/[^ ]* |[^ ]+/g)! : [piece.text];
+      const parts = spacing && RTL_CHAR.test(t) ? words.flatMap((w) => [...graphemes.segment(w)].map((g) => g.segment)) : words;
+      return parts.flatMap((part, n) => {
+        // Kerning goes on across a space, to the letter that follows here or after a tick.
+        const next = kerned && !rtl && /[ \u00a0]$/.test(part) ? /^[\p{L}\p{N}\p{P}]\p{M}*/u.exec(parts[n + 1] ?? pieces[p + 1]?.text ?? "")?.[0] : undefined;
+        const kern = next ? width(part + next) - width(part) - width(next) : 0;
+        return segments(part).map((seg, i, all) => {
+          const last = i === all.length - 1;
+          // Counted here: a face without a non-breaking space draws an ordinary one, which isn't widened.
+          return { ...seg, rtl, color: piece.color ?? color, spaces: last && part.endsWith(" ") ? 1 : 0, kern: last ? kern : 0 };
+        });
+      });
+    });
+    return rtl ? own.reverse() : own;
+  });
+  if (stretched) {
+    const laid = segs.reduce((w, seg) => w + seg.widthAt(sizePx) + seg.kern + seg.spaces * wordSpacing, 0);
+    ctx.doc.save().scale(spaced!.width / (laid || spaced!.width), 1, { origin: [x, baselineY] });
+  }
+  for (const seg of segs) {
+    const { rtl } = seg;
+    // fontkit, which shapes for pdfkit, turns around the glyphs of text in a right-to-left script and
+    // of no other, so brackets or spaces on their own are turned here, and so are numbers that are of
+    // such a script but read from the left. It never mirrors.
+    const turns = RTL_CHAR.test(seg.text);
+    let drawn = rtl ? [...seg.text].map(mirrored).join("") : seg.text;
+    if (turns !== rtl && !(rtl && /\p{N}/u.test(drawn))) drawn = [...drawn].reverse().join("");
+    // Given features, pdfkit lays the text out whole, not word by word in logical order.
+    // A ligature would get one spacing where its letters were given one each.
+    const features = spacing ? { features: { liga: false, clig: false, dlig: false }, characterSpacing: spacing } : turns ? { features: [] } : {};
+    ctx.doc.font(seg.pdfkitName).fontSize(sizePx).fillColor(seg.color).text(drawn, x, baselineY, { lineBreak: false, baseline: "alphabetic", ...(features as { characterSpacing?: number }) });
+    x += seg.widthAt(sizePx) + seg.kern + seg.spaces * wordSpacing + (spacing && spacing * countGraphemes(seg.text));
+  }
+  if (stretched) ctx.doc.restore();
+}
+
+const drawnSize = (s: CharStyle): number => (s.verticalAlign ? Math.round(s.fontSizePx * SUB_SUPER_SCALE) : s.fontSizePx);
+
 const firstFamily = (stack: string): string => (stack.split(",")[0] ?? "sans-serif").trim();
 
 /** Paint a page's margin line numbers (w:lnNumType). Each label is already
@@ -115,16 +206,28 @@ const firstFamily = (stack: string): string => (stack.split(",")[0] ?? "sans-ser
  *  baseline), so this just selects the font and draws — the PDF counterpart of
  *  the canvas renderer's line-number pass. */
 export function paintLineNumbers(ctx: PaintCtx, lineNumbers: NonNullable<Page["lineNumbers"]>): void {
+  for (const ln of lineNumbers) drawText(ctx, ln.text, drawnFamily(ln.style), ln.style, ln.style.fontSizePx, ln.style.color as string, ln.x, ln.baseline);
+}
+
+export function paintWatermark(ctx: PaintCtx, w: PlacedWatermark): void {
   const { doc } = ctx;
-  for (const ln of lineNumbers) {
-    const s = ln.style;
-    const name = ctx.font(firstFamily(s.fontFamily), !!s.bold, !!s.italic);
-    doc
-      .font(name)
-      .fontSize(s.fontSizePx)
-      .fillColor(s.color as string)
-      .text(ln.text, ln.x, ln.baseline, { lineBreak: false, baseline: "alphabetic" });
+  doc.save().translate(w.x, w.y).rotate(w.angle).opacity(w.opacity);
+  if (w.text) {
+    const { text, style, width, ascent, descent } = w.text;
+    doc.scale(w.width / width, w.height / (ascent + descent));
+    const fragment = { blockId: "", startOffset: 0, endOffset: text.length, text, style, x: -width / 2, width };
+    const line: LineBox = { y: 0, height: ascent + descent, ascent, fragments: [fragment] };
+    paintLine(ctx, { blockId: "", x: 0, y: 0, firstLineIndex: 0, lines: [line] }, line, (ascent - descent) / 2);
+  } else if (w.src) {
+    const bytes = ctx.image(w.src);
+    try {
+      if (bytes) drawImage(doc, bytes, -w.width / 2, -w.height / 2, w.width, w.height);
+      else ctx.warn("image-unresolved", w.src);
+    } catch {
+      ctx.warn("image-format-unsupported", w.src);
+    }
   }
+  doc.restore();
 }
 
 export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
@@ -156,7 +259,7 @@ export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
           doc.save();
           doc.rect(block.x, block.y, width, height).clip();
           try {
-            drawImage(doc, toBuffer(bytes), block.x - crop.left * fullW, block.y - crop.top * fullH, fullW, fullH);
+            drawImage(doc, bytes, block.x - crop.left * fullW, block.y - crop.top * fullH, fullW, fullH);
           } finally {
             // Always pop the clip, even if drawImage throws on an undecodable
             // image: otherwise the clip leaks and blanks the rest of the page
@@ -165,13 +268,17 @@ export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
             doc.restore();
           }
         } else {
-          drawImage(doc, toBuffer(bytes), block.x, block.y, width, height);
+          drawImage(doc, bytes, block.x, block.y, width, height);
         }
       } catch {
         ctx.warn("image-format-unsupported", block.image.src);
-        placeholderBox(ctx, block.x, block.y, width, height);
+        const old = oldPicture(bytes);
+        const { image: _picture, ...place } = block;
+        if (old) paintBlock(ctx, { ...place, custom: boxFor(old.label, width, height) });
+        else placeholderBox(ctx, block.x, block.y, width, height);
       }
     } else {
+      ctx.warn("image-unresolved", block.image.src);
       placeholderBox(ctx, block.x, block.y, width, height);
     }
     if (rotation) doc.restore();
@@ -206,6 +313,7 @@ export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
         block.custom.data,
         (family, bold, italic) => ctx.font(family, bold, italic),
         ctx.warn,
+        ctx.textSegments,
       );
       return;
     }
@@ -270,31 +378,34 @@ export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
     if (shape) {
       drawBulletShape(doc, shape, s.color as string);
     } else {
-      const name = ctx.font(firstFamily(s.fontFamily), !!s.bold, !!s.italic);
-      doc
-        .font(name)
-        .fontSize(s.fontSizePx)
-        .fillColor(s.color as string)
-        .text(block.marker.text, block.marker.x, markerBaseline, {
-          lineBreak: false,
-          baseline: "alphabetic",
-        });
+      drawText(ctx, block.marker.text, drawnFamily(s), s, drawnSize(s), s.color as string, block.marker.x, markerBaseline + runVerticalShift(s)); // the number of a note is raised
     }
   }
 
-  // TOC decoration — page number + dot leader on its line.
+  for (const line of block.lines) {
+    const baselineY = block.y + line.y + line.ascent;
+    if (line.leaders) {
+      for (const ld of line.leaders) {
+        doc.save();
+        doc.lineWidth(leaderWidth(ld.fontSizePx)).strokeColor(normalizeLinkBlue(ld.color));
+        const dash = leaderDash(ld.kind);
+        if (dash.length) doc.dash(dash[0]!, { space: dash[1]! });
+        doc.moveTo(block.x + ld.x1, baselineY).lineTo(block.x + ld.x2, baselineY).stroke();
+        doc.undash().restore();
+      }
+    }
+    paintLine(ctx, block, line, baselineY);
+  }
+
+  // TOC decoration — page number + dot leader on its line, after the text so that it is
+  // copied and read after it.
   if (block.toc) {
     const line = block.lines[block.toc.lineIndex];
     if (line) {
       const baseline = block.y + line.y + line.ascent;
       const s = block.toc.style;
       const color = normalizeLinkBlue(s.color);
-      const name = ctx.font(firstFamily(s.fontFamily), !!s.bold, !!s.italic);
-      doc
-        .font(name)
-        .fontSize(s.fontSizePx)
-        .fillColor(color)
-        .text(block.toc.numText, block.toc.numX, baseline, { lineBreak: false, baseline: "alphabetic" });
+      drawText(ctx, block.toc.numText, drawnFamily(s), s, s.fontSizePx, color, block.toc.numX, baseline);
       const lastFrag = line.fragments[line.fragments.length - 1];
       const fromX = block.x + (lastFrag ? lastFrag.x + lastFrag.width : 0) + TOC_LEADER_GAP_PX;
       const toX = block.toc.numX - TOC_LEADER_GAP_PX;
@@ -316,27 +427,12 @@ export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
     }
   }
 
-  for (const line of block.lines) {
-    const baselineY = block.y + line.y + line.ascent;
-    if (line.leaders) {
-      for (const ld of line.leaders) {
-        doc.save();
-        doc.lineWidth(leaderWidth(ld.fontSizePx)).strokeColor(normalizeLinkBlue(ld.color));
-        const dash = leaderDash(ld.kind);
-        if (dash.length) doc.dash(dash[0]!, { space: dash[1]! });
-        doc.moveTo(block.x + ld.x1, baselineY).lineTo(block.x + ld.x2, baselineY).stroke();
-        doc.undash().restore();
-      }
-    }
-    paintLine(ctx, block, line, baselineY);
-  }
-
   // Paragraph border box (w:pBdr) — over the shading and text, like cell edges.
   // `between` is not drawn for a standalone paragraph (matches the canvas renderer).
   if (block.paraDecor?.borders) {
     const d = block.paraDecor;
     const b = d.borders!;
-    // Box expanded outward by the border-to-text padding (paraDecorBox), so the
+    // The box includes the lines and the room up to the text (paraDecorBox), so the
     // rules sit outside the glyphs — identical to the canvas renderer.
     const box = paraDecorBox(block.x, block.y, d);
     const x = box.x;
@@ -357,8 +453,10 @@ function drawMathBoxPdf(ctx: PaintCtx, box: MathBox, originX: number, baselineY:
   const family = firstFamily(MATH_FONT_FAMILY);
   for (const r of box.rules) doc.rect(originX + r.x, baselineY + r.y, r.w, r.h).fill(color);
   for (const g of box.glyphs) {
-    const name = ctx.font(family, g.bold, g.italic);
-    doc.font(name).fontSize(g.sizePx).fillColor(color).text(g.text, originX + g.x, baselineY + g.y, { lineBreak: false, baseline: "alphabetic" });
+    const [x, y] = [originX + g.x, baselineY + g.y];
+    if (g.stretch !== undefined) doc.save().scale(g.stretch, 1, { origin: [x, y] });
+    drawText(ctx, g.text, family, g, g.sizePx, color, x, y);
+    if (g.stretch !== undefined) doc.restore();
   }
 }
 
@@ -393,7 +491,7 @@ function paintLine(ctx: PaintCtx, block: PlacedBlock, line: LineBox, baselineY: 
     // sub/super shift + explicit w:position raise/lower, folded together.
     const vShift = runVerticalShift(s);
     // Sub/super are measured (and so must paint) at the scaled size.
-    const sizePx = s.verticalAlign ? Math.round(s.fontSizePx * SUB_SUPER_SCALE) : s.fontSizePx;
+    const sizePx = drawnSize(s);
 
     if (s.highlightColor) {
       doc.rect(x, block.y + line.y, frag.width, line.height).fill(s.highlightColor as string);
@@ -403,63 +501,22 @@ function paintLine(ctx: PaintCtx, block: PlacedBlock, line: LineBox, baselineY: 
     // Character width scaling (w:w): the fragment box already reserves the scaled
     // advance, so stretch the glyphs horizontally about the fragment's left edge.
     const wScale = widthScale(s);
+    const spaced = s.letterSpacingPx ? { px: innerSpacingPx(s), width: frag.width / wScale, hang: frag.hang ?? 0 } : undefined;
 
-    // Per-glyph fallback: split the fragment text into face-homogeneous segments
-    // so characters the primary face lacks are rendered from a fallback face
-    // (StixTwoMath covers ✓ U+2713, ☒ U+2612, etc.). Both measure (fontkitContext)
-    // and paint use segmentByFace so reserved widths match painted positions.
-    if (ctx.textSegments) {
-      const segs = ctx.textSegments(frag.text, firstFamily(s.fontFamily), !!s.bold, !!s.italic);
-      // Apply wScale once around all segments — the scale origin is the fragment's
-      // left edge (x) so every segment's logical advance maps to the right visual x.
-      if (wScale !== 1) doc.save().scale(wScale, 1, { origin: [x, baselineY + vShift] });
-      const wordSpacingPx = frag.wordSpacingPx ?? 0;
-      let curX = x;
-      for (const seg of segs) {
-        doc
-          .font(seg.pdfkitName)
-          .fontSize(sizePx)
-          .fillColor(rp.color)
-          .text(seg.text, curX, baselineY + vShift, {
-            lineBreak: false,
-            baseline: "alphabetic",
-            wordSpacing: wordSpacingPx,
-          });
-        // Advance by the glyph run width PLUS pdfkit's per-space wordSpacing, which
-        // it adds to every U+0020 — otherwise a segment containing spaces leaves the
-        // next (fallback) segment shifted too far left.
-        const spaceCount = wordSpacingPx ? (seg.text.match(/ /g)?.length ?? 0) : 0;
-        curX +=
-          seg.font.layout(seg.text).advanceWidth * (sizePx / seg.font.unitsPerEm) +
-          spaceCount * wordSpacingPx;
-      }
-      if (wScale !== 1) doc.restore();
-    } else {
-      // Fallback for minimal PaintCtx (tests that don't supply textSegments).
-      const name = ctx.font(firstFamily(s.fontFamily), !!s.bold, !!s.italic);
-      if (wScale !== 1) doc.save().scale(wScale, 1, { origin: [x, baselineY + vShift] });
-      doc
-        .font(name)
-        .fontSize(sizePx)
-        .fillColor(rp.color)
-        .text(frag.text, x, baselineY + vShift, {
-          lineBreak: false,
-          baseline: "alphabetic",
-          wordSpacing: frag.wordSpacingPx ?? 0,
-        });
-      if (wScale !== 1) doc.restore();
-    }
+    if (wScale !== 1) doc.save().scale(wScale, 1, { origin: [x, baselineY + vShift] });
+    drawText(ctx, frag.text, drawnFamily(s), s, sizePx, rp.color, x, baselineY + vShift, (frag.wordSpacingPx ?? 0) / wScale, frag.level, spaced);
+    if (wScale !== 1) doc.restore();
 
     const th = decorationThickness(s.fontSizePx);
     if (rp.underline) {
       paintUnderlinePdf(doc, x, baselineY + vShift + UNDERLINE_OFFSET_PX, frag.width, s.fontSizePx, rp);
     }
     if (rp.strike) {
-      doc.rect(x, baselineY + vShift + strikeOffset(s.fontSizePx), frag.width, th).fill(rp.color);
+      doc.rect(x, baselineY + vShift + strikeOffset(sizePx), frag.width, th).fill(rp.color);
     }
     // Double strikethrough (w:dstrike): two rules straddling the single-strike line.
     if (s.doubleStrikethrough) {
-      for (const off of doubleStrikeOffsets(s.fontSizePx)) {
+      for (const off of doubleStrikeOffsets(sizePx)) {
         doc.rect(x, baselineY + vShift + off, frag.width, th).fill(rp.color);
       }
     }
@@ -642,17 +699,39 @@ interface OpenableImageDoc {
 /** Draw an image, correcting pdfkit's JPEG colorspace bug: its parser reads the
  *  first component's *id* (1) instead of the component *count* (3/4), tagging
  *  every standard color JPEG as DeviceGray (renders grayed/garbled). We parse the
- *  real count and override colorSpace on the opened image before placing it. PNGs
- *  go straight through pdfkit. */
-function drawImage(doc: PDFKit.PDFDocument, buf: Buffer, x: number, y: number, w: number, h: number): void {
+ *  real count and override colorSpace on the opened image before placing it. Plain
+ *  PNGs go straight through pdfkit. */
+function drawImage(doc: PDFKit.PDFDocument, bytes: Uint8Array, x: number, y: number, w: number, h: number): void {
+  let known = opened.get(doc);
+  if (!known) opened.set(doc, (known = new Map()));
+  let picture = known.get(bytes);
+  if (!picture) known.set(bytes, (picture = openPicture(doc, toBuffer(bytes))));
+  doc.image(picture as unknown as Buffer, x, y, { width: w, height: h });
+}
+
+/** The pictures that a PDF has already: a logo in the header is in the file once, not once for each page. */
+const opened = new WeakMap<PDFKit.PDFDocument, Map<Uint8Array, object>>();
+
+function openPicture(doc: PDFKit.PDFDocument, buf: Buffer): object {
+  if (isHuge(buf)) throw new Error("too many pixels");
+  const pixels = buf[0] === 0x89 ? readPng(buf) : undefined;
+  if (pixels) return pictureOf(doc, pixels);
+  const img = (doc as unknown as OpenableImageDoc).openImage(buf);
   const cs = jpegColorSpace(buf);
-  if (cs) {
-    const img = (doc as unknown as OpenableImageDoc).openImage(buf);
-    img.colorSpace = cs;
-    doc.image(img as unknown as Buffer, x, y, { width: w, height: h });
-  } else {
-    doc.image(buf, x, y, { width: w, height: h });
-  }
+  if (cs) img.colorSpace = cs;
+  return img;
+}
+
+/** What pdfkit makes of a file itself, from pixels: with transparency, that is a picture of its own. */
+function pictureOf(doc: PDFKit.PDFDocument, { width, height, channels, colours, alpha }: Pixels): object {
+  const picture = (bytes: Uint8Array, more: object): PDFKit.PDFKitReference => {
+    const ref = doc.ref({ Type: "XObject", Subtype: "Image", Width: width, Height: height, BitsPerComponent: 8, ...more });
+    ref.end(toBuffer(bytes));
+    return ref;
+  };
+  const mask = alpha && picture(alpha, { ColorSpace: "DeviceGray" });
+  const obj = picture(colours, { ColorSpace: channels === 3 ? "DeviceRGB" : "DeviceGray", ...(mask ? { SMask: mask } : {}) });
+  return { label: `I${++(doc as unknown as { _imageCount: number })._imageCount}`, width, height, obj };
 }
 
 /** Real JPEG colorspace from the SOF component count (DeviceGray/RGB/CMYK), or
@@ -678,14 +757,9 @@ function jpegColorSpace(b: Uint8Array): string | undefined {
 }
 
 function paintCellBorders(ctx: PaintCtx, cell: PlacedTableCell): void {
-  const { doc } = ctx;
   const { x, y, width: w, height: h } = cell;
-  if (cell.borders === undefined) {
-    doc.undash().lineWidth(1).strokeColor(DEFAULT_GRID_COLOR);
-    doc.rect(x + 0.5, y + 0.5, w, h).stroke();
-    return;
-  }
   const b = cell.borders;
+  if (b === undefined) return; // no lines: the helping grid of the screen isn't printed
   strokeCellEdge(ctx, b.top, x, y, x + w, y, 0, 1);
   strokeCellEdge(ctx, b.bottom, x, y + h, x + w, y + h, 0, -1);
   strokeCellEdge(ctx, b.left, x, y, x, y + h, 1, 0);

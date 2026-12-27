@@ -9,13 +9,15 @@
 
 import PDFDocument from "pdfkit";
 import type { Document } from "@cw/shared";
-import { detectTocHeadings, textOfRuns } from "@cw/shared";
-import type { PlacedBlock } from "../../layout/layoutTree";
+import { detectTocHeadings, soundDocument, textOfRuns } from "@cw/shared";
+import type { LayoutTree, PlacedBlock } from "../../layout/layoutTree";
 import type { LayoutEngineOptions } from "../../layout/engine";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
-import { installMeasureHost } from "../shared/measureHost";
-import { resolveFont, registerCustomFontBytes, clearCustomFontBytes } from "../shared/fontRegistry";
+import { installMeasureHost, loadCjkFor } from "../shared/measureHost";
+import { languageOf } from "../shared/language";
+import { headlineOf, propertiesOf, type DocumentProperties } from "../shared/properties";
+import { resolveFont, registerCustomFontBytes, clearCustomFontBytes, type ResolvedFont } from "../shared/fontRegistry";
 import {
   createFontRegistry,
   defaultFontRegistry,
@@ -23,8 +25,8 @@ import {
   type CustomFontPayload,
   type CustomFontRegistry,
 } from "../../fonts/customRegistry";
-import { paintBlock, paintLineNumbers, type PaintCtx } from "./paintBlock";
-import { segmentByFace } from "../shared/glyphFallback";
+import { paintBlock, paintLineNumbers, paintWatermark, type PaintCtx } from "./paintBlock";
+import { dividedAtKerns, segmentByFace, segmentWidth } from "../shared/glyphFallback";
 import {
   COLUMN_SEPARATOR_COLOR,
   FOOTNOTE_RULE_COLOR,
@@ -43,6 +45,10 @@ export interface RenderPdfOptions {
    *  the layout engine (re-asserted per pass), so concurrent renders never share CJK
    *  state. Absent / empty `cjkFallback` = no CJK fallback. */
   cjk?: LayoutEngineOptions;
+  /** For documents that have no title of their own. */
+  title?: string;
+  /** Called after each document of several. */
+  onDocument?: (done: number) => void | Promise<void>;
 }
 
 /** pdfkit's outline addItem accepts these at runtime (@types only declares
@@ -58,7 +64,14 @@ interface OutlineItemOptions {
  *  exports never share custom-font state, register this job's custom defs+bytes and
  *  make the registry active, then render. The registry's bytes are dropped (and the
  *  process default restored) in finally. */
-export async function renderPdf(doc: Document, opts: RenderPdfOptions = {}): Promise<ExportResult> {
+export async function renderPdf(model: Document, opts: RenderPdfOptions = {}): Promise<ExportResult> {
+  const doc = soundDocument(model);
+  const title = headlineOf(doc);
+  return renderPdfOf([doc], { ...(title ? { title } : {}), ...opts });
+}
+
+/** Several documents one after the other in one file, each with its own page numbers. */
+export async function renderPdfOf(docs: Iterable<Document>, opts: RenderPdfOptions = {}): Promise<ExportResult> {
   const fontReg = createFontRegistry();
   try {
     // Inside the try so the finally still restores the active registry and clears
@@ -68,36 +81,41 @@ export async function renderPdf(doc: Document, opts: RenderPdfOptions = {}): Pro
       fontReg.register(opts.fonts.defs);
       registerCustomFontBytes(opts.fonts.faces);
     }
-    return await renderPdfInner(doc, opts, fontReg);
+    return await renderPdfInner(docs, opts, fontReg);
   } finally {
     clearCustomFontBytes(fontReg);
     setActiveFontRegistry(defaultFontRegistry());
   }
 }
 
-async function renderPdfInner(doc: Document, opts: RenderPdfOptions, fontReg: CustomFontRegistry): Promise<ExportResult> {
+async function renderPdfInner(docs: Iterable<Document>, opts: RenderPdfOptions, fontReg: CustomFontRegistry): Promise<ExportResult> {
   await installMeasureHost();
   // Imported after the host is installed: the engine measures lazily at layout(),
   // but this keeps the ordering contract explicit and avoids any module-load DOM.
   const { createLayoutEngine } = await import("../../layout/engine");
+  const engine = createLayoutEngine(fontReg, opts.cjk);
   // layout() re-asserts fontReg + this job's CJK fallback/locale (no await between it
   // and the paint loop), so the whole resolution span sees this job's config even if
   // another job swapped the active state during the awaits above.
-  const tree = createLayoutEngine(fontReg, opts.cjk).layout(doc);
-
   const warnings = new WarningSink();
   const images = opts.images ?? {};
   // font:false skips pdfkit's eager Helvetica.afm load (a Node `fs` read that
   // throws in the browser worker, where fs is unavailable) — we always register
   // and select bundled fonts before drawing any text.
-  const pdf = new PDFDocument({ autoFirstPage: false, compress: true, font: false } as unknown as ConstructorParameters<
+  const rest = docs[Symbol.iterator]();
+  let next = rest.next();
+  // The first speaks for all: letters are made of one document.
+  const { author, subject, keywords, title = opts.title } = next.done ? {} as DocumentProperties : propertiesOf(next.value);
+  const lang = next.done ? undefined : languageOf(next.value);
+  const info = { ...(title ? { Title: title } : {}), ...(author ? { Author: author } : {}), ...(subject ? { Subject: subject } : {}), ...(keywords ? { Keywords: keywords } : {}) };
+  const about = { info, displayTitle: title !== undefined, ...(lang ? { lang } : {}) };
+  const pdf = new PDFDocument({ autoFirstPage: false, compress: true, font: false, ...about } as unknown as ConstructorParameters<
     typeof PDFDocument
   >[0]);
   const bytesPromise = collect(pdf);
 
   const registered = new Set<string>();
-  const fontName = (family: string, bold: boolean, italic: boolean): string => {
-    const r = resolveFont(family, bold, italic);
+  const register = (r: ResolvedFont, family: string): string => {
     if (!registered.has(r.file)) {
       pdf.registerFont(r.file, toBuffer(r.bytes));
       registered.add(r.file);
@@ -105,7 +123,44 @@ async function renderPdfInner(doc: Document, opts: RenderPdfOptions, fontReg: Cu
     }
     return r.file;
   };
+  const fontName: PaintCtx["font"] = (family, bold, italic) => register(resolveFont(family, bold, italic), family);
+  const missing = new Set<string>();
+  const textSegments: DrawTo["textSegments"] = (text, family, bold, italic) => {
+    const primary = resolveFont(family, bold, italic);
+    register(primary, family);
+    return segmentByFace(text, primary).flatMap(dividedAtKerns).map((seg) => {
+      if (seg.missing) missing.add(seg.missing);
+      return { text: seg.text, pdfkitName: register(seg.face, family), widthAt: (sizePx) => segmentWidth(seg, sizePx) };
+    });
+  };
 
+  let pages = 0;
+  let done = 0;
+  for (; !next.done; next = rest.next()) {
+    const doc = next.value;
+    if (opts.cjk?.cjkFallback !== "") await loadCjkFor(doc);
+    pages += drawDocument(pdf, doc, engine.layout(doc), { pages, letter: done, images, warnings, fontName, textSegments });
+    await opts.onDocument?.(++done);
+  }
+
+  for (let i = 0; i < missing.size; i++) warnings.warn("character-missing", [...missing].join(" "));
+  pdf.end();
+  const bytes = await bytesPromise;
+  return { bytes, warnings: warnings.list() };
+}
+
+interface DrawTo {
+  /** Pages and documents that are in the file already. */
+  pages: number;
+  letter: number;
+  images: ImageBytes;
+  warnings: WarningSink;
+  fontName: PaintCtx["font"];
+  textSegments: NonNullable<PaintCtx["textSegments"]>;
+}
+
+/** Adds the pages of one document, and says how many. */
+function drawDocument(pdf: PDFKit.PDFDocument, doc: Document, tree: LayoutTree, { pages: before, letter, images, warnings, fontName, textSegments }: DrawTo): number {
   // --- internal navigation -------------------------------------------------
   // Targets = every bookmark-start block ∪ every TOC entry's heading. Each gets
   // a named destination at its top (keyed by blockId); TOC targets and "#anchor"
@@ -126,8 +181,9 @@ async function renderPdfInner(doc: Document, opts: RenderPdfOptions, fontReg: Cu
   };
   for (const page of tree.pages) indexPositions(page.blocks, page.index);
 
+  const prefix = letter > 0 ? `b${letter}_` : "b_"; // letters have the same ids
   const destName = (blockId: string): string | undefined =>
-    targetBlockIds.has(blockId) && pos.has(blockId) ? `b_${blockId}` : undefined;
+    targetBlockIds.has(blockId) && pos.has(blockId) ? `${prefix}${blockId}` : undefined;
 
   // Destinations grouped by the page they live on — registered while that page
   // is current (addNamedDestination anchors to pdf.page and ignores the CTM).
@@ -137,30 +193,13 @@ async function renderPdfInner(doc: Document, opts: RenderPdfOptions, fontReg: Cu
     if (!p) continue;
     let list = destsByPage.get(p.pageIndex);
     if (!list) destsByPage.set(p.pageIndex, (list = []));
-    list.push({ name: `b_${id}`, y: p.y });
+    list.push({ name: `${prefix}${id}`, y: p.y });
   }
 
   const ctx: PaintCtx = {
     doc: pdf,
     font: fontName,
-    textSegments: (text, family, bold, italic) => {
-      // Resolve + register the primary face (same logic as fontName).
-      const primary = resolveFont(family, bold, italic);
-      if (!registered.has(primary.file)) {
-        pdf.registerFont(primary.file, toBuffer(primary.bytes));
-        registered.add(primary.file);
-        if (primary.substituted) warnings.warn("font-substituted", family);
-      }
-      // Split by face and register any fallback faces used so they are
-      // subset-embedded in the PDF alongside the primary face.
-      return segmentByFace(text, primary).map((seg) => {
-        if (!registered.has(seg.face.file)) {
-          pdf.registerFont(seg.face.file, toBuffer(seg.face.bytes));
-          registered.add(seg.face.file);
-        }
-        return { text: seg.text, pdfkitName: seg.face.file, font: seg.face.font };
-      });
-    },
+    textSegments,
     image: (src) => images[src],
     warn: (code, detail) => warnings.warn(code, detail),
     destName: (ref) => {
@@ -191,14 +230,17 @@ async function renderPdfInner(doc: Document, opts: RenderPdfOptions, fontReg: Cu
       pdf.undash();
     }
 
+    if (page.watermark) paintWatermark(ctx, page.watermark);
+
+    // Word has headers and footers under the text of the page.
+    for (const b of [...(page.header ?? []), ...(page.footer ?? [])]) paintBlock(ctx, b);
+
     for (const block of page.blocks) paintBlock(ctx, block);
 
     // column separator rules (w:cols/@w:sep).
-    if (page.columnSeparatorsX) {
+    for (const rule of page.columnRules ?? []) {
       pdf.undash().lineWidth(1).strokeColor(COLUMN_SEPARATOR_COLOR);
-      for (const x of page.columnSeparatorsX) {
-        pdf.moveTo(x + 0.5, page.contentTopPx).lineTo(x + 0.5, page.contentBottomPx).stroke();
-      }
+      pdf.moveTo(rule.x + 0.5, rule.top).lineTo(rule.x + 0.5, rule.bottom).stroke();
     }
 
     for (const ruleY of [page.footnoteRuleY, page.endnoteRuleY]) {
@@ -213,17 +255,11 @@ async function renderPdfInner(doc: Document, opts: RenderPdfOptions, fontReg: Cu
 
     if (page.lineNumbers) paintLineNumbers(ctx, page.lineNumbers);
 
-    if (page.header) for (const b of page.header) paintBlock(ctx, b);
-    if (page.footer) for (const b of page.footer) paintBlock(ctx, b);
-
     pdf.restore();
   }
 
-  addOutline(pdf, doc, pos);
-
-  pdf.end();
-  const bytes = await bytesPromise;
-  return { bytes, warnings: warnings.list() };
+  addOutline(pdf, doc, pos, before);
+  return tree.pages.length;
 }
 
 /** Build the PDF document outline (bookmarks panel) from the document's headings,
@@ -233,6 +269,7 @@ function addOutline(
   pdf: PDFKit.PDFDocument,
   doc: Document,
   pos: Map<string, { pageIndex: number; y: number }>,
+  before: number,
 ): void {
   const headings = detectTocHeadings(doc, undefined, 9);
   if (headings.length === 0) return;
@@ -242,8 +279,8 @@ function addOutline(
     if (!p) continue;
     while (stack.length > 0 && stack[stack.length - 1]!.level >= level) stack.pop();
     const parent = stack.length > 0 ? stack[stack.length - 1]!.item : pdf.outline;
-    const title = textOfRuns(block.runs).trim() || "(untitled)";
-    const opts: OutlineItemOptions = { pageNumber: p.pageIndex, top: p.y * PT, fit: false, expanded: true };
+    const title = textOfRuns(block.runs).replace(/\v/g, " ").trim() || "(untitled)";
+    const opts: OutlineItemOptions = { pageNumber: before + p.pageIndex, top: p.y * PT, fit: false, expanded: true };
     const item = parent.addItem(title, opts);
     stack.push({ level, item });
   }

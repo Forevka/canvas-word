@@ -74,7 +74,7 @@ const P_OPEN = /<w:p(?:\s[^>]*)?>/g;
 
 interface TocRegion { pStart: number; pEnd: number; instr: string }
 
-/** Find the first `TOC` field and the paragraph span [begin's <w:p> … end's </w:p>]. */
+/** Find the first `TOC` field (not a list of figures) and the paragraph span [begin's <w:p> … end's </w:p>]. */
 function findTocRegion(xml: string): TocRegion | null {
   const stack: { instr: string; beginIdx: number }[] = [];
   let beginIdx = -1, endIdx = -1, instr = "";
@@ -84,7 +84,7 @@ function findTocRegion(xml: string): TocRegion | null {
     if (m[1] === "begin") stack.push({ instr: "", beginIdx: m.index });
     else if (m[1] === "end") {
       const f = stack.pop();
-      if (f && beginIdx < 0 && /\bTOC\b/.test(f.instr)) {
+      if (f && beginIdx < 0 && /\bTOC\b/.test(f.instr) && !parseTocInstruction(f.instr).captions) {
         beginIdx = f.beginIdx;
         endIdx = m.index + m[0].length;
         instr = f.instr;
@@ -188,6 +188,7 @@ export function generateTocInDocx(docxBytes: Uint8Array, opts: TocOptions = {}):
   const nameByBlock = new Map<string, string>();
   for (const [name, range] of Object.entries(doc.bookmarks ?? {})) {
     const cur = nameByBlock.get(range.start.blockId);
+    if (name.startsWith("_Ref")) continue; // a cross-reference's
     if (!cur || (!cur.startsWith("_Toc") && name.startsWith("_Toc"))) nameByBlock.set(range.start.blockId, name);
   }
   const headingStyleIds = new Set<string>();
@@ -239,7 +240,7 @@ export function generateTocInDocx(docxBytes: Uint8Array, opts: TocOptions = {}):
     if (!p.numText || !p.anchor) continue;
     const blk = blockByBookmark.get(p.anchor);
     const page = blk !== undefined ? pageOfBlock.get(blk) : undefined;
-    p.numText = page !== undefined ? String(page) : "";
+    p.numText = page ?? "";
   }
 
   // Pass 2: final splice with real numbers, into the original XML.

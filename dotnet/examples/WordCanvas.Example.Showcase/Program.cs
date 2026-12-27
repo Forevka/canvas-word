@@ -48,12 +48,15 @@ var builder = engine.NewBuilder(new CreateOptions { PageSize = PageSizeName.Lett
     // Document-level default tab interval (w:defaultTabStop) — 0.75in instead of the
     // engine's 0.5in fallback (#63); the tab-stop demo below visibly honors it.
     .DefaultTabStop(72)
+    .WordGoal(5000)
 
     // Title + subtitle + Table of Contents.
     .Paragraph("canvas-word", p => p.Align(TextAlign.Center).Font("Arial, sans-serif").FontSize(32).Bold().Color(Ink))
     .Paragraph("a canvas-rendered, page-accurate Word editor — rebuilt by the C# builder", p => p.Align(TextAlign.Center).Italic().Color("#5f6368"))
     .Paragraph("Table of Contents", p => p.Bold().FontSize(20).Color(Ink))
     .TableOfContents(new TocOptions { MaxLevel = 2 })
+    .Paragraph("Figures", p => p.Bold().FontSize(20).Color(Ink))
+    .ListOfCaptions("Figure")
 
     // ---- Fields ----
     .Paragraph("Fields", p => p.WithStyle("Heading1"))
@@ -79,6 +82,22 @@ var builder = engine.NewBuilder(new CreateOptions { PageSize = PageSizeName.Lett
         .Text(", and a ")
         .Text("hyperlink", new CharStyle { Link = "https://forevka.dev", Color = "#0b57d0", Underline = true })
         .Text("."))
+    // Sources, citations and the list of sources (Word keeps all three live).
+    .Sources(
+        new Source
+        {
+            Tag = "Marsh2021", Type = SourceType.Article, Title = "How long documents get written", Author = [new SourceName { Family = "Marsh", Given = "Elena" }, new SourceName { Family = "Oduya", Given = "Tobias" }],
+            ContainerTitle = "Journal of Invented Studies", Year = "2021", Volume = "14", Issue = "2", Pages = "101–118",
+        },
+        new Source { Tag = "Halloran2018", Type = SourceType.Book, Title = "The patient page", Author = [new SourceName { Family = "Halloran", Given = "Ruth" }], Publisher = "Harbour Press", Year = "2018" })
+    .CitationStyle(CitationStyle.Apa)
+    .Paragraph(p => p
+        .Text("Sources are cited in the text ")
+        .Citation(new CitationItem { Tag = "Marsh2021", Locator = "104" })
+        .Text(", several at once if need be ")
+        .Citation("Marsh2021", "Halloran2018")
+        .Text(", and the list of sources follows by itself."))
+    .Bibliography()
     // Cross-references + in-document links give the bookmark above a consumer.
     .Paragraph(p => p
         .Text("Cross-reference — the bookmark above is referable: ")
@@ -491,6 +510,13 @@ var builder = engine.NewBuilder(new CreateOptions { PageSize = PageSizeName.Lett
         new EquationOptions { Align = EquationAlign.Right })
     .Paragraph("Equations can be drag-resized in the editor; the scale round-trips to .docx:")
     .Equation("E = mc^2", new EquationOptions { Scale = 1.6 })
+    .Paragraph("Numbered equations count through the document, and text can refer to them:")
+    .Equation("a^2 + b^2 = c^2", new EquationOptions { Numbered = true, Bookmark = "pythagoras" })
+    .Paragraph(p => p
+        .Text("As ").CrossReference("pythagoras").Text(" says, and as ").CrossReference("triangle").Text(" shows ")
+        .CrossReference("triangle", ReferenceKind.Position).Text(":"))
+    .Shape(ShapePreset.Triangle, new ShapeOptions { WidthPx = 160, HeightPx = 90, Align = TextAlign.Center })
+    .Caption("Figure", "A triangle", new CaptionOptions { Bookmark = "triangle" })
 
     // ---- Right-to-left / bidirectional ----
     // NOTE: .Direction(Rtl) drives a true bidi (OOXML w:bidi) layout. We demo it with
@@ -532,7 +558,16 @@ var builder = engine.NewBuilder(new CreateOptions { PageSize = PageSizeName.Lett
     // This break ENDS the line-numbered section: its w:type is oddPage and its
     // sectPr carries the w:lnNumType that numbered every line above.
     .SectionBreak(new SectionBreakOptions { BreakType = SectionBreakType.OddPage, LineNumbering = new LineNumbering { CountBy = 1, Restart = LineNumberRestart.NewPage } })
-    .Paragraph("Line numbering is a per-section property, so this closing line — in the final, unnumbered section — has no margin numbers.")
+    // ---- Columns on the same page (continuous sections) ----
+    .Paragraph("Columns in the middle of a page", p => p.WithStyle("Heading1"))
+    .Paragraph("Continuous section breaks let a part of a page have columns of its own, as under the abstract of a paper. The columns below are as long as each other, and the text goes on across the page after them.")
+    .SectionBreak()
+    .Paragraph(Repeat(Lorem, 3), p => p.Align(TextAlign.Justify))
+    .Paragraph(Repeat(Lorem, 2), p => p.Align(TextAlign.Justify))
+    .Paragraph(Repeat(Lorem, 2), p => p.Align(TextAlign.Justify))
+    .SectionBreak(new SectionBreakOptions { BreakType = SectionBreakType.Continuous, Columns = new ColumnsSpec(2, 36) })
+    .PageSetup(new PageSetup { BreakType = SectionBreakType.Continuous })
+    .Paragraph("Line numbering and columns are properties of a section, so this closing line, in the final one, has neither.")
 
     // ---- Header + footer with page fields ----
     .Header(h => h.Paragraph(p => p.Font("Arial, sans-serif").FontSize(11)

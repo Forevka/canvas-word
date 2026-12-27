@@ -58,8 +58,28 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
   they are sent when the connection returns. Listen to `connectionChanged`
   (`{ state, pending }`) to show it yourself. Closing the tab with unsent edits asks
   the user first.
+- **What the server refuses** isn't lost. A comment or reply goes back to where it was
+  written, or into a message that stays, and `refused` tells you
+  (`{ docId, status, message, what, text, settled }`). That text is only on the page, so
+  before you replace the editor, wait until the promise `settled` resolves (it was sent
+  again, copied or discarded) and `pending` is 0:
+
+  ```js
+  const kept = new Set();
+  editor.on("refused", ({ settled }) => {
+    if (!settled) return; // nothing was written
+    kept.add(settled);
+    settled.then(() => kept.delete(settled));
+  });
+  ```
+
+  A refused edit of the text ends the connection: `connectionChanged` says `failed`, with
+  `pending` above 0. The document stays on the page. The editor offers a copy, and to undo that edit and
+  save the rest, after which it says `online` again. If you offer a copy yourself, use
+  `exportDocx({ tracked: "keep" })`; without `tracked`, comments and suggestions are left out.
 - **A document that can't be opened** leaves an empty, view-only page and emits
-  `loadError`.
+  `loadError`, also when the server sends nothing for 60 seconds. A slow line is no
+  problem as long as something arrives.
 
 ## Living inside your page
 
@@ -76,11 +96,14 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
   [`fonts/LICENSES.md`](../frontend/src/export/shared/fonts/LICENSES.md) before
   redistributing them.
 
-- **Keyboard.** Alt+F10 goes from the document to the toolbar, Escape goes back. Escape
-  and then Tab leaves the document, for whatever comes next on your page.
+- **Keyboard.** With the focus in the document, the editor uses the shortcuts that Ctrl+/ lists, some of which are
+  the browser's (Ctrl+K, Ctrl+R, Ctrl+P). Bind one in `commands` to have it for yourself. Alt+F10 goes from the document to the toolbar, Escape goes back. Tab
+  belongs to the text: it puts in a tab, indents at the start of a paragraph and goes from cell to cell. Escape and
+  then Tab (or Shift+Tab) leaves the document, for whatever comes next on your page; so does Tab alone in text that can only be read. Coming from your page, Tab first reaches
+  "Skip to the document", then the toolbar, which is a single stop with the arrow keys inside.
 - **Spelling** is up to you: `spellcheck: { check(words, language) }` gets the words on
-  screen and returns the wrong ones. For a dictionary in the browser, serve a pair of
-  Hunspell files (such as those of the npm package `dictionary-en`):
+  screen, or those of the whole document as the user goes through it with F7, and returns
+  the wrong ones. For a dictionary in the browser, serve a pair of Hunspell files (such as those of the npm package `dictionary-en`):
 
   ```ts
   import { localSpellcheck } from "@forevka/wordcanvas/spellcheck";
@@ -97,9 +120,74 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
   spellcheck.destroy();
   ```
 
-  It suits English and similar languages. Dictionaries of languages with very many word
-  forms, such as Hungarian or Turkish, take it a long time and a lot of memory to read;
-  use a service for those.
+  It is for English; try any other language before you ship it. German and others that write
+  compounds as one word don't work: it takes "Haustür" for a mistake. Dictionaries with very
+  many word forms, such as those of Italian, Portuguese, Hungarian or Turkish, take it too
+  long to read. Use a service for those.
+
+## Leaving features out
+
+`features` takes whole features out of the editor, wherever it offers them: ribbon, minimal bar, "/" and "+" menus,
+context menus, floating bars, command palette, version history. Tabs and groups with nothing left in them go too.
+
+```ts
+const editor = new WordCanvas({
+  container,
+  features: { captions: false, mailMerge: false },
+  onFeatureUsed: (feature) => stats.count(feature),
+});
+await editor.setFeatures({ mailMerge: false }); // later; replaces what was set before
+```
+
+| Key | What it is |
+| --- | --- |
+| `captions` | Captions, lists of figures, cross-references, equation numbers, heading numbers |
+| `mailMerge` | The Mailings tab |
+| `compare` | Review ▸ Compare, and "Compare with now" of the version history |
+| `citations` | Sources, citations, bibliographies |
+| `watermark` | Layout ▸ Watermark. In a document that has one, it stays, and only removes it |
+
+- All are on unless they are `false`.
+- **Documents stay as they are.** Captions and citations that are in one are shown, numbered, printed and saved as before.
+  They can be deleted, and lists of them updated.
+- **Your own calls work all the same**: `compareWith()` compares, also with `compare: false`.
+- `onFeatureUsed` says that somebody used a feature: put in a caption, list, cross-reference, number, citation,
+  bibliography or watermark, finished letters, or saw a comparison, also one of `compareWith()`. It is called at most once for each while the editor
+  lives, and not for undo, for opened files or for what others do. It is told the name of the feature, nothing else.
+- To move or remove single buttons of the ribbon, see [RIBBON.md](RIBBON.md).
+
+## Citing sources
+
+Citing works without any setup: sources are kept in the document. The `citations` option adds what only your app can
+give. Each part is optional, and what you leave out is not offered.
+
+```ts
+new WordCanvas({
+  container,
+  citations: {
+    // Find a source by a DOI, an ISBN, an arXiv id, a web address or a title.
+    // The editor makes no request of its own, so ask your backend here.
+    lookup: async (query) => (await fetch(`/api/sources?q=${encodeURIComponent(query)}`)).json(),
+    // The user's own sources, for all of their documents.
+    library: {
+      list: (query) => myLibrary.search(query),
+      add: (source) => myLibrary.save(source),
+    },
+    styles: ["apa", "harvard", "ieee"], // default: all seven
+    defaultStyle: "harvard",            // for documents that cite nothing yet
+  },
+});
+```
+
+- In a collaborative document people can cite once the server speaks version 2 of the [protocol](PROTOCOL.md): an older one
+  would lose the sources.
+- A `Source` is close to CSL-JSON. `parseCslJson`, `parseBibtex` and `parseRis` of `@forevka/wordcanvas/citations` make
+  one from what most services return, and they run on Node too. `readSources` reads any of the three and also says how
+  many entries it left out (`skipped`), because nothing in them names a work.
+- If a promise is rejected, the user reads that it didn't work right now. Tell them more yourself if you can.
+- The box that cites has "Keep in my library" for a source that was looked up or typed in. It is ticked until the user
+  unticks it, so `add` may be given a source that the library has already.
+- Sources taken from the library are copied into the document. Changing one there doesn't change the library.
 
 ## Changing the public API
 

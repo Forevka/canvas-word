@@ -2,25 +2,30 @@
 // One-way data flow: input -> command -> transaction -> applyOp* -> new state
 // -> incremental layout -> paint + caret + proxy reposition (same frame).
 
+import { ownLocale } from "./ui/dateForms";
+import { namesEastAsianFont } from "./fonts/naturalHeights";
 import { describeCaretMove, type CaretPlace } from "./a11y/caret";
-import { createSpelling, type SpellcheckOptions, type Word } from "./spellcheck/spellcheck";
+import { createSpelling, withoutDeleted, type SpellcheckOptions, type Word } from "./spellcheck/spellcheck";
 import { createSurfaceManager, type SurfaceManager } from "./ui/surfaceManager";
 import type { Block, CharStyle, Document, EmphasisMark, ImageBlock, Paragraph, ParaStyle, ShapeBlock, ShapePreset, TableBlock, UnderlineStyle } from "@cw/shared";
-import { BAND_CONTAINERS, defaultStylesheet, parseTocInstruction, styleById, styleType } from "@cw/shared";
-import type { DocPosition, DocSelection, UserInfo } from "@cw/shared";
+import { isInCell, joinLines, parseTocInstruction } from "@cw/shared";
+import type { CommentThread, DocPosition, DocSelection, UserInfo } from "@cw/shared";
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
-import { ZOOM_STEP } from "./uiConstants";
-import { adoptDocument, applyEdit, completeOp, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
-import { bandParagraphs, blockById, buildTableGrid, containerListOf, gridOriginOfCell, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, styleAtRuns, styleOfCharAt, textOfRuns } from "@cw/shared";
+import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
+import { soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, onlyOnce, shareStyles, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes } from "@cw/shared";
+import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
+import { displayDocument, isBibliography, isContentsEntry, sameShown, struckText, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData, mapSuggestion, mapThread, type MapPosition, styleInPlaceOf, withTableLines, applyOps, navigableBandParagraphs, tableById, applyOp, bytesToBase64 } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
-import { createLayoutEngine, type LayoutEngine } from "./layout/engine";
+import { uuid } from "./app/uuid";
+import { createLayoutEngine, rowMargins, type LayoutEngine } from "./layout/engine";
 import {
   caretRect,
   documentEdges,
   lineEdges,
   cellRangeRects,
   comparePositions,
+  isWithin,
   hitTest,
   hitTestCell,
   hitTestEquation,
@@ -28,8 +33,14 @@ import {
   inlineEquationAt,
   hitTestSelectableObject,
   linkAt,
+  placedHeight,
+  struckAt,
   objectRect,
   listSelectableObjects,
+  scopesOf,
+  caretAnywhere,
+  rectsEverywhere,
+  storyTree,
   selectionRects,
   type ColumnBoundaryHit,
   type RowBoundaryHit,
@@ -37,43 +48,62 @@ import {
   type BandScope,
   type Rect,
 } from "./layout/geometry";
+import { tokensOn } from "./layout/tokens";
 import type { LayoutTree, Page, PlacedBlock } from "./layout/layoutTree";
-import { pageOfBlock } from "./layout/pages";
+import { getPages } from "./layout/pages";
 import { computeTocEdits } from "./recalc/recalcToc";
 import { createSdtPopup } from "./editor/sdtPopup";
-import { createCommentController } from "./editor/commentController";
-import { createPaintLayer, type RemoteCaret, type PaintLayerOptions } from "./paint/renderer";
+import { findMatches, type FindQuery, type Match } from "./editor/find";
+import { createCommentController, type CommentDraft } from "./editor/commentController";
+import { createPaintLayer, type RemoteCaret, type PaintLayerOptions, type ReviewDecorations } from "./paint/renderer";
+import { scrollAlong, seenOf, seenOfWindow } from "./paint/intoView";
 import { createChildDocument, type ChildDocument, type StyleContext } from "./child/childDocument";
 export type { ChildDocument, ChildContent, ChildRenderOptions, ChildEditorHandle, StyleContext } from "./child/childDocument";
 import { createSelectionController } from "./input/selectionController";
+import { nextReviewStop, reviewStops, wordAt, type ReviewKind, type ReviewStop } from "./editor/reviewStops";
 import { createObjectFrame } from "./input/objectController";
 import { bandRegionRect, createBandHoverController } from "./input/bandHoverController";
-import { createImeProxy } from "./input/imeProxy";
-import { createKeymapHandler, type StyleKey } from "./input/keymap";
-import { extractFragment, fragmentToHtml, fragmentToPlainText, htmlToFragment, tableRectToClipboard, type DocFragment } from "./input/clipboard";
+import { clipOf, createImeProxy, type Clip } from "./input/imeProxy";
+import { createKeymapHandler, inField, type StyleKey } from "./input/keymap";
+import { copyCells, copyObjects, copyRange, type DocFragment, type Flavors } from "./input/clipboard";
+import { copyIn, isLast, putOn, recall, recallCopy, remember, type Copied } from "./input/ownClipboard";
+import { hasMath, parsePasted, type MathReader, type Pasted } from "./input/pasteHtml";
+import { storeImage, storePasted } from "./input/pasteImages";
+import { insertPasted, pastedImages, plainLines, plainTable } from "./editor/paste";
+import { blankBand, useOfBlank, withBlank, withInsertion, type BlankBand } from "./editor/blankBand";
+import { linkOf } from "./editor/links";
+import { autoformat, isOnByDefault, type AutoformatRule } from "./editor/autoformat";
 import { parseOoxmlFragment } from "./import/docx/fragment";
-import { mediaUrl, registerMediaBytes } from "./media/store";
+import { mediaStore, mediaUrl, registerMediaBytes } from "./media/store";
 import { importDocx } from "./import/docx/importDocx";
 import { showContextMenu, type ContextMenuHandle, type MenuEntry } from "./ui/contextMenu";
-import { showSdtInspector, type SdtInspectorData, type SdtInspectorHandle } from "./ui/sdtInspector";
-import { showFieldConstructor } from "./ui/fieldConstructor";
+import { createFeatures, isReference, type Feature, type Features } from "./features";
+import { lazyDialog } from "./ui/lazyDialog";
+import type { SdtInspectorData, SdtInspectorHandle } from "./ui/sdtInspector";
+import type { FieldConstructorOptions } from "./ui/fieldConstructor";
 import { showInputDialog } from "./ui/inputDialog";
 // Lazy: the equation editor carries the LaTeX toolchain — load it on the
-// context-menu click, not in the core editor chunk (see editorApp.ts). Guarded
-// against double-invocation while the chunk loads (two fast clicks must not open
-// two dialogs) and against a failed chunk load (offline embedder).
-let equationEditorLoading = false;
-const withEquationEditor = (use: (mod: typeof import("./ui/equationEditor")) => void): void => {
-  if (equationEditorLoading) return;
-  equationEditorLoading = true;
-  import("./ui/equationEditor")
-    .then(use)
-    .catch((e: unknown) => console.warn("[wordcanvas] failed to load the equation editor:", e))
-    .finally(() => { equationEditorLoading = false; });
-};
-import { showTocProperties } from "./ui/tocProperties";
-import { showStyleManager, type StyleManagerHandle } from "./ui/styleManager";
-import { showTableProperties, type BorderStyleName, type CellTextDir, type TablePropertiesHandle } from "./ui/tableProperties";
+// context-menu click, not in the core editor chunk (see editorApp.ts).
+const withEquationEditor = lazyDialog(() => import("./ui/equationEditor"));
+// So are other large dialogs that are opened now and then.
+const withFieldConstructor = lazyDialog(() => import("./ui/fieldConstructor"));
+const withReferenceDialogs = lazyDialog(() => import("./ui/referenceDialogs"));
+const withStyleManager = lazyDialog(() => import("./ui/styleManager"));
+const withTableProperties = lazyDialog(() => import("./ui/tableProperties"));
+const withCitationDialogs = lazyDialog(() => import("./ui/citations"));
+const withSdtInspector = lazyDialog(() => import("./ui/sdtInspector"), true);
+const withOutdatedDialog = lazyDialog(() => import("./ui/outdatedDialog"), true);
+const withTocProperties = lazyDialog(() => import("./ui/tocProperties"), true);
+// Ready before somebody copies, as a copy event doesn't wait, or pastes, so that what is typed
+// right after that comes after it.
+let ownClip: typeof import("./input/ownClip") | null = null;
+const loadOwnClip = (): Promise<void> => import("./input/ownClip").then((m) => void (ownClip = m), () => {});
+/** What reads formulas; null if it couldn't be loaded. */
+let pasteMath: MathReader | null | undefined;
+import { captionSuggestion, equationHasNumber, numberEquationCmd, removeCaptionListCmd, updateCaptionListCmd } from "./editor/referenceCommands";
+import { listsFileAnew, updateContentsCmd } from "./editor/outdated";
+import type { StyleManagerHandle } from "./ui/styleManager";
+import type { BorderStyleName, CellTextDir, TablePropertiesHandle } from "./ui/tableProperties";
 import { createA11yMirror, imageName } from "./a11y/mirror";
 import { shapeAccessibleName, describeShapeSelected, describeShapeMoved, describeShapeRotated } from "./a11y/shapeAnnounce";
 import {
@@ -87,9 +117,9 @@ import {
   fieldAtPosition,
   insertContentControl,
   insertText,
-  insertFragment,
   deleteBackward,
   deleteForward,
+  deleteToType,
   deleteImage,
   removeBlockObject,
   findTableById,
@@ -97,6 +127,7 @@ import {
   insertTableRowCmd,
   fieldAtBlock,
   insertFieldCmd,
+  insertPageNumberLine,
   editFieldCmd,
   editEquationCmd,
   editInlineEquationCmd,
@@ -105,7 +136,7 @@ import {
   setEquationScaleCmd,
   updateFieldCmd,
   type CrossRefResolvers,
-  updateTocFieldCmd,
+  updateTocTextCmd,
   setTocSwitchesCmd,
   mergeCellsCmd,
   replaceFieldResultCmd,
@@ -113,7 +144,6 @@ import {
   setCellsShadingCmd,
   removeContentControl,
   wrapImageInContentControl,
-  replaceBackAndInsert,
   replaceSdtContent,
   replaceSdtBlockSpan,
   replaceSdtCellContent,
@@ -123,6 +153,12 @@ import {
   inlineSdtAtPosition,
   sdtStackAtPosition,
   setAlignment,
+  adjustIndentCmd,
+  isParagraphSelected,
+  tabIndent,
+  steppedFontSize,
+  stepFontSize as stepFontSizeCmd,
+  toggleVerticalAlign,
   setCharStyle as setCharStyleCmd,
   setImageProps,
   setShapeProps,
@@ -138,6 +174,7 @@ import {
   groupShapes,
   ungroupShape,
   insertTextBox as insertTextBoxCmd,
+  caretBehindObject,
   insertShape as insertShapeCmd,
   clampAnchorOffsetToPage,
   addShapeText,
@@ -148,7 +185,6 @@ import {
   setTableColFractionsCmd,
   setTableWidthModeCmd,
   splitParagraph,
-  applyNamedStyle,
   toggleCharStyle,
   toggleList,
   toggleSdtCheckbox,
@@ -161,27 +197,46 @@ import {
   setRowHeightAtSelectionCmd,
   setRowPropsCmd,
   setTablePropsAtSelectionCmd,
+  besideFormChoice,
+  allSoFar,
+  keepingFormField,
+  overPlaceholder,
+  selectedTemporary,
+  cellRoomPx,
+  selectedFormField,
+  splitAtFormField,
 } from "./editor/commands";
+import { citationAtPosition, citationsWithoutSource, citingNow, insertBibliographyCmd, keepingCited, onlyOwnEdits, outsideCitations, removeCitationCmd, setBibliographyCmd, withStyle } from "./editor/citations";
+import type { CitedAtCaret } from "./ui/citationContextToolbar";
+import { firstStyle, type CitationEnv, type CitationsOptions } from "./ui/citations/host";
 import type { SdtType } from "@cw/shared";
+import { mathToPlainText } from "@cw/shared";
 import { ICONS } from "./ui/icons";
-import type { CellSelection, Command, EditMode, EditorState, Transaction } from "./editor/state";
+import { type CellSelection, type Command, type EditMode, type EditorState, type Transaction } from "./editor/state";
 import { UndoManager, type UndoEntry } from "./editor/undo";
+import { cellsIn, endPast, peersPast, selectionIn, selectionPast, type PeerSelection } from "./sync/caret";
 import { ChangeRecorder, type ChangeSink } from "./sync/changeRecorder";
 import type { Change, ChangeOrigin } from "@cw/shared";
 import {
   applyReviewOp,
+  byParagraph,
+  cutBy,
   emptyReview,
-  gcStructuralReviewLayer,
+  rangesOf,
   rebaseReview,
+  untangled,
   type Fragment,
   type ReviewLayer,
   type ReviewOp,
   type ReviewOpEnvelope,
 } from "@cw/shared";
-import { intercept } from "./review/intercept";
-import { decorate } from "./review/decorate";
+import { forgetWidths } from "./layout/prepareCache";
+import { intercept, unsuggested } from "./review/intercept";
+import { decorate, rowPutBy } from "./review/decorate";
+import { createDeletedView } from "./review/deletedView";
+import { together } from "./review/together";
 import { resolveDecorations, type DecorationSpec } from "./decorations";
-import { acceptSuggestion, rejectSuggestion, acceptAllSuggestions, rejectAllSuggestions, type Resolution } from "@cw/shared";
+import { acceptSuggestion, rejectSuggestion, acceptAllSuggestions, rejectAllSuggestions, settledWith, shownSuggestions, type Resolution } from "@cw/shared";
 
 /** Editor mode: edit (normal), suggest (edits become tracked-change records), or
  *  view (read-only — every mutation is a no-op; the old `readonly:true`).
@@ -190,6 +245,8 @@ export type { EditMode };
 
 export type { ReviewOpEnvelope };
 
+/** The formatting at the caret. Before there is one, that of the document's beginning, where
+ *  the first caret goes. */
 export interface CurrentFormat {
   styleId: string | null;
   fontFamily: string | null;
@@ -281,6 +338,8 @@ export interface Editor {
   focus(): void;
   getDocument(): Document;
   getSelection(): DocSelection | null;
+  /** The selected text by paragraph, also when table cells are selected. Empty for a caret. */
+  getSelectedRanges(): { para: Paragraph; start: number; end: number }[];
   /** Move the caret/selection programmatically (null clears it). Unlike
    *  revealBlock/revealBookmark this does NOT scroll — it just sets the anchor so
    *  a following command (insert/format) targets the range. Used by agent tools. */
@@ -289,6 +348,9 @@ export interface Editor {
    *  page-local geometry). Read-only snapshot for diagnostics/agent inspection of
    *  text placement and rendering. */
   getLayoutTree(): LayoutTree;
+  /** The pages without what suggestions have deleted, which the screen shows struck through:
+   *  for counting, and for page numbers that are kept. */
+  getDocumentPages(): LayoutTree;
   /** A live snapshot of this document's style context (stylesheet, list defs,
    *  content-control + field maps, page section) — what a child document shares. */
   getStyleContext(): StyleContext;
@@ -325,6 +387,8 @@ export interface Editor {
   setCharStyle(patch: Partial<CharStyle>): void;
   /** Alignment routes to the selected image when one is selected. */
   align(align: ParaStyle["align"]): void;
+  /** The font size a step up or down, by a point or to the next of the usual sizes. */
+  stepFontSize(direction: 1 | -1, by: "point" | "preset"): void;
   /** Formatting at the caret — drives toolbar control state. */
   currentFormat(): CurrentFormat;
   /** The caret paragraph's DIRECT style (what setParaProps patches), or null when
@@ -340,8 +404,10 @@ export interface Editor {
    *  for both text and object (image) selections. */
   activeContentControlId(): string | null;
   /** Update every TOC entry's page number to its target's current page (the
-   *  imported pre-calculated numbers are shown until the user asks for this).
-   *  Returns the count of entries whose number changed. */
+   *  imported pre-calculated numbers are shown until the user asks for this), and
+   *  its text to what the heading says once all suggestions are accepted. Contents that came with
+   *  a file only follow what has changed since; no line loses its look.
+   *  Returns the count of entries that changed. */
   recalculateToc(): number;
   /** Drop all cached layout and re-lay-out + repaint. Call after a FontFace the
    *  document depends on finishes loading post-mount (e.g. the lazily-loaded CJK
@@ -374,7 +440,9 @@ export interface Editor {
    *  navigation). No-op if the block id isn't in the current document. */
   revealBlock(blockId: string): void;
   /** 1-based page number of a block in the CURRENT layout, or null when it isn't
-   *  placed (e.g. not yet laid out). Used for the outline's page-number column. */
+   *  placed (e.g. not yet laid out). Used for the outline's page-number column. It is the page on
+   *  the screen, with what suggestions have deleted, as in `getLayoutInfo()`; `getPages()` and a
+   *  table of contents go by the document without that. */
   getBlockPage(blockId: string): number | null;
   /** Select a bookmark's range and scroll it into view (Bookmarks panel "Go To").
    *  No-op if the bookmark is missing or anchored in hidden/unplaced content. */
@@ -416,6 +484,22 @@ export interface Editor {
   /** Open the equation editor for the currently selected equation block (no-op if
    *  none). Reuses the same editor the right-click "Edit Equation…" opens. */
   editSelectedEquation(): void;
+  /** Ask what to update of the contents and the lists of captions, and do it. */
+  openContentsUpdate(): void;
+  /** Open the dialogs of References ▸ Captions. The caption is for the selected object, or
+   *  for what the caret is in or right after. */
+  openCaptionDialog(): void;
+  openCaptionListDialog(): void;
+  /** Put the caret in the header or footer of the page it is on, which begins one where there is none. */
+  openHeaderFooter(band: "header" | "footer"): void;
+  /** Insert a page number at the caret, or in the middle of a line of the header or footer. */
+  insertPageNumber(where: "header" | "footer" | "caret"): void;
+  openCrossReferenceDialog(): void;
+  /** The list of captions that the caret is in (a key of `Document.tocs`), or null. */
+  captionListAtCaret(): string | null;
+  /** Can this equation be given a number? Not if it has one, or is in a table. */
+  canNumberEquation(blockId: string): boolean;
+  numberEquation(blockId: string): void;
   /** True when the caret is inside a Table-of-Contents entry paragraph. */
   caretInToc(): boolean;
   /** True when the caret is collapsed in an empty paragraph (drives the Notion-style
@@ -423,10 +507,18 @@ export interface Editor {
   caretInEmptyParagraph(): boolean;
   /** The review item (comment thread or tracked-change suggestion) whose range
    *  contains the caret, or null. Drives the review context toolbar. */
-  reviewAtCaret(): { kind: "comment" | "suggestion"; id: string; resolved?: boolean } | null;
+  reviewAtCaret(): { kind: "comment" | "suggestion"; id: string } | null;
   /** The footnote/endnote whose marker sits at the caret, or null. Drives the
    *  footnote/endnote context toolbar. */
   noteAtCaret(): { kind: "footnote" | "endnote"; id: string } | null;
+  /** The citation beside the caret, or the list of sources that is selected. */
+  citedAtCaret(): CitedAtCaret | null;
+  getSelectedBlockRect(): { left: number; top: number; width: number; height: number } | null;
+  /** Open the box that cites sources at the caret, or that edits a citation. */
+  openCitation(fieldId?: string): void;
+  /** Open the document's sources, or one of them. */
+  openSources(tag?: string): void;
+  insertBibliography(): void;
   /** Move the caret into a note's body (first paragraph) and scroll it into view.
    *  No-op if the note has no body. */
   goToNote(kind: "footnote" | "endnote", id: string): void;
@@ -469,11 +561,17 @@ export interface Editor {
   getChangeHead(): number;
   /** Show `next`, which differs from the current document by a collaborator's edit;
    *  `via` is that edit as ops on the current document, for moving the caret, comments
-   *  and undo history along. Not recorded, and not undoable here. */
-  applyRemote(next: Document, via: Op[]): void;
+   *  and undo history along. Not recorded, and not undoable here. `ownEnd`: where what this user
+   *  typed last ends, before it. A caret there stays in front of what others put right there. `by`:
+   *  the peer whose edit it is. `typedNow`: where that ends in `next`, if a version was restored
+   *  while some of it wasn't saved. */
+  applyRemote(next: Document, via: Op[], ownEnd?: DocPosition | null, by?: string, typedNow?: DocPosition | null): void;
+  /** A version was restored for this user, and nothing has changed since. `takeBack` undoes
+   *  that (see UndoEntry). */
+  restored(takeBack: (changed: boolean) => void): void;
   /** Upsert a remote collaborator's caret (rebased through edits, rendered with
    *  their name). `selection` null hides their caret. */
-  setPeerPresence(siteId: string, user: UserInfo | undefined, selection: DocSelection | null): void;
+  setPeerPresence(siteId: string, user: UserInfo | undefined, selection: PeerSelection | null): void;
   /** Remove a collaborator's caret (they left). */
   removePeer(siteId: string): void;
   /** True when the editor was created in view-only mode (mutations are no-ops). */
@@ -497,6 +595,15 @@ export interface Editor {
   seedReview(layer: ReviewLayer): void;
   /** Scroll to and select a suggestion or comment thread by id (panel "go to"). */
   revealReview(id: string): void;
+  /** Go to the next or previous open comment or suggestion, round the document. */
+  goToReview(kind: ReviewKind, direction: 1 | -1): void;
+  /** Accept or reject the suggestion at the caret, and go to the next one. With none at the
+   *  caret it only goes there. */
+  settleSuggestion(accept: boolean): void;
+  /** Draw this over the pages instead of the review layer: for a view with changes of its own. */
+  drawReview(draw: (tree: LayoutTree) => ReviewDecorations): void;
+  /** Scroll until this part of a page is in the middle. */
+  revealRect(rect: Rect): void;
   acceptSuggestion(id: string): void;
   rejectSuggestion(id: string): void;
   acceptAllSuggestions(): void;
@@ -507,18 +614,27 @@ export interface Editor {
   setKnownUsers(users: UserInfo[]): void;
   /** Turn spellcheck on with these sources, or off with null. */
   setSpellcheck(opts: SpellcheckOptions | null): void;
+  /** Go to the next misspelled word and offer corrections for it. */
+  nextMistake(): void;
   /** Add a comment thread anchored to the current selection (start===end ⇒ a
    *  point comment). `body` is a rich fragment; `mentions` are tagged users.
    *  Returns the new thread id, or null if there's no selection. */
   addComment(body: Fragment, mentions?: UserInfo[]): string | null;
-  /** Open the floating comment composer anchored to the current selection
-   *  (Google-Docs-style bubble). No-op in view mode or with no selection. */
+  /** Open the floating comment composer anchored to the current selection, or the word at the
+   *  caret (Google-Docs-style bubble). No-op in view mode. */
   startComment(): void;
   replyToComment(threadId: string, body: Fragment, mentions?: UserInfo[]): void;
   resolveThread(threadId: string, resolved?: boolean): void;
   /** Apply a review op that arrived from a collaborator (already anchor-rebased
    *  to the local doc by the caller). Not recorded/broadcast. */
   applyRemoteReviewOp(op: ReviewOp): void;
+  /** The server refused this local op: take off the page what it added, and don't offer to
+   *  undo it. What else it changed is the server's to restore (seedReview). */
+  dropReviewOp(op: ReviewOp): void;
+  /** Open the comment composer with this in it. False if it can't be shown. */
+  openCommentDraft(draft: CommentDraft): boolean;
+  /** Close the comment composer, and get what was written in it. */
+  takeCommentDraft(): CommentDraft | null;
   destroy(): void;
 }
 
@@ -540,6 +656,8 @@ export interface EditorOptions {
   onChangeRecorded?: ChangeSink;
   /** Fires whenever the local selection/caret moves (for presence broadcast). */
   onSelectionChange?: (selection: DocSelection | null) => void;
+  /** Fires when what is searched for has been counted again, as after an edit. */
+  onSearchChange?: (state: SearchState) => void;
   /** Request the host's styled hyperlink editor for the current selection (the
    *  same popover the ribbon/context-toolbar use). Lets the right-click menu open
    *  it instead of a native prompt(). `currentUrl` is the existing link, or null
@@ -563,6 +681,14 @@ export interface EditorOptions {
   knownUsers?: UserInfo[];
   /** Where spelling is checked. Without it there is no spellcheck. */
   spellcheck?: SpellcheckOptions;
+  /** Where sources come from besides the document, and the styles to cite them in. */
+  citations?: CitationsOptions;
+  /** Whether what brings sources can be sent on: an older server doesn't know the operations. */
+  takesCitations?: () => boolean;
+  /** The same for styles one at a time: an older one gets all of them. */
+  takesStyles?: () => boolean;
+  /** Whether others write in the document too, and it can have what this editor isn't given. */
+  shared?: () => boolean;
   /** Seed the review overlay (e.g. a layer loaded from the backend). */
   review?: ReviewLayer;
   /** Fires after the review overlay changes (suggestion/comment added, resolved,
@@ -572,15 +698,28 @@ export interface EditorOptions {
    *  comments). The SyncClient ships these on the review channel; persistence
    *  appends them. */
   onReviewOpRecorded?: (op: ReviewOp) => void;
+  /** Can the server take a list of figures? One before protocol version 2 can't. */
+  takesCaptionLists?: () => boolean;
   /** Allow comments (not edits) while the mode is "view". */
   commentOnly?: boolean;
+  /** The mode changed to one without comments while this was being written. */
+  onCommentLeft?: (draft: CommentDraft) => void;
   /** The editor started (true) or stopped (false) showing something it has not
    *  recorded: text being composed, a border being dragged, a style preview. */
   onPreview?: (active: boolean) => void;
+  /** Has the host bound these keys to a command of its own? It keeps them, except for undo,
+   *  bold and the like. */
+  isHostShortcut?: (ev: KeyboardEvent) => boolean;
   /** Alt+F10: put the keyboard focus on the toolbar. */
   onFocusToolbar?: () => void;
   /** Fires when the mode changes (picker / setMode). */
   onModeChanged?: (mode: EditMode) => void;
+  /** Whether the editor may do this by itself while somebody types; asked every time. */
+  autoformat?: (rule: AutoformatRule) => boolean;
+  /** Something that the user should know, such as a picture that could not be pasted. */
+  onNotice?: (message: string, kind?: "info") => void;
+  /** Show the thread and put the keyboard where a reply is written. */
+  onReply?: (threadId: string) => void;
   /** Resolve a custom field's content from the host (e.g. its backend). Invoked by
    *  the "Update Field" context-menu action for a non-built-in field; the result is
    *  imported and spliced in as the field's new result. Absent ⇒ no refresh. */
@@ -613,6 +752,8 @@ export interface EditorOptions {
    *  drawing shape (numeric width/height/rotation/offset). Wired by the app chrome
    *  to `showShapeSizePosition`; when absent, the shape context menu omits the entry. */
   onEditShapeSizePosition?: () => void;
+  /** What the host leaves out, and whom to tell what is used. Absent ⇒ everything is offered. */
+  features?: Features;
 }
 
 /** Request passed to a custom-field resolver. */
@@ -687,7 +828,9 @@ export function createEditor(
   options: EditorOptions = {},
 ): Editor {
   const engine = options.engine ?? createLayoutEngine();
-  const surfaces = options.surfaces ?? createSurfaceManager(container);
+  const surfaces = options.surfaces ?? createSurfaceManager(container, () => proxy.focus());
+  const features = options.features ?? createFeatures();
+  let destroyed = false; // a dialog may still be loading
   // Editor mode. "view" short-circuits the mutation pipeline (commit/undo/redo)
   // so the document can be read/selected/copied but never authored; remote ops
   // bypass it. "suggest" routes edits through the review interceptor. `readonly`
@@ -696,6 +839,8 @@ export function createEditor(
   let mode: EditMode = options.mode ?? (options.readonly ? "view" : "edit");
   const allowedModes = options.allowedModes;
   // Editors nested in this one (previews, style samples) share its surfaces.
+  /** They listen to the page, which would keep this editor in memory after it is destroyed. */
+  const children = new Set<ChildDocument>();
   const makeChildEditor: typeof createEditor = (host, childDoc, o) => createEditor(host, childDoc, { ...o, surfaces });
   const readonly = mode === "view";
   // Multiplicative zoom step (toolbar +/- and Ctrl+wheel) — per-instance.
@@ -728,11 +873,13 @@ export function createEditor(
   const recorder = new ChangeRecorder(options.docId ?? "local", options.onChangeRecorded);
   // Review overlay (track changes + comments) — a SIBLING of `doc`, never folded
   // into it. Anchors ride mapPosition exactly like bookmarks (rebaseReviewLayer).
-  let review: ReviewLayer = options.review ?? emptyReview(options.docId ?? "local", recorder.head());
+  let review: ReviewLayer = options.review ? untangled(byParagraph(soundDocument(initialDoc), soundReview(options.review))) : emptyReview(options.docId ?? "local", recorder.head());
 
-  let doc = initialDoc;
-  let tree: LayoutTree = engine.layout(doc);
+  let doc = partMarks(soundDocument(initialDoc));
+  const deletedView = createDeletedView();
+  let tree: LayoutTree = engine.layout(doc, undefined, { arrange: deletedView.of(doc, review), struck: struckText(review) });
   let selection: DocSelection | null = null;
+  let clickedObject = false; // by somebody who can't select it
   let cellSelection: CellSelection | null = null; // rectangular table-cell selection
   let pendingStyle: Partial<CharStyle> | null = null;
   let activeStory: BandScope | null = null; // header/footer story-edit scope
@@ -744,7 +891,7 @@ export function createEditor(
   let activeShapeText: string | null = null;
   paint.setTree(tree);
 
-  const state = (): EditorState => ({ doc, selection, cellSelection, pendingStyle });
+  const state = (): EditorState => ({ doc, selection, cellSelection, pendingStyle, ...(options.shared?.() ? { shared: true } : {}), ...(mode === "suggest" ? { review } : {}), suggested: review });
   /** Page index a placed shape currently lives on (for its edit scope). */
   const shapePageIndex = (shapeId: string): number => {
     for (const page of tree.pages) {
@@ -756,6 +903,26 @@ export function createEditor(
   const shapeScope = (): GeoScope | null =>
     activeShapeText ? { shape: activeShapeText, pageIndex: shapePageIndex(activeShapeText) } : null;
   const scope = (): GeoScope | undefined => activeStory ?? shapeScope() ?? undefined;
+  /** The pages, to look for pictures, shapes and tables on. */
+  const objects = (): LayoutTree => storyTree(tree, activeStory);
+
+  /** What the open header or footer begins with, should it have nothing to write in. */
+  let blank: BlankBand | null = null;
+  /** The document without that paragraph, while `doc` has it: nobody else gets to know of it. */
+  let bare: Document | null = null;
+  const takeBlank = (): void => {
+    if (bare) [doc, bare] = [bare, null];
+  };
+  const putBlank = (): void => {
+    const filled = blank && !bare ? withBlank(doc, blank) : null;
+    if (filled) [doc, bare] = [filled, doc];
+  };
+  /** The end of what is in the open header or footer. */
+  const endOfStory = (): DocSelection | null => {
+    const last = blank && navigableBandParagraphs(doc, blank.where).at(-1);
+    const end = last && { blockId: last.id, offset: textOfRuns(last.runs).length };
+    return end ? { anchor: end, focus: end } : null;
+  };
 
   // ---- selection visuals + proxy follow ----------------------------------
 
@@ -1102,7 +1269,7 @@ export function createEditor(
           ),
         )
       : blockLevelFieldRects(id);
-    paint.setFieldAdornment({ rects, label: def.name });
+    paint.setFieldAdornment({ rects, label: def.spec?.type !== "CITATION" ? def.name : itemsOf(def.spec).every((it) => sourcesOf(doc).has(it.tag)) ? "Citation" : "Citation without a source" });
   };
 
   /** Pixel rects for the active cell selection, normalized to whole merged cells. */
@@ -1122,6 +1289,7 @@ export function createEditor(
 
   // Assigned in the review section below; called from refreshSelectionVisuals.
   let updateCommentAffordance: () => void = () => {};
+  let mapCommentDraft: (mapPosition: (p: DocPosition) => DocPosition) => void = () => {};
 
   const applySelectionVisuals = (): void => {
     updateSdtAdornment();
@@ -1138,14 +1306,12 @@ export function createEditor(
       paint.setCaret(null);
       return;
     }
+    const caret = caretRect(tree, selection.focus, scope());
+    const at = caret && paint.caretToContainer(caret);
+    if (at) proxy.moveTo(at.left, at.top, caret.height);
     if (isCollapsed(selection)) {
       paint.setSelectionRects([]);
-      const caret = caretRect(tree, selection.focus, scope());
       paint.setCaret(caret);
-      if (caret) {
-        const at = paint.caretToContainer(caret);
-        if (at) proxy.moveTo(at.left, at.top, caret.height);
-      }
     } else {
       paint.setSelectionRects(selectionRects(tree, selection, scope()));
       paint.setCaret(null); // Word hides the caret while a range is selected
@@ -1160,7 +1326,7 @@ export function createEditor(
     const rect = focus && caretRect(tree, focus, scope());
     const page = rect ? tree.pages[rect.pageIndex] : undefined;
     const marker = focus && focus.blockId !== spokenPlace?.selection?.focus.blockId && blockById(doc, focus.blockId)?.style.list ? page?.blocks.find((b) => b.blockId === focus.blockId)?.marker?.text : undefined;
-    const now: CaretPlace = { doc, selection, line: edges ? { start: edges.home.offset, end: edges.end.offset } : null, page: page?.number ?? null, marker };
+    const now: CaretPlace = { doc, selection, line: edges ? { start: edges.home.offset, end: edges.end.offset } : null, page: page?.label ?? null, marker };
     const was = spokenPlace;
     spokenPlace = now;
     // Only what the user does here: a collaborator's edit moves the text under the caret too.
@@ -1171,8 +1337,25 @@ export function createEditor(
     if (message !== null || !selection || !isCollapsed(selection)) mirror.caret(message);
   };
 
+  /** What is suggested to go, by paragraph, in the review it was last asked about. */
+  let deletions: { review: ReviewLayer; in: Map<string, { start: number; end: number }[]> } | null = null;
+  const deletedIn = (blockId: string): { start: number; end: number }[] | undefined => {
+    if (deletions?.review !== review) {
+      deletions = { review, in: new Map() };
+      for (const r of review.suggestions.filter((s) => s.kind === "delete").flatMap(rangesOf)) {
+        const range = { start: r.start.offset, end: r.end.offset };
+        const others = deletions.in.get(r.start.blockId);
+        if (others) others.push(range);
+        else deletions.in.set(r.start.blockId, [range]);
+      }
+    }
+    return deletions.in.get(blockId);
+  };
   const spelling = createSpelling({
-    paragraph: (id) => blockById(doc, id),
+    paragraph: (id) => {
+      const [para, deleted] = [blockById(doc, id), deletedIn(id)];
+      return para && deleted ? withoutDeleted(para, deleted) : para;
+    },
     caret: () => (selection && isCollapsed(selection) ? selection.focus : null),
     repaint: () => paint.invalidatePages(tree.pages.map((p) => p.index)),
     defaultLanguage: () => document.documentElement.lang || navigator.language || "en-US",
@@ -1189,13 +1372,14 @@ export function createEditor(
 
   const notifyChange = (): void => {
     options.onChange?.();
+    for (const fn of citationWatchers) fn();
   };
 
   // ---- remote collaborator presence (live carets) -------------------------
   interface RemotePeer {
     user: UserInfo | undefined;
     color: string;
-    selection: DocSelection | null;
+    selection: PeerSelection | null;
   }
   const remotePeers = new Map<string, RemotePeer>();
 
@@ -1204,26 +1388,13 @@ export function createEditor(
     for (const [siteId, peer] of remotePeers) {
       if (!peer.selection) continue;
       const label = peer.user ? userDisplayName(peer.user) : "";
-      const rect = caretRect(tree, peer.selection.focus, scope());
+      const rect = caretAnywhere(tree, peer.selection.focus, scope());
       // A range selection also draws translucent highlight rects (text, table
       // cells, SDT content — anything expressible as a DocSelection).
-      const rects = isCollapsed(peer.selection) ? [] : selectionRects(tree, peer.selection, scope());
+      const rects = isCollapsed(peer.selection) ? [] : rectsEverywhere(selectionRects)(tree, peer.selection, scope());
       if (rect || rects.length) list.push({ siteId, color: peer.color, label, rect, rects });
     }
     paint.setRemoteCarets(list);
-  };
-
-  // Rebase peer caret positions through an applied op (same mapper as the local
-  // selection), so their carets travel with the text everyone is editing.
-  const rebasePeers = (mapPosition: (p: DocPosition) => DocPosition): void => {
-    for (const peer of remotePeers.values()) {
-      if (peer.selection) {
-        peer.selection = {
-          anchor: mapPosition(peer.selection.anchor),
-          focus: mapPosition(peer.selection.focus),
-        };
-      }
-    }
   };
 
   const setSelection = (next: DocSelection | null): void => {
@@ -1245,13 +1416,66 @@ export function createEditor(
         }
       }
     }
+    if (next) next = outsideCitations(doc, next, selection?.focus ?? null);
     selection = next;
+    if (next) clickedObject = false;
     cellSelection = null; // a text caret/selection supersedes a cell selection
     pendingStyle = null; // moving the caret drops the pending typing style
     refreshSelectionVisuals();
     mirror.sync(state());
     notifyChange();
     options.onSelectionChange?.(selection);
+  };
+
+  /** Scrolls to the caret, or the moving end of what is selected, if it can't be seen. For what
+   *  the user does by keyboard; a click or somebody else's edit must not move the page. */
+  const followCaret = (): void => {
+    const caret = selection && caretRect(tree, selection.focus, scope());
+    if (caret) paint.ensureVisible(caret);
+  };
+
+  /** Page Up and Page Down: what is seen goes on by nearly its height, and the caret with it.
+   *  Where there is no text to go to, as between tall pictures, the caret stays behind. */
+  const movePage = (dir: 1 | -1, extend: boolean): void => {
+    const caret = selection && caretRect(tree, selection.focus, scope());
+    const edges = documentEdges(tree, scope());
+    if (!selection || !caret || !edges) return;
+    const { focus, goalX = caret.x } = selection;
+    const moveTo = (to: DocPosition): void => setSelection({ anchor: extend ? selection!.anchor : to, focus: to, goalX });
+    const edge = dir === 1 ? edges.end : edges.start;
+    if (scope()) { // a header or a text box has no pages
+      moveTo(edge);
+      return followCaret();
+    }
+    const placeOf = (at: DocPosition): ReturnType<typeof paint.caretInWindow> => {
+      const rect = caretRect(tree, at);
+      return rect && paint.caretInWindow(rect);
+    };
+    const [was, seen] = [placeOf(focus)!, seenOf(container)];
+    /** How far something is beyond what can be seen, in the direction of the key. */
+    const beyond = (at: { top: number; bottom: number }): number => (dir === 1 ? at.bottom - seen.bottom : seen.top - at.top);
+    const [height, room] = [was.bottom - was.top, seen.bottom - seen.top];
+    const step = Math.max(height, room - 2 * height);
+    // The caret may be out of view, as after pictures: then on from what is seen.
+    const isSeen = was.top >= seen.top && was.bottom <= seen.bottom;
+    const from = isSeen ? was.top : dir === 1 ? seen.top + height : seen.bottom - 2 * height;
+    for (let y = step; y < step + room; y += height) {
+      const pt = paint.clientToPage(was.left, from + dir * y);
+      const to = pt && hitTest(tree, pt.pageIndex, goalX, pt.y);
+      const at = to && placeOf(to);
+      if (!at || "noteId" in (locateParagraph(doc, to!.blockId) ?? {})) continue;
+      if ((isSeen ? comparePositions(tree, to!, focus) : at.top - from) * dir <= 0) continue;
+      if (beyond(at) > room - 2 * height) continue; // something would be passed over
+      moveTo(to!);
+      scrollAlong(container, Math.max(-room, Math.min(room, at.top - from)));
+      return followCaret();
+    }
+    const page = dir === 1 ? tree.pages.at(-1)! : tree.pages[0]!;
+    const y = dir === 1 ? Math.max(0, ...page.blocks.map((b) => b.y + placedHeight(b))) : Math.min(page.heightPx, ...page.blocks.map((b) => b.y));
+    const rest = beyond(paint.caretInWindow({ pageIndex: page.index, x: 0, y, height: 0 })!);
+    if (rest > 1 && scrollAlong(container, dir * Math.min(step, rest + height))) return;
+    const end = placeOf(edge);
+    if (end && end.top >= seen.top && end.bottom <= seen.bottom) moveTo(edge);
   };
 
   /** Set (or clear) the rectangular table-cell selection. Repaints the cell rects
@@ -1266,10 +1490,20 @@ export function createEditor(
 
   // ---- story mode (header/footer band editing) ----------------------------
 
+  /** What was last laid out. */
+  let shown = displayDocument(doc, struckText(review));
   const relayout = (): void => {
-    tree = engine.layout(doc, undefined, { rawBand: activeStory?.band ?? null });
+    const arrange = reviewDrawing ? undefined : deletedView.of(doc, review);
+    tree = engine.layout(doc, undefined, { rawBand: activeStory?.band ?? null, arrange, struck: struckText(review) });
+    shown = displayDocument(doc, struckText(review));
+    ownTree = arrange || bare ? null : tree;
     paint.setTree(tree);
   };
+
+  /** The pages of the document itself: what suggestions deleted takes room on the screen, but
+   *  the page numbers that are stored don't count it. */
+  let ownTree: LayoutTree | null = null;
+  const ownPages = (): LayoutTree => (ownTree ??= engine.layout(bare ?? doc, undefined, { rawBand: activeStory?.band ?? null, struck: struckText(review) }));
 
   const setStory = (next: BandScope | null): void => {
     const changingBand = (activeStory?.band ?? null) !== (next?.band ?? null);
@@ -1279,17 +1513,106 @@ export function createEditor(
     // never lingers when a band is entered without a subsequent mousemove —
     // e.g. entering via double-click, where the pointer stays put afterward.
     bandHover.hide();
-    if (next) selectObject(null); // objects and band stories are exclusive modes
+    selectObject(null);
     if (next && !activeStory) savedBodySelection = selection;
     activeStory = next;
     pendingStyle = null;
+    const was = doc;
+    takeBlank();
+    const where = next && (tree.pages[next.pageIndex]?.[`${next.band}Source`] ?? next.band);
+    blank = where && mode !== "view" ? blankBand(doc, where) : null;
+    putBlank();
     paint.setBandEditMode(next?.band ?? null);
-    if (changingBand) {
-      relayout(); // the edited band switches between raw and substituted text
-      selection = next ? null : savedBodySelection;
-    }
+    if (changingBand || doc !== was) relayout(); // the edited band switches between raw and substituted text
+    selection = !changingBand ? fitSelection(selection) : next ? null : fitSelection(savedBodySelection);
     refreshSelectionVisuals();
+    refreshReviewDecorations();
+    refreshDecorations();
+    paintRemoteCarets();
     mirror.sync(state());
+    if (!next || !blank) return;
+    // A section before the last one can have its own, which no edit can reach.
+    const shown = tree.pages[next.pageIndex]?.[next.band] ?? [];
+    const known = new Set(containerBlocks(doc, blank.where).map((b) => b.id));
+    if (shown.some((b) => known.has(b.blockId))) return;
+    blank = null;
+    if (bare) {
+      takeBlank();
+      relayout();
+      selection = fitSelection(selection);
+      refreshSelectionVisuals();
+    }
+    options.onNotice?.(`The ${next.band} of this section can't be changed here yet, only in Word.`);
+    if (shown.length === 0) setStory(null);
+  };
+
+  /** Whether a paragraph is on any page. */
+  const isPlaced = (blockId: string): boolean => scopesOf(tree, blockId).length > 0 || caretRect(tree, { blockId, offset: 0 }) !== null;
+
+  /** Select a stretch of text wherever it is, entering the header, footer or text box it is in,
+   *  and scroll to it. */
+  const goTo = (from: DocPosition, to: DocPosition, align?: "center", struck?: string): boolean => {
+    if (!isPlaced(from.blockId)) return false;
+    const scopes = scopesOf(tree, from.blockId);
+    // The page that is being looked at rather than the first one with this header.
+    const at = scopes.find((sc) => "band" in sc && sc.band === activeStory?.band && sc.pageIndex === activeStory.pageIndex) ?? scopes[0];
+    selectObject(null);
+    setStory(at && "band" in at ? at : null);
+    activeShapeText = at && "shape" in at ? at.shape : null;
+    const chosen = { anchor: from, focus: to };
+    if (struck) struckStop = { id: struck, at: chosen };
+    setSelection(chosen);
+    const rect = caretRect(tree, from, scope());
+    if (rect) paint.ensureVisible(rect, align);
+    return true;
+  };
+
+  /** The comment or suggestion somebody went to last. Several can be at one place. */
+  let reviewStop: ReviewStop | null = null;
+  /** The comments or suggestions somebody can go to. What happened to a table is noted at the
+   *  table, where the caret can't be: those are at the text beside a deleted row, or in a new one. */
+  type PlacedStop = ReviewStop & { atTable?: true; struck?: Rect };
+  const placedStops = (kind: ReviewKind): PlacedStop[] => {
+    const struck = tree.pages.flatMap((page) => (page.struck ?? []).map((b) => ({ id: b.struck!.id, rect: { pageIndex: page.index, x: b.x, y: b.y, width: 0, height: placedHeight(b) } })));
+    return reviewStops<PlacedStop>(doc, review, kind, (id) => {
+      const rank = struck.findIndex((b) => b.id === id);
+      const rect = struck[rank]?.rect;
+      const s = review.suggestions.find((x) => x.id === id)?.structural;
+      const table = doc.blocks.find((b) => b.id === s?.blockId);
+      const cell = ((s && rowPutBy(s.op)) ?? (table?.kind === "table" ? table.rows[0] : undefined))?.cells[0]?.blocks[0]?.id;
+      const at = rect ? hitTest(tree, rect.pageIndex, rect.x, rect.y) : cell ? { blockId: cell, offset: 0 } : null;
+      return at && { id, start: at, end: at, rank, atTable: true, ...(rect ? { struck: rect } : {}) };
+    }).filter((s) => isPlaced(s.start.blockId));
+  };
+  const goToStop = (stop: PlacedStop): void => {
+    if (!goTo(stop.start, stop.end, "center", stop.atTable && stop.id)) return;
+    if (!stop.atTable) reviewStop = stop;
+    if (stop.struck) paint.ensureVisible(stop.struck, "center");
+  };
+  /** The suggestion whose deleted text or row was clicked or gone to, and the selection that this made. */
+  let struckStop: { id: string; at: DocSelection } | null = null;
+  /** Its id, while it is still what is selected. */
+  const currentStop = (): string | null => {
+    if (struckStop && selection === struckStop.at && review.suggestions.some((s) => s.id === struckStop!.id)) return struckStop.id;
+    const at = reviewStop && [...review.suggestions, ...review.threads].find((x) => x.id === reviewStop!.id)?.anchor;
+    const same = (a: DocPosition, b: DocPosition): boolean => a.blockId === b.blockId && a.offset === b.offset;
+    return at && selection && same(at.start, selection.anchor) && same(at.end, selection.focus) ? reviewStop!.id : null;
+  };
+  const goToReview = (kind: ReviewKind, direction: 1 | -1): void => {
+    const range = orderedSelectionRange();
+    const stops = placedStops(kind);
+    const current = stops.find((s) => s.id === currentStop());
+    const next = nextReviewStop(doc, stops, current?.id ?? (direction > 0 ? range?.end : range?.start) ?? null, direction);
+    if (next) goToStop(next);
+  };
+  const settleSuggestion = (accept: boolean): void => {
+    if (mode === "view") return;
+    const here = review.suggestions.find((s) => s.id === currentStop())?.id ?? suggestionAtCaret()?.id;
+    if (!here) return goToReview("suggestion", 1);
+    const next = nextReviewStop(doc, placedStops("suggestion"), here, 1)?.id;
+    commitResolution((accept ? acceptSuggestion : rejectSuggestion)(doc, review, here));
+    const after = placedStops("suggestion").find((s) => s.id === next);
+    if (after) goToStop(after);
   };
 
   // ---- object selection (images): frame, resize, alignment, delete --------
@@ -1311,7 +1634,7 @@ export function createEditor(
   const refreshMultiSelectOverlay = (): void => {
     for (const d of coSelectOverlay) d.style.display = "none";
     coSelected.forEach((id, i) => {
-      const rect = objectRect(tree, id);
+      const rect = objectRect(objects(), id);
       if (!rect) return;
       const host = paint.getPageElement(rect.pageIndex);
       if (!host) return;
@@ -1349,7 +1672,7 @@ export function createEditor(
       // the user dragged further. Images take the raw width/height.
       const eq = locateEquation(doc, selectedObject)?.block;
       if (eq) {
-        const rect = objectRect(tree, selectedObject);
+        const rect = objectRect(objects(), selectedObject);
         if (!rect || rect.width <= 0 || rect.height <= 0) return;
         const ratio = Math.abs(w - rect.width) >= Math.abs(h - rect.height) ? w / rect.width : h / rect.height;
         dispatch(setEquationScaleCmd(selectedObject, (eq.scale ?? 1) * ratio));
@@ -1392,7 +1715,7 @@ export function createEditor(
       objectFrame.hide();
       return;
     }
-    const rect = objectRect(tree, selectedObject);
+    const rect = objectRect(objects(), selectedObject);
     if (!rect) {
       if (objectFrame.isCropping()) exitCropMode(false);
       selectedObject = null;
@@ -1464,9 +1787,28 @@ export function createEditor(
     // Snapshot the full selection before clearing it (selectObject wipes both sets).
     const ids = allSelectedObjectIds();
     selectObject(null);
-    for (const id of ids) {
-      dispatch(locateImage(doc, id) ? deleteImage(id) : removeBlockObject(id));
-    }
+    // In one step for Undo.
+    dispatch((from) => {
+      let now = from;
+      let all = null as Transaction | null;
+      for (const id of ids) {
+        const trn = (locateImage(now.doc, id) ? deleteImage(id) : removeBlockObject(id))(now);
+        if (!trn) continue;
+        now = { ...now, doc: trn.ops.reduce((d, op) => applyOp(d, op).doc, now.doc), selection: trn.selectionAfter };
+        all = { ...trn, ops: [...(all?.ops ?? []), ...trn.ops] };
+      }
+      return all;
+    });
+  };
+  /** The place behind the selected object, or before it: what is pasted there replaces nothing. */
+  const besideObject = (id: string): DocPosition | null => {
+    const where = containerOf(doc, id)?.where;
+    const lists = where ? [containerBlocks(doc, where)] : doc.blocks.flatMap((b) => (b.kind === "table" ? b.rows.flatMap((r) => r.cells.map((c) => c.blocks)) : []));
+    const blocks = lists.find((all) => all.some((b) => b.id === id)) ?? [];
+    const i = blocks.findIndex((b) => b.id === id);
+    const start = (b: Block | undefined): DocPosition[] => (b?.kind === "paragraph" ? [{ blockId: b.id, offset: 0 }] : []);
+    const end = (b: Block | undefined): DocPosition[] => (b?.kind === "paragraph" ? [{ blockId: b.id, offset: textOfRuns(b.runs).length }] : []);
+    return [start(blocks[i + 1]), end(blocks[i - 1]), ...blocks.slice(i + 1).map(start), ...blocks.slice(0, Math.max(i, 0)).reverse().map(end)].flat()[0] ?? null;
   };
 
   /** Set the PRIMARY object selection (the one bearing the resize/rotate frame)
@@ -1474,8 +1816,15 @@ export function createEditor(
    *  and the multi-select toggle. */
   const setPrimaryObject = (blockId: string | null): void => {
     // View-only: never raise the image frame (resize handles) — clearing (null)
-    // still runs so any stale frame can be torn down.
-    if (readonly && blockId !== null) return;
+    // still runs so any stale frame can be torn down. The text that was selected isn't any
+    // more, or a comment would go there instead of to what was clicked.
+    if (readonly && blockId !== null) {
+      clickedObject = true;
+      if (!selection) return;
+      selection = null;
+      refreshSelectionVisuals();
+      return notifyChange();
+    }
     // Changing the object selection ends any crop in progress (committing it).
     if (objectFrame.isCropping() && blockId !== selectedObject) exitCropMode(true);
     if (blockId === selectedObject) {
@@ -1509,7 +1858,7 @@ export function createEditor(
    *  only when the document has no selectable objects. */
   const cycleObjectFocus = (backward: boolean): boolean => {
     if (readonly) return false;
-    const ids = listSelectableObjects(tree);
+    const ids = listSelectableObjects(objects());
     if (ids.length === 0) return false;
     const cur = selectedObject ? ids.indexOf(selectedObject) : -1;
     // From an unselected state, forward starts at 0 and backward at the last object;
@@ -1518,7 +1867,7 @@ export function createEditor(
       cur < 0 ? (backward ? ids.length - 1 : 0) : (cur + (backward ? -1 : 1) + ids.length) % ids.length;
     const id = ids[next]!;
     selectObject(id);
-    const rect = objectRect(tree, id);
+    const rect = objectRect(objects(), id);
     if (rect) paint.ensureVisible(rect, "center");
     return true;
   };
@@ -1546,7 +1895,7 @@ export function createEditor(
     if (readonly || !selectedObject) return false;
     const shp = locateShape(doc, selectedObject)?.block;
     if (!shp?.anchor) return false; // only anchored shapes move (moveAnchoredShape no-ops otherwise)
-    const rect = objectRect(tree, selectedObject);
+    const rect = objectRect(objects(), selectedObject);
     if (!rect) return false;
     const page = tree.pages[rect.pageIndex];
     const pageW = page?.widthPx ?? doc.section.pageWidthPx;
@@ -1623,7 +1972,7 @@ export function createEditor(
     if (readonly) return;
     const ids = selectedShapeIds();
     if (ids.length < 2) return;
-    const rects = ids.map((id) => ({ id, rect: objectRect(tree, id) }));
+    const rects = ids.map((id) => ({ id, rect: objectRect(objects(), id) }));
     if (rects.some((r) => !r.rect)) return;
     // Grouping is only meaningful within one page's coordinate space.
     const page = rects[0]!.rect!.pageIndex;
@@ -1642,7 +1991,7 @@ export function createEditor(
   const ungroupSelectedShape = (): void => {
     if (readonly || !selectedObject) return;
     if (!locateShape(doc, selectedObject)?.block.group) return;
-    const rect = objectRect(tree, selectedObject);
+    const rect = objectRect(objects(), selectedObject);
     if (!rect) return;
     dispatch(ungroupShape(selectedObject, rect.x, rect.y));
     selectObject(null);
@@ -1664,7 +2013,7 @@ export function createEditor(
 
   const enterShapeText = (shapeId: string, pos: DocPosition): boolean => {
     if (mode === "view") return false; // editing-only
-    if (!shapeHasEditableText(shapeId)) return false;
+    if (!shapeHasEditableText(shapeId) || onlyInText("Typing in a text box")) return false;
     selectObject(null); // leave object mode (also clears any prior text-box session)
     activeShapeText = shapeId; // set BEFORE the selection so caret geometry scopes correctly
     setSelection({ anchor: pos, focus: pos });
@@ -1704,7 +2053,7 @@ export function createEditor(
   const startShapeText = (shapeId: string): boolean => {
     if (mode === "view") return false;
     const loc = locateShape(doc, shapeId);
-    if (loc?.kind !== "top") return false; // top-level only
+    if (loc?.kind !== "top" || activeStory) return false; // top-level only
     const existing = loc.block.text?.blocks[0];
     if (existing) return enterShapeText(shapeId, { blockId: existing.id, offset: 0 });
     const paraId = freshId();
@@ -1715,8 +2064,14 @@ export function createEditor(
   /** Insert a text box at the caret and immediately enter its (empty) body — the
    *  Insert → Shapes → Text Box ribbon entry. Mints the shape + first-paragraph ids
    *  up front so the caret lands inside deterministically after the insert. #235. */
+  /** What is inserted while an object is selected goes behind it. */
+  const leaveObject = (): void => {
+    if (selectedObject) dispatch(caretBehindObject(selectedObject));
+  };
+
   const insertTextBoxAndEdit = (): void => {
-    if (mode === "view") return;
+    if (mode === "view" || onlyInText("A text box")) return;
+    leaveObject();
     const shapeId = freshId();
     const paraId = freshId();
     dispatch(insertTextBoxCmd(shapeId, paraId));
@@ -1733,11 +2088,12 @@ export function createEditor(
    *  so select only when the shape actually landed. */
   const insertShapeAndSelect = (preset: ShapePreset): void => {
     if (mode === "view") return;
+    leaveObject();
     const shapeId = freshId();
     dispatch(insertShapeCmd(preset, shapeId));
     if (!locateShape(doc, shapeId)) return;
     selectObject(shapeId);
-    const rect = objectRect(tree, shapeId);
+    const rect = objectRect(objects(), shapeId);
     if (rect) paint.ensureVisible(rect, "center");
     proxy.focus(); // arm keyboard (Delete / Escape / Enter-to-edit) on the new object
   };
@@ -1751,7 +2107,7 @@ export function createEditor(
   const enterCropMode = (imgId: string): void => {
     if (mode === "view") return; // editing-only; gate on the LIVE mode, not frozen readonly
     selectObject(imgId);
-    const rect = objectRect(tree, imgId);
+    const rect = objectRect(objects(), imgId);
     const img = locateImage(doc, imgId)?.image;
     if (!rect || !img) return;
     cropOrigin.crop = img.crop ?? null; // the session baseline to revert the preview to
@@ -1781,8 +2137,8 @@ export function createEditor(
   // ---- table column-boundary drag ------------------------------------------
 
   const startColumnDrag = (hit: ColumnBoundaryHit, ev: MouseEvent): void => {
-    const table = doc.blocks.find((b) => b.id === hit.tableId);
-    if (table?.kind !== "table") return;
+    const table = tableById(doc, hit.tableId);
+    if (!table) return;
     // Manual column resize cancels autofit (Word): pin the table to fixed widths.
     // Freeze the CURRENTLY RENDERED column proportions (solved from content), not
     // effectiveFractions() — that returns the stale colFractions snapshot (an equal
@@ -1847,15 +2203,17 @@ export function createEditor(
   // ---- table row-boundary drag ---------------------------------------------
 
   const startRowDrag = (hit: RowBoundaryHit, ev: MouseEvent): void => {
-    const table = doc.blocks.find((b) => b.id === hit.tableId);
-    if (table?.kind !== "table") return;
+    const table = tableById(doc, hit.tableId);
+    if (!table) return;
     const row = table.rows[hit.rowIndex];
     if (!row) return;
     // Preserve an existing rule ("exact" stays exact); a fresh drag defaults to
     // "atLeast" (#76), where layout still floors the row at its content height.
     const oldHeight = row.props?.height ?? null;
     const rule: "atLeast" | "exact" = oldHeight?.rule ?? "atLeast";
-    const baseHeight = hit.y - hit.rowTop; // currently rendered row height (doc px)
+    // The rendered height (doc px), without the margins that aren't in the height of a row.
+    const { top, bottom } = rowMargins(table)[hit.rowIndex]!;
+    const baseHeight = hit.y - hit.rowTop - bottom - (rule === "exact" ? 0 : top);
     const startY = ev.clientY;
     const zoom = paint.getZoom() || 1; // client px → doc px (zoom-correct, unlike a raw delta)
     const MIN_ROW_PX = 4;
@@ -1909,19 +2267,27 @@ export function createEditor(
     window.addEventListener("mouseup", onUp);
   };
 
-  // ---- Tab navigation between table cells ----------------------------------
+  // ---- Tab ------------------------------------------------------------------
 
-  const tabInTable = (backward: boolean): boolean => {
+  const onTab = (backward: boolean, character: boolean): boolean => {
     if (!selection) return false;
-    // Lists win: Tab at the START of a list paragraph changes its level.
-    if (isCollapsed(selection) && selection.focus.offset === 0) {
-      const blk = doc.blocks.find((b) => b.id === selection!.focus.blockId);
-      if (blk?.kind === "paragraph" && blk.style.list) {
-        dispatch(changeListLevel(backward ? -1 : 1));
-        return true;
-      }
-    }
-    const loc = locateParagraph(doc, selection.focus.blockId);
+    if (!character && tabInTable(backward)) return true;
+    if (mode === "view") return false;
+    const { anchor, focus } = selection;
+    // What asks for a text, or is chosen from a list, isn't filled in with a tab.
+    const field = isCollapsed(selection) && besideFormChoice(doc, focus) ? null : sdtAtCaret()?.props;
+    if (field && (field.placeholder || field.lockContent || field.type === "dropDown" || field.type === "checkbox")) return true;
+    if (selectedFormField({ doc, selection })) return true;
+    const block = blockById(doc, focus.blockId);
+    const atStart = isCollapsed(selection) && focus.offset === 0 && !!block && (backward || !!block.style.list || textOfRuns(block.runs).length > 0);
+    if (!character && (atStart || anchor.blockId !== focus.blockId || isParagraphSelected({ doc, selection }))) dispatch(tabIndent(backward ? -1 : 1));
+    else if (!backward) dispatch(insertText("\t"));
+    return true;
+  };
+
+  /** From cell to cell. */
+  const tabInTable = (backward: boolean): boolean => {
+    const loc = selection && locateParagraph(doc, selection.focus.blockId);
     if (loc?.kind !== "cell") return false;
     const table = containerListOf(doc, loc.where)[loc.bi] as TableBlock;
     const flat: { ri: number; ci: number }[] = [];
@@ -1930,8 +2296,8 @@ export function createEditor(
     const target = pos + (backward ? -1 : 1);
     if (target < 0) return true; // Shift+Tab in the first cell: stay (Word)
     if (target >= flat.length) {
-      // Tab in the last cell appends a row and moves into it (Word behavior).
-      dispatch(insertTableRowCmd("below"));
+      // Tab in the last cell appends a row and moves to its first cell (Word behavior).
+      dispatch(insertTableRowCmd("below", "start"));
       return true;
     }
     const cell = table.rows[flat[target]!.ri]!.cells[flat[target]!.ci]!;
@@ -1954,7 +2320,7 @@ export function createEditor(
     }
     if (!selection) return;
     const block = blockById(doc, selection.focus.blockId);
-    const inherited = block ? styleAtRuns(block.runs, selection.focus.offset) : undefined;
+    const inherited = block ? typingStyleAt(block.runs, selection.focus.offset) : undefined;
     const effective = { ...(inherited ?? {}), ...(pendingStyle ?? {}) } as Partial<CharStyle>;
     pendingStyle = { ...(pendingStyle ?? {}), [key]: !effective[key] };
     mirror.announce(`${key} ${pendingStyle[key] ? "on" : "off"}`);
@@ -1970,6 +2336,7 @@ export function createEditor(
   // drops records whose text was removed.
   const rebaseReviewLayer = (mapPosition: (p: DocPosition) => DocPosition): void => {
     review = rebaseReview(review, mapPosition);
+    mapCommentDraft(mapPosition);
   };
 
   const notifyReviewChanged = (): void => {
@@ -1984,20 +2351,34 @@ export function createEditor(
   const applyLocalReviewOp = (op: ReviewOp): ReviewOp => {
     const res = applyReviewOp(review, op);
     review = res.layer;
+    if (previewReview) previewReview = applyReviewOp(previewReview, op).layer;
     options.onReviewOpRecorded?.(op);
     return res.inverse;
   };
 
+  let reviewDrawing: ((tree: LayoutTree) => ReviewDecorations) | null = null;
+
   /** Recompute + repaint review decorations from the current layer + layout
-   *  tree (metric-neutral → repaint only, like search highlights). */
+   *  tree. Without a new layout, unless other blocks are deleted now, or a reference to text that
+   *  is suggested to go reads otherwise. */
   const refreshReviewDecorations = (): void => {
-    paint.setReviewDecorations(decorate(review, tree, scope()));
+    if ((!reviewDrawing && deletedView.changed(doc, review)) || !sameShown(shown, displayDocument(doc, struckText(review)))) {
+      relayout();
+      refreshSelectionVisuals();
+      refreshObjectFrame();
+      paintRemoteCarets();
+      refreshDecorations();
+    }
+    paint.setReviewDecorations(reviewDrawing ? reviewDrawing(tree) : decorate(review, tree, scope()));
   };
 
   /** Recompute + repaint embedder custom decorations against the current layout
    *  tree (paint-only, never relayout — mirrors refreshReviewDecorations). */
   const refreshDecorations = (): void => {
-    paint.setDecorations(resolveDecorations(decorationSpecs, tree, scope(), { selectionRects, caretRect }));
+    // After those of the host, whose clicks go by their place in the list.
+    const lost = mode === "view" ? [] : citationsWithoutSource(doc).map(({ blockId, start, end }): DecorationSpec =>
+      ({ type: "underline", color: "#c50f1f", range: { anchor: { blockId, offset: start }, focus: { blockId, offset: end } } }));
+    paint.setDecorations(resolveDecorations([...decorationSpecs, ...lost], tree, scope(), { selectionRects: rectsEverywhere(selectionRects), caretRect: caretAnywhere }));
   };
 
   /** Fire the `onClick` of the interactive decoration at a client point (if any);
@@ -2015,30 +2396,55 @@ export function createEditor(
     return true;
   };
 
+  const movedBy = (ops: Op[], sel: DocSelection | null): DocSelection | null =>
+    sel && { ...sel, anchor: mapPositionThrough(sel.anchor, ops), focus: mapPositionThrough(sel.focus, ops) };
+
+  /** Whether this editor has put in or taken out a note. */
+  let changedNotes = false;
+
   /** Apply local ops. Returns them as recorded (completed so they can be shared) and
    *  the ops that reverse them. `lenient` skips one whose target is gone, which can
-   *  only happen when undoing around a collaborator's edit. */
-  const runOps = (ops: Op[], lenient = false): { applied: Op[]; inverses: Op[] } => {
+   *  only happen when undoing around a collaborator's edit. `cut` gives the suggestions that
+   *  they took text from, but for those that the action restores by itself. The last of `applied`,
+   *  `numbered`, give the notes their numbers. */
+  const runOps = (ops: Op[], lenient = false, preview = false): { applied: Op[]; inverses: Op[]; cut: (but: ReviewOp[]) => ReviewOp[]; numbered: Op[]; numbering: MapPosition[] } => {
+    const [before, reviewBefore] = [doc, review];
     const applied: Op[] = [];
     const inverses: Op[] = [];
-    for (const raw of ops) {
-      const op = completeOp(doc, raw);
+    const moves: MapPosition[] = [];
+    const run = (raw: Op): void => {
+      const op = unsuggested(completeOp(doc, raw), review, reviewAuthor().id);
       const res = lenient ? tryApplyEdit(doc, op) : applyEdit(doc, op);
-      if (!res) continue;
+      if (!res) return;
+      inverses.unshift(res.inverse, ...restoreBookmarks(doc, res));
       doc = res.doc; // bookmarks included
-      rebasePeers(res.mapPosition); // keep peer carets aligned with the edited text
+      peersPast(remotePeers, res.mapPosition); // keep peer carets aligned with the edited text
       rebaseReviewLayer(res.mapPosition); // suggestion/comment anchors travel too
       applied.push(op);
-      inverses.unshift(res.inverse);
+      moves.push(res.mapPosition);
+    };
+    for (const op of ops) for (const own of lenient ? onlyOnce(doc, op) : [op]) shareStyles(doc, own, options.takesStyles?.() ?? true).forEach(run);
+    const made = moves.length;
+    let numbered: Op[] = [];
+    if (!preview && (before.footnotes ?? before.endnotes ?? doc.footnotes ?? doc.endnotes) && withNotes([...applied, ...inverses])) {
+      changedNotes = true;
+      numbered = renumberedNotes(before, doc);
+      numbered.forEach(run);
     }
-    // Structural records are block-keyed (no text range to ride mapPosition), so
-    // GC them by block existence once the doc reaches its new shape.
-    review = gcStructuralReviewLayer(review, doc);
-    return { applied, inverses };
+    if (!preview) putBlank();
+    const reviewAfter = review;
+    const cut = (but: ReviewOp[]): ReviewOp[] => {
+      const known = new Set(but.flatMap((op) => (op.type === "removeSuggestion" ? [op.id] : op.type === "addSuggestion" ? [op.s.id] : [])));
+      const suggestions = reviewBefore.suggestions.filter((s) => !known.has(s.id));
+      return cutBy({ ...reviewBefore, suggestions }, reviewAfter, applied, inverses).map((s) => ({ type: "addSuggestion", s }));
+    };
+    return { applied, inverses, cut, numbered, numbering: moves.slice(made) };
   };
 
   /** The document without the preview currently shown, or null when none is. */
   let previewBase: Document | null = null;
+  /** The suggestions and comments that go with it: a preview takes text away and puts it back. */
+  let previewReview: ReviewLayer | null = null;
   const setPreviewBase = (base: Document | null): void => {
     const was = previewBase !== null;
     previewBase = base;
@@ -2061,11 +2467,12 @@ export function createEditor(
   // pass, so per-frame we relayout + repaint + reposition the caret/frame but
   // DEFER the heavy, drag-irrelevant work (search re-run, peer-caret and
   // review-overlay re-measurement) to that final commit.
-  const afterMutation = (selectionAfter: DocSelection | null, transient = false): void => {
+  const afterMutation = (selectionAfter: DocSelection | null, transient = false, isRemote = false, cells: CellSelection | null = null): void => {
     const prevSelection = selection;
     relayout();
     selection = selectionAfter;
-    cellSelection = null; // grid coords are invalidated by any structural change
+    if (selection && selectedObject && !transient) selectObject(null); // a caret replaces the object selection
+    cellSelection = cells; // the ones from before are invalidated by any structural change
     refreshSelectionVisuals();
     refreshObjectFrame(); // images move/resize with reflow; frame follows
     refreshMultiSelectOverlay(); // co-selected outlines follow the reflow too
@@ -2073,7 +2480,7 @@ export function createEditor(
       runSearch(); // live re-search while the find bar is open
       paintSearch();
     }
-    // Only chase the caret into view when the mutation actually MOVED it.
+    // Only chase the caret into view when the user's own mutation actually MOVED it.
     // Edits that leave the caret where it is — e.g. dragging a table column
     // grip, which keeps the selection untouched — must not yank the viewport
     // back to a caret parked on another page (the resize "scroll jump" bug).
@@ -2082,10 +2489,7 @@ export function createEditor(
       !selection ||
       prevSelection.focus.blockId !== selection.focus.blockId ||
       prevSelection.focus.offset !== selection.focus.offset;
-    if (selection && isCollapsed(selection) && caretMoved) {
-      const caret = caretRect(tree, selection.focus, scope());
-      if (caret) paint.ensureVisible(caret);
-    }
+    if (selection && isCollapsed(selection) && caretMoved && !isRemote) followCaret();
     if (!transient) {
       paintRemoteCarets(); // peers' carets re-measured against the new layout
       refreshReviewDecorations(); // suggestion/comment overlays re-measured too
@@ -2100,10 +2504,17 @@ export function createEditor(
    *  interception. Couples the review ops into the undo entry so Ctrl+Z reverses
    *  text + records as one action. Used by the mode-aware commit (after
    *  intercept) and by accept/reject. */
-  const commitCore = (trn: Transaction, reviewOps: ReviewOp[]): void => {
+  const commitCore = (trn: Transaction, unnumbered: ReviewOp[]): void => {
+    if (trn.origin !== "transient") takeBlank();
     const selectionBefore = selection;
     const before = doc;
-    const { applied, inverses } = runOps(trn.ops);
+    const { suggestions: suggestionsBefore, threads: threadsBefore } = review;
+    if (trn.origin === "transient") previewReview ??= review;
+    const { applied, inverses, cut, numbered, numbering } = runOps(trn.ops, false, trn.origin === "transient");
+    // The numbers of notes can get longer.
+    const reviewOps = numbering.length === 0 ? unnumbered : unnumbered.map((op): ReviewOp =>
+      op.type === "addSuggestion" ? { ...op, s: numbering.reduce(mapSuggestion, op.s) } : op.type === "addThread" ? { ...op, t: numbering.reduce(mapThread, op.t) } : op);
+    const selectionAfter = movedBy(numbered, trn.selectionAfter) ?? (bare && !selectedObject ? endOfStory() : null);
     // A preview always reverts itself with another transient edit before the real one
     // is committed; back at the start means it is over.
     let previewAfter: Document | null = null;
@@ -2111,15 +2522,25 @@ export function createEditor(
       const base = previewBase ?? before;
       if (adoptDocument(base, doc) !== base) previewAfter = base;
       if (previewAfter) setPreviewBase(previewAfter);
+      else review = previewReview!;
     } else {
       // Mirror the core edit into the document-history log (empty for a pure
       // deletion-suggestion; the recorder no-ops on empty ops). Before the review
       // ops, whose anchors already count on it.
-      recorder.record(applied, trn.origin as ChangeOrigin, trn.selectionAfter, Date.now());
+      // A source whose citations were all deleted isn't with everybody.
+      const sources = before.sources && applied.some(canCite) ? definitionOps(before, applied) : [];
+      recorder.record([...sources, ...applied], trn.origin as ChangeOrigin, selectionAfter, Date.now());
     }
     // Review ops apply AFTER core ops, so their anchors are in post-core coords.
-    const reviewInverses: ReviewOp[] = [];
-    for (const rop of reviewOps) reviewInverses.unshift(applyLocalReviewOp(rop));
+    const reviewInverses: ReviewOp[] = trn.origin === "transient" ? [] : cut(reviewOps);
+    for (const rop of reviewOps) {
+      const inverse = applyLocalReviewOp(rop);
+      // The edit may have taken a suggestion's text, and the suggestion with it.
+      const id = rop.type === "removeSuggestion" ? rop.id : rop.type === "addSuggestion" ? rop.s.id : undefined;
+      const s = id === undefined ? undefined : suggestionsBefore.find((x) => x.id === id);
+      const t = rop.type === "addThread" ? threadsBefore.find((x) => x.id === rop.t.id) : undefined; // it was cut, and is moved here
+      reviewInverses.unshift(s ? { type: "addSuggestion", s } : t ? { type: "addThread", t } : inverse);
+    }
     if (trn.origin !== "transient" && (trn.ops.length > 0 || reviewOps.length > 0)) {
       undoMgr.record({
         ops: applied,
@@ -2127,32 +2548,106 @@ export function createEditor(
         reviewOps,
         reviewInverses,
         selectionBefore,
-        selectionAfter: trn.selectionAfter,
+        selectionAfter,
         origin: trn.origin,
         time: Date.now(),
       });
     }
     if (reviewOps.length > 0) notifyReviewChanged();
-    afterMutation(trn.selectionAfter, trn.origin === "transient");
+    afterMutation(selectionAfter, trn.origin === "transient");
     // Last, with the caret in place: collaborators' edits held back by the preview
     // arrive in this call, and move the caret along.
-    if (!previewAfter) setPreviewBase(null);
+    if (!previewAfter) {
+      previewReview = null;
+      setPreviewBase(null);
+    }
   };
 
+  /** When the last suggestion was made; one of the next step is later. */
+  let suggestedAt = 0;
+  /** Said once each time suggesting is switched on. */
+  let toldUntracked = false;
   const commit = (trn: Transaction): void => {
     if (mode === "view") return; // view-only: drop every local mutation
+    if (bare && blank && trn.origin !== "transient") {
+      const use = useOfBlank(trn.ops, blank);
+      if (use === "look") {
+        doc = applyOps(doc, trn.ops);
+        blank = { ...blank, block: blockById(doc, blank.block.id)! };
+        return afterMutation(trn.selectionAfter);
+      }
+      takeBlank();
+      if (use === "content") trn = { ...trn, ops: withInsertion(doc, trn.ops, blank) };
+    }
     if (mode === "suggest" && trn.origin !== "transient") {
       // Rewrite destructive edits into non-destructive review records.
-      const r = intercept(trn, review, doc, reviewAuthor(), Date.now());
-      commitCore(r.core, r.reviewOps);
+      suggestedAt = Math.max(Date.now(), suggestedAt + 1);
+      const r = intercept(trn, review, doc, reviewAuthor(), suggestedAt);
+      commitCore(r.core, [...r.reviewOps, ...(trn.reviewOps ?? [])]);
+      if (r.untracked && !toldUntracked) {
+        toldUntracked = true;
+        options.onNotice?.("This can't be suggested, so the change was made right away. That goes for formatting of tables and objects too.");
+      }
       return;
     }
-    commitCore(trn, []);
+    commitCore(trn, trn.reviewOps ?? []);
+  };
+
+  /** Tells somebody in a header or footer that this can't be there. */
+  const onlyInText = (what: string): boolean => {
+    if (activeStory && mode !== "view") options.onNotice?.(`${what} isn't possible in a header or footer. Esc goes back to the text.`, "info");
+    return activeStory !== null;
   };
 
   const dispatch = (cmd: Command): void => {
-    const trn = cmd(state());
+    if (cmd.textOnly && onlyInText(cmd.textOnly)) return;
+    const trn = overPlaceholder(cmd)(state());
     if (trn) commit(trn);
+  };
+
+  // ---- citing ---------------------------------------------------------------
+  const citationWatchers = new Set<() => void>();
+  const citationEnv: CitationEnv = {
+    surfaces,
+    host: options.citations ?? {},
+    state: () => {
+      const s = state();
+      const style = firstStyle(options.citations ?? {}, s.doc);
+      return style ? { ...s, doc: { ...s.doc, citationSettings: { style } } } : s;
+    },
+    dispatch: (cmd) => dispatch(withStyle(cmd, firstStyle(options.citations ?? {}, doc))),
+    insert: (cmd) => features.using("citations", () => doc, () => citationEnv.dispatch(cmd)),
+    suggesting: () => mode === "suggest",
+    focus: () => proxy.focus(),
+    watch: (fn, signal) => {
+      citationWatchers.add(fn);
+      signal.addEventListener("abort", () => citationWatchers.delete(fn), { once: true });
+    },
+  };
+  const takesCitations = (tell = false): boolean => {
+    const takes = options.takesCitations?.() ?? true;
+    if (!takes && tell) options.onNotice?.("The server has to be updated before sources can be cited in this document.", "info");
+    return takes;
+  };
+  const withCitations: typeof withCitationDialogs = (use) => {
+    if (mode !== "view" && takesCitations(true)) withCitationDialogs(use);
+  };
+  /** With the caret right beside a citation, another source goes into that one: "(A, 2020; B, 2021)". */
+  const openCitation = (fieldId?: string): void => {
+    const beside = !fieldId && selection && isCollapsed(selection) ? citedAtCaret() : null;
+    if (beside?.kind === "citation") withCitations((ui) => ui.showCitationBox(citationEnv, beside.fieldId, true));
+    else withCitations((ui) => ui.showCitationBox(citationEnv, fieldId));
+  };
+  const openSources = (tag?: string): void => withCitations((ui) => ui.showSources(citationEnv, tag));
+  const insertBibliography = (): void => {
+    if (!onlyInText("A list of sources") && takesCitations(true)) citationEnv.insert(insertBibliographyCmd());
+  };
+  const citedAtCaret = (): CitedAtCaret | null => {
+    const list = selectedObject ? doc.blocks.find((b) => b.id === selectedObject) : undefined;
+    if (list && isBibliography(list)) return { kind: "bibliography", blockId: list.id, all: (list.data as BibliographyData).all === true };
+    const at = selection && !selectedObject ? citationAtPosition(doc, selection.focus) : null;
+    const [one, more] = at?.items ?? [];
+    return at ? { kind: "citation", fieldId: at.fieldId, tag: one && !more && sourcesOf(doc).has(one.tag) ? one.tag : undefined } : null;
   };
 
   /** undo/redo bypass commit(), so they need their own gate: in view mode only what a
@@ -2160,55 +2655,125 @@ export function createEditor(
   const mayReplay = (entry: UndoEntry | undefined): boolean =>
     mode !== "view" || (options.commentOnly === true && entry !== undefined && entry.ops.length === 0);
 
+  /** Suggestions that somebody else has accepted or rejected. */
+  const decided = new Set<string>();
+  /** Review ops of an undo or redo. One of the suggestions that the edit cut comes back only
+   *  as long as nobody decided on it; what the action itself made or settled always does. */
+  const replayReview = (ops: ReviewOp[] = [], opposite: ReviewOp[] = []): void => {
+    const own = new Set(opposite.flatMap((op) => (op.type === "removeSuggestion" ? [op.id] : [])));
+    for (const op of ops) if (op.type !== "addSuggestion" || own.has(op.s.id) || !decided.has(op.s.id)) applyLocalReviewOp(op);
+    if (ops.length > 0) notifyReviewChanged();
+  };
+
   const undo = (): void => {
     if (!mayReplay(undoMgr.nextUndo)) return;
+    const { takeBack, foreign } = undoMgr.nextUndo ?? {};
+    if (takeBack) {
+      const changed = (foreign?.length ?? 0) > 0;
+      if (!changed) undoMgr.clear();
+      return takeBack(changed);
+    }
     const entry = undoMgr.popUndo();
     if (!entry) return;
-    const { applied, inverses } = runOps(entry.inverseOps, true);
+    takeBlank();
+    const before = doc;
+    entry.inverseOps = onlyOwnEdits(before, entry.inverseOps, entry.ops);
+    const suggestions = new Map(review.suggestions.map((s) => [s.id, s]));
+    const threads = new Map(review.threads.map((t) => [t.id, t]));
+    const placed = (t: CommentThread): CommentThread => {
+      const now = threads.get(t.id);
+      return now ? { ...now, status: t.status, comments: t.comments } : t;
+    };
+    const { applied, inverses, cut } = runOps(keepingCited(before, entry.inverseOps), true);
     entry.ops = inverses;
+    // Doing it again brings the suggestions back as they are now, with what was typed on, and
+    // comments where they are now.
+    const made = (entry.reviewOps ?? []).map((op) => (op.type === "addSuggestion" ? { ...op, s: suggestions.get(op.s.id) ?? op.s } : op.type === "addThread" ? { ...op, t: placed(op.t) } : op));
+    entry.reviewOps = [...cut(made), ...made];
+    if (inverses.some((op) => op.type === "setSource")) entry.citing = citingNow(doc.fields);
     // Undo is a real forward edit in history terms — record the inverse ops it
-    // applied so the log faithfully replays the same end state.
-    recorder.record(applied, "undo", entry.selectionBefore, Date.now());
+    // applied so the log faithfully replays the same end state. The notes and fields of
+    // text that comes back were still here, but not with everybody.
+    recorder.record([...definitionOps(before, [applied, entry.reviewInverses]), ...applied], "undo", entry.selectionBefore, Date.now());
     // Review inverses AFTER the text inverses, so anchors are valid when records
     // are restored (reverse application order — they were unshifted on record).
-    if (entry.reviewInverses?.length) {
-      for (const rop of entry.reviewInverses) applyLocalReviewOp(rop);
-      notifyReviewChanged();
-    }
-    afterMutation(fitSelection(entry.selectionBefore));
+    // What somebody else deleted and brought back is theirs, and stays: still as a suggestion.
+    const left = new Set(review.suggestions.flatMap((s) => (s.kind === "insert" && blockById(doc, s.anchor.start.blockId) ? [s.id] : [])));
+    replayReview(entry.reviewInverses?.filter((op) => op.type !== "removeSuggestion" || !left.has(op.id)), entry.reviewOps);
+    putBlank(); // it can be where the caret goes
+    afterMutation(fitSelection(entry.selectionBefore) ?? endOfStory());
+    followCaret();
   };
 
   const redo = (): void => {
     if (!mayReplay(undoMgr.nextRedo)) return;
     const entry = undoMgr.popRedo();
     if (!entry) return;
-    const { applied, inverses } = runOps(entry.ops, true);
+    takeBlank();
+    const before = doc;
+    entry.ops = onlyOwnEdits(before, entry.ops, entry.inverseOps);
+    const { applied, inverses } = runOps(keepingCited(before, entry.ops, entry.citing), true);
     entry.inverseOps = inverses;
-    recorder.record(applied, "redo", entry.selectionAfter, Date.now());
-    if (entry.reviewOps?.length) {
-      for (const rop of entry.reviewOps) applyLocalReviewOp(rop);
-      notifyReviewChanged();
-    }
-    afterMutation(fitSelection(entry.selectionAfter));
+    recorder.record([...definitionOps(before, [applied, entry.reviewOps]), ...applied], "redo", entry.selectionAfter, Date.now());
+    replayReview(entry.reviewOps, entry.reviewInverses);
+    putBlank(); // it can be where the caret goes
+    afterMutation(fitSelection(entry.selectionAfter) ?? endOfStory());
+    followCaret();
   };
 
-  const applyRemote = (next: Document, via: Op[]): void => {
+  const applyRemote = (next: Document, via: Op[], ownEnd: DocPosition | null = null, by?: string, typedNow: DocPosition | null = null): void => {
+    takeBlank();
     const before = doc;
-    let sel = selection;
+    let sel = selection && allSoFar(doc, selection);
+    const backwards = sel !== null && comparePositions(tree, sel.anchor, sel.focus, scope()) > 0;
+    const typing = sel !== null && ownEnd !== null && isCollapsed(sel) && sel.focus.blockId === ownEnd.blockId && sel.focus.offset === ownEnd.offset;
+    let inBody = activeStory && savedBodySelection; // where one goes back to from a header
+    const bodyBackwards = inBody !== null && comparePositions(tree, inBody.anchor, inBody.focus) > 0;
     let at = doc;
     for (const op of via) {
       const res = tryApplyEdit(at, op);
       if (!res) continue;
       at = res.doc;
-      rebasePeers(res.mapPosition); // peers' carets travel with the remote edit too
+      peersPast(remotePeers, res.mapPosition, by); // peers' carets travel with the remote edit too
       rebaseReviewLayer(res.mapPosition); // remote insert shifts everyone's pins
-      if (sel) sel = { ...sel, anchor: res.mapPosition(sel.anchor), focus: res.mapPosition(sel.focus) };
+      if (sel) sel = selectionPast(sel, op, res.mapPosition, ownEnd, backwards);
+      if (inBody) inBody = selectionPast(inBody, op, res.mapPosition, null, bodyBackwards);
+      if (ownEnd) ownEnd = endPast(ownEnd, op, res.mapPosition);
     }
-    undoMgr.rebase(via);
-    doc = adoptDocument(before, next);
-    review = gcStructuralReviewLayer(review, doc); // remote removeBlock kills its record
+    if (via.some((op) => op.type === "setDocument")) undoMgr.clear();
+    else undoMgr.rebase(via);
+    doc = adoptDocument(before, soundDocument(next));
+    // Of two who changed notes at once, each has numbered them without the other's.
+    if (changedNotes && mode !== "view" && via.some((op) => op.type !== "insertText" || withNotes([op]))) {
+      const { applied } = runOps(renumberedNotes(undefined, doc));
+      sel = movedBy(applied, sel);
+      if (applied.length > 0) {
+        undoMgr.rebase(applied);
+        recorder.record(applied, "command", sel, Date.now());
+      }
+    }
+    let restoredNow = false;
+    // An earlier version is there now: nothing says where its text was, but the text itself.
+    if (via.some((op) => op.type === "setDocument")) {
+      sel = selection && (typing && typedNow && blockById(doc, typedNow.blockId) ? { anchor: typedNow, focus: typedNow } : (selectionIn(doc, before, selection) ?? selection));
+      if (inBody) inBody = selectionIn(doc, before, savedBodySelection!);
+      for (const peer of remotePeers.values()) if (peer.selection) peer.selection = selectionIn(doc, before, peer.selection);
+      if (activeShapeText && sel && locateParagraph(doc, sel.focus.blockId)?.kind !== "shape") activeShapeText = null;
+      restoredNow = true;
+    }
+    if (activeStory) savedBodySelection = inBody;
+    const cells = restoredNow ? null : cellSelection && cellsIn(doc, before, cellSelection);
+    if (cellSelection && !cells && sel) sel = { ...sel, anchor: sel.focus }; // only where the drag began
+    const changed = doc !== before || via.length > 0;
+    putBlank();
     if (via.length > 0) notifyReviewChanged();
-    if (doc !== before || via.length > 0) afterMutation(fitSelection(sel));
+    if (changed) afterMutation(fitSelection(sel) ?? (sel && endOfStory()), false, true, cells);
+    if (restoredNow && activeStory && sel && !selection) setStory(null); // the version has no such header
+  };
+
+  const restored = (takeBack: (changed: boolean) => void): void => {
+    undoMgr.record({ ops: [], inverseOps: [], selectionBefore: null, selectionAfter: null, origin: "command", time: Date.now(), takeBack });
+    notifyChange();
   };
 
   // ---- review actions (track changes + comments) --------------------------
@@ -2233,9 +2798,27 @@ export function createEditor(
     refreshReviewDecorations();
   };
 
+  const caretIn = (a: { start: DocPosition; end: DocPosition }): boolean =>
+    selection !== null && isWithin(tree, selection.focus, a, scope());
+  const suggestionAtCaret = () => {
+    const stop = currentStop();
+    const gone = review.suggestions.filter((s) => s.id === stop);
+    const here = new Set((gone.length > 0 ? gone : review.suggestions.filter((s) => rangesOf(s).some(caretIn))).flatMap((s) => settledWith(review, s)));
+    return shownSuggestions(doc, review).find((s) => here.has(s));
+  };
+
   const commitResolution = (r: Resolution | null): void => {
-    if (!r) return;
-    commitCore({ ops: r.ops, selectionAfter: selection, origin: "command" }, r.reviewOps);
+    if (!r || mode === "view") return; // it changes the text
+    // The caret may be in a paragraph that goes.
+    let at = doc;
+    let selectionAfter = selection;
+    for (const op of r.ops) {
+      const res = tryApplyEdit(at, op);
+      if (!res) continue;
+      at = res.doc;
+      if (selectionAfter) selectionAfter = { ...selectionAfter, anchor: res.mapPosition(selectionAfter.anchor), focus: res.mapPosition(selectionAfter.focus) };
+    }
+    commitCore({ ops: r.ops, selectionAfter, origin: "command" }, r.reviewOps);
   };
 
   /** Ordered [start,end] of the current selection (anchor/focus in doc order). */
@@ -2263,10 +2846,9 @@ export function createEditor(
     ]);
   const mentionField = (mentions?: UserInfo[]) => (mentions && mentions.length > 0 ? { mentions } : {});
 
-  const addComment = (body: Fragment, mentions?: UserInfo[]): string | null => {
+  const addComment = (body: Fragment, mentions?: UserInfo[], range = orderedSelectionRange()): string | null => {
     if (mode === "view" && !options.commentOnly) return null;
-    const range = orderedSelectionRange();
-    if (!range) return null;
+    if (!range || (bare && range.start.blockId === blank?.block.id)) return null;
     const author = reviewAuthor();
     const now = Date.now();
     const thread = {
@@ -2296,6 +2878,7 @@ export function createEditor(
     container,
     caretToContainer: (rect) => paint.caretToContainer(rect),
     getSelection: () => selection,
+    selectedRange: orderedSelectionRange,
     getCellSelection: () => cellSelection,
     getTree: () => tree,
     getDoc: () => doc,
@@ -2307,19 +2890,50 @@ export function createEditor(
     addComment,
     focusProxy: () => proxy.focus(),
   });
-  // Public: open the composer directly (kept for API parity).
-  const startComment = comments.openComposer;
+  const startComment = (): void => {
+    if (mode === "view" && !options.commentOnly) return;
+    if (selection && isCollapsed(selection) && !selectedObject) {
+      const { blockId, offset } = selection.focus;
+      const para = blockById(doc, blockId);
+      const word = para && wordAt(textOfRuns(para.runs), offset);
+      if (word) {
+        setSelection({ anchor: { blockId, offset: word.start }, focus: { blockId, offset: word.end } });
+        refreshSelectionVisuals();
+      }
+    }
+    if (!selection || isCollapsed(selection) || cellSelection) return options.onNotice?.("Select the text to comment on first: for a picture, its caption.");
+    comments.openComposer();
+  };
   // The chip refresh is forward-declared (called from refreshSelectionVisuals + setMode).
   updateCommentAffordance = comments.updateAffordance;
+  mapCommentDraft = comments.mapDraft;
+
+  const remoteReview = together(() => {
+    notifyReviewChanged();
+    refreshReviewDecorations();
+    if (!searchQuery) return;
+    runSearch(); // what somebody has struck isn't found
+    paintSearch();
+  });
 
   const applyRemoteReviewOp = (op: ReviewOp): void => {
     review = applyReviewOp(review, op).layer;
-    notifyReviewChanged();
-    refreshReviewDecorations();
+    if (previewReview) previewReview = applyReviewOp(previewReview, op).layer;
+    if (op.type === "removeSuggestion") decided.add(op.id);
+    else if (op.type === "addSuggestion") decided.delete(op.s.id);
+    remoteReview.run();
+  };
+
+  const dropReviewOp = (op: ReviewOp): void => {
+    undoMgr.forget(op);
+    if (op.type === "addThread") applyRemoteReviewOp({ type: "removeThread", id: op.t.id });
+    else if (op.type === "addComment") applyRemoteReviewOp({ type: "removeComment", threadId: op.threadId, commentId: op.c.id });
+    else if (op.type === "addSuggestion") applyRemoteReviewOp({ type: "removeSuggestion", id: op.s.id });
+    notifyChange();
   };
 
   const seedReview = (layer: ReviewLayer): void => {
-    review = layer;
+    review = untangled(byParagraph(doc, soundReview(layer)));
     notifyReviewChanged();
     refreshReviewDecorations();
   };
@@ -2330,14 +2944,18 @@ export function createEditor(
     // End any crop session BEFORE the switch so it commits under the still-active
     // editable mode and never outlives it (crop is editing-only, session/UI state).
     if (objectFrame.isCropping()) exitCropMode(true);
+    if (next === "view" && blank) setStory(null);
     mode = next;
+    toldUntracked = false;
     pendingStyle = null; // clear pending preview on switch
     if (mode !== "suggest") {
       comments.hideChip();
-      comments.closeComposer();
+      const draft = comments.takeDraft();
+      if (draft && !comments.openDraft(draft)) options.onCommentLeft?.(draft);
     }
     updateCommentAffordance(); // reflect the new mode immediately
     paint.invalidatePages(tree.pages.map((p) => p.index)); // misspelled words aren't marked in view mode
+    refreshDecorations(); // nor citations without a source
     options.onModeChanged?.(mode);
     notifyChange();
     return true;
@@ -2345,8 +2963,9 @@ export function createEditor(
 
   // Paint any seeded review overlay once at startup (pages pick it up on mount).
   if (review.suggestions.length > 0 || review.threads.length > 0) refreshReviewDecorations();
+  if (citationsWithoutSource(doc).length > 0) refreshDecorations();
 
-  const setPeerPresence = (siteId: string, user: UserInfo | undefined, selection: DocSelection | null): void => {
+  const setPeerPresence = (siteId: string, user: UserInfo | undefined, selection: PeerSelection | null): void => {
     remotePeers.set(siteId, { user, color: colorForId(user?.id ?? siteId), selection });
     paintRemoteCarets();
   };
@@ -2358,7 +2977,9 @@ export function createEditor(
 
   // ---- AutoCorrect (typographic) -------------------------------------------
 
-  const autoCorrect = { quotes: true, dashes: true, symbols: true };
+  const isAutoformatOn = options.autoformat ?? isOnByDefault;
+  // These change the paragraph, which a control in it can't.
+  const STRUCTURAL: ReadonlySet<AutoformatRule> = new Set(["lists", "headings", "lines"]);
 
   // ---- Content controls (SDT): popups, typing rules ------------------------
 
@@ -2370,6 +2991,9 @@ export function createEditor(
     return id && props ? { id, props } : null;
   };
 
+  /** Is what comes now to be in a control within a line? It can't have a second one, then. */
+  const inInlineControl = (): boolean => !!selection && !!inlineSdtAtPosition(doc, selection.focus) && !selectedTemporary({ doc, selection });
+
   // Dropdown / combo / date chooser shown beside a content control (see ./sdtPopup).
   const sdtPopupCtl = createSdtPopup({
     container,
@@ -2380,72 +3004,27 @@ export function createEditor(
     dispatch,
     focusProxy: () => proxy.focus(),
   });
-  container.addEventListener("mousedown", () => sdtPopupCtl.close());
+  const closeSdtPopup = (): void => sdtPopupCtl.close();
+  container.addEventListener("mousedown", closeSdtPopup);
 
   const insertWithAutoCorrect = (data: string): void => {
     const sdt = sdtAtCaret();
     if (sdt) {
       const { id, props } = sdt;
       // Not text-editable: locked content, pure dropdowns, checkboxes.
-      if (props.lockContent || props.type === "dropDown" || props.type === "checkbox") return;
-      if (props.placeholder) {
+      const beside = selection && isCollapsed(selection) && besideFormChoice(doc, selection.focus);
+      if (!beside && (props.lockContent || props.type === "dropDown" || props.type === "checkbox")) return;
+      if (props.placeholder && !selectedTemporary({ doc, selection })) {
         // First keystroke replaces the gray prompt with real content.
         dispatch(setSdtContent(id, data));
         return;
       }
     }
-    if (data.length === 1 && selection && isCollapsed(selection)) {
-      const block = blockById(doc, selection.focus.blockId);
-      const prev = block ? textOfRuns(block.runs).slice(0, selection.focus.offset) : "";
-      if (autoCorrect.quotes && (data === '"' || data === "'")) {
-        const before = prev.slice(-1);
-        const open = before === "" || /[\s([{‘“—-]/.test(before);
-        dispatch(insertText(data === '"' ? (open ? "“" : "”") : open ? "‘" : "’"));
-        return;
-      }
-      if (autoCorrect.dashes && data === "-" && prev.endsWith("-") && !prev.endsWith("--")) {
-        dispatch(replaceBackAndInsert(1, "—")); // -- → em dash
-        return;
-      }
-      if (autoCorrect.symbols && data === ")") {
-        if (/\(c$/i.test(prev)) return dispatch(replaceBackAndInsert(2, "©"));
-        if (/\(r$/i.test(prev)) return dispatch(replaceBackAndInsert(2, "®"));
-        if (/\(tm$/i.test(prev)) return dispatch(replaceBackAndInsert(3, "™"));
-      }
-    }
-    // Markdown-style input rules on a space at the paragraph start (S4): a prefix
-    // that IS the whole text before the caret converts the block — "#"/"##"/"###…"
-    // → Heading 1..6, "-"/"*" → bullet list, "1."/"1)" → numbered list. The prefix
-    // is deleted and the space is swallowed. Heading rules only fire when that
-    // heading style exists, so nothing is stripped without a conversion.
-    if (data === " " && !sdt && selection && isCollapsed(selection)) {
-      const block = blockById(doc, selection.focus.blockId);
-      if (block && block.kind === "paragraph") {
-        const prev = textOfRuns(block.runs).slice(0, selection.focus.offset);
-        const sheet = doc.stylesheet ?? defaultStylesheet();
-        const h = /^(#{1,6})$/.exec(prev);
-        // styleById spans every style type, so a document defining a CHARACTER
-        // style named Heading1 would otherwise have "# " strip the prefix and
-        // apply it as a paragraph style.
-        const headingStyle = h ? styleById(sheet, `Heading${h[1]!.length}`) : undefined;
-        if (h && headingStyle && styleType(headingStyle) === "paragraph") {
-          dispatch(replaceBackAndInsert(prev.length, ""));
-          dispatch(applyNamedStyle(`Heading${h[1]!.length}`));
-          return;
-        }
-        if (prev === "-" || prev === "*") {
-          dispatch(replaceBackAndInsert(prev.length, ""));
-          dispatch(toggleList("bullet"));
-          return;
-        }
-        if (/^\d+[.)]$/.test(prev)) {
-          dispatch(replaceBackAndInsert(prev.length, ""));
-          dispatch(toggleList("decimal"));
-          return;
-        }
-      }
-    }
+    const field = selectedFormField({ doc, selection });
+    if (field) return dispatch(setSdtContent(field, data));
+    const typing = data.length === 1 && selection && isCollapsed(selection) && !cellSelection;
     dispatch(insertText(data));
+    if (typing && selection) dispatch(autoformat(data, selection.focus, (rule) => isAutoformatOn(rule) && (!sdt || !STRUCTURAL.has(rule))));
   };
 
   // ---- Format painter --------------------------------------------------------
@@ -2471,7 +3050,7 @@ export function createEditor(
     }
     if (!selection) return;
     const block = blockById(doc, selection.focus.blockId);
-    const char = block ? styleAtRuns(block.runs, selection.focus.offset) : undefined;
+    const char = block ? typingStyleAt(block.runs, selection.focus.offset) : undefined;
     if (!block || !char) return;
     const { namedStyle: _ns, list: _list, ...para } = block.style;
     painter = { char: { ...char }, para, sticky };
@@ -2493,50 +3072,23 @@ export function createEditor(
 
   // ---- Find & replace ---------------------------------------------------------
 
-  interface Match {
-    blockId: string;
-    start: number;
-    end: number;
-  }
-  let searchQuery: { q: string; matchCase: boolean; wholeWord: boolean } | null = null;
+  let searchQuery: FindQuery | null = null;
   let matches: Match[] = [];
   let matchIndex = -1;
 
-  const isWordChar = (c: string | undefined): boolean => c !== undefined && /[\p{L}\p{N}]/u.test(c);
-
   const runSearch = (): void => {
-    matches = [];
-    if (!searchQuery || searchQuery.q.length === 0) return;
-    const { q, matchCase, wholeWord } = searchQuery;
-    const needle = matchCase ? q : q.toLowerCase();
-    // Body + cell paragraphs; band stories are excluded (their selection needs
-    // story scope — find lands in the body, like Word's default scope).
-    const bandIds = new Set(
-      BAND_CONTAINERS.flatMap((band) => bandParagraphs(doc, band)).map((p) => p.id),
-    );
-    for (const p of paragraphsOf(doc)) {
-      if (bandIds.has(p.id)) continue;
-      const text = textOfRuns(p.runs);
-      const hay = matchCase ? text : text.toLowerCase();
-      let from = 0;
-      for (;;) {
-        const i = hay.indexOf(needle, from);
-        if (i < 0) break;
-        const ok = !wholeWord || (!isWordChar(text[i - 1]) && !isWordChar(text[i + needle.length]));
-        if (ok) matches.push({ blockId: p.id, start: i, end: i + needle.length });
-        from = i + Math.max(1, needle.length);
-      }
-    }
+    matches = searchQuery ? findMatches(doc, searchQuery, (p) => isPlaced(p.id), struckText(review)) : [];
   };
 
   const paintSearch = (): void => {
-    const rects = matches.flatMap((m) =>
-      selectionRects(tree, {
-        anchor: { blockId: m.blockId, offset: m.start },
-        focus: { blockId: m.blockId, offset: m.end },
-      }),
-    );
+    const rects = matches.flatMap((m) => {
+      const range = { anchor: { blockId: m.blockId, offset: m.start }, focus: { blockId: m.blockId, offset: m.end } };
+      const scopes = scopesOf(tree, m.blockId);
+      return scopes.length > 0 ? scopes.flatMap((sc) => selectionRects(tree, range, sc)) : selectionRects(tree, range);
+    });
     paint.setSearchRects(rects);
+    matchIndex = Math.min(matchIndex, matches.length - 1);
+    options.onSearchChange?.(searchState());
   };
 
   const searchState = (): SearchState => ({ index: matchIndex + 1, total: matches.length });
@@ -2548,12 +3100,7 @@ export function createEditor(
     }
     matchIndex = ((i % matches.length) + matches.length) % matches.length;
     const m = matches[matchIndex]!;
-    setSelection({
-      anchor: { blockId: m.blockId, offset: m.start },
-      focus: { blockId: m.blockId, offset: m.end },
-    });
-    const rect = caretRect(tree, { blockId: m.blockId, offset: m.start });
-    if (rect) paint.ensureVisible(rect);
+    goTo({ blockId: m.blockId, offset: m.start }, { blockId: m.blockId, offset: m.end });
   };
 
   const search: Editor["search"] = (query, opts = {}) => {
@@ -2570,13 +3117,29 @@ export function createEditor(
     return searchState();
   };
 
-  const replaceMatchTr = (m: Match, replacement: string): Command => (state) => ({
-    ops: [
+  /** Is a caption's number or a cross-reference in it? Those follow from the document, and
+   *  to replace their text would be to take them out. */
+  const hasWorkedOutText = (m: Match): boolean => {
+    let at = 0;
+    return (blockById(doc, m.blockId)?.runs ?? []).some((r) => {
+      const start = at;
+      at += r.text.length;
+      return start < m.end && at > m.start && r.style.fieldId !== undefined && isDerivedField(doc.fields?.[r.style.fieldId]?.spec);
+    });
+  };
+
+  const replaceMatchOps = (m: Match, replacement: string): Op[] => {
+    const style = styleInPlaceOf(blockById(doc, m.blockId)?.runs ?? [], m.start, m.end);
+    return [
       { type: "deleteRange", blockId: m.blockId, start: m.start, end: m.end },
       ...(replacement.length > 0
-        ? ([{ type: "insertText", at: { blockId: m.blockId, offset: m.start }, text: replacement }] as Op[])
+        ? [{ type: "insertText" as const, at: { blockId: m.blockId, offset: m.start }, text: replacement, ...(style ? { style } : {}) }]
         : []),
-    ],
+    ];
+  };
+
+  const replaceMatchTr = (m: Match, replacement: string): Command => () => ({
+    ops: replaceMatchOps(m, replacement),
     selectionAfter: {
       anchor: { blockId: m.blockId, offset: m.start },
       focus: { blockId: m.blockId, offset: m.start + replacement.length },
@@ -2585,24 +3148,23 @@ export function createEditor(
   });
   const searchReplaceCurrent: Editor["searchReplaceCurrent"] = (replacement) => {
     if (matchIndex < 0 || !matches[matchIndex]) return searchState();
-    dispatch(replaceMatchTr(matches[matchIndex]!, replacement));
-    // afterMutation re-ran the search; land on the match now nearest that spot
-    if (matches.length > 0) gotoMatch(Math.min(matchIndex, matches.length - 1));
+    const from = matchIndex;
+    const { blockId, start } = matches[from]!;
+    if (hasWorkedOutText(matches[from]!)) { gotoMatch(from + 1); return searchState(); }
+    dispatch(replaceMatchTr(matches[from]!, replacement));
+    // afterMutation re-ran the search; go on behind what was put in, which may hold the same word
+    const next = matches.findIndex((m, i) => i >= from && (m.blockId !== blockId || m.start >= start + replacement.length));
+    gotoMatch(Math.max(next, 0));
     return searchState();
   };
 
   const searchReplaceAll: Editor["searchReplaceAll"] = (replacement) => {
-    if (matches.length === 0) return 0;
-    const count = matches.length;
     // Back-to-front so earlier offsets stay valid — ONE transaction, one undo.
-    const all = [...matches].reverse();
+    const all = matches.filter((m) => !hasWorkedOutText(m)).reverse();
+    const count = all.length;
+    if (count === 0) return 0;
     const cmd: Command = () => ({
-      ops: all.flatMap((m): Op[] => [
-        { type: "deleteRange", blockId: m.blockId, start: m.start, end: m.end },
-        ...(replacement.length > 0
-          ? ([{ type: "insertText", at: { blockId: m.blockId, offset: m.start }, text: replacement }] as Op[])
-          : []),
-      ]),
+      ops: all.flatMap((m) => replaceMatchOps(m, replacement)),
       selectionAfter: selection,
       origin: "command",
     });
@@ -2623,13 +3185,13 @@ export function createEditor(
 
   const compositionStyle = (at: DocPosition): CharStyle | undefined => {
     const block = blockById(doc, at.blockId);
-    const inherited = block ? styleAtRuns(block.runs, at.offset) : undefined;
+    const inherited = block ? typingStyleAt(block.runs, at.offset) : undefined;
     return inherited ? { ...inherited, underline: true } : undefined;
   };
 
   const onCompositionStart = (): void => {
     // A range selection is consumed by the composition (undoable, like typing over it).
-    if (selection && !isCollapsed(selection)) dispatch(deleteBackward());
+    if (cellSelection || (selection && !isCollapsed(selection))) dispatch(deleteToType());
     transient = selection ? { at: selection.focus, len: 0 } : null;
   };
 
@@ -2691,13 +3253,15 @@ export function createEditor(
     readonly,
     hasToolbar: !!options.onFocusToolbar,
     onInsertText: (text) => insertWithAutoCorrect(text),
-    onDeleteBackward: () => {
+    onDeleteBackward: (by) => {
       if (sdtBlocksEdit()) return;
-      dispatch(deleteBackward());
+      dispatch(keepingFormField(deleteBackward(by), mode === "suggest"));
+      followCaret(); // it may stay where it is, as after Delete
     },
-    onDeleteForward: () => {
+    onDeleteForward: (by) => {
       if (sdtBlocksEdit()) return;
-      dispatch(deleteForward());
+      dispatch(keepingFormField(deleteForward(by), mode === "suggest"));
+      followCaret();
     },
     onSplitParagraph: () => {
       // Only INLINE controls block Enter (they can't span a paragraph break).
@@ -2705,27 +3269,16 @@ export function createEditor(
       // paragraphs (Word's behaviour), so Enter splits and the new paragraph
       // stays inside the control — see splitParagraph / the splitParagraph op.
       const focus = selection?.focus;
-      if (focus && inlineSdtAtPosition(doc, focus)) return;
+      if (focus && inInlineControl()) {
+        const split = splitAtFormField(doc, focus);
+        if (split) dispatch(split);
+        return;
+      }
+      const at = selection && isCollapsed(selection) ? selection.focus : null;
       dispatch(splitParagraph());
+      if (at) dispatch(autoformat("\n", at, isAutoformatOn));
     },
-    onPaste: ({ html, text }) => {
-      if (sdtBlocksEdit()) return;
-      if (html) {
-        const fragment = htmlToFragment(html);
-        if (fragment) {
-          dispatch(insertFragment(fragment));
-          return;
-        }
-      }
-      if (!text) return;
-      // Plain text: insert through insertText so it inherits the caret style.
-      const parts = text.replace(/\r\n?/g, "\n").split("\n");
-      dispatch(insertText(parts[0] ?? "", "paste"));
-      for (let i = 1; i < parts.length; i++) {
-        dispatch(splitParagraph());
-        if (parts[i]!.length > 0) dispatch(insertText(parts[i]!, "paste"));
-      }
-    },
+    onPaste: (clip) => (lateCopy && !clip.own ? void lateCopy.then(() => pasteClip({ ...clip, own: recall(clip.text) })) : pasteClip(clip)),
     onCompositionStart,
     onCompositionUpdate,
     onCompositionEnd,
@@ -2734,9 +3287,10 @@ export function createEditor(
   const mirror = createA11yMirror(proxy.el);
   // Somebody who comes here by keyboard needs a caret to move. After a moment, because a
   // click places its own.
+  proxy.el.addEventListener("focus", () => void loadOwnClip(), { once: true });
   proxy.el.addEventListener("focus", () =>
     setTimeout(() => {
-      if (selection || selectedObject || cellSelection || activeStory || !proxy.hasFocus()) return;
+      if (selection || selectedObject || cellSelection || activeStory || clickedObject || !proxy.hasFocus()) return;
       const edges = documentEdges(tree);
       if (edges) setSelection({ anchor: edges.start, focus: edges.start });
     }),
@@ -2748,17 +3302,34 @@ export function createEditor(
     getDoc: () => doc,
     getSelection: () => selection,
     setSelection,
-    getCellSelection: () => cellSelection,
+    getClipboard: (cut) => clipboardPayload(cut),
+    onCopied: (copied) => void addPicture(copied),
     setCellSelection,
     clientToPage: (x, y) => paint.clientToPage(x, y),
     getGridSpacing: () => paint.getGridSpacing(),
     isSnapToGrid: () => paint.getSnapToGrid(),
     focusProxy: () => proxy.focus(),
-    onDeleteSelection: () => dispatch(deleteBackward()),
+    onDeleteSelection: () => {
+      if (selectedObject) return deleteSelectedObjectInternal();
+      dispatch(keepingFormField(deleteBackward(), mode === "suggest"));
+      followCaret();
+    },
     getStory: () => activeStory,
     setStory,
+    canAddBand: () => mode !== "view",
     decorationAt: (x, y) => paint.decorationAt(x, y),
     onDecorationClick: (x, y) => dispatchDecorationClick(x, y),
+    onStruckClick: ({ pageIndex, x, y }) => {
+      const id = struckAt(tree, pageIndex, x, y);
+      const s = review.suggestions.find((x) => x.id === id);
+      if (!s) return false;
+      // What happened to a table is noted at the table, where the caret can't be.
+      const at = blockById(doc, s.anchor.start.blockId) ? s.anchor.start : hitTest(tree, pageIndex, x, y);
+      if (!at) return false;
+      struckStop = { id: s.id, at: { anchor: at, focus: at } };
+      setSelection(struckStop.at);
+      return true;
+    },
     selectObject,
     toggleObjectSelection,
     hasSelectedObject: () => selectedObject !== null,
@@ -2779,7 +3350,7 @@ export function createEditor(
       // rect minus its current offset (a consistent pair) so any relativeFrom frame works.
       if (!transient) {
         const anchor = shp?.anchor ?? locateImage(doc, blockId)?.image.anchor;
-        const rect = objectRect(tree, blockId);
+        const rect = objectRect(objects(), blockId);
         const pg = rect ? tree.pages[rect.pageIndex] : undefined;
         if (anchor && rect && pg) {
           const c = clampAnchorOffsetToPage(
@@ -2800,7 +3371,9 @@ export function createEditor(
       // the CLAMPED final position (ox/oy), matching what F2 actually committed.
       if (!transient && shp?.anchor) mirror.announce(describeShapeMoved(shp, ox, oy));
     },
-    onTab: tabInTable,
+    onTab,
+    followCaret,
+    movePage,
     say: (message) => mirror.announce(message),
     ...(options.onFocusToolbar ? { focusToolbar: options.onFocusToolbar } : {}),
     onSdtPress: sdtPopupCtl.handlePress,
@@ -2808,7 +3381,7 @@ export function createEditor(
     getActiveShapeText: () => activeShapeText,
     getShapeScope: () => shapeScope(),
     getShapeTextParagraphs: (shapeId) => locateShape(doc, shapeId)?.block.text?.blocks ?? [],
-    shapeTextRect: (shapeId) => objectRect(tree, shapeId),
+    shapeTextRect: (shapeId) => objectRect(objects(), shapeId),
     shapeHasText: shapeHasEditableText,
     enterShapeText,
     exitShapeText,
@@ -2821,16 +3394,72 @@ export function createEditor(
       const rect = caretRect(tree, { blockId, offset: 0 });
       if (rect) paint.ensureVisible(rect);
     },
-    onAnchorJump: (anchorName: string, fromBlockId: string | null): void => {
-      const target = resolveAnchorTarget(anchorName, fromBlockId);
-      if (!target) return;
-      setSelection({ anchor: { blockId: target, offset: 0 }, focus: { blockId: target, offset: 0 } });
-      const rect = caretRect(tree, { blockId: target, offset: 0 });
-      if (rect) paint.ensureVisible(rect);
-    },
+    onAnchorJump: (anchorName, fromBlockId) => goToAnchor(anchorName, fromBlockId),
   });
 
-  const keymapHandler = createKeymapHandler({ dispatch, undo, redo, toggleStyle });
+  /** Over a selection now, or at a caret for what is typed next. */
+  const setCharStyle = (chosen: Partial<CharStyle>): void => {
+    // A Japanese or Chinese font is chosen for that text too, which may have had its own.
+    const family = chosen.fontFamily;
+    const patch = family && chosen.fontFamilyEastAsia === undefined && namesEastAsianFont(family) ? { ...chosen, fontFamilyEastAsia: family } : chosen;
+    if (selection && !isCollapsed(selection)) {
+      dispatch(setCharStyleCmd(patch));
+      return;
+    }
+    if (!selection) return;
+    pendingStyle = { ...(pendingStyle ?? {}), ...patch }; // applies to next typed text
+    mirror.announce("formatting set for next text");
+    notifyChange(); // keep the ribbon's font/size controls in sync
+  };
+  const align = (align: ParaStyle["align"]): void => {
+    if (selectedObject) {
+      if (align === "justify") return; // objects don't justify
+      if (selectedIsImage()) dispatch(setImageProps(selectedObject, { align }));
+      else if (selectedIsShape()) dispatch(setShapeProps(selectedObject, { align }));
+      else dispatch(setEquationAlignCmd(selectedObject, align)); // display equation
+      return;
+    }
+    dispatch(setAlignment(align));
+  };
+  const caretStyle = (): Partial<CharStyle> => {
+    const block = selection && blockById(doc, selection.focus.blockId);
+    return { ...(block ? typingStyleAt(block.runs, selection!.focus.offset) : {}), ...(pendingStyle ?? {}) };
+  };
+  const stepFontSize = (direction: 1 | -1, by: "point" | "preset"): void => {
+    if (selection && !isCollapsed(selection)) dispatch(stepFontSizeCmd(direction, by));
+    else setCharStyle({ fontSizePx: steppedFontSize(caretStyle().fontSizePx ?? DEFAULT_CHAR_STYLE.fontSizePx, direction, by) });
+  };
+
+  const keymapHandler = createKeymapHandler({
+    dispatch,
+    insert: (cmd) => {
+      leaveObject();
+      dispatch(cmd);
+    },
+    undo,
+    redo,
+    toggleStyle,
+    setCharStyle,
+    toggleBaseline: (which) => {
+      if (selection && !isCollapsed(selection)) dispatch(toggleVerticalAlign(which));
+      else setCharStyle({ verticalAlign: caretStyle().verticalAlign === which ? undefined : which });
+    },
+    stepFontSize,
+    align,
+    indent: (direction) => {
+      const inList = selection && blockById(doc, selection.focus.blockId)?.style.list;
+      dispatch(inList ? changeListLevel(direction) : adjustIndentCmd(direction * (options.behavior?.indentStepPx ?? INDENT_STEP_PX)));
+    },
+    editLink: () => editLink(selection && linkAtPosition(doc, selection.focus)),
+    comment: () => startComment(),
+    cite: () => openCitation(),
+    canCite: () => mode !== "view" && features.on("citations") && takesCitations(),
+    spelling: () => void nextMistake(),
+    canCheckSpelling: () => mode !== "view" && spelling.options !== null,
+    canEdit: () => mode !== "view",
+    canComment: () => mode !== "view" || options.commentOnly === true,
+    ...(options.isHostShortcut ? { isHostShortcut: options.isHostShortcut } : {}),
+  });
   container.addEventListener("keydown", keymapHandler);
 
   // ---- clipboard (context-menu Cut/Copy/Paste) -----------------------------
@@ -2844,29 +3473,125 @@ export function createEditor(
     return cmp <= 0 ? [selection.anchor, selection.focus] : [selection.focus, selection.anchor];
   };
 
-  // The clipboard flavors for the active selection: a rectangular cell selection
-  // serializes as an HTML table + tab-separated text; otherwise the text range.
-  const clipboardPayload = (): { html: string; text: string } | null => {
+  const selectedRanges = (): { para: Paragraph; start: number; end: number }[] => {
+    const whole = (para: Paragraph) => ({ para, start: 0, end: textOfRuns(para.runs).length });
     if (cellSelection) {
       const found = findTableById(doc, cellSelection.tableId);
-      if (!found) return null;
-      return tableRectToClipboard(found.table, {
-        r0: cellSelection.anchor.row,
-        c0: cellSelection.anchor.col,
-        r1: cellSelection.focus.row,
-        c1: cellSelection.focus.col,
-      });
+      if (!found) return [];
+      const grid = buildTableGrid(found.table);
+      const { anchor: a, focus: f } = cellSelection;
+      const r = normalizeRect(grid, { r0: a.row, c0: a.col, r1: f.row, c1: f.col });
+      const cells = new Set(grid.slots.slice(r.r0, r.r1 + 1).flatMap((row) => row.slice(r.c0, r.c1 + 1).map((s) => s?.cell)));
+      return [...cells].flatMap((c) => c?.blocks ?? []).flatMap((b) => (b.kind === "paragraph" ? [whole(b)] : []));
     }
     const o = orderedSelection();
-    if (!o) return null;
-    const fragment = extractFragment(paragraphsOf(doc), o[0], o[1]);
-    return { html: fragmentToHtml(fragment), text: fragmentToPlainText(fragment) };
+    if (!o) return [];
+    const [from, to] = [blockIndexOf(doc, o[0].blockId), blockIndexOf(doc, o[1].blockId)];
+    if (from < 0 || to < from) return [];
+    // A selection in the body passes over text boxes, headers and footers.
+    const [boxes, bands] = [shapeTextParagraphIds(doc), bandParagraphIds(doc)];
+    const [inBox, inBand] = [boxes.has(o[0].blockId), bands.has(o[0].blockId)];
+    return paragraphsOf(doc)
+      .slice(from, to + 1)
+      .filter((p) => boxes.has(p.id) === inBox && bands.has(p.id) === inBand)
+      .map((p) => {
+        const { para, start, end } = whole(p);
+        return { para, start: p.id === o[0].blockId ? o[0].offset : start, end: p.id === o[1].blockId ? o[1].offset : end };
+      });
   };
 
-  const copySelection = async (): Promise<void> => {
-    const payload = clipboardPayload();
+  // The clipboard flavors for the active selection: a rectangular cell selection
+  // serializes as an HTML table + tab-separated text; otherwise the text range.
+  const clipboardPayload = (cut = false): Copied | null => {
+    let copied: (Flavors & { id?: string }) | null;
+    const show = tokensOn(tree, scope());
+    if (selectedObject) {
+      const { html, text } = copyObjects(doc, review, new Set(allSelectedObjectIds()));
+      const id = uuid();
+      copied = { html: `<div data-cw-copy="${id}">${html}</div>`, text, id };
+    } else if (cellSelection) {
+      const { tableId, anchor: a, focus: f } = cellSelection;
+      copied = copyCells(doc, review, tableId, { r0: a.row, c0: a.col, r1: f.row, c1: f.col }, show);
+    } else {
+      const o = orderedSelection();
+      const pages = new Map(tree.pages.flatMap((p) => p.blocks.flatMap((b) => (b.toc ? [[b.blockId, b.toc.numText] as const] : []))));
+      copied = o && copyRange(doc, review, o[0], o[1], pages, show, selection?.all);
+    }
+    if (!copied) return null;
+    const own = ownPayload(cut);
+    const all = { ...copied, own: own() };
+    const image = selectedObject && coSelected.length === 0 ? locateImage(doc, selectedObject)?.image : null;
+    pictureCopied = image?.mediaId && mediaStore().has(image.mediaId) ? image : null;
+    lateCopy = ownClip ? null : loadOwnClip().then(() => void (all.own = own()));
+    remember(all);
+    if (cut && copied.hidden && mode === "edit" && !sdtBlocksEdit()) {
+      const tell = (): void => void (all.own || options.onNotice?.("Hidden text was cut as well, but it isn't copied. Undo brings it back."));
+      if (lateCopy) void lateCopy.then(tell);
+      else tell();
+    }
+    return all;
+  };
+  /** The last copy was made before our own type could be loaded, and is on the clipboard without it. */
+  let lateCopy: Promise<void> | null = null;
+  /** What is selected now, for our own type. */
+  const ownPayload = (cut: boolean): (() => string | null) => {
+    const [of, layer, cells, o, all, objects] = [doc, review, cellSelection, orderedSelection(), selection?.all, selectedObject && new Set(allSelectedObjectIds())];
+    return () => {
+      const table = cells && findTableById(of, cells.tableId)?.table;
+      const excerpt = objects ? ownClip?.excerptOfObjects(of, layer, objects) : cells
+        ? table && ownClip?.excerptOfCells(of, layer, table, { r0: cells.anchor.row, c0: cells.anchor.col, r1: cells.focus.row, c1: cells.focus.col })
+        : o && ownClip?.excerptOf(of, layer, o[0], o[1], all);
+      return (excerpt && ownClip?.writeOwn({ ...excerpt, ...(cut ? { cut } : {}) }, clipSource)) || null;
+    };
+  };
+  /** What says that something copied is from this document, also in another tab. */
+  const clipSource = options.docId ?? uuid();
+
+  /** Put a copied picture beside the HTML, for programs that don't read that. It takes longer than a copy event waits. */
+  const addPicture = async ({ html, id }: Copied, image = pictureCopied): Promise<void> => {
+    if (!image || !id || typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) return;
+    const made = (async () => {
+      const picture = await (ownClip ?? (await import("./input/ownClip"))).pictureOf(image);
+      if (!isLast(id)) throw new Error("something else was copied");
+      return picture;
+    })();
+    // Other programs know nothing of how it is cropped and turned.
+    const seen = async (): Promise<string> => {
+      const { png, widthPx, heightPx } = await made;
+      if (!image.crop && !image.rotation) return html;
+      const src = `data:image/png;base64,${bytesToBase64(new Uint8Array(await png.arrayBuffer()))}`;
+      return html.replace(/ src="[^"]*" width="[^"]*" height="[^"]*"/, () => ` src="${src}" width="${widthPx}" height="${heightPx}"`);
+    };
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ "text/html": seen().then((h) => new Blob([h], { type: "text/html" })), "image/png": made.then((m) => m.png) })]);
+    } catch {
+      /* the HTML is there already */
+    }
+  };
+  /** The picture, if that is all that was copied last. */
+  let pictureCopied: ImageBlock | null = null;
+
+  const copySelection = async (cut = false): Promise<void> => {
+    const payload = clipboardPayload(cut);
     if (!payload) return;
+    const picture = pictureCopied;
+    if (lateCopy) await lateCopy;
     const { html, text } = payload;
+    // Only a copy event takes our own type.
+    let done = false;
+    const onCopyEvent = (ev: ClipboardEvent): void => {
+      putOn(ev.clipboardData, payload);
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      done = true;
+    };
+    document.addEventListener("copy", onCopyEvent, true);
+    try {
+      done = document.execCommand?.("copy") === true && done;
+    } finally {
+      document.removeEventListener("copy", onCopyEvent, true);
+    }
+    if (done) return void addPicture(payload, picture);
     try {
       await navigator.clipboard.write([
         new ClipboardItem({
@@ -2883,43 +3608,157 @@ export function createEditor(
     }
   };
 
-  const pasteText = (text: string): void => {
-    const parts = text.replace(/\r\n?/g, "\n").split("\n");
-    dispatch(insertText(parts[0] ?? "", "paste"));
-    for (let i = 1; i < parts.length; i++) {
-      dispatch(splitParagraph());
-      if (parts[i]!.length > 0) dispatch(insertText(parts[i]!, "paste"));
-    }
+  const deleteSelected = (): void => (selectedObject ? deleteSelectedObjectInternal() : dispatch(keepingFormField(deleteBackward(), mode === "suggest")));
+
+  const paste = (pasted: Pasted, plain = false): void => {
+    dispatch(insertPasted(pasted, { citations: takesCitations(), plain, maxImageWidthPx: (selection && cellRoomPx(doc, selection.focus.blockId)) ?? contentWidth() }));
   };
 
-  const pasteFromClipboard = async (): Promise<void> => {
-    if (sdtBlocksEdit()) return;
-    try {
-      const items = await navigator.clipboard.read();
-      for (const it of items) {
-        if (it.types.includes("text/html")) {
-          const html = await (await it.getType("text/html")).text();
-          const frag = htmlToFragment(html);
-          if (frag) {
-            dispatch(insertFragment(frag));
-            return;
-          }
-        }
+  const pastePlain = (text: string): void => {
+    const focus = selection?.focus;
+    const table = focus && isInCell(doc, focus.blockId) ? plainTable(text) : null;
+    if (table) return paste({ blocks: [table], lists: [], inline: false, missingImages: 0 });
+    // A control within a line can't hold a second one.
+    const oneLine = inInlineControl();
+    const blocks = plainLines(oneLine ? joinLines(text, " ", /[\r\n]/) : text);
+    paste({ blocks, lists: [], inline: blocks.length === 1, missingImages: 0 }, true);
+  };
+
+  /** Insert picture files at the caret. */
+  const insertImageFiles = async (files: Blob[]): Promise<void> => {
+    if (mode === "view" || sdtBlocksEdit()) return;
+    const read = await Promise.allSettled(files.map(storeImage));
+    const blocks = read.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+    if (blocks.length < files.length) options.onNotice?.("A picture could not be opened. PNG, JPEG, GIF, WebP and SVG work everywhere.");
+    if (blocks.length > 0) paste({ blocks, lists: [], inline: false, missingImages: 0 });
+  };
+
+  const tellMissing = (missing: number): void => {
+    if (missing > 0) options.onNotice?.(missing === 1 ? "A picture was left out. Copy the picture itself to paste it." : `${missing} pictures were left out. Copy a picture itself to paste it.`);
+  };
+
+  /** What an editor copied, with all that belongs to it. False if that can't stand at the caret. */
+  const pasteOwn = (data: string): Promise<boolean> | boolean => {
+    if (!ownClip) return loadOwnClip().then(() => !!ownClip && pasteOwn(data));
+    const { imagesOf, insertExcerpt, isObject, readOwn, storeOwn } = ownClip;
+    const clip = readOwn(data);
+    if (!clip || inInlineControl()) return false;
+    const put = (missing: number): boolean => {
+      const trn = overPlaceholder(insertExcerpt(clip.excerpt, { review, same: clip.from === clipSource, author: options.shared?.() ? reviewAuthor() : undefined, citations: takesCitations(), captionLists: options.takesCaptionLists?.() !== false }))(state());
+      if (!trn) {
+        const at = selection && locateParagraph(doc, selection.focus.blockId)?.kind;
+        if ((at !== "shape" && at !== "footnote" && at !== "endnote") || !clip.excerpt.doc.blocks.every(isObject)) return false;
+        options.onNotice?.(`This can't stand in a ${at === "shape" ? "text box" : "note"}.`);
+        return true;
       }
+      commit(trn);
+      tellMissing(missing);
+      return true;
+    };
+    return imagesOf(clip.excerpt).length === 0 ? put(0) : storeOwn(clip, doc).then(put);
+  };
+
+  /** `looked`: for what a selected object was, by its id. */
+  const pasteClip = (clip: Clip, plain = false, looked = false): void => {
+    if (mode === "view" || sdtBlocksEdit()) return;
+    const copy = plain || clip.own ? undefined : copyIn(clip.html);
+    if (copy && !looked) return void recallCopy(copy).then((own) => pasteClip({ ...clip, own }, false, true));
+    const { text } = clip;
+    const beside = selectedObject && besideObject(selectedObject);
+    if (beside) setSelection({ anchor: beside, focus: beside });
+    if (cellSelection) {
+      const table = findTableById(doc, cellSelection.tableId)?.table;
+      const { anchor: a, focus: f } = cellSelection;
+      const cell = table && buildTableGrid(table).slots[Math.min(a.row, f.row)]?.[Math.min(a.col, f.col)]?.cell;
+      const first = cell?.blocks.find((b) => b.kind === "paragraph");
+      if (!first) return;
+      setCellSelection(null);
+      const at = { blockId: first.id, offset: 0 };
+      setSelection({ anchor: at, focus: at });
+    }
+    const url = text ? linkOf(text.trim()) : null;
+    if (url && !plain && selection && !isCollapsed(selection) && selection.anchor.blockId === selection.focus.blockId) return dispatch(setLinkCmd(url));
+
+    const own = !plain && clip.own ? pasteOwn(clip.own) : false;
+    if (own === true) return;
+    if (own) return void own.then((done) => done || pasteClip({ ...clip, own: null }, false, true));
+
+    if (!plain && clip.html && !pasteMath && hasMath(clip.html)) {
+      if (pasteMath === undefined) return void import("./input/pasteMath").catch(() => null).then((m) => ((pasteMath = m), pasteClip({ ...clip, own: null }, false, true)));
+      pasteMath = undefined; // the next time it may be there
+    }
+    const pasted = !plain && clip.html ? parsePasted(clip.html, pasteMath ?? null) : null;
+    const pictures = plain ? [] : clip.files.filter((f) => f.type.startsWith("image/"));
+    // A picture copied in a browser comes both as itself and as HTML with its address;
+    // cells copied in Excel come both as a table and as a picture of it.
+    if (pictures.length > 0 && !copy && !text?.trim() && !pasted?.blocks.some((b) => b.kind !== "image")) return void insertImageFiles(pictures);
+    if (!pasted || inInlineControl()) {
+      if (text) pastePlain(text);
+      return;
+    }
+    const images = pastedImages(pasted);
+    if (images.length === 0) {
+      paste(pasted);
+      tellMissing(pasted.missingImages);
+      return;
+    }
+    void storePasted(images).then((unreadable) => {
+      paste(pasted);
+      tellMissing(pasted.missingImages + unreadable);
+    });
+  };
+
+  const pasteFromClipboard = async (plain = false): Promise<void> => {
+    if (sdtBlocksEdit()) return;
+    const clip: Clip = { html: null, text: null, files: [] };
+    try {
+      // Without this a browser takes Word's lists and styles out of the HTML.
+      const items = await (navigator.clipboard.read as (o?: { unsanitized: string[] }) => Promise<ClipboardItems>)({ unsanitized: ["text/html"] }).catch(() =>
+        navigator.clipboard.read(),
+      );
       for (const it of items) {
-        if (it.types.includes("text/plain")) {
-          pasteText(await (await it.getType("text/plain")).text());
-          return;
+        for (const type of it.types) {
+          const blob = await it.getType(type);
+          if (type === "text/html") clip.html = await blob.text();
+          else if (type === "text/plain") clip.text = await blob.text();
+          else if (type.startsWith("image/")) clip.files.push(new File([blob], "picture", { type }));
         }
       }
     } catch {
       try {
-        pasteText(await navigator.clipboard.readText());
+        clip.text = await navigator.clipboard.readText();
       } catch {
-        /* clipboard read blocked */
+        return; // clipboard read blocked
       }
     }
+    pasteClip({ ...clip, own: recall(clip.text) }, plain);
   };
+
+  // ---- dropping files and text ----------------------------------------------
+  const textIntoField = (ev: DragEvent): boolean => inField(ev) && !ev.dataTransfer?.types.includes("Files");
+  const onDragOver = (ev: DragEvent): void => {
+    if (!ev.dataTransfer || textIntoField(ev)) return;
+    // Also where nothing can be dropped: the browser would leave the page for the file.
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = mode === "view" ? "none" : "copy";
+  };
+  const onDrop = (ev: DragEvent): void => {
+    if (textIntoField(ev)) return;
+    ev.preventDefault();
+    if (mode === "view") return;
+    const clip = clipOf(ev.dataTransfer);
+    const pt = paint.clientToPage(ev.clientX, ev.clientY);
+    const at = pt ? hitTest(tree, pt.pageIndex, pt.x, pt.y, scope()) : null;
+    if (at) setSelection({ anchor: at, focus: at });
+    proxy.focus();
+    if (clip.files.length > 0) {
+      const pictures = clip.files.filter((f) => f.type.startsWith("image/"));
+      if (pictures.length < clip.files.length) options.onNotice?.("Only pictures can be dropped into the document.");
+      if (pictures.length > 0) void insertImageFiles(pictures);
+    } else pasteClip(clip);
+  };
+  container.addEventListener("dragover", onDragOver);
+  container.addEventListener("drop", onDrop);
 
   // ---- contextual right-click menu -----------------------------------------
   // Composition matrix (sections concatenated, only present targets emitted):
@@ -3007,7 +3846,8 @@ export function createEditor(
     const multiBlock = new Set(ranges.map((r) => r.blockId)).size > 1;
     return { id, props, text: s.text, paragraphCount: s.paraCount, charCount: s.charCount, blocks: paras, blockLevel: false, multiBlock };
   };
-  const openSdtInspector = (id: string): void => {
+  const openSdtInspector = (id: string): void => withSdtInspector(({ showSdtInspector }) => {
+    if (destroyed) return;
     const data = sdtInspectorData(id);
     if (!data) return;
     const props = data.props;
@@ -3063,9 +3903,9 @@ export function createEditor(
       onSave: commit,
       onClose: () => child.destroy(),
     });
-  };
+  });
   /** A one-empty-run fragment carrying the control's base style — used when the
-   *  user clears the editable content entirely (htmlToFragment returns null). */
+   *  user clears the editable content entirely (there are no paragraphs then). */
   const emptyFragmentLike = (id: string): DocFragment => {
     const r = findSdtRanges(doc, id)[0];
     const block = r ? blockById(doc, r.blockId) : undefined;
@@ -3083,23 +3923,34 @@ export function createEditor(
   /** Open the field constructor with its result preview rendered by a child
    *  document (the field's result in the document's real font, not plain text). */
   const openFieldConstructor = (
-    config: Pick<Parameters<typeof showFieldConstructor>[0], "initial" | "baseStyle" | "onApply">,
-  ): void => {
+    config: Pick<FieldConstructorOptions, "initial" | "baseStyle" | "references" | "onApply">,
+  ): void => withFieldConstructor(({ showFieldConstructor }) => {
+    if (destroyed) return;
     const child = createChildDocument({ getStyleContext, makeEditor: makeChildEditor });
     showFieldConstructor({
       surfaces,
       ...config,
-      bookmarks: Object.keys(doc.bookmarks ?? {}).sort((a, b) => a.localeCompare(b)),
+      bookmarks: Object.keys(doc.bookmarks ?? {}).filter((name) => !isHiddenBookmark(name)).sort((a, b) => a.localeCompare(b)),
+      headings: firstHeadings(),
       renderResult: (host, runs) => child.render(host, { kind: "runs", runs }),
       onClose: () => child.destroy(),
     });
+  });
+  const firstHeadings = (): (string | undefined)[] => {
+    const levelOf = headingLevels(doc);
+    const first: (string | undefined)[] = [];
+    for (const { runs, style } of paragraphsOf(doc)) {
+      const level = levelOf(style.namedStyle);
+      if (level) first[level - 1] ||= textOfRuns(runs).replace(/\v/g, " ");
+    }
+    return first;
   };
   /** Layout-backed PAGEREF page resolver (REF text resolves purely in the command).
    *  Threaded into insert/edit/update so a cross-reference shows a real page. */
   const crossRefResolvers = (): CrossRefResolvers => ({
     pageRef: (bm) => {
       const start = doc.bookmarks?.[bm]?.start.blockId;
-      return start ? pageOfBlock(doc, start) ?? undefined : undefined;
+      return start ? getPages(doc).find((page) => page.blockIds.includes(start))?.label : undefined;
     },
   });
   /** The innermost content-control id at the caret OR around the selected image —
@@ -3131,12 +3982,11 @@ export function createEditor(
     );
   };
 
-  const bandAtPoint = (pt: { pageIndex: number; y: number }): "header" | "footer" | null => {
+  const bandAtPoint = (pt: { pageIndex: number; y: number }, orNew = false): "header" | "footer" | null => {
     const pg = tree.pages[pt.pageIndex];
     if (!pg) return null;
-    if (pt.y < pg.contentTopPx) return pg.headerSource || doc.section.header ? "header" : null;
-    if (pt.y > pg.contentBottomPx) return pg.footerSource || doc.section.footer ? "footer" : null;
-    return null;
+    const band = pt.y < pg.contentTopPx ? "header" : pt.y > pg.contentBottomPx ? "footer" : null;
+    return band && (orNew || (pg[`${band}Source`] && pg[band]?.length)) ? band : null;
   };
 
   /** First caret-capable paragraph of the cell holding `imageId` (so the Table
@@ -3164,16 +4014,19 @@ export function createEditor(
   let styleMgr: StyleManagerHandle | null = null;
   const openStyleManager = (initialSelection?: { kind: "paragraph" | "character" | "list" | "table"; id: string }): void => {
     if (styleMgr) { styleMgr.refresh(); return; }
-    styleMgr = showStyleManager({
-      surfaces,
-      editor: {
-        getDocument: () => doc,
-        dispatch,
-        createChild: () => createChildDocument({ getStyleContext, makeEditor: makeChildEditor }),
-        focus: () => proxy.focus(),
-      },
-      ...(initialSelection ? { initialSelection } : {}),
-      onClose: () => { styleMgr = null; },
+    withStyleManager(({ showStyleManager }) => {
+      if (destroyed) return;
+      styleMgr = showStyleManager({
+        surfaces,
+        editor: {
+          getDocument: () => bare ?? doc,
+          dispatch,
+          createChild: () => createChildDocument({ getStyleContext, makeEditor: makeChildEditor }),
+          focus: () => proxy.focus(),
+        },
+        ...(initialSelection ? { initialSelection } : {}),
+        onClose: () => { styleMgr = null; },
+      });
     });
   };
 
@@ -3242,12 +4095,13 @@ export function createEditor(
     return { color: e?.color ?? "#000000", widthPx: e?.widthPx ?? 1, style: e?.style ?? "single" };
   };
 
-  const openTableProperties = (): void => {
+  const openTableProperties = (): void => withTableProperties(({ showTableProperties }) => {
+    if (destroyed) return;
     const captured = cellSelection ?? singleCellAtCaret();
     if (!captured) return;
     const found = findTableById(doc, captured.tableId);
     if (!found) return;
-    const grid = buildTableGrid(found.table);
+    const grid = buildTableGrid(withTableLines(found.table));
     const rect = normalizeRect(grid, {
       r0: captured.anchor.row,
       c0: captured.anchor.col,
@@ -3277,7 +4131,7 @@ export function createEditor(
         cantSplit: anchorRow?.props?.cantSplit ?? false,
         repeatHeader: anchorRow?.props?.repeatHeader ?? false,
         tableIndentPx: found.table.indentPx ?? 0,
-        hasTableDefaultBorders: !!found.table.defaultBorders,
+        hasTableDefaultBorders: !!withTableLines(found.table).defaultBorders,
         tableDefaultShading: found.table.defaultShading ?? null,
         tableDefaultCellMargin: found.table.defaultCellMargin ?? null,
       },
@@ -3336,7 +4190,7 @@ export function createEditor(
         },
       },
     );
-  };
+  });
 
   /** Re-assert a cell selection after a property edit that left the grid intact
    *  (afterMutation clears it defensively), so the highlight stays put while the
@@ -3346,26 +4200,44 @@ export function createEditor(
     refreshSelectionVisuals();
   };
 
-  const buildContextEntries = (pt: { pageIndex: number; x: number; y: number }): MenuEntry[] => {
+  const buildContextEntries = (pt: { pageIndex: number; x: number; y: number }, byKey: boolean): MenuEntry[] => {
     const item = (
       label: string,
       onClick: () => void,
-      opts: { icon?: string; shortcut?: string; disabled?: boolean; danger?: boolean } = {},
+      opts: { icon?: string; shortcut?: string; disabled?: boolean; danger?: boolean; feature?: Feature } = {},
     ): MenuEntry => ({ kind: "item", label, onClick, ...opts });
     const sep: MenuEntry = { kind: "sep" };
 
     const hasSel = (!!selection && !isCollapsed(selection)) || !!cellSelection;
+    // A formula in the line, or an object there, is taken as it is pointed at.
+    const inLine = hasSel || selectedObject ? null : inlineEquationAt(tree, pt.pageIndex, pt.x, pt.y, scope());
+    const canCopy = hasSel || !!selectedObject || !!inLine;
+    const copy = (cut = false): void => {
+      if (inLine) setSelection({ anchor: { blockId: inLine.blockId, offset: inLine.start }, focus: { blockId: inLine.blockId, offset: inLine.start + 1 } });
+      void copySelection(cut).then(() => cut && deleteSelected());
+    };
+    const thread = options.onReply && review.threads.find((t) => t.status === "open" && caretIn(t.anchor));
+    const reply = thread ? [item("Reply to Comment", () => options.onReply!(thread.id))] : [];
 
     // View-only (checked dynamically so a runtime switch to view mode applies):
     // only the non-mutating actions (copy text, follow a link).
     if (mode === "view") {
       const url = linkAt(tree, pt.pageIndex, pt.x, pt.y, scope());
       const ro: MenuEntry[] = [
-        item("Copy", () => void copySelection(), { shortcut: "Ctrl+C", disabled: !hasSel }),
+        item("Copy", () => copy(), { shortcut: "Ctrl+C", disabled: !canCopy }),
       ];
       if (url) ro.push(sep, item("Open Hyperlink", () => window.open(url, "_blank", "noopener"), { icon: ICONS.link }));
+      if (options.commentOnly) ro.push(...reply);
       return ro;
     }
+
+    // The keyboard can't point at a header or footer: it is offered those of the page.
+    const bands = (byKey ? [0, Infinity] : [pt.y]).flatMap((y) => bandAtPoint({ pageIndex: pt.pageIndex, y }, true) ?? []);
+    const bandItem = (band: "header" | "footer"): MenuEntry =>
+      item(`${tree.pages[pt.pageIndex]?.[band]?.length ? "Edit" : "Add"} ${band === "header" ? "Header" : "Footer"}`, () => editBand(band, pt.pageIndex));
+    const bandItems = activeStory
+      ? [sep, item("Close Header/Footer", () => setStory(null), { shortcut: "Esc" })]
+      : bands.length > 0 ? [sep, ...bands.map(bandItem)] : [];
 
     // Suggesting: don't expose the full editing menu (paste, table/object edits
     // and other structural actions aren't tracked as suggestions in V1 and would
@@ -3374,14 +4246,22 @@ export function createEditor(
     if (mode === "suggest") {
       const url = linkAt(tree, pt.pageIndex, pt.x, pt.y, scope());
       const m: MenuEntry[] = [
-        item("Cut", () => void copySelection().then(() => dispatch(deleteBackward())), { shortcut: "Ctrl+X", disabled: !hasSel }),
-        item("Copy", () => void copySelection(), { shortcut: "Ctrl+C", disabled: !hasSel }),
+        item("Cut", () => copy(true), { shortcut: "Ctrl+X", disabled: !canCopy }),
+        item("Copy", () => copy(), { shortcut: "Ctrl+C", disabled: !canCopy }),
         sep,
         item("Comment", () => startComment(), { icon: ICONS.comment, disabled: !hasSel }),
+        ...reply,
       ];
+      const cited = citedAtCaret();
+      if (cited?.kind === "citation") {
+        m.push(sep, item("Edit citation…", () => openCitation(cited.fieldId), { feature: "citations" }), item("Remove citation", () => dispatch(removeCitationCmd(cited.fieldId)), { danger: true }));
+      }
       if (url) m.push(sep, item("Open Hyperlink", () => window.open(url, "_blank", "noopener"), { icon: ICONS.link }));
-      return m;
+      return [...m, ...bandItems];
     }
+
+    const captionItem = (id: string): MenuEntry[] =>
+      !activeStory && captionSuggestion(state(), id) ? [item("Insert Caption…", () => openCaptionDialog(id), { feature: "captions" })] : [];
 
     const hasCellSel = !!cellSelection;
     const focus = selection?.focus ?? null;
@@ -3399,22 +4279,22 @@ export function createEditor(
     const imgSdtChain = imgId ? objectSdtChain(imgId) : [];
     const sdtId = imgId ? imgSdtChain[imgSdtChain.length - 1] ?? null : focus ? sdtAtPosition(doc, focus) : null;
     const linkUrl = linkAt(tree, pt.pageIndex, pt.x, pt.y, scope());
-    const band = bandAtPoint(pt);
 
     const entries: MenuEntry[] = [];
 
     // Clipboard — always.
     entries.push(
-      item("Cut", () => void copySelection().then(() => dispatch(deleteBackward())), {
+      item("Cut", () => copy(true), {
         shortcut: "Ctrl+X",
-        disabled: !hasSel || sdtBlocksEdit(),
+        disabled: !canCopy || sdtBlocksEdit(),
       }),
-      item("Copy", () => void copySelection(), { shortcut: "Ctrl+C", disabled: !hasSel }),
+      item("Copy", () => copy(), { shortcut: "Ctrl+C", disabled: !canCopy }),
       item("Paste", () => void pasteFromClipboard(), { shortcut: "Ctrl+V", disabled: sdtBlocksEdit() }),
+      item("Paste without formatting", () => void pasteFromClipboard(true), { shortcut: "Ctrl+Shift+V", disabled: sdtBlocksEdit() }),
     );
 
     // Comment on the selection (edit mode has no floating chip — suggest mode does).
-    entries.push(sep, item("Comment", () => startComment(), { icon: ICONS.comment, disabled: !hasSel }));
+    entries.push(sep, item("Comment", () => startComment(), { icon: ICONS.comment, disabled: !hasSel }), ...reply);
 
     // Styles — open the manager, seeded to the caret paragraph's style.
     {
@@ -3435,20 +4315,32 @@ export function createEditor(
     // Field — regenerate a TOC (Word's F9) or refresh a custom field from the host
     // via the resolveField hook (parse its OOXML, splice in as the new result).
     const field = focus ? fieldAtBlock(doc, focus.blockId) : null;
-    if (field?.kind === "toc") {
+    const within = focus ? fieldAtPosition(doc, focus) : null;
+    const resolvable = [within ? doc.fields?.[within] : undefined, field?.kind === "custom" ? field.def : undefined].find((def) => def && !def.spec && isHostField(def.instruction));
+    if (field?.kind === "toc" && field.tocId !== undefined) {
+      const { tocId } = field;
       entries.push(
         sep,
-        item("Update Field (TOC)", () => dispatch(updateTocFieldCmd())),
+        item("Update List", () => dispatch(updateCaptionListCmd(tocId))),
+        item("Delete List", () => dispatch(removeCaptionListCmd(tocId)), { danger: true, disabled: options.takesCaptionLists?.() === false }),
+      );
+    } else if (field?.kind === "toc") {
+      entries.push(
+        sep,
+        item("Update Contents…", openContentsUpdate),
         item("Table of Contents options…", () =>
-          showTocProperties({
-            surfaces,
-            initial: parseTocInstruction(doc.tocInstruction ?? ' TOC \\o "1-3" \\h \\z '),
-            onApply: (sw) => dispatch(setTocSwitchesCmd(sw)),
+          withTocProperties(({ showTocProperties }) => {
+            if (destroyed) return;
+            showTocProperties({
+              surfaces,
+              initial: parseTocInstruction(doc.tocInstruction ?? ' TOC \\o "1-3" \\h \\z '),
+              onApply: (sw) => dispatch(setTocSwitchesCmd(sw)),
+            });
           }),
         ),
       );
-    } else if (field?.kind === "custom") {
-      const def = field.def;
+    } else if (resolvable) {
+      const def = resolvable;
       const resolve = options.resolveField;
       entries.push(
         sep,
@@ -3487,25 +4379,58 @@ export function createEditor(
     };
     const inlineFieldId = focus ? fieldAtPosition(doc, focus) : null;
     const inlineFieldDef = inlineFieldId ? doc.fields?.[inlineFieldId] : undefined;
-    if (focus && inlineFieldDef?.kind === "builtin" && inlineFieldDef.spec) {
+    const cited = citedAtCaret();
+    if (cited) {
+      entries.push(sep);
+      if (cited.kind === "citation") {
+        entries.push(item("Edit citation…", () => openCitation(cited.fieldId), { feature: "citations" }));
+        if (cited.tag) entries.push(item("Open source…", () => openSources(cited.tag), { feature: "citations" }));
+        entries.push(item("Remove citation", () => dispatch(removeCitationCmd(cited.fieldId)), { danger: true }));
+      } else {
+        entries.push(
+          item(cited.all ? "List only cited sources" : "List all sources", () => dispatch(setBibliographyCmd(cited.blockId, !cited.all)), { feature: "citations" }),
+          item("Sources…", () => openSources(), { feature: "citations" }),
+        );
+      }
+    } else if (isMergeField(inlineFieldDef)) {
+      // Filled in for each recipient: nothing here to set or to update.
+    } else if (focus && inlineFieldDef?.kind === "builtin" && inlineFieldDef.spec) {
       const def = inlineFieldDef;
       const spec = def.spec!;
       const f = focus;
-      entries.push(sep, item(`Edit Field (${def.name})…`, () =>
-        openFieldConstructor({ initial: spec, baseStyle: caretStyle(f), onApply: (s) => dispatch(editFieldCmd(def.id, s, crossRefResolvers())) }),
-      ));
-      if (spec.type !== "PAGE" && spec.type !== "NUMPAGES") {
+      const target = "bookmark" in spec ? spec.bookmark : undefined;
+      if (target !== undefined && resolveAnchorTarget(target, null)) {
+        entries.push(sep, item("Go to Reference", () => goToAnchor(target, null), { shortcut: "Ctrl+Click" }));
+      }
+      if (spec.type !== "SEQ" && !(spec.type === "STYLEREF" && spec.number) && spec.type !== "NOTEREF" && (target === undefined || !isHiddenBookmark(target))) {
+        entries.push(sep, item(`Edit Field (${def.name})…`, () =>
+          openFieldConstructor({ initial: spec, baseStyle: caretStyle(f), onApply: (s) => dispatch(editFieldCmd(def.id, s, crossRefResolvers())) }),
+        isReference(spec.type) ? { feature: "captions" } : {}));
+      }
+      if (spec.type !== "PAGE" && spec.type !== "NUMPAGES" && !isDerivedField(spec)) {
         entries.push(item(`Update Field (${def.name})`, () => dispatch(updateFieldCmd(def.id, crossRefResolvers()))));
       }
     } else if (focus) {
-      entries.push(sep, item("Insert Field…", () =>
-        openFieldConstructor({ baseStyle: caretStyle(focus), onApply: (s) => dispatch(insertFieldCmd(s, crossRefResolvers())) }),
-      ));
+      entries.push(
+        sep,
+        item("Insert Field…", () =>
+          openFieldConstructor({
+            baseStyle: caretStyle(focus),
+            references: features.on("captions"),
+            onApply: (s) => {
+              const insert = (): void => dispatch(insertFieldCmd(s, crossRefResolvers(), s.type === "DATE" ? ownLocale() : undefined));
+              if (isReference(s.type)) features.using("captions", () => doc, insert);
+              else insert();
+            },
+          }),
+        ),
+        item("Insert Cross-reference…", () => openCrossReferenceDialog(), { feature: "captions" }),
+      );
     }
 
     // Custom block under the pointer — a registered block type. Select it and
     // offer Delete (blocks are atomic objects, like an equation).
-    const customHit = hitTestCustom(tree, pt.pageIndex, pt.x, pt.y);
+    const customHit = hitTestCustom(objects(), pt.pageIndex, pt.x, pt.y);
     if (customHit) {
       // The block is already object-selected by the right-click handler (via
       // hitTestSelectableObject) before the menu is built — this is just the entry.
@@ -3514,7 +4439,7 @@ export function createEditor(
     }
 
     // Display equation under the pointer — edit its MathML in the equation editor.
-    const eqHit = hitTestEquation(tree, pt.pageIndex, pt.x, pt.y);
+    const eqHit = hitTestEquation(objects(), pt.pageIndex, pt.x, pt.y);
     if (eqHit) {
       // Container-aware: equations imported into table cells or header/footer
       // bands resolve too (doc.blocks.find would only catch top-level body ones).
@@ -3524,11 +4449,12 @@ export function createEditor(
         entries.push(
           sep,
           item("Edit Equation…", () =>
-            withEquationEditor(({ showEquationEditor, equationToMathmlString }) =>
+            withEquationEditor(({ showEquationEditor }) =>
               showEquationEditor({
+                surfaces,
                 editing: true,
                 initialDisplay: true, // a display-equation block
-                initialMathml: equationToMathmlString(blk.equation),
+                initial: blk.equation,
                 onApply: (eq) => dispatch(editEquationCmd(blk.id, eq)),
               }),
             ),
@@ -3543,6 +4469,7 @@ export function createEditor(
               { kind: "item", label: "Right", icon: ICONS.alignRight, onClick: () => dispatch(setEquationAlignCmd(blk.id, "right")) },
             ],
           },
+          ...(canNumberEquation(blk.id) ? [item("Number This Equation", () => { selectObject(null); numberEquation(blk.id); }, { feature: "captions" })] : []),
           item("Delete Equation", () => { selectObject(null); dispatch(removeBlockObject(blk.id)); }, { danger: true }),
         );
       }
@@ -3557,14 +4484,16 @@ export function createEditor(
         const off = eqInline.start;
         const blockId = eqInline.blockId;
         const equation = eqStyle.equation;
-        entries.push(
+        if (equation.object) entries.push(sep, item(`Delete ${mathToPlainText(equation.root)}`, () => dispatch(removeInlineEquationCmd(blockId, off)), { danger: true }));
+        else entries.push(
           sep,
           item("Edit Equation…", () =>
-            withEquationEditor(({ showEquationEditor, equationToMathmlString }) =>
+            withEquationEditor(({ showEquationEditor }) =>
               showEquationEditor({
+                surfaces,
                 editing: true,
                 initialDisplay: false, // an inline equation — don't flip it to display
-                initialMathml: equationToMathmlString(equation),
+                initial: equation,
                 onApply: (eq) => dispatch(editInlineEquationCmd(blockId, off, eq)),
               }),
             ),
@@ -3603,6 +4532,7 @@ export function createEditor(
         item("Crop", () => enterCropMode(imgId)),
         ...(locateImage(doc, imgId)?.image.crop ? [item("Reset Crop", () => dispatch(setImageCropCmd(imgId, null)))] : []),
         item("Alt Text…", () => editAltText(imgId)),
+        ...captionItem(imgId),
         item("Bring to Front", () => dispatch(bringImageToFront(imgId))),
         item("Send to Back", () => dispatch(sendImageToBack(imgId))),
         item("Wrap in Content Control", () => dispatch(wrapImageInContentControl(imgId, "richText", { alias: "Text" })), { icon: ICONS.sdtText }),
@@ -3658,6 +4588,7 @@ export function createEditor(
         ...(canGroupSelection() ? [item("Group", () => groupSelectedShapes(), { icon: ICONS.group })] : []),
         ...(locateShape(doc, shapeId)?.block.group ? [item("Ungroup", () => ungroupSelectedShape(), { icon: ICONS.ungroup })] : []),
         item("Alt Text…", () => editAltText(shapeId)),
+        ...captionItem(shapeId),
         item("Bring to Front", () => dispatch(bringShapeToFront(shapeId))),
         item("Send to Back", () => dispatch(sendShapeToBack(shapeId))),
         // Numeric size/position/rotation authoring — only when the host wired the
@@ -3829,6 +4760,7 @@ export function createEditor(
         })(),
         sep,
         item("Borders & Shading…", () => openTableProperties(), { icon: ICONS.borders }),
+        ...(loc?.kind === "cell" && loc.where === "body" ? captionItem(doc.blocks[loc.bi]!.id) : []),
         // Quick cell vAlign + row toggles (issue #86); the dialog has the full set.
         (() => {
           const captured = cellSelection ?? singleCellAtCaret();
@@ -3899,17 +4831,7 @@ export function createEditor(
       );
     }
 
-    // Header/footer band.
-    if (activeStory) {
-      entries.push(sep, item("Close Header/Footer", () => setStory(null)));
-    } else if (band) {
-      entries.push(
-        sep,
-        item(`Edit ${band === "header" ? "Header" : "Footer"}`, () => setStory({ band, pageIndex: pt.pageIndex })),
-      );
-    }
-
-    return entries;
+    return [...entries, ...bandItems];
   };
 
   /** Resolve an in-document anchor (TOC entry / cross-ref) to a target block
@@ -3919,14 +4841,31 @@ export function createEditor(
     return target && blockById(doc, target) ? target : null;
   };
 
+  const goToAnchor = (anchorName: string, fromBlockId: string | null): void => {
+    const target = resolveAnchorTarget(anchorName, fromBlockId);
+    if (!target) return;
+    setSelection({ anchor: { blockId: target, offset: 0 }, focus: { blockId: target, offset: 0 } });
+    const rect = caretRect(tree, { blockId: target, offset: 0 });
+    // With what is above it: a caption is under its picture.
+    if (rect) paint.ensureVisible(rect, isHiddenBookmark(anchorName) ? "center" : undefined);
+  };
+
   /** Imported TOC entries keep their pre-calculated page numbers; this rewrites
    *  each to the target heading's CURRENT page (from the live layout). An entry
    *  is "label <tab> number" with an in-document anchor link to its heading. */
   const recalculateToc = (): number => {
+    const before = doc;
+    // Where the layout gives the number, only the text can be out of date.
+    dispatch(updateTocTextCmd());
+    const updated = doc.blocks.filter((b) => isContentsEntry(b) && !before.blocks.includes(b)).length;
+    return updatePageNumbers() + updated;
+  };
+
+  const updatePageNumbers = (): number => {
     // The page-number mapping lives in the shared, headless core (also used by the
     // backend recalc route). The editor owns only the dispatch wrapping so the
     // rewrite is undoable and replays to collaborators.
-    const edits = computeTocEdits(doc, tree);
+    const edits = computeTocEdits(doc, ownPages());
     if (edits.length === 0) return 0;
 
     dispatch((state) => {
@@ -3944,6 +4883,52 @@ export function createEditor(
     });
     return edits.length;
   };
+
+  const openContentsUpdate = (): void => {
+    if (mode === "view") return;
+    if (!doc.blocks.some((b) => b.kind === "paragraph" && b.style.tocEntry)) return options.onNotice?.("This document has no contents yet.");
+    if (updateContentsCmd()(state()) === null && computeTocEdits(doc, ownPages()).length === 0) return options.onNotice?.("The contents are up to date.");
+    withOutdatedDialog(({ openUpdateContentsDialog }) => {
+      if (destroyed) return;
+      openUpdateContentsDialog({
+        surfaces,
+        anew: listsFileAnew(state()),
+        onEverything: () => {
+          dispatch(updateContentsCmd());
+          updatePageNumbers();
+          proxy.focus();
+        },
+        onNumbers: () => {
+          updatePageNumbers();
+          proxy.focus();
+        },
+      });
+    });
+  };
+
+  const referenceDialogHost = {
+    surfaces,
+    state: () => state(),
+    dispatch: (cmd: Command) => features.using("captions", () => doc, () => dispatch(cmd)),
+    focus: () => proxy.focus(),
+    pageOf: (blockId: string): string | undefined => {
+      const pages = ownPages();
+      const rect = caretRect(pages, { blockId, offset: 0 });
+      return rect ? pages.pages[rect.pageIndex]!.label : undefined;
+    },
+  };
+  /** Ask for a caption for this object, or for the selected one, or for what the caret is in. */
+  const openCaptionDialog = (objectId: string | null = selectedObject): void => {
+    if (mode === "view" || onlyInText("A caption")) return;
+    withReferenceDialogs((d) => d.showCaptionDialog(referenceDialogHost, objectId));
+  };
+  const openCrossReferenceDialog = (): void => {
+    if (mode === "view") return;
+    withReferenceDialogs((d) => d.showCrossReferenceDialog(referenceDialogHost));
+  };
+  const canNumberEquation = (blockId: string): boolean =>
+    features.on("captions") && !equationHasNumber(doc, blockId) && numberEquationCmd(blockId)(state()) !== null;
+  const numberEquation = (blockId: string): void => features.using("captions", () => doc, () => dispatch(numberEquationCmd(blockId)));
 
   const editAltText = (blockId: string): void => {
     const img = locateImage(doc, blockId)?.image;
@@ -4009,6 +4994,72 @@ export function createEditor(
       };
     };
 
+  /** Shows what can be done about a wrong word, and again once there are suggestions. */
+  const offerCorrections = (word: Word & { blockId: string }, para: Paragraph, show: (entries: MenuEntry[]) => void, done: () => void = () => {}): void => {
+    const then = (act: () => void) => (): void => {
+      act();
+      done();
+    };
+    const wrongWord = (suggestions: MenuEntry[]): MenuEntry[] => [
+      ...suggestions,
+      { kind: "sep" },
+      { kind: "item", label: "Ignore All", onClick: then(() => spelling.ignore(word)) },
+      ...(spelling.options?.addWord ? [{ kind: "item", label: "Add to Dictionary", onClick: then(() => void spelling.addWord(word)) } as const] : []),
+      { kind: "sep" },
+    ];
+    const note = (label: string): MenuEntry => ({ kind: "item", label, disabled: true, onClick: () => {} });
+    if (!spelling.options?.suggest) return show(wrongWord([]).slice(1));
+    show(wrongWord([note("Looking for suggestions…")]));
+    const shown = contextMenu;
+    void spelling
+      .suggest(word)
+      .catch(() => [])
+      .then((found) => {
+        if (contextMenu !== shown || !shown?.isOpen()) return;
+        const fix = (s: string): MenuEntry => ({ kind: "item", label: s, onClick: then(() => dispatch(correctWord({ ...word, para }, s))) });
+        show(wrongWord(found.length > 0 ? found.slice(0, 6).map(fix) : [note("No suggestions")]));
+      });
+  };
+
+  let lookingForMistake = false;
+  /** Goes from one wrong word to the next, as each is dealt with. */
+  const nextMistake = async (goingOn = false): Promise<void> => {
+    if (mode === "view" || !spelling.options || lookingForMistake) return;
+    lookingForMistake = true;
+    const paras = paragraphsOf(doc).filter((p) => isPlaced(p.id));
+    const from = orderedSelectionRange()?.end ?? { blockId: paras[0]?.id ?? "", offset: 0 };
+    // At the caret, the word it is in counts too.
+    const start = selection && isCollapsed(selection) ? { ...from, offset: spelling.at(from.blockId, from.offset)?.start ?? from.offset } : from;
+    const editable = (blockId: string, w: Word): boolean => {
+      const para = blockById(doc, blockId);
+      return para !== undefined && isPlaced(blockId) && !isLocked(para, w);
+    };
+    const word = await spelling
+      .next(paras.map((p) => p.id), start, editable)
+      .catch(() => "failed" as const)
+      .finally(() => (lookingForMistake = false));
+    if (word === undefined || (mode as EditMode) === "view") return;
+    if (word === "failed") return options.onNotice?.("Spelling could not be checked. Try again later.");
+    if (!word) return options.onNotice?.(goingOn ? "No more spelling mistakes." : "No spelling mistakes found.", "info");
+    const { blockId } = word;
+    const para = blockById(doc, blockId)!;
+    goTo({ blockId, offset: word.start }, { blockId, offset: word.end }, "center");
+    refreshSelectionVisuals();
+    proxy.focus();
+    const place = selectionAnchorRect();
+    if (!place) return;
+    const goOn = (): void => void nextMistake(true);
+    offerCorrections(
+      word,
+      para,
+      (entries) => {
+        contextMenu?.close();
+        contextMenu = showContextMenu(place.left, place.top + place.height + 4, [...entries, { kind: "item", label: "Next Mistake", onClick: goOn }], { focus: true });
+      },
+      goOn,
+    );
+  };
+
   // The menu key and Shift+F10 make a contextmenu event that says nothing of where it came from.
   let menuByKey = false;
   const onMenuKey = (ev: KeyboardEvent): void => void (menuByKey = ev.key === "ContextMenu" || (ev.key === "F10" && ev.shiftKey));
@@ -4017,6 +5068,7 @@ export function createEditor(
   container.addEventListener("pointerdown", onMenuPointer, true);
 
   const onContextMenu = (ev: MouseEvent): void => {
+    if (inField(ev)) return; // the browser's own, to paste or correct
     const byKey = menuByKey;
     menuByKey = false;
     const place = byKey && !selectedObject ? selectionAnchorRect() : null;
@@ -4033,7 +5085,7 @@ export function createEditor(
     if (!byKey && !pointInCellSelection(pt)) {
       // Off-page right-clicks are clamped onto the edge — don't let them "hit" a
       // background image there (mirrors the left-click rule).
-      const imageId = pt.inside ? hitTestSelectableObject(tree, pt.pageIndex, pt.x, pt.y, scope())?.blockId ?? null : null;
+      const imageId = pt.inside ? hitTestSelectableObject(objects(), pt.pageIndex, pt.x, pt.y, scope())?.blockId ?? null : null;
       if (imageId) {
         // Preserve an F5 multi-select when the right-click lands on one of its
         // members, so "Group" stays reachable from the menu; otherwise select it.
@@ -4047,36 +5099,18 @@ export function createEditor(
       refreshSelectionVisuals();
     }
 
-    const entries = buildContextEntries(pt);
+    const entries = buildContextEntries(pt, byKey);
     const show = (spellingEntries: MenuEntry[]): void => {
       const focus = contextMenu?.isOpen() ? contextMenu.hasFocus() : byKey;
       contextMenu?.close();
-      const all = [...spellingEntries, ...entries];
+      const all = features.menu([...spellingEntries, ...entries]);
       if (all.length > 0) contextMenu = showContextMenu(clientX, clientY, all, { focus });
     };
     const caret = selection && isCollapsed(selection) && !selectedObject && mode !== "view" ? selection.focus : null;
     const word = caret && spelling.at(caret.blockId, caret.offset);
     const para = caret && blockById(doc, caret.blockId);
     if (!caret || !word || !para || isLocked(para, word)) return show([]);
-    const wrongWord = (suggestions: MenuEntry[]): MenuEntry[] => [
-      ...suggestions,
-      { kind: "sep" },
-      { kind: "item", label: "Ignore All", onClick: () => spelling.ignore(word) },
-      ...(spelling.options?.addWord ? [{ kind: "item", label: "Add to Dictionary", onClick: () => void spelling.addWord(word) } as const] : []),
-      { kind: "sep" },
-    ];
-    const note = (label: string): MenuEntry => ({ kind: "item", label, disabled: true, onClick: () => {} });
-    if (!spelling.options?.suggest) return show(wrongWord([]).slice(1));
-    show(wrongWord([note("Looking for suggestions…")]));
-    const shown = contextMenu;
-    void spelling
-      .suggest(word)
-      .catch(() => [])
-      .then((found) => {
-        if (contextMenu !== shown || !shown?.isOpen()) return;
-        const fix = (s: string): MenuEntry => ({ kind: "item", label: s, onClick: () => dispatch(correctWord({ ...word, blockId: caret.blockId, para }, s)) });
-        show(wrongWord(found.length > 0 ? found.slice(0, 6).map(fix) : [note("No suggestions")]));
-      });
+    offerCorrections({ ...word, blockId: caret.blockId }, para, show);
   };
   container.addEventListener("contextmenu", onContextMenu);
 
@@ -4092,26 +5126,35 @@ export function createEditor(
   };
   container.addEventListener("keydown", onCropKeyCapture, true);
 
+  /** Open a header or footer with the caret at its start, to type right away. */
+  const editBand = (band: "header" | "footer", pageIndex: number): void => {
+    setStory({ band, pageIndex }); // also hides the hover affordance (see setStory)
+    if (!activeStory) return proxy.focus();
+    // hitTest in the now-active story scope, at the band's top-left, resolves
+    // to the first line's start offset.
+    const pg = tree.pages[pageIndex];
+    if (pg) {
+      const rect = bandRegionRect(pg, band);
+      const pos = hitTest(tree, pageIndex, rect.x + 1, rect.y + 1, scope());
+      if (pos) setSelection({ anchor: pos, focus: pos });
+      followCaret();
+    }
+    proxy.focus();
+  };
+
+  const openHeaderFooter = (band: "header" | "footer"): void => {
+    if (mode === "view") return;
+    const at = selectedObject ? objectRect(objects(), selectedObject) : selection && caretRect(tree, selection.focus, scope());
+    editBand(band, at?.pageIndex ?? activeStory?.pageIndex ?? 0);
+  };
+
   // Header/footer hover affordance: pointing at a header/footer margin band
   // outlines the band area and offers an "Edit" button (a discoverable path into
   // band-edit mode alongside the preserved double-click). Pure DOM overlay.
   const bandHover = createBandHoverController({
     getPageElement: (i) => paint.getPageElement(i),
     getZoom: () => paint.getZoom(),
-    onEdit: (band, pageIndex) => {
-      setStory({ band, pageIndex }); // also hides the affordance (see setStory)
-      // Parity with the double-click path: drop a caret at the band's start so
-      // the user can type immediately (setStory alone leaves the selection null).
-      // hitTest in the now-active story scope, at the band's top-left, resolves
-      // to the first line's start offset.
-      const pg = tree.pages[pageIndex];
-      if (pg) {
-        const rect = bandRegionRect(pg, band);
-        const pos = hitTest(tree, pageIndex, rect.x + 1, rect.y + 1, scope());
-        if (pos) setSelection({ anchor: pos, focus: pos });
-      }
-      proxy.focus();
-    },
+    onEdit: editBand,
   });
   const updateBandHover = (clientX: number, clientY: number, buttons: number): void => {
     // Idle pointer only, and never while a band is already open (the story-edit
@@ -4195,32 +5238,28 @@ export function createEditor(
 
   // Ctrl/Cmd + wheel zooms (Word/browser convention), anchored on the cursor so
   // the point under the pointer stays put across the zoom.
-  container.addEventListener(
-    "wheel",
-    (ev: WheelEvent) => {
-      if (!ev.ctrlKey && !ev.metaKey) return;
-      ev.preventDefault();
-      applyZoom(paint.getZoom() * (ev.deltaY < 0 ? zoomStep : 1 / zoomStep), ev.clientY);
-    },
-    { passive: false },
-  );
-
-  // Soft keyboard: when it opens, the VISUAL viewport shrinks but the document's
-  // native scroll doesn't know the caret is now behind it. On a visualViewport
-  // resize/scroll, re-center a focused, collapsed caret so it stays readable
-  // above the keyboard. (Android resizes the layout viewport so centering is
-  // exact; iOS overlays the keyboard, where centering keeps the caret in the
-  // upper half, clear of a typical keyboard.)
-  const vv = window.visualViewport;
-  const onViewportChange = (): void => {
-    if (!proxy.hasFocus() || !selection || !isCollapsed(selection)) return;
-    const caret = caretRect(tree, selection.focus, scope());
-    if (caret) paint.ensureVisible(caret, "center");
+  const onWheel = (ev: WheelEvent): void => {
+    if (!ev.ctrlKey && !ev.metaKey) return;
+    ev.preventDefault();
+    applyZoom(paint.getZoom() * (ev.deltaY < 0 ? zoomStep : 1 / zoomStep), ev.clientY);
   };
-  if (vv) {
-    vv.addEventListener("resize", onViewportChange);
-    vv.addEventListener("scroll", onViewportChange);
-  }
+  container.addEventListener("wheel", onWheel, { passive: false });
+
+  // A phone's keyboard only covers the page: the window stays as large, and what is seen of it
+  // gets smaller. If the caret was in view, it stays so, and the end of the document has room to
+  // come out from under it.
+  const vv = window.visualViewport;
+  let seen = seenOfWindow();
+  const onViewportResize = (): void => {
+    const was = seen;
+    seen = seenOfWindow();
+    const covered = Math.min(container.getBoundingClientRect().bottom, document.documentElement.clientHeight) - seen.bottom;
+    container.style.paddingBottom = vv!.scale < 1.01 && covered > 1 ? `${Math.round(covered)}px` : "";
+    const caret = selection && caretRect(tree, selection.focus, scope());
+    const at = caret && paint.caretInWindow(caret);
+    if (at && proxy.hasFocus() && seen.bottom - seen.top < was.bottom - was.top && at.top >= was.top && at.bottom <= was.bottom) paint.ensureVisible(caret);
+  };
+  vv?.addEventListener("resize", onViewportResize);
 
   // Pinch-to-zoom (touch): two fingers zoom the DOCUMENT through the same
   // anchor-aware applyZoom the wheel uses — not the browser chrome (#app has
@@ -4291,8 +5330,9 @@ export function createEditor(
       proxy.focus();
     },
     getDocument(): Document {
-      return doc;
+      return bare ?? doc;
     },
+    getSelectedRanges: selectedRanges,
     getSelection(): DocSelection | null {
       return selection;
     },
@@ -4302,14 +5342,24 @@ export function createEditor(
     getLayoutTree(): LayoutTree {
       return tree;
     },
+    getDocumentPages: ownPages,
     getStyleContext,
-    createChild: (): ChildDocument =>
-      createChildDocument({
+    createChild: (): ChildDocument => {
+      const child = createChildDocument({
         getStyleContext,
         makeEditor: makeChildEditor,
         ...(options.theme ? { theme: options.theme } : {}),
         ...(options.behavior ? { behavior: options.behavior } : {}),
-      }),
+      });
+      children.add(child);
+      return {
+        ...child,
+        destroy: () => {
+          children.delete(child);
+          child.destroy();
+        },
+      };
+    },
     getSelectedObject(): string | null {
       return selectedObject;
     },
@@ -4335,6 +5385,7 @@ export function createEditor(
       return recorder.head();
     },
     applyRemote,
+    restored,
     setPeerPresence,
     removePeer,
     isReadonly: (): boolean => mode === "view",
@@ -4353,31 +5404,28 @@ export function createEditor(
     getKnownUsers: (): UserInfo[] => mentionableUsers(),
     setKnownUsers: (users: UserInfo[]): void => { knownUsers = users; },
     setSpellcheck: (opts) => spelling.setOptions(opts),
+    nextMistake: () => void nextMistake(),
     acceptSuggestion: (id: string): void => commitResolution(acceptSuggestion(doc, review, id)),
     rejectSuggestion: (id: string): void => commitResolution(rejectSuggestion(doc, review, id)),
     acceptAllSuggestions: (): void => commitResolution(acceptAllSuggestions(doc, review)),
     rejectAllSuggestions: (): void => commitResolution(rejectAllSuggestions(doc, review)),
-    addComment,
+    addComment: (body, mentions) => addComment(body, mentions),
     startComment,
     replyToComment,
     resolveThread,
     applyRemoteReviewOp,
+    dropReviewOp,
+    openCommentDraft: comments.openDraft,
+    takeCommentDraft: comments.takeDraft,
     dispatch,
     toggleStyle,
-    setCharStyle(patch: Partial<CharStyle>): void {
-      if (selection && !isCollapsed(selection)) {
-        dispatch(setCharStyleCmd(patch));
-        return;
-      }
-      if (!selection) return;
-      pendingStyle = { ...(pendingStyle ?? {}), ...patch }; // applies to next typed text
-      mirror.announce("formatting set for next text");
-      notifyChange(); // keep the ribbon's font/size controls in sync
-    },
+    setCharStyle,
+    stepFontSize,
     currentFormat(): CurrentFormat {
       const focus = selection?.focus;
-      const block = focus ? blockById(doc, focus.blockId) : undefined;
-      const char = block && focus ? styleAtRuns(block.runs, focus.offset) : undefined;
+      const at = focus ?? (selectedObject || activeStory ? undefined : documentEdges(tree)?.start);
+      const block = at ? blockById(doc, at.blockId) : undefined;
+      const char = block && at ? typingStyleAt(block.runs, at.offset) : undefined;
       const effective = { ...(char ?? {}), ...(pendingStyle ?? {}) };
       const list = block?.style.list;
       let listKind: CurrentFormat["listKind"] = null;
@@ -4436,16 +5484,7 @@ export function createEditor(
       const loc = locateParagraph(doc, focus.blockId);
       return loc ? paragraphAt(doc, loc).style : null;
     },
-    align(align: ParaStyle["align"]): void {
-      if (selectedObject) {
-        if (align === "justify") return; // objects don't justify
-        if (selectedIsImage()) dispatch(setImageProps(selectedObject, { align }));
-        else if (selectedIsShape()) dispatch(setShapeProps(selectedObject, { align }));
-        else dispatch(setEquationAlignCmd(selectedObject, align)); // display equation
-        return;
-      }
-      dispatch(setAlignment(align));
-    },
+    align,
     inspectContentControl: inspectSdtAtCaret,
     activeContentControlId: activeSdtId,
     recalculateToc,
@@ -4454,8 +5493,10 @@ export function createEditor(
      *  fallback), so widths re-measure against the now-available face instead of the
      *  browser's interim system substitute. */
     refreshFonts(): void {
+      forgetWidths();
       engine.reset();
       relayout();
+      paint.repaint();
       // Re-measure every geometry-dependent overlay against the new layout (mirror
       // afterMutation's overlay pass), so review pins, search highlights, peer
       // carets, and the object frame don't keep stale positions until the next edit.
@@ -4491,17 +5532,18 @@ export function createEditor(
       void copySelection();
     },
     cut: (): void => {
-      void copySelection();
-      dispatch(deleteBackward());
+      if (!selectedObject && !cellSelection && (!selection || isCollapsed(selection))) return; // nothing is copied, so nothing goes
+      if (sdtBlocksEdit()) return;
+      void copySelection(true);
+      deleteSelected();
     },
     paste: (): void => {
       void pasteFromClipboard();
     },
     revealBlock: (blockId: string): void => {
       if (!blockById(doc, blockId)) return;
-      setSelection({ anchor: { blockId, offset: 0 }, focus: { blockId, offset: 0 } });
-      const rect = caretRect(tree, { blockId, offset: 0 });
-      if (rect) paint.ensureVisible(rect, "center");
+      const start = { blockId, offset: 0 };
+      if (!goTo(start, start, "center")) setSelection({ anchor: start, focus: start });
     },
     getBlockPage: (blockId: string): number | null => {
       const rect = caretRect(tree, { blockId, offset: 0 });
@@ -4510,28 +5552,29 @@ export function createEditor(
     revealBookmark: (name: string): void => {
       const range = doc.bookmarks?.[name];
       if (!range || !blockById(doc, range.start.blockId)) return;
-      const rect = caretRect(tree, range.start, scope());
-      if (!rect) return; // anchored in hidden/unplaced content — nothing to show
-      setSelection({ anchor: range.start, focus: range.end });
-      paint.ensureVisible(rect, "center");
+      // Nothing to show if it is in hidden content.
+      goTo(range.start, range.whole ? { ...range.start, offset: textOfRuns(blockById(doc, range.start.blockId)!.runs).length } : range.end, "center");
     },
+    drawReview: (draw: (tree: LayoutTree) => ReviewDecorations): void => {
+      reviewDrawing = draw;
+      refreshReviewDecorations();
+    },
+    revealRect: ({ pageIndex, x, y, height }: Rect): void => paint.ensureVisible({ pageIndex, x, y, height }, "center"),
     revealReview: (id: string): void => {
+      const stop = [...placedStops("suggestion"), ...placedStops("comment")].find((s) => s.id === id);
+      if (stop) return goToStop(stop);
       const anchor = (review.suggestions.find((s) => s.id === id) ?? review.threads.find((t) => t.id === id))?.anchor;
-      if (!anchor || !blockById(doc, anchor.start.blockId)) return;
-      const rect = caretRect(tree, anchor.start, scope());
-      if (!rect) return; // anchored in unplaced content
-      setSelection({ anchor: anchor.start, focus: anchor.end });
-      paint.ensureVisible(rect, "center");
+      if (anchor && blockById(doc, anchor.start.blockId)) return goToStop({ id, ...anchor });
+      for (const page of tree.pages) for (const b of page.struck ?? []) {
+        if (b.struck!.id === id) return paint.ensureVisible({ pageIndex: page.index, x: b.x, y: b.y, height: placedHeight(b) }, "center");
+      }
     },
+    goToReview,
+    settleSuggestion,
     selectAll: (): void => {
-      const paras = doc.blocks.filter((b): b is import("@cw/shared").Paragraph => b.kind === "paragraph");
-      const first = paras[0];
-      const last = paras[paras.length - 1];
-      if (!first || !last) return;
-      setSelection({
-        anchor: { blockId: first.id, offset: 0 },
-        focus: { blockId: last.id, offset: textOfRuns(last.runs).length },
-      });
+      const edges = documentEdges(tree, scope());
+      if (!edges) return;
+      setSelection({ anchor: edges.start, focus: edges.end, all: true });
       proxy.focus();
     },
     getLayoutInfo: (): { pageCount: number; currentPage: number } => {
@@ -4547,7 +5590,7 @@ export function createEditor(
       // Only images get the floating image toolbar; an equation still shows its
       // selection frame (driven by objectRect directly, not this method).
       if (!selectedIsImage()) return null;
-      const r = objectRect(tree, selectedObject!);
+      const r = objectRect(objects(), selectedObject!);
       return r ? pageRectToClient(r.pageIndex, r.x, r.y, r.width, r.height) : null;
     },
     getSelectionAnchorRect: selectionAnchorRect,
@@ -4572,12 +5615,12 @@ export function createEditor(
     },
     getSelectedEquationRect: (): { left: number; top: number; width: number; height: number } | null => {
       if (!selectedObject || !locateEquation(doc, selectedObject)) return null;
-      const r = objectRect(tree, selectedObject);
+      const r = objectRect(objects(), selectedObject);
       return r ? pageRectToClient(r.pageIndex, r.x, r.y, r.width, r.height) : null;
     },
     getSelectedShapeRect: (): { left: number; top: number; width: number; height: number } | null => {
       if (!selectedIsShape()) return null;
-      const r = objectRect(tree, selectedObject!);
+      const r = objectRect(objects(), selectedObject!);
       return r ? pageRectToClient(r.pageIndex, r.x, r.y, r.width, r.height) : null;
     },
     insertTextBox: (): void => insertTextBoxAndEdit(),
@@ -4587,15 +5630,41 @@ export function createEditor(
       const eq = selectedObject ? locateEquation(doc, selectedObject)?.block : undefined;
       if (!eq) return;
       const blk = eq;
-      withEquationEditor(({ showEquationEditor, equationToMathmlString }) =>
+      withEquationEditor(({ showEquationEditor }) =>
         showEquationEditor({
+          surfaces,
           editing: true,
           initialDisplay: true,
-          initialMathml: equationToMathmlString(blk.equation),
+          initial: blk.equation,
           onApply: (next) => dispatch(editEquationCmd(blk.id, next)),
         }),
       );
     },
+    openContentsUpdate,
+    openCaptionDialog: () => openCaptionDialog(),
+    openHeaderFooter,
+    insertPageNumber: (where): void => {
+      if (where === "caret") {
+        leaveObject();
+        return dispatch(insertFieldCmd({ type: "PAGE" }));
+      }
+      openHeaderFooter(where);
+      const end = endOfStory();
+      if (activeStory?.band !== where || !end) return;
+      setSelection(end);
+      dispatch(insertPageNumberLine());
+      followCaret();
+    },
+    openCaptionListDialog: (): void => {
+      if (mode === "view" || onlyInText("A list of captions")) return;
+      if (options.takesCaptionLists?.() === false) return options.onNotice?.("This document's server doesn't know lists of figures yet. It has to be updated first.");
+      withReferenceDialogs((d) => d.showCaptionListDialog(referenceDialogHost));
+    },
+    openCrossReferenceDialog,
+    captionListAtCaret: (): string | null =>
+      (selection && blockById(doc, selection.focus.blockId)?.style.tocEntry?.tocId) ?? null,
+    canNumberEquation,
+    numberEquation,
     caretInToc: (): boolean => {
       if (!selection) return false;
       const id = selection.focus.blockId;
@@ -4610,17 +5679,23 @@ export function createEditor(
       const b = blockById(doc, selection.focus.blockId);
       return b?.kind === "paragraph" && textOfRuns(b.runs).length === 0;
     },
-    reviewAtCaret: (): { kind: "comment" | "suggestion"; id: string; resolved?: boolean } | null => {
-      if (!selection) return null;
-      const caret = selection.focus;
-      const inAnchor = (a: { start: DocPosition; end: DocPosition }): boolean =>
-        comparePositions(tree, a.start, caret, scope()) <= 0 && comparePositions(tree, caret, a.end, scope()) <= 0;
-      for (const s of review.suggestions) if (inAnchor(s.anchor)) return { kind: "suggestion", id: s.id };
-      for (const t of review.threads) if (inAnchor(t.anchor)) return { kind: "comment", id: t.id, resolved: t.status === "resolved" };
-      return null;
+    reviewAtCaret: (): { kind: "comment" | "suggestion"; id: string } | null => {
+      const suggestion = suggestionAtCaret();
+      if (suggestion) return { kind: "suggestion", id: suggestion.id };
+      // Only what is marked there: an open one whose words are still in the text.
+      const thread = review.threads.find((t) => t.status === "open" && !isCollapsed({ anchor: t.anchor.start, focus: t.anchor.end }) && caretIn(t.anchor));
+      return thread ? { kind: "comment", id: thread.id } : null;
     },
     noteAtCaret: (): { kind: "footnote" | "endnote"; id: string } | null =>
       selection ? noteAtPosition(doc, selection.focus) : null,
+    citedAtCaret,
+    openCitation,
+    openSources,
+    insertBibliography,
+    getSelectedBlockRect: (): { left: number; top: number; width: number; height: number } | null => {
+      const r = selectedObject ? objectRect(objects(), selectedObject) : null;
+      return r ? pageRectToClient(r.pageIndex, r.x, r.y, r.width, r.height) : null;
+    },
     goToNote: (kind: "footnote" | "endnote", id: string): void => {
       // Note bodies are real, indexed page blocks (no story scope), so revealing one
       // is the same set-selection + ensureVisible dance as revealBlock.
@@ -4660,11 +5735,16 @@ export function createEditor(
     canUndo: (): boolean => mayReplay(undoMgr.nextUndo) && undoMgr.canUndo,
     canRedo: (): boolean => mayReplay(undoMgr.nextRedo) && undoMgr.canRedo,
     destroy(): void {
+      destroyed = true;
+      for (const child of children) child.destroy();
+      remoteReview.stop();
       cancelFormatPainter();
       searchClear();
       closeContextMenu();
       sdtInspector?.close();
       tableProps?.close();
+      container.removeEventListener("mousedown", closeSdtPopup);
+      container.removeEventListener("wheel", onWheel);
       container.removeEventListener("keydown", keymapHandler);
       container.removeEventListener("keydown", onCropKeyCapture, true);
       container.removeEventListener("contextmenu", onContextMenu);
@@ -4676,10 +5756,7 @@ export function createEditor(
         cancelAnimationFrame(sdtHoverRaf);
         sdtHoverRaf = null;
       }
-      if (vv) {
-        vv.removeEventListener("resize", onViewportChange);
-        vv.removeEventListener("scroll", onViewportChange);
-      }
+      vv?.removeEventListener("resize", onViewportResize);
       if (pinchRaf !== null) cancelAnimationFrame(pinchRaf);
       container.removeEventListener("pointerdown", onPinchDown);
       container.removeEventListener("pointermove", onPinchMove);
@@ -4693,6 +5770,8 @@ export function createEditor(
       spelling.destroy();
       mirror.destroy();
       proxy.destroy();
+      container.removeEventListener("dragover", onDragOver);
+      container.removeEventListener("drop", onDrop);
       paint.destroy();
     },
   };

@@ -44,6 +44,9 @@ export interface CharStyle {
    *  Round-trip only; no layout/paint effect. Absent = inherit. `| undefined` so a
    *  patch can strip it. See {@link RunLang}. */
   lang?: RunLang | undefined;
+  /** Leave this text out of spellcheck (OOXML w:noProof): names, code. `| undefined` so a
+   *  patch can strip it. */
+  noProof?: boolean | undefined;
   fontSizePx: number;
   bold: boolean;
   italic: boolean;
@@ -71,18 +74,26 @@ export interface CharStyle {
    *  on export instead of the style's highlight returning. Ignored when `highlightColor`
    *  is set. */
   highlightCleared?: boolean | undefined;
+  /** Properties from a Word file that the model doesn't know (see carried.ts). "w:rFonts" refers to
+   *  theme fonts, and is saved again as long as "fonts" (see fontNames) is what the run still has. */
+  carried?: import("./carried").Carried;
   /** Sub/superscript: measured at 0.65× size, baseline-shifted at paint time. */
   verticalAlign?: "sub" | "super" | undefined;
   /** Hyperlink target; linked runs paint blue+underlined, Ctrl+click opens. */
   link?: string | undefined;
   /** Footnote reference: this run IS the marker (its text is the note number,
-   *  kept in sync by the insert command's renumber pass; typically also
+   *  kept right by every edit (`renumberedNotes`); typically also
    *  verticalAlign 'super'). Points into Document.footnotes. */
   footnoteRef?: string | undefined;
   /** Endnote reference: like `footnoteRef`, but the note body lives in
    *  Document.endnotes and lays out at the END of the document (not the page
    *  bottom). The run's text is the note number; typically verticalAlign 'super'. */
   endnoteRef?: string | undefined;
+  /** The note at `footnoteRef` or `endnoteRef` has a mark of its own, such as an asterisk: this
+   *  run's text. It isn't counted, and its text has the mark itself if it is to have one.
+   *  In the text of a note, without either: this stands before the note's number, as the first
+   *  bracket of "(1)" does. */
+  noteMark?: boolean | undefined;
   /** Content-control membership (OOXML w:sdt) as an ORDERED ANCESTRY PATH,
    *  outermost→innermost. Contiguous runs sharing the same path form one inline
    *  control; runs sharing a path PREFIX are nested inside the same outer
@@ -131,9 +142,8 @@ export interface CharStyle {
    *  also shrinks the font) — `positionPx` only shifts, keeping the font size. Paint
    *  adds it on top of any sub/super shift. Absent = on the baseline. */
   positionPx?: number | undefined;
-  /** Kerning threshold in px (OOXML w:kern/@w:val, a min font size): kerning applies
-   *  at/above this size. Preserved for round-trip; no separate paint (the platform
-   *  text shaper already kerns). Absent = no explicit threshold. */
+  /** Kerning threshold in px (OOXML w:kern/@w:val, a min font size): letters are kerned
+   *  at/above this size. Absent or 0 = not kerned, as in Word. */
   kerningMinPx?: number | undefined;
   /** Character width scaling as a percentage (OOXML w:w/@w:val, 1..600; 100 = normal):
    *  horizontally stretches (>100) or condenses (<100) each glyph WITHOUT changing its
@@ -204,6 +214,11 @@ export interface SdtProps {
   tag?: string;
   /** Content is currently the gray placeholder — typing replaces it whole. */
   placeholder?: boolean;
+  /** What the placeholder said, to show again when what replaced it is deleted. */
+  prompt?: string;
+  /** The control goes away once its content is edited, as in templates (w:temporary): what is
+   *  typed over its placeholder is ordinary text. */
+  temporary?: boolean;
   /** Dropdown / combo box choices (w:listItem). */
   listItems?: { display: string; value: string }[];
   /** Date display format (w:date/@w:fullDate format, e.g. "M/d/yyyy"). */
@@ -222,6 +237,9 @@ export interface SdtProps {
   lockContent?: boolean;
   /** w:lock="sdtLocked" — the control cannot be deleted. */
   lockControl?: boolean;
+  /** Not a control: what a Word file has for an object of another program. The formula that
+   *  stands for it in the text points here (`MathEquation.object`). */
+  object?: { xml: string; parts: Record<string, import("./carried").CarriedPart> };
 }
 
 export interface ParaStyle {
@@ -272,6 +290,14 @@ export interface ParaStyle {
   contextualSpacing?: boolean;
   /** This paragraph starts a new page (Ctrl+Enter; docx w:pageBreakBefore). */
   pageBreakBefore?: boolean;
+  /** It is there only for its `pageBreakBefore`: a page break of Word that nothing comes after
+   *  in its paragraph. While it is empty it ends the page before, as in Word: with a "line" of
+   *  its own, or at the "end" of what is before it in the paragraph, where it takes no room.
+   *  "start": the page break before a paragraph that begins with a picture, which can't say so.
+   *  It is at the top of the new page and takes no room there. */
+  pageBreakOnly?: "line" | "end" | "start";
+  /** All of its text is hidden, but not its mark, so it takes an empty line, as in Word. */
+  markShown?: boolean;
   /** List membership (docx w:numPr): definition ref + level 0..8.
    *  Explicitly `| undefined` so a setParaStyle patch can REMOVE it. */
   list?: { listId: string; level: number } | undefined;
@@ -290,10 +316,11 @@ export interface ParaStyle {
   /** This paragraph ENDS a section (OOXML puts sectPr ON a paragraph). `props`
    *  describes the section being terminated; blocks after it belong to the next
    *  break's section, or to `Document.section` (the final/body sectPr). `type`
-   *  is the OOXML w:sectPr/w:type of the FOLLOWING section: "nextPage" starts it
-   *  on the next page (the default); "evenPage"/"oddPage" additionally force its
+   *  is how the section that ENDS here began (OOXML w:sectPr/w:type): "nextPage" on
+   *  the next page (the default); "evenPage"/"oddPage" additionally force its
    *  first page onto an even/odd page number, inserting a blank filler page when
-   *  the running page count has the wrong parity.
+   *  the running page count has the wrong parity; "continuous" right below the
+   *  section before it. The final section has it in `Document.section.breakType`.
    *  `| undefined` so a setParaStyle patch can remove the break. */
   sectionBreak?: { type: SectionBreakType; props: SectionPatch } | undefined;
   /** Ctrl+Shift+Enter: this paragraph starts the next newspaper column
@@ -302,7 +329,7 @@ export interface ParaStyle {
   /** Table-of-contents entry pointing at a heading paragraph. The page number
    *  is PAINT-ONLY (engine post-pass) so it can never go stale; Ctrl+click
    *  jumps to the target. `| undefined` so regeneration can clear it. */
-  tocEntry?: { targetId: string; level: number } | undefined;
+  tocEntry?: TocEntryRef | undefined;
   /** Explicit tab stops (docx w:tabs), sorted by `posPx`. A `\t` in run text
    *  advances to the next stop past the current x; past the last explicit stop
    *  (or with none) the layout falls back to a fixed default interval. */
@@ -340,10 +367,9 @@ export interface ParaStyle {
   /** Exclude this paragraph from line numbering (OOXML w:suppressLineNumbers).
    *  Round-trips; no layout effect here (line numbers aren't rendered). Absent = off. */
   suppressLineNumbers?: boolean;
-  /** Vertical alignment of the glyphs on each line within its line box (OOXML
-   *  w:textAlignment): "top"/"center"/"bottom" hug the respective edge of a tall
-   *  line, "baseline" (Word's default, == absent) rides the shared baseline. Most
-   *  visible with extra line spacing or mixed font sizes. Honored by the engine. */
+  /** How text of different sizes is aligned within a line (OOXML w:textAlignment). Kept for
+   *  Word; here all text of a line stands on one baseline. A line of one size looks the same
+   *  with each of them, unless its height is exact. */
   textAlignment?: "top" | "center" | "bottom" | "baseline";
   /** Symmetric (mirrored) indents for facing-page layouts (OOXML w:mirrorIndents):
    *  start/end indents swap on verso pages. Round-trips; visible only under mirrored
@@ -396,7 +422,7 @@ export interface ParaStyle {
 
 /** Resolved per-edge paragraph borders (OOXML w:pBdr). Reuses the table
  *  `CellBorder` value type per edge. An omitted edge draws no line. `between`
- *  is the inter-paragraph rule (drawn like an inner bottom edge). */
+ *  is the rule between neighbours that share a box: the same borders and indents. */
 export interface ParaBorders {
   top?: CellBorder;
   right?: CellBorder;
@@ -407,8 +433,8 @@ export interface ParaBorders {
 
 /** Baked approximation of Word's "automatic" paragraph spacing (OOXML
  *  w:beforeAutospacing/@w:afterAutospacing — issue #160): the before/after px used
- *  when autospacing is on. Word computes it per context and collapses HTML-style;
- *  we bake a flat ~1-line value so autospaced paragraphs don't collapse to 0. Shared
+ *  when autospacing is on. The layout takes this value for Word's own, which depends on what
+ *  is around the paragraph; any other was set since, and counts as it is. Shared
  *  by the importer (bake) and the builder (author) so they stay in agreement. */
 export const AUTO_PARA_SPACING_PX = 14;
 
@@ -416,8 +442,9 @@ export type TabAlign = "left" | "center" | "right" | "decimal";
 export type TabLeader = "none" | "dot" | "dash" | "underscore";
 
 export interface TabStop {
-  /** Position from the start content edge, after the paragraph's start indent —
-   *  the LEFT edge for an LTR paragraph, the RIGHT edge for an RTL (`w:bidi`) one. */
+  /** Position from the start margin (or the edge of the column or cell), whatever the
+   *  paragraph's indent, as in Word — the LEFT one for an LTR paragraph, the RIGHT one
+   *  for an RTL (`w:bidi`) one. */
   posPx: number;
   /** Text alignment at the stop (default "left"). */
   align?: TabAlign;
@@ -459,7 +486,7 @@ export interface Paragraph {
    *  Word assigns and maintains across saves (comment/thread anchoring keys off it).
    *  Preserved verbatim from import and re-emitted so a Word→edit→Word cycle keeps
    *  it. Only ONE model block per source `<w:p>` carries it (a paragraph that splits
-   *  on a soft break gives the id to its first piece); export de-dups so a
+   *  at a page break or an image gives the id to its first piece); export de-dups so a
    *  copy/pasted clone never emits a colliding id. New paragraphs leave it absent
    *  (Word assigns one on its next save). Invisible marker — no layout effect. */
   paraId?: string | undefined;
@@ -467,6 +494,22 @@ export interface Paragraph {
    *  paragraph's text. Preserved/re-emitted verbatim; same first-piece + de-dup
    *  rules as `paraId`. `| undefined` so an op can clear it. */
   textId?: string | undefined;
+}
+
+/** The space over and under an object that stands on a line of its own, and the spacing of that
+ *  line: in Word those of its paragraph (w:spacing). The fields mean what they do in
+ *  `ParaStyle`; a `lineHeight` that is absent is 1. */
+export interface ObjectSpacing
+  extends Pick<ParaStyle, "spaceBeforePx" | "spaceAfterPx">,
+    Partial<Pick<ParaStyle, "lineHeight" | "lineRule" | "lineHeightPx" | "spaceBeforeAuto" | "spaceAfterAuto">> {
+  /** The font of the object's line. A line spacing adds a part of the font's height, not of the
+   *  object's, and the line of a small picture or shape is as high as the font. Absent = Calibri 11 pt. Not used for equations, which have their own. */
+  fontFamily?: string;
+  fontSizePx?: number;
+  /** How far the object is drawn beyond its box, above and below: a thick outline, a shadow. The
+   *  line has room for it. Absent = 0. */
+  effectAbovePx?: number;
+  effectBelowPx?: number;
 }
 
 export interface ImageBlock {
@@ -509,6 +552,8 @@ export interface ImageBlock {
    *  'square': floats at the left/right margin (per align) and following text
    *  flows around it — pretext's per-line maxWidth makes this affordable. */
   wrap?: "block" | "square";
+  /** See ObjectSpacing. Absent = none, and single. */
+  spacing?: ObjectSpacing;
   /** Absolutely-positioned anchored image (DOCX wp:anchor + wp:wrapNone) that
    *  sits BEHIND (behind=true) or in front of the text. Unlike `wrap`, it does
    *  NOT occupy vertical flow space and does NOT reflow surrounding text — it is
@@ -537,6 +582,8 @@ export interface ImageBlock {
    *  image never repeats an id. Absent = the drawing had none / a new image.
    *  Invisible marker — no layout effect. */
   drawingId?: { anchorId?: string; editId?: string };
+  /** How it floats in a Word file, where the model doesn't know it (see carried.ts). */
+  carried?: import("./carried").Carried;
 }
 
 /** A DrawingML preset shape (OOXML wps:wsp / a:prstGeom). This is the "like an
@@ -594,6 +641,12 @@ export interface ShapePath {
  *  editable caret-in-box editing is a later shape PR. */
 export interface ShapeTextBody {
   blocks: Paragraph[];
+  /** Space between the box and its text (wps:bodyPr lIns/tIns/rIns/bIns). An absent side is Word's:
+   *  9.6 px left and right, 4.8 px above and below. */
+  insetsPx?: { left?: number; top?: number; right?: number; bottom?: number };
+  /** Where the text stands from top to bottom (wps:bodyPr anchor). Absent = in the middle, as in a box
+   *  made here; a box from a file says it, "t" where the file says nothing. */
+  anchor?: "t" | "ctr" | "b" | "just" | "dist";
 }
 
 /** Shape fill (a:solidFill / a:noFill). `{ color }` is a solid CSS hex fill;
@@ -684,10 +737,14 @@ export interface ShapeBlock {
    *  the `relFrom{H,V}` origin. Reuses the ImageBlock.anchor shape verbatim (float +
    *  z-order); mutually exclusive with `wrap`; absent = ordinary flow shape. */
   anchor?: ImageBlock["anchor"];
+  /** See ObjectSpacing. Absent = none, and single. */
+  spacing?: ObjectSpacing;
   /** Word's persistent drawing identity (wp14:anchorId/editId on the
    *  wp:inline|wp:anchor container) — mirror ImageBlock.drawingId. Preserved
    *  verbatim from import and re-emitted (de-duped on export). */
   drawingId?: { anchorId?: string; editId?: string };
+  /** As in ImageBlock: how it floats in a Word file, where the model doesn't know it (see carried.ts). */
+  carried?: import("./carried").Carried;
   /** Field result membership — see Paragraph.fieldId. */
   fieldId?: string | undefined;
   /** Block-level content-control ancestry — see Paragraph.sdtPath. */
@@ -703,11 +760,19 @@ export interface ShapeBlock {
 export interface CellBorder {
   /** CSS color, e.g. "#000000". */
   color: string;
-  /** Line width in px (OOXML w:sz is eighths of a point → px). */
+  /** Line width in px (OOXML w:sz is eighths of a point → px). 0: a hairline that takes no room. */
   widthPx: number;
   /** Default "single". "none" is expressed by omitting the edge entirely. */
   style?: "single" | "double" | "dashed" | "dotted";
+  /** Of a paragraph's border: the room between the line and the text (OOXML w:space).
+   *  Default as for a border put on in Word, see `paraBorderSpacePx`. */
+  spacePx?: number;
 }
+
+/** The room between a paragraph's text and its border: 1 pt above and below, 4 pt at the
+ *  sides, where the border doesn't say. */
+export const paraBorderSpacePx = (edge: keyof ParaBorders, border: CellBorder): number =>
+  border.spacePx ?? ((edge === "left" || edge === "right" ? 4 : 1) * 96) / 72;
 
 /** Resolved per-edge borders for a cell. An omitted edge draws no line. */
 export interface CellBorders {
@@ -760,9 +825,9 @@ export interface TableCell {
    *  returning. Painted as no fill; ignored when `shading` is set. A table-style
    *  (re-)apply replaces it, like any direct cell shading (Word). */
   shadingCleared?: boolean;
-  /** Resolved per-edge borders. Absent = renderer's default light grid (so
-   *  native/unstyled tables keep a visible grid); present = draw exactly these
-   *  edges, where an omitted edge means "no border on that side". */
+  /** Resolved per-edge borders: draw exactly these edges, where an omitted edge means
+   *  "no border on that side". Absent = none (the screen marks the cell with a dotted
+   *  helping grid), except in a table from before with no lines said: `withTableLines`. */
   borders?: CellBorders;
   /** Resolved inner padding (px) from the w:tcMar/w:tblCellMar cascade. Absent =
    *  engine default (Word's 0 vertical, ~7.2px horizontal). */
@@ -850,10 +915,10 @@ export interface TableBlock {
    *  "autofitContents" lets the table shrink below the content width to fit its
    *  content; "autofitWindow" always fills the available width. */
   widthMode?: "fixed" | "autofitContents" | "autofitWindow";
-  /** Preferred TOTAL table width (OOXML w:tblPr/w:tblW), honored in "fixed" mode
-   *  only. Absent = span the full content width (the historical behavior). `pct` is
-   *  0..100 of the content width; `px` is absolute CSS px. Resolved and clamped to
-   *  [floor, contentWidth] at layout time; the autofit modes ignore it. */
+  /** Preferred TOTAL table width (OOXML w:tblPr/w:tblW). Absent = span the full content
+   *  width (the historical behavior). `pct` is a percentage of the content width, `px`
+   *  is absolute CSS px. A table can be wider than the text, up to 22 inches as in Word.
+   *  "autofitWindow" honors only `pct`, and "autofitContents" ignores it. */
   preferredWidth?: { type: "pct" | "px"; value: number };
   /** Horizontal alignment of the table within the content width (OOXML w:tblPr/w:jc),
    *  applied whenever the table is narrower than the band. Absent = "left". */
@@ -913,8 +978,10 @@ export interface EquationBlock {
   /** Uniform size multiplier applied to the whole equation, default 1 (the base
    *  display size). Driven by drag-to-resize (like an image), clamped to a sane
    *  range by the command. Layout measures the equation at `baseSize * scale`;
-   *  `.docx` round-trips it as the wrapper paragraph's run font size. */
+   *  `.docx` round-trips it as the font size of the letters. */
   scale?: number | undefined;
+  /** See ObjectSpacing. Absent = none, and single. */
+  spacing?: ObjectSpacing;
   /** Field result membership — see Paragraph.fieldId. */
   fieldId?: string | undefined;
   /** Block-level content-control ancestry — see Paragraph.sdtPath. */
@@ -938,6 +1005,9 @@ export interface CustomBlock {
   customType: string;
   /** Arbitrary JSON-serializable payload the type's measure/paint consume. */
   data: unknown;
+  /** Of a chart or diagram that is kept from a Word file (CARRIED_OBJECT), see ObjectSpacing.
+   *  Absent = none, and single. */
+  spacing?: ObjectSpacing;
   /** Field result membership — see Paragraph.fieldId. */
   fieldId?: string | undefined;
   /** Block-level content-control ancestry — see Paragraph.sdtPath. */
@@ -945,6 +1015,16 @@ export interface CustomBlock {
 }
 
 export type Block = Paragraph | ImageBlock | TableBlock | EquationBlock | CustomBlock | ShapeBlock;
+
+/** What a line of a table of contents or of a list of captions points at. */
+export interface TocEntryRef {
+  targetId: string;
+  level: number;
+  /** The list it belongs to, a key of `Document.tocs`. Absent = the table of contents. */
+  tocId?: string;
+  /** The target's list number, which the entry's text starts with. Shown as it is now. */
+  number?: string;
+}
 
 /** OOXML page-number / list format (the field `\* <fmt>` switch). */
 export type PageNumFmt = "arabic" | "roman" | "Roman" | "alpha" | "Alpha";
@@ -957,21 +1037,46 @@ export type IfOp = "=" | "<>" | "<" | ">" | "<=" | ">=";
  *  TOC is NOT here — it keeps its own `tocEntry`/`tocInstruction` path. */
 export type FieldSpec =
   | { type: "PAGE"; numFmt?: PageNumFmt }
-  | { type: "NUMPAGES"; numFmt?: PageNumFmt }
+  /** `ofSection`: those of its section only (SECTIONPAGES). */
+  | { type: "NUMPAGES"; numFmt?: PageNumFmt; ofSection?: true }
   | { type: "DATE"; format: string }
   | { type: "TIME"; format: string }
   | { type: "IF"; operandA: string; op: IfOp; operandB: string; trueRuns: Run[]; falseRuns: Run[] }
   /** A cross-reference to a bookmark: REF shows the bookmarked text, PAGEREF its
    *  page number. `bookmark` is the target name (also a `#`-anchor link target). */
-  | { type: "REF"; bookmark: string }
-  | { type: "PAGEREF"; bookmark: string };
+  | { type: "REF"; bookmark: string; show?: RefShow }
+  | { type: "PAGEREF"; bookmark: string }
+  /** The number of a caption: one more than the last with the same `label`. `resetLevel`
+   *  starts again after each heading of that level, `start` at that number; `repeat`
+   *  gives the last number again. See references.ts for how these get their text. */
+  | { type: "SEQ"; label: string; numFmt?: PageNumFmt; resetLevel?: number; start?: number; repeat?: true }
+  /** The last heading of a level before here: its text, with `number` only the digits of its
+   *  number ("2" for "Chapter 2"), or what `show` says. In a header or footer the first one
+   *  on the page, or with `last` the last, and the one before the page if it has none.
+   *  With `level` 0 any paragraph or text in the style named `style`. */
+  | { type: "STYLEREF"; level: number; style?: string; number?: true; show?: RefShow; last?: true }
+  /** The number of the footnote or endnote whose reference the bookmark spans. */
+  | { type: "NOTEREF"; bookmark: string; superscript?: true }
+  /** What a letter says to each recipient: the column `name` of the list of recipients. */
+  | { type: "MERGEFIELD"; name: string }
+  /** A citation of sources of the document. What it shows is worked out from all of them
+   *  (citations/derive.ts); the text of its runs is only what it last said. `lcid` is Word's
+   *  number of the language. */
+  | { type: "CITATION"; items: import("../citations/types").CitationItem[]; lcid?: string };
+
+/** What a REF shows of its target: the text (default), its list number ("number" as it
+ *  stands, "fullNumber" with the numbers above it, "relativeNumber" with those that differ
+ *  from here), or whether it is above or below. */
+export type RefShow = "number" | "fullNumber" | "relativeNumber" | "position";
 
 /** A generic OOXML field tracked in the model: its verbatim instruction plus a
  *  classification. CUSTOM (host-resolvable) fields and the BUILT-IN fields the
  *  editor understands (PAGE/NUMPAGES/DATE/TIME/IF) are both tracked this way; TOC
  *  keeps its own `tocEntry`/`tocInstruction` path. The field's result is the
  *  contiguous run of BLOCKS carrying its `id` as `Block.fieldId` (region fields)
- *  OR the contiguous RUNS carrying it as `CharStyle.fieldId` (inline fields). */
+ *  OR the contiguous RUNS carrying it as `CharStyle.fieldId` (inline fields). In a region
+ *  the runs carry it too, from where the field begins to where it ends: the first and the
+ *  last paragraph may have other text. */
 export interface FieldDef {
   id: string;
   /** Verbatim w:instrText (e.g. ` MYCHART "sales-2026" `, ` PAGE \* roman `), re-emitted on export. */
@@ -982,6 +1087,13 @@ export interface FieldDef {
   /** Parsed spec for built-in fields the editor understands; absent for opaque
    *  custom (host-resolved) fields and built-ins we only round-trip verbatim. */
   spec?: FieldSpec;
+  /** What the field's beginning holds besides the instruction (w:fldData, base64), and after
+   *  it the same of each field within the instruction. EndNote keeps its citations there. */
+  data?: string[];
+  /** A result of several paragraphs begins with the end of the paragraph before it. */
+  startsBefore?: true;
+  /** It ends only at the start of the paragraph after it. */
+  endsAfter?: true;
 }
 
 /** The six margin-band stories: default header/footer plus the Word variants
@@ -1037,9 +1149,10 @@ export interface PageBorders {
 /** OOXML w:sectPr/w:type for a section START. "nextPage" begins the section on
  *  the next page; "evenPage"/"oddPage" force its first page onto an even/odd page
  *  number (a blank filler page is inserted when the running parity is wrong).
- *  "continuous" is never modeled as a break here — geometry-preserving continuous
- *  sections flow inline (see the importer). */
-export type SectionBreakType = "nextPage" | "evenPage" | "oddPage";
+ *  "continuous" starts it right below on the same page, with its own columns and
+ *  left/right margins; the page itself (size, header, footer) stays that of the section
+ *  that started it. With another page size it acts as "nextPage", as in Word. */
+export type SectionBreakType = "nextPage" | "evenPage" | "oddPage" | "continuous";
 
 /** w:sectPr/w:lnNumType — line numbering printed in the page margin. Counts body
  *  text lines per section; `countBy` controls which line numbers are shown. */
@@ -1072,6 +1185,8 @@ export interface SectionPatch {
   columns?: { count: number; gapPx: number; sep?: boolean; cols?: ColumnEntry[] } | null;
   /** Restart page numbering at this section (absent = continue counting). */
   pageNumberStart?: number;
+  /** How this section's page numbers look. Its own, never inherited: absent = 1, 2, 3. */
+  pageNumberFormat?: PageNumFmt;
   /** w:background/@w:color — page fill ("#rrggbb"). See `SectionProps`. */
   pageColorHex?: string;
   /** w:sectPr/w:pgBorders — page border box. */
@@ -1105,6 +1220,9 @@ export interface SectionProps {
   /** Restart page numbering at this section's first page ({page} tokens).
    *  Absent = continue counting from the previous page. */
   pageNumberStart?: number;
+  /** How this section's page numbers look, also in the contents. A PAGE field with a
+   *  format of its own keeps that. Absent = 1, 2, 3. */
+  pageNumberFormat?: PageNumFmt;
   /** w:background/@w:color — page fill behind everything ("#rrggbb"). Absent =
    *  white/no fill. NOTE: OOXML w:background is document-global (one element on
    *  w:document); stored per-section for a uniform model/dialog, but export
@@ -1122,12 +1240,13 @@ export interface SectionProps {
    *  Absent = no line numbers (the historical default). */
   lineNumbering?: LineNumbering;
   /** OOXML w:sectPr/w:type for the FINAL (body) section's start. "evenPage"/"oddPage"
-   *  force its first page onto an even/odd page number (mid-document sections carry
-   *  this on their `sectionBreak` paragraph instead). Absent ⇒ "nextPage". */
+   *  force its first page onto an even/odd page number, "continuous" starts it on the
+   *  page of the section before (mid-document sections carry this on their
+   *  `sectionBreak` paragraph instead). Absent ⇒ "nextPage". */
   breakType?: SectionBreakType;
   /** Header/footer are full block stories (paragraphs, images, tables) laid out
    *  by the same engine into the margin bands. {page}/{pages} tokens in run text
-   *  are substituted per page ({page:roman|Roman|alpha|Alpha} formats). The
+   *  are substituted per page ({page:arabic|roman|Roman|alpha|Alpha} formats, else the section's). The
    *  First/Even variants override the default on the section's first page and
    *  on even-numbered pages respectively (Word's band variant model). */
   header?: Block[];
@@ -1138,6 +1257,40 @@ export interface SectionProps {
   footerEven?: Block[];
 }
 
+/** Text or a picture behind the text of every page. */
+export type Watermark = TextWatermark | PictureWatermark;
+
+export interface TextWatermark {
+  kind: "text";
+  text: string;
+  fontFamily: string;
+  color: string;
+  bold?: boolean;
+  italic?: boolean;
+  /** Absent = as large as the space between the margins allows. */
+  fontSizePx?: number;
+  /** From the lower left to the upper right corner instead of across. */
+  diagonal?: boolean;
+  semitransparent?: boolean;
+  /** The size a Word file stretches the text to, when it isn't the usual one. */
+  widthPx?: number;
+  heightPx?: number;
+  /** Pages with a first-page header have none. */
+  notOnFirst?: boolean;
+}
+
+export interface PictureWatermark {
+  kind: "picture";
+  /** See ImageBlock.src and .mediaId. */
+  src: string;
+  mediaId?: string;
+  widthPx: number;
+  heightPx: number;
+  /** Pale, so that text stays readable on it. */
+  washout?: boolean;
+  notOnFirst?: boolean;
+}
+
 export interface Document {
   /** Files from a .docx that the model doesn't know: its properties, custom XML, theme. */
   parts?: import("./carried").CarriedPart[];
@@ -1145,6 +1298,7 @@ export interface Document {
   carried?: import("./carried").Carried;
   section: SectionProps;
   blocks: Block[];
+  watermark?: Watermark;
   /** Named styles (Word's style gallery) — see model/stylesheet.ts. */
   stylesheet?: import("./stylesheet").Stylesheet;
   /** List definitions keyed by id (docx numId space) — see model/lists.ts. */
@@ -1178,11 +1332,19 @@ export interface Document {
    *  when there's no TOC field, or when the TOC already has entries (then the
    *  existing tocEntry blocks mark the location). */
   tocAnchorBlockId?: string;
+  /** Further lists besides the table of contents, such as a list of figures, by the
+   *  `tocId` of their entries. Each has an entry at least: one with nothing to list has
+   *  a paragraph that says so, whose `targetId` is "". */
+  tocs?: Record<string, { instruction: string }>;
   /** Generic custom fields keyed by id (blocks carry the membership via
    *  `fieldId`). Populated on import for non-built-in fields; export re-emits each
    *  region as a real complex field; the editor refreshes it via `resolveField`.
    *  Absent when the document has no custom fields. */
   fields?: Record<string, FieldDef>;
+  /** The sources that citations refer to, by tag. */
+  sources?: Record<string, import("../citations/types").Source>;
+  /** How they are cited. Absent = the default style. */
+  citationSettings?: import("../citations/types").CitationSettings;
   /** Default tab interval in px (OOXML settings.xml w:defaultTabStop, twips→px).
    *  A `\t` running past the last explicit tab stop advances to the next multiple
    *  of this. Absent = the engine's Word-matching default (0.5in = 48px). */
@@ -1191,15 +1353,26 @@ export interface Document {
    *  (the modern `name`/`uri`/`val` triples Word emits, e.g. compatibilityMode).
    *  Preserved verbatim so a Word→edit→Word cycle keeps them. Absent = none. */
   compatSettings?: { name: string; uri: string; val: string }[];
-  /** Persistent document identity GUID (OOXML settings.xml w15:docId, e.g.
-   *  "{2E7A3C41-...}"). Word writes it once and keeps it stable across edits; some
-   *  co-authoring/merge features key off it. Preserved verbatim from import and
-   *  re-emitted (declaring the w15 namespace) so a Word→edit→Word cycle keeps it.
+  /** The space after a paragraph and the space before the next are added up (settings.xml
+   *  w:doNotUseHTMLParagraphAutoSpacing). Absent = the larger of the two counts. */
+  sumParagraphSpacing?: boolean;
+  /** Persistent document identity (OOXML settings.xml): the GUID of w15:docId, e.g.
+   *  "{2E7A3C41-...}", or the 8 hex digits of w14:docId. Word writes it once and keeps
+   *  it stable across edits; some co-authoring/merge features key off it. Preserved
+   *  verbatim from import and re-emitted in the element that its form belongs to.
    *  Absent = the document had none (we don't mint one). */
   docId?: string;
+  /** How many words the document should get, shown next to its word count. A document
+   *  variable (w:docVar) in a .docx, which Word keeps but doesn't show. */
+  wordGoal?: number;
 }
 
 export interface BookmarkRange {
   start: DocPosition;
   end: DocPosition;
+  /** All of the paragraph `start` is in, whatever its text becomes. `end` is only for older
+   *  versions, which drop this: it stays where the paragraph ended when the range was made. */
+  whole?: true;
+  /** Where its ends were in text that is gone, as for a comment. */
+  lost?: import("../review/model").LostPlaces;
 }

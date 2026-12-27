@@ -8,7 +8,7 @@
 // next to the output — whereas Vite rewrites that expression into an inlined asset
 // map (great for the browser, wrong for a Node fs read).
 //
-// Output: dist-node/{import,export,measure,recalc-docx,generate-toc}.js (+ shared
+// Output: dist-node/{import,export,measure,recalc-docx,generate-toc,citations}.js (+ shared
 // chunks) and dist-node/fonts/*.ttf. Heavy deps (pdfkit, fontkit, fflate) are
 // bundled so the package stays self-contained / zero runtime deps; Node builtins
 // stay external (platform: "node").
@@ -31,6 +31,7 @@ const ENTRIES = {
   measure: here("../src/export/shared/measureHost.ts"),
   "recalc-docx": here("../src/recalc/patchTocDocx.ts"),
   "generate-toc": here("../src/recalc/generateTocDocx.ts"),
+  citations: here("../src/citations.ts"),
 };
 
 await rm(OUT, { recursive: true, force: true });
@@ -53,6 +54,7 @@ const options = {
   // chunk instead of duplicated across the five entries.
   splitting: true,
   sourcemap: true,
+  sourcesContent: false, // names and lines are enough in a stack trace, and the package has a size limit
   // @cw/shared is a private workspace package (raw TS) — resolve it to source so
   // its model/ops code is inlined into the bundle (it is never published).
   alias: { "@cw/shared": SHARED },

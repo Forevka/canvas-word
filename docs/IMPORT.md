@@ -76,12 +76,18 @@ type FromWorker =
   | { id: number; type: "done"; result: ImportResult }                     // structured clone
   | { id: number; type: "error"; code: ImportErrorCode; message: string };
 
-type ImportErrorCode = "NOT_ZIP" | "ENCRYPTED" | "NO_DOCUMENT_PART" | "MALFORMED_XML";
+type ImportErrorCode = "NOT_ZIP" | "ENCRYPTED" | "NO_DOCUMENT_PART" | "MALFORMED_XML" | "TOO_LARGE";
 ```
 
 `ENCRYPTED` detection: a password-protected docx is an OLE compound file, not a zip — sniff
 the `D0 CF 11 E0` magic and report "password-protected files not supported" instead of
 "invalid zip".
+
+`TOO_LARGE`: a few kilobytes can unpack to gigabytes, so `zip.ts` counts what comes out of the zip, whatever the zip says
+about its sizes: at most 1.5 GB in all, 500 MB for one part, and 50,000 parts. Elements need far more memory than text, so
+before XML is parsed `heapFor` in `xml.ts` guesses what it will take, and at most 2 GB are allowed. `limits` in the
+options of `runImport` sets other limits; the server does. Pictures of more than 268 million pixels are left out, with the
+warning `media-too-large` (`media/imageSize.ts`).
 
 ## Pipeline stages
 
@@ -151,7 +157,8 @@ silent drop:
 
 | docx feature | Model gap | Policy (phase 1) |
 |---|---|---|
-| Headers/footers (rich) | `SectionProps.header?: Block[]` — full block stories with `{page}`/`{pages}` tokens in run text | Default variant mapped as a block story (own rels for images); `PAGE`/`NUMPAGES` fields → `{page}`/`{pages}` tokens. First/even variants ignored with warning |
+| Headers/footers (rich) | `SectionProps.header?: Block[]` — full block stories with `{page}`/`{pages}` tokens in run text | Default variant mapped as a block story (own rels for images); `PAGE`/`NUMPAGES` fields → `{page}`/`{pages}` tokens. All other fields stay fields, with their last result where we don't work them out; one that spans paragraphs, or has a picture or a line break in it, becomes text. First/even variants ignored with warning |
+| Images and shapes in a line of text (`wp:inline`) | `ImageBlock`, `ShapeBlock` | A block of their own, so the paragraph becomes several. `carried["w:r"]` of each says that it was one with the block before or after it, and export writes them as one paragraph again while they are still side by side and look alike |
 | Images in table cells | — | Faithful: `TableCell.blocks: Block[]` holds images and nested tables |
 | Floating images (`wp:anchor`) | `ImageBlock.wrap` | Square/tight wrap → `wrap: "square"` float with `positionH` alignment; overlap/top-and-bottom wraps demote to block flow with warning |
 | Linked (external) images | — | http(s) targets pass through by URL; `file:` targets skipped with warning |
@@ -163,18 +170,22 @@ silent drop:
 | `w:keepLines` | `ParaStyle.keepLinesTogether` | Faithful |
 | Newspaper columns | `SectionProps.columns` / `SectionPatch.columns` | Faithful: `w:cols` (count > 1) with px gap (0.5in default), per section |
 | Page-number restart | `SectionProps.pageNumberStart` / `SectionPatch` | Faithful: `w:pgNumType/@w:start`, per section |
+| Page-number format | `SectionProps.pageNumberFormat` / `SectionPatch` | `w:pgNumType/@w:fmt` for roman numbers and letters, per section; a `PAGE` field with a format of its own keeps that. Other formats are carried and shown as 1, 2, 3 |
+| Pictures of kinds that browsers can't show (EMF, WMF, TIFF, JPEG XR) | — | An `ImageBlock` like any other, with the bytes as they were, which export writes back. The page and the PDF have a labelled box in its place |
+| Embedded objects of other programs (`w:object`: MathType, Excel, …) | — | A formula run whose `object` has its size, and the id of the entry in `Document.sdts` that holds the original, which export writes back. The page and the PDF have a labelled box (`embedded-kept`). Linked ones, and those beyond 2 MB in total, are only their picture (`embedded-skipped`). Addresses of pictures, links and fields in the XML around it that lead out of the document are removed (`embedded-address-removed`) |
 | Charts, SmartArt | — | A labelled box of the same size (`CustomBlock` of type `docx:object`) with the original inside, which export writes back |
 | Properties, custom XML and settings the model doesn't know | `carried`, `Document.parts` | Kept as they were and written back; see 📦 in [OOXML_COVERAGE.md](./OOXML_COVERAGE.md) and [FIDELITY.md](./FIDELITY.md) |
 | Header/footer variants | `SectionProps.headerFirst/headerEven/footerFirst/footerEven` | Faithful: `first` gated by `w:titlePg`, `even` by settings `w:evenAndOddHeaders` |
+| Watermarks | `Document.watermark` | Word's text and picture watermarks, found in the headers by name (`PowerPlusWaterMarkObject…`, `WordPictureWatermark…`), or unnamed but centred on the margins behind the text. They are taken out of the header. The document has one: when sections differ or some have none, that of the last section with one is used everywhere (`watermark-everywhere` warning) |
 | Column breaks | `ParaStyle.columnBreakBefore` | Faithful: `w:br type="column"` |
-| `w:br` (soft line break) | no soft breaks | Split into a new paragraph with `spaceBefore/After: 0` |
+| `w:br`, `w:cr` (line break) | `"\v"` in the text of a run | Faithful, but for `w:clear`. Beside an image, which is a block here, the break is the end of the block |
 | `w:tab` / `w:tabs` | `ParaStyle.tabStops` | Faithful: `\t` preserved (laid out at stops); `w:tabs` → per-stop posPx/align/leader (clear/bar skipped) |
 | `gridSpan` | — | Faithful: maps to `TableCell.colSpan` (and `w:tblGrid` → `colFractions`) |
-| Table borders | `TableCell.borders` | Faithful: cascade table style → `w:tblBorders` → `w:tcBorders` collapsed per-edge (inside/outside selection; first-definition-wins, `nil` suppresses). Unstyled tables keep the renderer's default grid |
+| Table borders | `TableCell.borders` | Faithful: cascade table style → `w:tblBorders` → `w:tcBorders` collapsed per-edge (inside/outside selection; first-definition-wins, `nil` suppresses). A table without lines has none in print and in saved files; the screen marks its cells dotted |
 | Table/cell shading | `TableCell.shading` | Faithful: `w:shd[@w:fill]` (cell over table over style); pattern shading approximated by its color |
 | `vMerge` | `TableCell.rowSpan` | Faithful: continuation cells dropped, the restart cell's `rowSpan` bumped (HTML semantics); `colFractions` always emitted so the layout keeps the column count |
 | Explicit page breaks (`w:br type="page"`, `w:pageBreakBefore`) | — | Faithful: map to `ParaStyle.pageBreakBefore` (inline breaks split the paragraph; the follower carries the break) |
-| Multiple sections | `ParaStyle.sectionBreak` (`SectionPatch`) | A section with distinct page size / columns / page-numbering becomes a real `sectionBreak` on the paragraph that ends it (engine pages + applies the geometry). Geometry-preserving footer/header-only breaks **flow** (these reports emit dozens; a literal break strands half-pages), unless the next section opens with a heading. Per-section *bands* on a flowed section aren't applied (`section-bands-flattened` warning) — the document section's are used |
+| Multiple sections | `ParaStyle.sectionBreak` (`SectionPatch`) | Every section becomes a `sectionBreak` on the paragraph that ends it, with how it starts (`w:type` belongs to the section it is in, not to the next one), its page size, margins, columns, borders, line numbers, page numbers, headers and footers. What it leaves out is Word's default, except headers and footers, which are those of the section before; where a different first page or different even pages are asked for and the file has no header for them, they have none. `nextColumn` is laid out as a next page and written back. An empty paragraph that only holds the break in front of a continuous section is left out, for Word gives it no room; the paragraph before it ends the section then. |
 | Inline content controls (`w:sdt`) | `CharStyle.sdtId` + `Document.sdts` | Faithful: `sdtPr` mirrored losslessly (alias, tag, type, list items, date format, checkbox state, locks, placeholder flag); contiguous runs share an `sdtId`. Block-level `w:sdt` still unwraps to its content (warning) |
 | Bookmarks (`w:bookmarkStart/End`) | `Document.bookmarks` | Faithful: name → character range (body, cell, or band); zero-width anchors kept (`start === end`). Powers TOC/cross-reference targets and the Bookmarks panel |
 | Hidden text (`w:vanish`) | `CharStyle.hidden` | Faithful: preserved through round-trips but never laid out or painted (matches Word's bookmark-anchor paragraphs that generated reports hide) |
@@ -211,7 +222,10 @@ rich headers, the importer seam already collects the data (the IR keeps it; only
    unless referenced); external (`TargetMode="External"`) rels kept — linked http(s) images
    pass through by URL. Header/footer parts → `Block[]` stories with their own rels;
    complex/simple `PAGE`/`NUMPAGES` fields → `{page}`/`{pages}` tokens (header/footer only —
-   body fields keep their cached result text).
+   body fields keep their cached result text). A field that Word doesn't have, such as a citation
+   of Zotero (`ADDIN …`), stays a field everywhere: its runs carry `CharStyle.fieldId`, and if it
+   takes several paragraphs, their blocks `Block.fieldId` as well. The saved field goes from its first
+   to its last text, with what somebody wrote between, which the program it belongs to replaces.
 4. ✅ **Numbering, hyperlinks, highlight, super/subscript** — `numbering.xml` →
    `Document.lists` + `ParaStyle.list` (real list model, paint-only markers, indent
    de-duplication, Symbol/Wingdings bullet normalization); external/anchor hyperlinks →
@@ -219,7 +233,7 @@ rich headers, the importer seam already collects the data (the IR keeps it; only
    `w:vertAlign` → `verticalAlign`.
 5. ✅ **Footnotes, keepLines, columns, page-number restart, table borders & shading** —
    `footnotes.xml` → `Document.footnotes` + `footnoteRef`; `w:keepLines` →
-   `keepLinesTogether`; `w:cols` → `SectionProps.columns`; `w:pgNumType` → `pageNumberStart`;
+   `keepLinesTogether`; `w:cols` → `SectionProps.columns`; `w:pgNumType` → `pageNumberStart`, `pageNumberFormat`;
    table border/shading cascade → `TableCell.borders`/`shading`.
 6. ✅ **Content controls, bookmarks, vertical cell merge** — inline `w:sdt` →
    `CharStyle.sdtId` + `Document.sdts` (full `sdtPr`); `w:bookmarkStart/End` →

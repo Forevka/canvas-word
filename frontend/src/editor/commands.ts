@@ -1,37 +1,49 @@
 // Commands: pure (state) -> Transaction | null. The keymap, the IME proxy, and
 // (later) toolbar buttons all dispatch through these.
 
-import type { Block, CellBorder, CellBorders, CharStyle, EquationBlock, FieldDef, FieldSpec, GridSlot, ImageBlock, MathEquation, ParaStyle, Paragraph, Run, RowProps, SdtProps, SdtType, ShapeBlock, ShapeGroupChild, ShapePreset, ShapeTextBody, TableBlock, TableCell, TableGrid, TableRow, TableStyle, TocOptions, TocSwitches } from "@cw/shared";
+import { hasRtlChars } from "../layout/bidi";
+import type { Block, CellBorder, CellBorders, CharStyle, EquationBlock, FieldDef, FieldSpec, ImageBlock, MathEquation, ParaStyle, Paragraph, Run, RowProps, SdtProps, SectionBreakType, SdtType, ShapeBlock, ShapeGroupChild, ShapePreset, ShapeTextBody, TableBlock, TableCell, TableRow, TableStyle, TocOptions, TocSwitches, Watermark } from "@cw/shared";
 import { bakeTableStyleRows, DEFAULT_TBL_LOOK, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "@cw/shared";
-import { buildTocParagraphs, buildTocInstruction, buildInstruction, evaluateField } from "@cw/shared";
-import type { BookmarkRange, DocPosition, DocSelection, GridRect } from "@cw/shared";
-import { isCollapsed, BAND_CONTAINERS } from "@cw/shared";
-import type { ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
-import { sliceRuns, applyStylePatchToRuns, mapTextInRuns, splitRunsAt, normalizeRuns, containerOf, containerBlocks, containerListOf, locateImage, locateEquation, locateShape, locateBlock, freshId } from "@cw/shared";
-import { inSdt, innermostSdtId, pushSdt, removeSdt, ancestryThrough } from "@cw/shared";
-import { buildTableGrid, cellsInRect, gridOriginOfCell, mergeRows, normalizeRect, rebuildRows, unmergeRows } from "@cw/shared";
+import { buildTocParagraphs, contentsUpdate, isContentsEntry, keepTocBreaks, sameContent, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isForeignField, isMergeField, resolveReferences } from "@cw/shared";
+import type { BookmarkRange, DocPosition, DocSelection, GridRect, GridSlot } from "@cw/shared";
+import { insertedSpacing, isCollapsed, BAND_CONTAINERS } from "@cw/shared";
+import type { Container, ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
+import { applyOp, sliceRuns, applyStylePatchToRuns, mapTextInRuns, splitRunsAt, normalizeRuns, ptToPx, pxToPt, containerOf, containerBlocks, containerListOf, locateImage, locateEquation, locateShape, locateBlock, tableById, freshId } from "@cw/shared";
+import { inSdt, innermostSdtId, isFormField, pushSdt, removeSdt, ancestryThrough, filledSdtStyle, FORM_BLANK, holdsEmptySdt } from "@cw/shared";
+import { buildTableGrid, cellsInRect, effectiveFractions, PLAIN_LINK, gridOriginOfCell, lineOpFor, linesOf, mergeRows, normalizeRect, rebuildRows, unmergeRows, withTableLines } from "@cw/shared";
 import type { CellSelection } from "./state";
 import {
   blockById,
   blockIndexOf,
   bodyParagraphs,
+  isCounted,
+  noteRefsIn,
+  numberOps,
   isHiddenParagraph,
   isInCell,
   locateParagraph,
   paragraphsOf,
   prevGrapheme,
   nextGrapheme,
+  noteOf,
   styleAtRuns,
   styleOfCharAt,
+  typingStyleAt,
   textOfBlock,
   textOfRuns,
+  keepTokens,
+  TOKEN,
+  tokensIn,
   words,
 } from "@cw/shared";
 import type { DocFragment } from "../input/clipboard";
 import { deletePageGroupOps, pinPageBreakBeforeOps, reorderPageGroupsOps } from "../layout/pageGroups";
-import type { Command, EditorState, Transaction, TransactionOrigin } from "./state";
+import { EQUATION_DISPLAY_PX } from "../layout/math/equationLayout";
+import { struckIn, unstruck } from "../review/struck";
+import { agreedDocument, type Command, type EditorState, type Transaction, type TransactionOrigin } from "./state";
+import { columnsOf, holdsOnlyBreak, insertBreakOps, joinedBreakOps, removeBreakOps, secondHalf, sectionGeometryAt, setGeometryOps, setRangeGeometryOps, splitBreakOps, type ColumnPreset } from "./sectionOps";
 
-const caret = (blockId: string, offset: number): DocSelection => ({
+export const caret = (blockId: string, offset: number): DocSelection => ({
   anchor: { blockId, offset },
   focus: { blockId, offset },
 });
@@ -80,7 +92,7 @@ export function renameBookmarkCmd(oldName: string, newName: string): Command {
 }
 
 /** Order a selection by document position (model order, no layout needed). */
-function orderedRange(state: EditorState, sel: DocSelection): [DocPosition, DocPosition] {
+export function orderedRange(state: EditorState, sel: DocSelection): [DocPosition, DocPosition] {
   const ai = blockIndexOf(state.doc, sel.anchor.blockId);
   const fi = blockIndexOf(state.doc, sel.focus.blockId);
   if (ai < fi || (ai === fi && sel.anchor.offset <= sel.focus.offset)) {
@@ -89,18 +101,183 @@ function orderedRange(state: EditorState, sel: DocSelection): [DocPosition, DocP
   return [sel.focus, sel.anchor];
 }
 
+/** Is the text of this field worked out (references.ts), different in each letter (a merge
+ *  field) or written by another program (Zotero)? Then it is one piece for typing: what is typed into it would be lost. */
+const isOnePiece = (def: FieldDef | undefined): boolean => isDerivedField(def?.spec) || isMergeField(def) || (def?.kind === "builtin" && isForeignField(def));
+
+/** The field of that kind a place is inside of, a page number, or the number of a note. */
+function wholeFieldAround(doc: EditorState["doc"], at: DocPosition): { start: number; end: number } | null {
+  const p = blockById(doc, at.blockId);
+  const runs = p?.runs ?? [];
+  const token = p && tokensIn(doc, p).find((t) => t.start < at.offset && at.offset < t.end);
+  if (token) return token;
+  const note = at.offset > 0 ? noteOf(styleOfCharAt(runs, at.offset)) : undefined;
+  if (note !== undefined && note === noteOf(styleOfCharAt(runs, at.offset - 1))) {
+    let [start, end] = [at.offset - 1, at.offset + 1];
+    while (start > 0 && noteOf(styleOfCharAt(runs, start - 1)) === note) start--;
+    while (noteOf(styleOfCharAt(runs, end)) === note) end++;
+    return { start, end };
+  }
+  const id = at.offset > 0 ? styleOfCharAt(runs, at.offset)?.fieldId : undefined;
+  if (id === undefined || styleOfCharAt(runs, at.offset - 1)?.fieldId !== id || !isOnePiece(doc.fields?.[id])) return null;
+  const range = findFieldRanges(doc, id).find((r) => r.blockId === at.blockId && r.start < at.offset && at.offset < r.end);
+  return range ?? null;
+}
+
+/** A place in a list of blocks that isn't the text, a header or a footer itself: those of a
+ *  cell, a text box or a note. */
+interface Inner {
+  blocks: readonly Block[];
+  /** The index in there. */
+  at: number;
+  table?: TableBlock;
+}
+
+function innerOf(doc: EditorState["doc"], blockId: string): Inner | null {
+  const loc = locateParagraph(doc, blockId);
+  if (loc?.kind === "footnote" || loc?.kind === "endnote") return { blocks: (loc.kind === "footnote" ? doc.footnotes : doc.endnotes)![loc.noteId]!, at: loc.pi };
+  if (loc?.kind !== "cell" && loc?.kind !== "shape") return null;
+  const host = containerBlocks(doc, loc.where)[loc.bi]!;
+  if (loc.kind === "shape") return { blocks: (host as ShapeBlock).text!.blocks, at: loc.pi };
+  const table = host as TableBlock;
+  return { blocks: table.rows[loc.ri]!.cells[loc.ci]!.blocks, at: loc.pi, table };
+}
+
+/** Ops that delete from a place in the paragraph at `fi` up to one in that at `ti`, and join
+ *  the two. A picture in between goes to `objects`, for `withoutObjects`. */
+function joinInside(state: EditorState, blocks: readonly Block[], fi: number, start: number, ti: number, end: number, objects: Set<Block>): Op[] {
+  const ops: Op[] = [];
+  let into: string | null = null;
+  for (let i = fi; i <= ti; i++) {
+    const b = blocks[i]!;
+    if (b.kind !== "paragraph") {
+      if (state.review) into = null;
+      objects.add(b);
+      continue;
+    }
+    if (i > fi && i < ti && isHiddenParagraph(b)) {
+      into = null;
+      continue;
+    }
+    const [from, to] = [i === fi ? start : 0, i === ti ? end : textOfRuns(b.runs).length];
+    if (from < to) ops.push({ type: "deleteRange", blockId: b.id, start: from, end: to });
+    if (into === null) into = b.id;
+    else ops.push({ type: "mergeParagraphs", firstBlockId: into });
+  }
+  return ops;
+}
+
+/** Where the first and the last paragraph are. */
+const endsOf = (blocks: readonly Block[]): [number, number] => {
+  const at = blocks.flatMap((b, i) => (b.kind === "paragraph" ? [i] : []));
+  return [at[0] ?? -1, at.at(-1) ?? -1];
+};
+
+/** Ops that empty a cell, but for its first paragraph. */
+function emptyCell(state: EditorState, { blocks }: TableCell, objects: Set<Block>): Op[] {
+  const [first, last] = endsOf(blocks);
+  if (first < 0) return [];
+  for (const b of blocks) if (b.kind !== "paragraph") objects.add(b);
+  return joinInside(state, blocks, first, 0, last, textOfRuns((blocks[last] as Paragraph).runs).length, objects);
+}
+
+/** `ops`, and before them those that take the objects out of the cells of a table. That can't be
+ *  suggested, so while suggesting they stay. */
+function withoutObjects(state: EditorState, table: TableBlock | undefined, objects: ReadonlySet<Block>, ops: Op[]): Op[] {
+  if (!table || state.review || objects.size === 0) return ops;
+  const rows = table.rows.flatMap((row, rowIndex): Op[] => {
+    if (!row.cells.some((c) => c.blocks.some((b) => objects.has(b)))) return [];
+    return [{ type: "setTableRow", tableId: table.id, rowIndex, row: { ...row, cells: row.cells.map((c) => {
+      const blocks = c.blocks.filter((b) => !objects.has(b));
+      return { ...c, blocks: blocks.length > 0 || c.blocks.length === 0 ? blocks : [emptyCellPara(undefined)] };
+    }) } }];
+  });
+  return [...rows, ...ops];
+}
+
+/** From one cell to another, or from the text into a table: what is selected goes, and the cells
+ *  stay, so there is nothing to join. `all`: so do pictures beside the first and last letter. */
+function clearAcross(state: EditorState, from: DocPosition, to: DocPosition, all: boolean): Op[] | null {
+  const [a, z] = [locateParagraph(state.doc, from.blockId), locateParagraph(state.doc, to.blockId)];
+  const storyOf = (loc: typeof a): "body" | (typeof BAND_CONTAINERS)[number] | null => (loc?.kind === "top" ? "body" : loc?.kind === "band" ? loc.band : loc?.kind === "cell" ? loc.where : null);
+  const where = storyOf(a);
+  if (!a || !z || where === null || where !== storyOf(z) || !("bi" in a) || !("bi" in z)) return null;
+  const blocks = containerBlocks(state.doc, where);
+  const ops: Op[] = [];
+  for (let bi = a.bi; bi <= z.bi; bi++) {
+    const b = blocks[bi]!;
+    const [first, last] = [bi === a.bi, bi === z.bi];
+    if (b.kind === "paragraph") {
+      const [start, end] = [first ? from.offset : 0, last ? to.offset : textOfRuns(b.runs).length];
+      if (!first && !last && !isHiddenParagraph(b) && !b.style.sectionBreak) ops.push({ type: "removeBlock", blockId: b.id });
+      else if (start < end && !(isHiddenParagraph(b) && !first && !last)) ops.push({ type: "deleteRange", blockId: b.id, start, end });
+      continue;
+    }
+    if (b.kind !== "table" || (!first && !last)) {
+      ops.push({ type: "removeBlock", blockId: b.id });
+      continue;
+    }
+    const inside: Op[] = [];
+    const objects = new Set<Block>();
+    b.rows.forEach((row, ri) => row.cells.forEach((cell, ci) => {
+      if (all) for (const x of cell.blocks) if (x.kind !== "paragraph") objects.add(x);
+      const past = (loc: typeof a): number => (loc.kind === "cell" ? ri - loc.ri || ci - loc.ci : 0);
+      if ((first && past(a) < 0) || (last && past(z) > 0)) return;
+      const [head, tail] = endsOf(cell.blocks);
+      if (first && last && a.kind === "cell" && z.kind === "cell" && past(a) === 0 && past(z) === 0) inside.push(...joinInside(state, cell.blocks, a.pi, from.offset, z.pi, to.offset, objects));
+      else if (first && a.kind === "cell" && past(a) === 0) inside.push(...joinInside(state, cell.blocks, a.pi, from.offset, tail, textOfRuns((cell.blocks[tail] as Paragraph).runs).length, objects));
+      else if (last && z.kind === "cell" && past(z) === 0) inside.push(...joinInside(state, cell.blocks, head, 0, z.pi, to.offset, objects));
+      else inside.push(...emptyCell(state, cell, objects));
+    }));
+    ops.push(...withoutObjects(state, b, objects, inside));
+  }
+  return ops;
+}
+
+/** Ops that empty the selected cells, or as typing does, only the first of them, and where the
+ *  caret is then. */
+function cellsEmptied(state: EditorState, onlyFirst: boolean): { ops: Op[]; at: DocPosition } | null {
+  const range = cellRangeFromState(state);
+  if (!range) return null;
+  const grid = buildTableGrid(range.table);
+  const cells = cellsInRect(grid, normalizeRect(grid, range.rect));
+  const first = cells[0]?.cell.blocks.find((b) => b.kind === "paragraph");
+  if (!first) return null;
+  const own = new Set((onlyFirst ? cells.slice(0, 1) : cells).map((s) => s.cell));
+  const objects = new Set<Block>();
+  const ops = [...own].flatMap((c) => emptyCell(state, c, objects));
+  return { ops: withoutObjects(state, range.table, objects, ops), at: { blockId: first.id, offset: 0 } };
+}
+
+/** What Backspace, Delete and cutting do with a selection. */
+function deleteSelected(state: EditorState): Transaction | null {
+  const base = state.cellSelection ? cellsEmptied(state, false) : withSelectionDeleted(state);
+  return base && tr(base.ops, caret(base.at.blockId, base.at.offset), "typing");
+}
+
 /** Ops that remove the selected range. Cross-block: trim first tail, trim last
  *  head, drop middles (ANY top-level block kind, images and tables included),
  *  merge first+last. Caret lands at the range start.
- *  Returns null for unsupported shapes: ranges that cross a table-cell
- *  boundary cannot be structurally merged. */
-function deleteRangeOps(state: EditorState, from: DocPosition, to: DocPosition): Op[] | null {
+ *  Returns null for a range that isn't in one story. `all`: it is everything in it. */
+function deleteRangeOps(state: EditorState, from: DocPosition, to: DocPosition, all = false): Op[] | null {
+  // Part of such a field can't go: the whole field does.
+  if (from.blockId !== to.blockId || from.offset !== to.offset) {
+    from = { ...from, offset: wholeFieldAround(state.doc, from)?.start ?? from.offset };
+    to = { ...to, offset: wholeFieldAround(state.doc, to)?.end ?? to.offset };
+  }
+  if (all && innerOf(state.doc, from.blockId)?.table) return clearAcross(state, from, to, all);
   if (from.blockId === to.blockId) {
     if (from.offset === to.offset) return [];
     return [{ type: "deleteRange", blockId: from.blockId, start: from.offset, end: to.offset }];
   }
-  // Cross-paragraph: both ends must be top-level blocks of the SAME container
-  // (body, or one band story) — no merging across cell/story boundaries.
+  // Cross-paragraph: only what is in the same list of blocks is joined, not across cells.
+  const [a, z] = [innerOf(state.doc, from.blockId), innerOf(state.doc, to.blockId)];
+  if (a && z && a.blocks === z.blocks) {
+    const objects = new Set<Block>();
+    const ops = joinInside(state, a.blocks, a.at, from.offset, z.at, to.offset, objects);
+    return withoutObjects(state, a.table, objects, ops);
+  }
+  if (a || z) return clearAcross(state, from, to, all);
   const fromC = containerOf(state.doc, from.blockId);
   const toC = containerOf(state.doc, to.blockId);
   if (!fromC || !toC || fromC.where !== toC.where) return null;
@@ -128,23 +305,72 @@ function deleteRangeOps(state: EditorState, from: DocPosition, to: DocPosition):
     }
     ops.push({ type: "removeBlock", blockId: b.id });
   }
-  if (!hiddenBetween) ops.push({ type: "mergeParagraphs", firstBlockId: from.blockId });
+  if (!hiddenBetween) {
+    ops.push({ type: "mergeParagraphs", firstBlockId: from.blockId });
+    if (fromC.where === "body") ops.push(...joinedBreakOps(state.doc, fi, ti));
+  }
   return ops;
 }
 
-function withSelectionDeleted(
-  state: EditorState,
-): { ops: Op[]; at: DocPosition } | null {
-  const sel = state.selection;
-  if (!sel) return null;
-  if (isCollapsed(sel)) return { ops: [], at: sel.focus };
-  const [from, to] = orderedRange(state, sel);
-  const ops = deleteRangeOps(state, from, to);
-  if (ops === null) return null;
-  return { ops, at: from };
+/** The selection before something is written with an input method, which is as typing over it. */
+export const deleteToType = (): Command => (state) => {
+  const base = withSelectionDeleted(state);
+  return base && tr(base.ops, caret(base.at.blockId, base.at.offset), "typing");
+};
+
+/** Where the text ends, for a place in a note: notes go with what refers to them. */
+function endOfText(doc: EditorState["doc"], { blockId }: DocPosition): DocPosition | null {
+  const kind = locateParagraph(doc, blockId)?.kind;
+  if (kind !== "footnote" && kind !== "endnote") return null;
+  const last = bodyParagraphs(doc).filter((p) => !isHiddenParagraph(p) && locateParagraph(doc, p.id)?.kind !== "shape").at(-1);
+  return last ? { blockId: last.id, offset: textOfRuns(last.runs).length } : null;
 }
 
-const tr = (ops: Op[], selectionAfter: DocSelection | null, origin: TransactionOrigin): Transaction => ({
+/** Everything that was selected, before others edit: what they make isn't in it. It ends with the text, not in a
+ *  note, where only "everything" can end. */
+export function allSoFar(doc: EditorState["doc"], sel: DocSelection): DocSelection {
+  if (!sel.all) return sel;
+  const { all: _, ...rest } = sel;
+  return { ...rest, anchor: endOfText(doc, sel.anchor) ?? sel.anchor, focus: endOfText(doc, sel.focus) ?? sel.focus };
+}
+
+/** The pictures and drawings above the first text and below the last, also in tables without text. */
+function besideText(doc: EditorState["doc"], from: DocPosition, to: DocPosition): Block[] {
+  const [a, z] = [locateParagraph(doc, from.blockId), locateParagraph(doc, to.blockId)];
+  const where = a?.kind === "top" ? "body" : a?.kind === "band" ? a.band : a?.kind === "cell" ? a.where : null;
+  if (!where) return [];
+  const blocks = containerBlocks(doc, where);
+  const hasText = (b: Block): boolean => (b.kind === "table" ? b.rows.some((r) => r.cells.some((c) => c.blocks.some(hasText))) : b.kind === "paragraph" && !isHiddenParagraph(b));
+  const first = blocks.findIndex(hasText);
+  const last = blocks.map(hasText).lastIndexOf(true);
+  const at = (loc: typeof a): number => (loc && "bi" in loc ? loc.bi : -1);
+  return blocks.filter((b, i) => b.kind !== "paragraph" && ((i < first && at(a) === first) || (i > last && at(z) === last)));
+}
+
+export function withSelectionDeleted(
+  state: EditorState,
+): { ops: Op[]; at: DocPosition } | null {
+  if (state.cellSelection) return cellsEmptied(state, true);
+  const sel = state.selection;
+  if (!sel) return null;
+  if (isCollapsed(sel)) {
+    const field = wholeFieldAround(state.doc, sel.focus);
+    return { ops: [], at: field ? { ...sel.focus, offset: field.end } : sel.focus };
+  }
+  const [from, last] = orderedRange(state, sel);
+  const to = sel.all ? (endOfText(state.doc, last) ?? last) : last;
+  const ops = deleteRangeOps(state, from, to, sel.all);
+  if (ops === null) return null;
+  if (sel.all) ops.unshift(...besideText(state.doc, from, to).map((b): Op => ({ type: "removeBlock", blockId: b.id })));
+  return { ops, at: { ...from, offset: wholeFieldAround(state.doc, from)?.start ?? from.offset } };
+}
+
+/** How many words the document should get; null for no goal. */
+export const setWordGoal =
+  (words: number | null): Command =>
+  (s) => ((s.doc.wordGoal ?? null) === words ? null : tr([{ type: "setWordGoal", words }], s.selection, "command"));
+
+export const tr = (ops: Op[], selectionAfter: DocSelection | null, origin: TransactionOrigin): Transaction => ({
   ops,
   selectionAfter,
   origin,
@@ -158,13 +384,173 @@ export function insertText(text: string, origin: TransactionOrigin = "typing"): 
     if (!base || text.length === 0) return null;
     const op: Op = { type: "insertText", at: base.at, text };
     // A pending toggle at a collapsed caret styles the next typed text.
-    if (state.pendingStyle) {
-      const block = blockById(state.doc, base.at.blockId);
-      const inherited = block ? styleAtRuns(block.runs, base.at.offset) : undefined;
-      if (inherited) op.style = { ...inherited, ...state.pendingStyle };
+    // What stands beside it is what is there once the selection is gone.
+    const block = blockById(state.doc, base.at.blockId);
+    const left = base.ops.length > 0 ? blockById(applyOps(state.doc, base.ops), base.at.blockId) : block;
+    const inherited = block && left ? besideForm(state.doc, block, styleBehind(state.doc, block, left.runs, base.at.offset)) : undefined;
+    // Latin, digits and signs typed behind Hebrew aren't from the right because what is before them is.
+    let typed = inherited;
+    if (typed?.rtl && !hasRtlChars(text)) {
+      const { rtl: _, ...rest } = typed;
+      typed = rest;
+    }
+    if (typed && (state.pendingStyle || styleAtRuns(left!.runs, base.at.offset) !== typed)) {
+      op.style = { ...typed, ...state.pendingStyle };
     }
     base.ops.push(op);
     return tr(base.ops, caret(base.at.blockId, base.at.offset + text.length), origin);
+  };
+}
+
+/** The style for what comes at `offset`: as typingStyleAt, but a link ends where its text does. */
+function styleBehind(doc: EditorState["doc"], p: Paragraph, runs: Run[], offset: number): CharStyle | undefined {
+  const style = typingStyleAt(runs, offset);
+  if (style?.link === undefined || (offset > 0 && styleOfCharAt(runs, offset)?.link === style.link)) return style;
+  const { link: _, charStyleId, carried, ...rest } = style;
+  // One from a Word file has the look of a link of its own.
+  if (style.underline) return { ...rest, underline: false, color: styleColor(doc, p) };
+  const { [PLAIN_LINK]: __, ...kept } = carried ?? {};
+  return { ...rest, ...(charStyleId !== undefined ? { charStyleId } : {}), ...(Object.keys(kept).length > 0 ? { carried: kept } : {}) };
+}
+
+/** What is typed right beside a box or a choice of a form isn't in it, nor is what is typed in a
+ *  new paragraph after a text field. */
+function besideForm(doc: EditorState["doc"], p: Paragraph, style: CharStyle | undefined): CharStyle | undefined {
+  const id = style && innermostSdtId(style);
+  const props = id !== undefined ? doc.sdts?.[id] : undefined;
+  // Where a template's placeholder was deleted.
+  if (props?.temporary && !textOfRuns(p.runs)) return outOfControl(doc, p, id!, style!);
+  if (!isFormField(props) || (props!.type === "plainText" && textOfRuns(p.runs))) return style;
+  return { ...style!, sdtPath: removeSdt(style!.sdtPath, id!) };
+}
+
+/** Whether a place is right before or after a box or a choice of a form, and not in it. */
+export function besideFormChoice(doc: EditorState["doc"], pos: DocPosition): boolean {
+  const id = inlineSdtAtPosition(doc, pos);
+  const props = id ? doc.sdts?.[id] : undefined;
+  if (!isFormField(props) || props!.type === "plainText") return false;
+  return findSdtRanges(doc, id!).some((r) => r.blockId === pos.blockId && (r.start === pos.offset || r.end === pos.offset));
+}
+
+/** The text field of a form that is selected whole: what is typed then goes into it. */
+export function selectedFormField(state: Pick<EditorState, "doc" | "selection">): string | null {
+  const { doc, selection } = state;
+  if (!selection || selection.anchor.blockId !== selection.focus.blockId) return null;
+  const [start, end] = [Math.min(selection.anchor.offset, selection.focus.offset), Math.max(selection.anchor.offset, selection.focus.offset)];
+  const style = styleOfCharAt(blockById(doc, selection.focus.blockId)?.runs ?? [], start);
+  const id = style && innermostSdtId(style);
+  const props = id !== undefined ? doc.sdts?.[id] : undefined;
+  if (!isFormField(props) || props!.type !== "plainText" || props!.lockContent) return null;
+  const ranges = findSdtRanges(doc, id!);
+  return ranges.length === 1 && ranges[0]!.start === start && ranges[0]!.end === end ? id! : null;
+}
+
+/** Enter in a form. A text field can have several paragraphs, as in Word. After one that nobody
+ *  has filled in, and beside a box or a choice, the next paragraph begins. Null: not here. */
+export function splitAtFormField(doc: EditorState["doc"], pos: DocPosition): Command | null {
+  const id = inlineSdtAtPosition(doc, pos);
+  const props = id ? doc.sdts?.[id] : undefined;
+  if (!isFormField(props) || props!.lockContent) return null;
+  if (props!.type !== "plainText") return besideFormChoice(doc, pos) ? splitParagraph() : null;
+  const blank = props!.placeholder ? findSdtRanges(doc, id!).find((r) => r.blockId === pos.blockId) : undefined;
+  return blank ? (state) => splitParagraph()({ ...state, selection: caret(blank.blockId, blank.end) }) : splitParagraph();
+}
+
+/** As `command`, but a text field of a form that would lose all its text is empty then, as in
+ *  Word, and isn't gone; and a filled control that had a placeholder shows it again. A
+ *  placeholder that is showing is deleted like any text, and its control with it. While
+ *  suggesting, what was typed over a placeholder is only deleted. */
+export function keepingFormField(command: Command, suggesting = false): Command {
+  return (state) => {
+    const done = command(state);
+    const [op] = done?.ops.length === 1 ? done.ops : [];
+    if (op?.type !== "deleteRange") return done;
+    const style = styleOfCharAt(blockById(state.doc, op.blockId)?.runs ?? [], op.start);
+    const id = style && innermostSdtId(style);
+    const props = id === undefined ? undefined : state.doc.sdts?.[id];
+    if (!props || (props.type !== "plainText" && props.type !== "richText") || props.lockContent) return done;
+    const form = isFormField(props);
+    // Putting a prompt back while suggesting would not be a suggestion that can be rejected.
+    if (form ? props.type !== "plainText" : suggesting || props.placeholder || props.prompt === undefined) return done;
+    const [all, more] = findSdtRanges(state.doc, id!);
+    if (more || all?.start !== op.start || all.end !== op.end) return done;
+    return setSdtContent(id!, form ? FORM_BLANK : props.prompt!, { placeholder: true })(state);
+  };
+}
+
+/** Is a placeholder selected whose control goes away once something takes its place? Then what
+ *  comes isn't in a control, and can have paragraphs, pictures and lists. */
+export function selectedTemporary({ doc, selection: sel }: Pick<EditorState, "doc" | "selection">): { id: string; block: Paragraph; start: number; end: number } | null {
+  if (!sel || isCollapsed(sel) || sel.anchor.blockId !== sel.focus.blockId) return null;
+  const [start, end] = [Math.min(sel.anchor.offset, sel.focus.offset), Math.max(sel.anchor.offset, sel.focus.offset)];
+  const block = blockById(doc, sel.focus.blockId);
+  const style = block && styleOfCharAt(block.runs, start);
+  const id = style && innermostSdtId(style);
+  const props = id === undefined ? undefined : doc.sdts?.[id];
+  if (!props?.temporary || !props.placeholder || props.lockContent) return null;
+  const [range, more] = findSdtRanges(doc, id!);
+  return !more && range?.start === start && range.end === end ? { id: id!, block: block!, start, end } : null;
+}
+
+/** What a placeholder's text looks like as ordinary text of its paragraph. */
+function outOfControl(doc: EditorState["doc"], p: Paragraph, id: string, { charStyleId, sdtPath, ...style }: CharStyle): CharStyle {
+  const outer = removeSdt(sdtPath, id);
+  return {
+    ...style,
+    ...(charStyleId !== undefined && charStyleId !== "PlaceholderText" ? { charStyleId } : {}),
+    ...(outer ? { sdtPath: outer } : {}),
+    color: styleColor(doc, p),
+  };
+}
+
+/** The document as if the selected placeholder were ordinary text. */
+function withoutControl(state: EditorState, { id, block, start, end }: NonNullable<ReturnType<typeof selectedTemporary>>): EditorState {
+  const runs = mapRunStylesInRange(block.runs, start, end, (s) => outOfControl(state.doc, block, id, s));
+  return { ...state, doc: applyOp(state.doc, { type: "setRuns", blockId: block.id, runs }).doc };
+}
+
+/** As `command`, but what it puts in place of a selected placeholder (a paste, a field) is the
+ *  control's content, and looks like the text of its paragraph. */
+export function overPlaceholder(command: Command): Command {
+  return (state) => {
+    const temporary = selectedTemporary(state);
+    const plain = temporary && withoutControl(state, temporary);
+    const instead = plain && command(plain);
+    if (instead?.ops.some((op) => op.type === "deleteRange" && op.blockId === temporary!.block.id && op.start === temporary!.start && op.end === temporary!.end)) {
+      // Without a style of its own it would get that of what is really there.
+      const style = styleOfCharAt(blockById(plain!.doc, temporary!.block.id)!.runs, temporary!.start)!;
+      return { ...instead, ops: instead.ops.map((op) => (op.type === "insertText" && !op.style && op.at.blockId === temporary!.block.id ? { ...op, style } : op)) };
+    }
+    const done = command(state);
+    const sel = state.selection;
+    if (!done || !sel || sel.anchor.blockId !== sel.focus.blockId) return done;
+    const [start, end] = [Math.min(sel.anchor.offset, sel.focus.offset), Math.max(sel.anchor.offset, sel.focus.offset)];
+    const block = blockById(state.doc, sel.focus.blockId);
+    const was = block && styleOfCharAt(block.runs, start);
+    const id = was && innermostSdtId(was);
+    const props = id === undefined ? undefined : state.doc.sdts?.[id];
+    if (!props?.placeholder || isFormField(props) || done.ops.some((op) => op.type === "setSdtProps" && op.id === id)) return done;
+    const [range, more] = findSdtRanges(state.doc, id!);
+    if (more || range?.start !== start || range.end !== end) return done;
+    // Only what takes the placeholder's place fills it.
+    if (!done.ops.some((op) => op.type === "deleteRange" && op.blockId === sel.focus.blockId && op.start === start && op.end === end)) return done;
+    const had = textOfRuns(block!.runs).slice(start, end);
+    const empty = holdsEmptySdt(had, was!); // it says nothing that could be shown again
+    const color = styleColor(state.doc, block!);
+    const filled = (style: CharStyle): CharStyle => {
+      const out: CharStyle = { ...(empty ? filledSdtStyle(style) : style), color: style.color === was!.color ? color : style.color, sdtPath: was!.sdtPath };
+      if (out.charStyleId === "PlaceholderText") delete out.charStyleId;
+      return out;
+    };
+    let put = false;
+    const ops = done.ops.map((op): Op => {
+      if (put || (op.type !== "insertText" && op.type !== "insertRuns") || op.at.blockId !== sel.focus.blockId || op.at.offset !== start) return op;
+      put = true;
+      return op.type === "insertText" ? { ...op, style: filled(op.style ?? was!) } : { ...op, runs: op.runs.map((r) => ({ ...r, style: filled(r.style) })) };
+    });
+    if (!put) return done;
+    ops.push({ type: "setSdtProps", id: id!, props: { ...props, placeholder: false, ...(empty ? {} : { prompt: had }) } });
+    return { ...done, ops };
   };
 }
 
@@ -178,7 +564,6 @@ export function insertFragment(fragment: DocFragment): Command {
     const ops = base.ops;
     const at = base.at;
     const first = fragment.blocks[0]!;
-
     if (fragment.inline) {
       const len = textOfRuns(first.runs).length;
       if (len === 0) return null;
@@ -188,7 +573,9 @@ export function insertFragment(fragment: DocFragment): Command {
     if (isInCell(state.doc, at.blockId)) return null; // multi-paragraph paste needs splits
 
     let tailPtr = freshBlockId();
-    ops.push({ type: "splitParagraph", at, newBlockId: tailPtr });
+    const host = blockById(state.doc, at.blockId);
+    const hostBreak = host?.style.sectionBreak ? { sectionBreak: undefined } : {}; // ends up on the last piece
+    ops.push({ type: "splitParagraph", at, newBlockId: tailPtr, ...secondHalf(host ?? undefined) }, ...splitBreakOps(host ?? undefined, tailPtr));
     if (textOfRuns(first.runs).length > 0) {
       ops.push({ type: "insertRuns", at, runs: first.runs });
     }
@@ -205,7 +592,7 @@ export function insertFragment(fragment: DocFragment): Command {
         if (textOfRuns(fb.runs).length > 0) {
           ops.push({ type: "insertRuns", at: { blockId: tailPtr, offset: 0 }, runs: fb.runs });
         }
-        ops.push({ type: "setParaStyle", blockId: tailPtr, patch: fb.style });
+        ops.push({ type: "setParaStyle", blockId: tailPtr, patch: { ...hostBreak, ...fb.style } });
         tailPtr = nextTail;
       } else {
         const len = textOfRuns(fb.runs).length;
@@ -219,19 +606,58 @@ export function insertFragment(fragment: DocFragment): Command {
   };
 }
 
-export function deleteBackward(): Command {
+/** The field of that kind that has the character before `offset`. */
+function wholeFieldEnding(doc: EditorState["doc"], blockId: string, offset: number): { start: number; end: number } | undefined {
+  const p = blockById(doc, blockId);
+  const token = p && tokensIn(doc, p).find((t) => t.start < offset && offset <= t.end);
+  if (token) return token;
+  const id = styleOfCharAt(p?.runs ?? [], offset - 1)?.fieldId;
+  if (id === undefined || !isOnePiece(doc.fields?.[id])) return undefined;
+  return findFieldRanges(doc, id).find((r) => r.blockId === blockId && r.start < offset && offset <= r.end);
+}
+
+/** Where deleting begins in a paragraph, and the furthest it goes: text that is struck already,
+ *  while suggesting, is passed over. */
+function besideStruck(state: EditorState, { blockId, offset }: DocPosition, forward: boolean): { offset: number; limit: number } {
+  const struck = struckIn(state.review, blockId);
+  const over = struck.find((s) => (forward ? s.start <= offset && offset < s.end : s.start < offset && offset <= s.end));
+  const from = over ? (forward ? over.end : over.start) : offset;
+  const next = forward ? struck.find((s) => s.start > from)?.start : struck.filter((s) => s.end < from).at(-1)?.end;
+  return { offset: from, limit: next ?? (forward ? Infinity : 0) };
+}
+
+/** From a place to the start of the word before it, or over the word after it and the blanks behind
+ *  that, as Word does. */
+function wordBeside(text: string, offset: number, forward: boolean): number {
+  const from = forward ? offset : text.slice(0, offset).trimEnd().length;
+  let to = from;
+  for (const s of words.segment(text)) {
+    const end = s.index + s.segment.length;
+    if (forward ? s.index <= from && from < end : s.index < from && from <= end) to = forward ? end : s.index;
+  }
+  if (!forward) return to;
+  if (/^\s/.test(text.slice(from))) to = from;
+  return to + /^\s*/.exec(text.slice(to))![0].length;
+}
+
+export function deleteBackward(by: "letter" | "word" = "letter"): Command {
   return (state) => {
     const sel = state.selection;
+    if (state.cellSelection || (sel && !isCollapsed(sel))) return deleteSelected(state);
     if (!sel) return null;
-    if (!isCollapsed(sel)) {
-      const base = withSelectionDeleted(state)!;
-      return tr(base.ops, caret(base.at.blockId, base.at.offset), "typing");
+    const { blockId } = sel.focus;
+    const { offset, limit } = besideStruck(state, sel.focus, false);
+    if (offset > 0 && by === "word") {
+      const start = Math.max(limit, wordBeside(textOfBlock(state.doc, blockId), offset, false));
+      const ops = deleteRangeOps(state, { blockId, offset: start }, { blockId, offset })!;
+      return tr(ops, caret(blockId, wholeFieldAround(state.doc, { blockId, offset: start })?.start ?? start), "typing");
     }
-    const { blockId, offset } = sel.focus;
     if (offset > 0) {
-      const start = prevGrapheme(textOfBlock(state.doc, blockId), offset);
+      let start = prevGrapheme(textOfBlock(state.doc, blockId), offset);
+      const field = wholeFieldEnding(state.doc, blockId, offset);
+      if (field) start = field.start;
       return tr(
-        [{ type: "deleteRange", blockId, start, end: offset }],
+        [{ type: "deleteRange", blockId, start, end: field?.end ?? offset }],
         caret(blockId, start),
         "typing",
       );
@@ -251,7 +677,7 @@ export function deleteBackward(): Command {
           const cells = row.cells.slice();
           cells[loc.ci] = { ...cell, blocks: cell.blocks.filter((b) => b.id !== prevBlock.id) };
           return tr(
-            [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { cells } }],
+            [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { ...row, cells } }],
             caret(blockId, 0),
             "command",
           );
@@ -298,6 +724,12 @@ export function deleteBackward(): Command {
     }
     const prev = containerBlocks(state.doc, found.where)[found.index - 1];
     if (!prev) return null;
+    if (found.where === "body" && prev.kind === "paragraph" && prev.style.sectionBreak) {
+      // The break goes first, with the empty paragraph that held it; text joins on the next press.
+      const ops = removeBreakOps(state.doc, found.index - 1);
+      if (holdsOnlyBreak(prev)) ops.splice(0, 1, { type: "removeBlock", blockId: prev.id });
+      return tr(ops, caret(blockId, 0), "command");
+    }
     if (prev.kind === "image") {
       // Backspace before an image deletes the image.
       return tr([{ type: "removeBlock", blockId: prev.id }], caret(blockId, 0), "command");
@@ -305,26 +737,27 @@ export function deleteBackward(): Command {
     if (prev.kind !== "paragraph") return null; // table boundary: stop
     const prevLen = textOfRuns(prev.runs).length;
     return tr(
-      [{ type: "mergeParagraphs", firstBlockId: prev.id }],
+      [{ type: "mergeParagraphs", firstBlockId: prev.id }, ...(found.where === "body" ? joinedBreakOps(state.doc, found.index - 1, found.index) : [])],
       caret(prev.id, prevLen),
       "command", // structural deletes don't coalesce with typing
     );
   };
 }
 
-export function deleteForward(): Command {
+export function deleteForward(by: "letter" | "word" = "letter"): Command {
   return (state) => {
     const sel = state.selection;
+    if (state.cellSelection || (sel && !isCollapsed(sel))) return deleteSelected(state);
     if (!sel) return null;
-    if (!isCollapsed(sel)) {
-      const base = withSelectionDeleted(state)!;
-      return tr(base.ops, caret(base.at.blockId, base.at.offset), "typing");
-    }
-    const { blockId, offset } = sel.focus;
+    const { blockId } = sel.focus;
+    const { offset, limit } = besideStruck(state, sel.focus, true);
     const text = textOfBlock(state.doc, blockId);
     if (offset < text.length) {
-      const end = nextGrapheme(text, offset);
-      return tr([{ type: "deleteRange", blockId, start: offset, end }], caret(blockId, offset), "typing");
+      const field = by === "letter" ? wholeFieldEnding(state.doc, blockId, offset + 1) : undefined;
+      const [from, to] = [field?.start ?? offset, field?.end ?? (by === "word" ? Math.min(limit, wordBeside(text, offset, true)) : nextGrapheme(text, offset))];
+      const ops: Op[] = by === "word" ? deleteRangeOps(state, { blockId, offset: from }, { blockId, offset: to })! : [{ type: "deleteRange", blockId, start: from, end: to }];
+      const [{ start, end }] = ops as [Extract<Op, { type: "deleteRange" }>];
+      return { ...tr(ops, caret(blockId, start), "typing"), selectionIfKept: caret(blockId, end) };
     }
     const found = containerOf(state.doc, blockId);
     if (!found) {
@@ -338,7 +771,7 @@ export function deleteForward(): Command {
           const cells = row.cells.slice();
           cells[loc.ci] = { ...cell, blocks: cell.blocks.filter((b) => b.id !== nextBlock.id) };
           return tr(
-            [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { cells } }],
+            [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { ...row, cells } }],
             caret(blockId, offset),
             "command",
           );
@@ -358,12 +791,39 @@ export function deleteForward(): Command {
     }
     const next = containerBlocks(state.doc, found.where)[found.index + 1];
     if (!next) return null;
+    const here = containerBlocks(state.doc, found.where)[found.index];
+    if (found.where === "body" && here?.kind === "paragraph" && here.style.sectionBreak) {
+      const ops = removeBreakOps(state.doc, found.index);
+      if (holdsOnlyBreak(here) && next.kind === "paragraph") {
+        ops.splice(0, 1, { type: "removeBlock", blockId });
+        return tr(ops, caret(next.id, 0), "command");
+      }
+      return tr(ops, caret(blockId, offset), "command");
+    }
     if (next.kind === "image") {
       return tr([{ type: "removeBlock", blockId: next.id }], caret(blockId, offset), "command");
     }
     if (next.kind !== "paragraph") return null;
-    return tr([{ type: "mergeParagraphs", firstBlockId: blockId }], caret(blockId, offset), "command");
+    const breaks = found.where === "body" ? joinedBreakOps(state.doc, found.index, found.index + 1) : [];
+    return tr([{ type: "mergeParagraphs", firstBlockId: blockId }, ...breaks], caret(blockId, offset), "command");
   };
+}
+
+/** Takes a paragraph out of its list. One whose style has a list, as a numbered heading's, says
+ *  so, or it would be back in it when the document is saved and opened. */
+function withoutList(state: EditorState, p: Paragraph): Partial<ParaStyle> {
+  const style = p.style.namedStyle;
+  return { list: undefined, ...(style !== undefined && resolveStyle(sheetOf(state), style).para.list ? { listCleared: true } : {}) };
+}
+
+/** Enter at the end of a heading, title or caption goes on with plain text, also where headings are numbered. */
+function textAfterHeading(state: EditorState, block: Paragraph, offset: number): { para: ParaStyle; char: CharStyle } | null {
+  const sheet = sheetOf(state);
+  const style = block.style.namedStyle ? styleById(sheet, block.style.namedStyle) : undefined;
+  const length = textOfRuns(block.runs).length;
+  if (!style || length === 0 || offset < length || !/^(heading ?\d|title|subtitle|caption)$/i.test(style.name)) return null;
+  const { char, para } = resolveStyle(sheet, sheet.defaultStyleId);
+  return { para: { ...DEFAULT_PARA_STYLE, ...para, namedStyle: sheet.defaultStyleId }, char: { ...DEFAULT_CHAR_STYLE, ...char } };
 }
 
 export function splitParagraph(): Command {
@@ -375,7 +835,7 @@ export function splitParagraph(): Command {
       const block = blockById(state.doc, base.at.blockId);
       if (block?.style.list && textOfRuns(block.runs).length === 0) {
         return tr(
-          [{ type: "setParaStyle", blockId: block.id, patch: { list: undefined } }],
+          [{ type: "setParaStyle", blockId: block.id, patch: withoutList(state, block) }],
           state.selection,
           "command",
         );
@@ -388,12 +848,20 @@ export function splitParagraph(): Command {
     // block-level SDT keeps the new paragraph in the control (carry its sdtPath).
     const splitBlock = blockById(state.doc, base.at.blockId);
     const newBlockId = freshBlockId();
+    const text = base.ops.length === 0 && splitBlock ? textAfterHeading(state, splitBlock, base.at.offset) : null;
     base.ops.push({
       type: "splitParagraph",
       at: base.at,
       newBlockId,
+      ...secondHalf(splitBlock ?? undefined),
+      ...(text && !splitBlock!.style.sectionBreak ? { newStyle: text.para } : {}),
       ...(splitBlock?.sdtPath?.length ? { newSdtPath: splitBlock.sdtPath } : {}),
-    });
+    }, ...splitBreakOps(splitBlock ?? undefined, newBlockId));
+    if (text && splitBlock!.style.sectionBreak) {
+      const { sectionBreak: _, ...heading } = splitBlock!.style;
+      base.ops.push({ type: "setParaStyle", blockId: newBlockId, patch: { ...Object.fromEntries(Object.keys(heading).map((k) => [k, undefined])), ...text.para } });
+    }
+    if (text) base.ops.push({ type: "setRuns", blockId: newBlockId, runs: [{ text: "", style: text.char }] });
     return tr(base.ops, caret(newBlockId, 0), "command");
   };
 }
@@ -427,13 +895,13 @@ function selectedTopLevelParagraphs(state: EditorState): Paragraph[] {
 
 /** Toggle the covered paragraphs into (or out of) the list `listId`, materializing
  *  its definition on first use. Shared by the bullet / numbered / multilevel buttons. */
-function toggleListById(listId: string, makeDef: () => ListDefinition): Command {
+function toggleListById(listId: string, makeDef: () => ListDefinition, isIn = (p: Paragraph, _doc: EditorState["doc"]): boolean => p.style.list?.listId === listId): Command {
   return (state) => {
     const sel = state.selection;
     if (!sel) return null;
     const paragraphs = selectedTopLevelParagraphs(state);
     if (paragraphs.length === 0) return null;
-    const allIn = paragraphs.every((p) => p.style.list?.listId === listId);
+    const allIn = paragraphs.every((p) => isIn(p, state.doc));
     const ops: Op[] = [];
     if (!allIn && !state.doc.lists?.[listId]) {
       ops.push({ type: "setListDefinition", listId, def: makeDef() });
@@ -443,7 +911,7 @@ function toggleListById(listId: string, makeDef: () => ListDefinition): Command 
         type: "setParaStyle",
         blockId: p.id,
         patch: allIn
-          ? { list: undefined }
+          ? withoutList(state, p)
           : { list: { listId, level: p.style.list?.level ?? 0 }, indentFirstLinePx: 0 },
       });
     }
@@ -453,7 +921,12 @@ function toggleListById(listId: string, makeDef: () => ListDefinition): Command 
 
 export function toggleList(kind: "bullet" | "decimal"): Command {
   const listId = kind === "bullet" ? DEFAULT_BULLET_LIST_ID : DEFAULT_NUMBER_LIST_ID;
-  return toggleListById(listId, () => defaultListDefinition(kind));
+  // Any list of that kind is one to turn off, such as one that starts at another number.
+  return toggleListById(listId, () => defaultListDefinition(kind), (p, doc) => {
+    const { list } = p.style;
+    const format = list && doc.lists?.[list.listId]?.levels[list.level]?.format;
+    return format ? (format === "bullet") === (kind === "bullet") : list?.listId === listId;
+  });
 }
 
 /** Apply a SPECIFIC list style (bullet glyph / number format) from the list
@@ -500,16 +973,60 @@ export function changeListLevel(delta: 1 | -1): Command {
   return (state) => {
     const sel = state.selection;
     if (!sel) return null;
-    const paragraphs = selectedTopLevelParagraphs(state).filter((p) => p.style.list);
-    if (paragraphs.length === 0) return null;
-    const ops: Op[] = paragraphs.map((p) => ({
-      type: "setParaStyle",
-      blockId: p.id,
-      patch: {
-        list: { listId: p.style.list!.listId, level: Math.max(0, Math.min(8, p.style.list!.level + delta)) },
-      },
-    }));
-    return tr(ops, sel, "command");
+    const ops = selectedSegments(state).flatMap((s) => (s.block.style.list ? listLevelOps(state, s.block, delta) : []));
+    return ops.length ? tr(ops, sel, "command") : null;
+  };
+}
+
+/** A numbered heading becomes the heading of the new level, as in Word. */
+function listLevelOps(state: EditorState, p: Paragraph, delta: 1 | -1): Op[] {
+  const list = p.style.list!;
+  const level = Math.max(0, Math.min(8, list.level + delta));
+  if (level === list.level) return [];
+  const sheet = sheetOf(state);
+  const listOf = (styleId: string): ParaStyle["list"] => resolveStyle(sheet, styleId).para.list;
+  if (p.style.namedStyle !== undefined && listOf(p.style.namedStyle)?.listId === list.listId) {
+    const next = sheet.styles.find((s) => {
+      const own = styleType(s) === "paragraph" ? listOf(s.id) : undefined;
+      return own?.listId === list.listId && own.level === level;
+    });
+    if (next) {
+      const { char, para } = resolveStyle(sheet, next.id);
+      return restyleOps(p, char, para, next.id, sheet);
+    }
+  }
+  return [{ type: "setParaStyle", blockId: p.id, patch: { list: { listId: list.listId, level } } }];
+}
+
+const DEFAULT_TAB_STOP_PX = 48; // as in layout/engine.ts
+
+/** Is all of one paragraph selected, as after a triple click? */
+export function isParagraphSelected(state: EditorState): boolean {
+  const [only, more] = selectedSegments(state);
+  return !!only && !more && only.start === 0 && only.end > 0 && only.end === textOfRuns(only.block.runs).length;
+}
+
+/** Tab and Shift+Tab at the start of a paragraph or with all of it or several selected, as in Word: a list
+ *  item changes its level, another paragraph its first line and then all of it. */
+export function tabIndent(direction: 1 | -1): Command {
+  return (state) => {
+    const covered = selectedSegments(state);
+    const several = covered.length > 1 || isParagraphSelected(state);
+    // Selected up to the start of a paragraph: that one isn't meant.
+    if (covered.length > 1 && covered[covered.length - 1]!.end === 0) covered.pop();
+    const step = state.doc.defaultTabStopPx ?? DEFAULT_TAB_STOP_PX;
+    const sheet = sheetOf(state);
+    const ops = covered.flatMap(({ block }): Op[] => {
+      if (block.style.list) return listLevelOps(state, block, direction);
+      const { indentFirstLinePx: first = 0, indentLeftPx: left = 0, namedStyle } = block.style;
+      const byStyle = (namedStyle !== undefined && resolveStyle(sheet, namedStyle).para.indentLeftPx) || 0;
+      let patch: Partial<ParaStyle> | null = null;
+      if (direction > 0) patch = !several && first === 0 ? { indentFirstLinePx: step } : { indentLeftPx: left + step };
+      else if (left > 0 && (several || first <= 0 || left > byStyle)) patch = { indentLeftPx: Math.max(0, left - step) };
+      else if (first > 0) patch = { indentFirstLinePx: Math.max(0, first - step) };
+      return patch ? [{ type: "setParaStyle", blockId: block.id, patch }] : [];
+    });
+    return ops.length ? tr(ops, state.selection, "command") : null;
   };
 }
 
@@ -523,166 +1040,130 @@ export function listBackspaceLadder(state: EditorState): Transaction | null {
   const patch: Partial<ParaStyle> =
     block.style.list.level > 0
       ? { list: { listId: block.style.list.listId, level: block.style.list.level - 1 } }
-      : { list: undefined };
+      : withoutList(state, block);
   return tr([{ type: "setParaStyle", blockId: block.id, patch }], sel, "command");
 }
 
 // ---------------------------------------------------------------------------
 // Sections
 
-/** Page-setup geometry of the section containing top-level block `fromIndex`:
- *  the first section-break paragraph at/after it terminates that section;
- *  none → the document-final section (`doc.section`). */
-function sectionGeometryAt(doc: EditorState["doc"], fromIndex: number): SectionGeometry {
-  for (let i = fromIndex; i < doc.blocks.length; i++) {
-    const b = doc.blocks[i]!;
-    if (b.kind === "paragraph" && b.style.sectionBreak) {
-      const p = b.style.sectionBreak.props;
-      const columns = p.columns === undefined ? (doc.section.columns ?? null) : p.columns;
-      return {
-        pageWidthPx: p.pageWidthPx ?? doc.section.pageWidthPx,
-        pageHeightPx: p.pageHeightPx ?? doc.section.pageHeightPx,
-        marginPx: { ...(p.marginPx ?? doc.section.marginPx) },
-        columns: cloneColumns(columns),
-        pageNumberStart: p.pageNumberStart ?? null, // restart is per-section, never inherited
-        headerDistancePx: p.headerDistancePx ?? doc.section.headerDistancePx ?? null,
-        footerDistancePx: p.footerDistancePx ?? doc.section.footerDistancePx ?? null,
-        pageColorHex: p.pageColorHex ?? doc.section.pageColorHex ?? null,
-        pageBorders: p.pageBorders ?? doc.section.pageBorders ?? null,
-        // breakType lives directly on the break paragraph (never inherited); the
-        // default "nextPage" seeds the dialog's "Next page" option.
-        breakType: b.style.sectionBreak.type,
-        lineNumbering: p.lineNumbering ? { ...p.lineNumbering } : null,
-      };
-    }
-  }
-  return {
-    pageWidthPx: doc.section.pageWidthPx,
-    pageHeightPx: doc.section.pageHeightPx,
-    marginPx: { ...doc.section.marginPx },
-    columns: cloneColumns(doc.section.columns ?? null),
-    pageNumberStart: doc.section.pageNumberStart ?? null,
-    headerDistancePx: doc.section.headerDistancePx ?? null,
-    footerDistancePx: doc.section.footerDistancePx ?? null,
-    pageColorHex: doc.section.pageColorHex ?? null,
-    pageBorders: doc.section.pageBorders ?? null,
-    breakType: doc.section.breakType ?? null,
-    lineNumbering: doc.section.lineNumbering ? { ...doc.section.lineNumbering } : null,
-  };
-}
-
-/** Deep-clone the columns object so per-column `cols` entries are not shared. */
-function cloneColumns(columns: SectionGeometry["columns"]): SectionGeometry["columns"] {
-  if (!columns) return null;
-  return { ...columns, ...(columns.cols ? { cols: columns.cols.map((c) => ({ ...c })) } : {}) };
-}
-
-/** Insert a next-page section break at the caret: split, then mark the FIRST
- *  half as the section terminator (OOXML sectPr placement). The break snapshots
- *  the current section's geometry so later page-setup changes to the following
- *  section don't retroactively reshape this one. Bands stay inherited. */
-export function insertSectionBreak(): Command {
-  return (state) => {
+/** Break the section at the caret: the paragraph is split, and what follows starts as `type`
+ *  says. Both parts keep the section's page setup, headers and footers. */
+export function insertSectionBreak(type: SectionBreakType = "nextPage"): Command {
+  return inTextOnly("A section break", (state) => {
     const base = withSelectionDeleted(state);
     if (!base) return null;
     const c = containerOf(state.doc, base.at.blockId);
     if (!c || c.where !== "body") return null; // top-level body paragraphs only
     const block = blockById(state.doc, base.at.blockId);
     if (!block) return null;
-    const geo = sectionGeometryAt(state.doc, c.index);
-    const props: import("@cw/shared").SectionPatch = {
-      pageWidthPx: geo.pageWidthPx,
-      pageHeightPx: geo.pageHeightPx,
-      marginPx: geo.marginPx,
-      columns: geo.columns,
-    };
-    if (geo.pageNumberStart !== null) props.pageNumberStart = geo.pageNumberStart;
-    if (geo.headerDistancePx !== null) props.headerDistancePx = geo.headerDistancePx;
-    if (geo.footerDistancePx !== null) props.footerDistancePx = geo.footerDistancePx;
-    if (geo.pageColorHex !== null) props.pageColorHex = geo.pageColorHex;
-    if (geo.pageBorders !== null) props.pageBorders = geo.pageBorders;
-    if (geo.lineNumbering !== null) props.lineNumbering = { ...geo.lineNumbering };
+    // At the start of a paragraph a continuous break goes to the end of the one before: an
+    // empty paragraph would show as a gap in the page.
+    const prev = state.doc.blocks[c.index - 1];
+    if (type === "continuous" && base.ops.length === 0 && base.at.offset === 0 && prev?.kind === "paragraph" && !prev.style.sectionBreak) {
+      return tr(insertBreakOps(state.doc, prev.id, c.index, type), caret(block.id, 0), "command");
+    }
     const newBlockId = freshBlockId();
-    // The tail must NOT clone an existing sectionBreak (splitting the break
-    // paragraph itself would otherwise duplicate the section).
-    const { sectionBreak: _sb, ...restStyle } = block.style;
-    base.ops.push({ type: "splitParagraph", at: base.at, newBlockId, newStyle: { ...restStyle } });
-    base.ops.push({
-      type: "setParaStyle",
-      blockId: base.at.blockId,
-      patch: { sectionBreak: { type: "nextPage", props } },
-    });
+    base.ops.push({ type: "splitParagraph", at: base.at, newBlockId, ...secondHalf(block) });
+    let doc = base.ops.reduce((d, op) => applyOp(d, op).doc, state.doc);
+    const head = splitBreakOps(doc.blocks[c.index], newBlockId);
+    for (const op of head) doc = applyOp(doc, op).doc;
+    base.ops.push(...head, ...insertBreakOps(doc, block.id, c.index + 1, type));
     return tr(base.ops, caret(newBlockId, 0), "command");
+  });
+}
+
+/** A command for what is only in the text itself: in a header or footer somebody is told so. */
+const inTextOnly = (what: string, cmd: Command): Command => Object.assign(cmd, { textOnly: what });
+
+/** What a change of the page setup applies to: the caret's section, everything from its
+ *  paragraph on, the paragraphs that are selected, or the whole document. */
+export type SectionScope = "section" | "fromHere" | "selection" | "document";
+
+/** Top-level blocks a scope covers, or null when the caret isn't in the body. */
+function scopeRange(state: EditorState, scope: SectionScope): [number, number] | null {
+  if (scope === "document") return [0, state.doc.blocks.length - 1];
+  const sel = state.selection;
+  if (!sel) return null;
+  const [from, to] = orderedRange(state, sel);
+  const topIndex = (id: string): number => {
+    const loc = locateParagraph(state.doc, id);
+    if (loc?.kind === "top" || (loc?.kind === "cell" && loc.where === "body") || (loc?.kind === "shape" && loc.where === "body")) return loc.bi;
+    return -1;
+  };
+  const a = topIndex(scope === "fromHere" ? sel.focus.blockId : from.blockId);
+  let b = scope === "fromHere" ? state.doc.blocks.length - 1 : topIndex(to.blockId);
+  if (a < 0 || b < 0) return null;
+  if (scope === "selection" && b > a && to.offset === 0) b--; // the next paragraph is only touched
+  return [a, b];
+}
+
+export type { ColumnPreset } from "./sectionOps";
+
+/** Change the page setup of a scope; `change` gets the setup of each section it covers. */
+function changeGeometry(scope: SectionScope, change: (g: SectionGeometry) => Partial<SectionGeometry>): Command {
+  return (state) => {
+    const sel = state.selection;
+    if (scope === "section") {
+      const at = sectionIndexAt(state);
+      return tr(setGeometryOps(state.doc, at, { ...sectionGeometryAt(state.doc, at), ...change(sectionGeometryAt(state.doc, at)) }), sel, "command");
+    }
+    const range = scopeRange(state, scope);
+    if (!range) return null;
+    const here = state.doc.blocks[range[0]]!;
+    if (scope === "fromHere" && here.kind === "paragraph" && sel && sel.focus.blockId === here.id && sel.focus.offset > 0 && sel.focus.offset === textOfRuns(here.runs).length) {
+      // The caret is at the end of a paragraph: "here" is what comes next.
+      if (range[0] < range[1]) range[0]++;
+      else {
+        const newBlockId = freshBlockId();
+        const split: Op = { type: "splitParagraph", at: sel.focus, newBlockId, ...secondHalf(here) };
+        const doc = applyOp(state.doc, split).doc;
+        return tr([split, ...setRangeGeometryOps(doc, range[0] + 1, range[1] + 1, change)], caret(newBlockId, 0), "command");
+      }
+    }
+    return tr(setRangeGeometryOps(state.doc, range[0], range[1], change), sel, "command");
   };
 }
 
-/** Apply page-setup geometry to the CARET's section: patch its terminating
- *  break paragraph, or `doc.section` when the caret sits in the final section. */
-export function applyPageSetup(geometry: SectionGeometry): Command {
+/** Apply page-setup geometry to the caret's section (band and note stories live on the last
+ *  one), or what differs from it now to another scope. */
+export function applyPageSetup(geometry: SectionGeometry, scope: SectionScope = "section"): Command {
   return (state) => {
-    const sel = state.selection;
-    let fromIndex = 0;
-    if (sel) {
-      const loc = locateParagraph(state.doc, sel.focus.blockId);
-      const outsideBody =
-        loc?.kind === "band" || loc?.kind === "footnote" || loc?.kind === "endnote" || (loc?.kind === "cell" && loc.where !== "body");
-      if (outsideBody) {
-        // Band/footnote stories live on doc.section — target the final section.
-        return tr([{ type: "setSectionProps", geometry }], sel, "command");
-      }
-      if (loc) fromIndex = loc.bi; // body cells → owning table's index
-    }
-    for (let i = fromIndex; i < state.doc.blocks.length; i++) {
-      const b = state.doc.blocks[i]!;
-      if (b.kind === "paragraph" && b.style.sectionBreak) {
-        const props: typeof b.style.sectionBreak.props = {
-          ...b.style.sectionBreak.props,
-          pageWidthPx: geometry.pageWidthPx,
-          pageHeightPx: geometry.pageHeightPx,
-          marginPx: geometry.marginPx,
-          columns: geometry.columns,
-        };
-        if (geometry.pageNumberStart !== null) props.pageNumberStart = geometry.pageNumberStart;
-        else delete props.pageNumberStart;
-        if (geometry.headerDistancePx !== null) props.headerDistancePx = geometry.headerDistancePx;
-        else delete props.headerDistancePx;
-        if (geometry.footerDistancePx !== null) props.footerDistancePx = geometry.footerDistancePx;
-        else delete props.footerDistancePx;
-        if (geometry.pageColorHex !== null) props.pageColorHex = geometry.pageColorHex;
-        else delete props.pageColorHex;
-        if (geometry.pageBorders !== null) props.pageBorders = geometry.pageBorders;
-        else delete props.pageBorders;
-        if (geometry.lineNumbering !== null) props.lineNumbering = geometry.lineNumbering;
-        else delete props.lineNumbering;
-        return tr(
-          [
-            {
-              type: "setParaStyle",
-              blockId: b.id,
-              patch: { sectionBreak: { type: geometry.breakType ?? "nextPage", props } },
-            },
-          ],
-          sel,
-          "command",
-        );
-      }
-    }
-    return tr([{ type: "setSectionProps", geometry }], sel, "command");
+    const now = pageSetupAt(state);
+    const changed = Object.fromEntries(Object.entries(geometry).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(now[k as keyof SectionGeometry])));
+    return changeGeometry(scope, () => (scope === "section" ? geometry : changed))(state);
   };
+}
+
+/** Lay a scope out in columns; by default the selected text, or the section without one. */
+export function setColumnsCmd(preset: ColumnPreset, scope?: SectionScope): Command {
+  return (state) => {
+    const to = scope ?? (state.selection && !isCollapsed(state.selection) ? "selection" : "section");
+    return changeGeometry(to, (g) => ({ columns: columnsOf(preset, g) }))(state);
+  };
+}
+
+/** Put text or a picture behind the text of every page; null takes it away. */
+export function setWatermarkCmd(watermark: Watermark | null): Command {
+  return (state) => {
+    if (JSON.stringify(state.doc.watermark ?? null) === JSON.stringify(watermark)) return null;
+    return tr([{ type: "setWatermark", watermark }], state.selection, "command");
+  };
+}
+
+/** Index of the block the caret is in, or past the last one outside the body. */
+function sectionIndexAt(state: EditorState): number {
+  const sel = state.selection;
+  if (!sel) return 0;
+  const loc = locateParagraph(state.doc, sel.focus.blockId);
+  const outsideBody =
+    loc?.kind === "band" || loc?.kind === "footnote" || loc?.kind === "endnote" || (loc?.kind === "cell" && loc.where !== "body");
+  return outsideBody ? state.doc.blocks.length : loc ? loc.bi : 0;
 }
 
 /** Current page-setup of the caret's section (dialog defaults). */
 export function pageSetupAt(state: EditorState): SectionGeometry {
-  const sel = state.selection;
-  let fromIndex = 0;
-  if (sel) {
-    const loc = locateParagraph(state.doc, sel.focus.blockId);
-    const outsideBody =
-      loc?.kind === "band" || loc?.kind === "footnote" || loc?.kind === "endnote" || (loc?.kind === "cell" && loc.where !== "body");
-    if (outsideBody) fromIndex = state.doc.blocks.length; // → doc.section
-    else if (loc) fromIndex = loc.bi;
-  }
-  return sectionGeometryAt(state.doc, fromIndex);
+  return sectionGeometryAt(state.doc, sectionIndexAt(state));
 }
 
 /** Word's "Different first page" / "Different odd & even pages" checkboxes:
@@ -726,7 +1207,7 @@ function tocEntryBlocks(doc: EditorState["doc"]): Paragraph[] {
   for (let i = 0; i < doc.blocks.length; i++) {
     const b = doc.blocks[i]!;
     if (b.kind === "paragraph" && b.style.tocEntry) {
-      out.push(b);
+      if (b.style.tocEntry.tocId === undefined) out.push(b); // else of a list of captions
       continue;
     }
     // The generated title travels with the entries (regeneration replaces it).
@@ -735,33 +1216,60 @@ function tocEntryBlocks(doc: EditorState["doc"]): Paragraph[] {
   return out;
 }
 
+/** The ops that make the entries `old` of a list into `fresh`, which begin at `index` if
+ *  there are none yet. An entry that stays as it is isn't touched, and a new one has an id
+ *  that is the same for everybody: of two people who update at once, both add that one. */
+export function replaceEntriesOps(doc: EditorState["doc"], old: Paragraph[], fresh: Paragraph[], list: string, index: number): { ops: Op[]; firstId: string } {
+  let next = old[0] ? doc.blocks.indexOf(old[0]) : index;
+  // What has come apart is put together again.
+  const together = old.filter((b, i) => doc.blocks[next + i] === b);
+  const kept = new Map<Paragraph, Paragraph>();
+  let from = 0;
+  for (const p of fresh) {
+    const at = together.findIndex((was, i) => i >= from && was.style.tocEntry?.targetId === p.style.tocEntry?.targetId && sameContent(was, p));
+    if (at < 0) continue;
+    kept.set(p, together[at]!);
+    from = at + 1;
+  }
+  const stay = new Set(kept.values());
+  const gone = new Set<Block>(old.filter((b) => !stay.has(b)));
+  const taken = new Set(doc.blocks.map((b) => b.id));
+  const ops: Op[] = [...gone].map((b) => ({ type: "removeBlock", blockId: b.id }));
+  const ids = fresh.map((p) => {
+    const was = kept.get(p);
+    if (was) {
+      next++;
+      return was.id;
+    }
+    const target = p.style.tocEntry?.targetId ?? "title";
+    let id = `${list}-${target}`;
+    // Not that of the entry it replaces either: a suggestion to do so tells them apart by it.
+    for (let n = 2; taken.has(id); n++) id = `${list}-${n}-${target}`;
+    taken.add(id);
+    ops.push({ type: "insertBlock", index: next++, block: { ...p, id } });
+    return id;
+  });
+  return { ops, firstId: ids[0]! };
+}
+
 /** Insert a TOC at the caret, or REGENERATE the existing one (Word's F9). When
  *  regenerating WITHOUT an explicit look, the existing TOC's title presence and
- *  per-level styling are preserved (same fix as the "Update Field (TOC)" context
- *  action) — so the ribbon's insert/update button no longer clobbers an imported
- *  TOC with the editor defaults. An explicit `opts` (the headless backend route)
- *  still wins. */
+ *  per-level styling are preserved, so an imported TOC isn't clobbered with the
+ *  editor defaults. An explicit `opts` (the headless backend route) still wins. */
 export function insertTocCmd(opts?: TocOptions): Command {
-  return (state) => {
+  return inTextOnly("A table of contents", (state) => {
     const existing = tocEntryBlocks(state.doc);
     const effectiveOpts = opts ?? (existing.length > 0 ? tocOptionsFromExisting(state.doc) : undefined);
-    const fresh = buildTocParagraphs(state.doc, effectiveOpts);
-    if (fresh.length <= 1) return null; // no headings -> nothing to list
-    const ops: Op[] = [];
-    let insertIndex: number;
-    if (existing.length > 0) {
-      insertIndex = state.doc.blocks.findIndex((b) => b.id === existing[0]!.id);
-      for (const b of existing) ops.push({ type: "removeBlock", blockId: b.id });
-    } else {
-      const sel = state.selection;
-      const loc = sel ? locateParagraph(state.doc, sel.focus.blockId) : null;
-      insertIndex =
-        loc && (loc.kind === "top" || (loc.kind === "cell" && loc.where === "body")) ? loc.bi : 0;
-    }
-    fresh.forEach((p, k) => ops.push({ type: "insertBlock", index: insertIndex + k, block: p }));
-    const first = fresh[0]!;
-    return tr(ops, caret(first.id, 0), "command");
-  };
+    const fresh = buildTocParagraphs(agreedDocument(state), effectiveOpts);
+    if (!fresh.some((p) => p.style.tocEntry)) return null; // no headings -> nothing to list
+    keepTocBreaks(existing, fresh);
+    const sel = state.selection;
+    const loc = sel ? locateParagraph(state.doc, sel.focus.blockId) : null;
+    const insertIndex =
+      loc && (loc.kind === "top" || (loc.kind === "cell" && loc.where === "body")) ? loc.bi : 0;
+    const { ops, firstId } = replaceEntriesOps(state.doc, existing, fresh, "toc", insertIndex);
+    return ops.length > 0 ? tr(ops, caret(firstId, 0), "command") : null;
+  });
 }
 
 /** Derive TocOptions that REPRODUCE the document's current TOC look — its title
@@ -823,6 +1331,23 @@ export function updateTocFieldCmd(): Command {
   return (state) => insertTocCmd(tocOptionsFromExisting(state.doc))(state);
 }
 
+/** The part of `recalculateToc` that isn't numbers: the lines go along with suggestions
+ *  and with what has changed in the headings since, in place. Nothing is listed anew, which would take the look and the lines that a file has. */
+export function updateTocTextCmd(): Command {
+  return (state) => {
+    const { doc, selection } = state;
+    const entries = doc.blocks.filter(isContentsEntry);
+    if (entries.length === 0) return null;
+    const ops = contentsUpdate(doc, state.suggested);
+    if (ops.length === 0) return null;
+    const changed = new Set(ops.map((o) => ("blockId" in o ? o.blockId : undefined)));
+    const inside = selection && [selection.anchor, selection.focus].some((p) => changed.has(p.blockId));
+    const start = inside && entries.find((e) => !ops.some((o) => o.type === "removeBlock" && o.blockId === e.id));
+    const caret = start ? { blockId: start.id, offset: 0 } : null;
+    return tr(ops, !inside ? selection : caret && { anchor: caret, focus: caret }, "command");
+  };
+}
+
 /** Apply edited TOC field switches (`\o` level range, `\h`, `\z`, `\u`, `\p`, …):
  *  persist them on `doc.tocInstruction` AND regenerate the entries so the change
  *  takes visible effect (a wider `\o` range lists more levels), preserving the
@@ -852,29 +1377,56 @@ export function setTocSwitchesCmd(sw: TocSwitches): Command {
 export function fieldAtBlock(
   doc: EditorState["doc"],
   blockId: string,
-): { kind: "toc" } | { kind: "custom"; def: import("@cw/shared").FieldDef } | null {
+): { kind: "toc"; tocId?: string } | { kind: "custom"; def: import("@cw/shared").FieldDef } | null {
   const b = blockById(doc, blockId);
   if (!b) return null;
+  const tocId = b.style.tocEntry?.tocId;
+  if (tocId !== undefined) return { kind: "toc", tocId };
   if (b.kind === "paragraph" && (b.style.tocEntry || b.style.namedStyle === "tocTitle")) return { kind: "toc" };
   if (b.fieldId && doc.fields?.[b.fieldId]) return { kind: "custom", def: doc.fields[b.fieldId]! };
   return null;
 }
 
-/** Replace a custom field's result region with `blocks` (re-stamped with the
- *  fieldId, fresh ids so they never collide with the originals). The field's
- *  Document.fields entry is untouched, so the instruction round-trips. */
+/** Replace a custom field's result with `blocks` (re-stamped with the fieldId, fresh ids so
+ *  they never collide with the originals). Text before and after the field in its first and
+ *  last paragraph stays. The instruction is untouched, so it round-trips. */
 export function replaceFieldResultCmd(fieldId: string, blocks: Block[]): Command {
   return (state) => {
+    const only = blocks[0];
+    if (!only) return null;
     const all = state.doc.blocks;
-    const lo = all.findIndex((b) => b.fieldId === fieldId);
+    const def = state.doc.fields?.[fieldId];
+    const ranges = findFieldRanges(state.doc, fieldId);
+    const tag = (runs: Run[]): Run[] => runs.map((r) => ({ ...r, style: { ...r.style, fieldId } }));
+    if (def?.kind === "builtin") {
+      const at = ranges[0];
+      if (!at) return null;
+      if (blocks.length === 1 && only.kind === "paragraph") {
+        const { blockId, start, end } = at;
+        const ops: Op[] = [{ type: "deleteRange", blockId, start, end }, { type: "insertRuns", at: { blockId, offset: start }, runs: tag(only.runs) }];
+        return tr(ops, caret(blockId, start + runsTextLen(only.runs)), "command");
+      }
+      if (ranges.length > 1) return null;
+    }
+    const holds = (b: Block | undefined): boolean => !!b && (b.fieldId === fieldId || ranges.some((r) => r.blockId === b.id));
+    const lo = all.findIndex(holds);
     if (lo < 0) return null;
     let hi = lo;
-    while (hi + 1 < all.length && all[hi + 1]!.fieldId === fieldId) hi++;
-    const fresh: Block[] = blocks.map((b) => ({ ...b, id: freshBlockId(), fieldId }));
-    if (fresh.length === 0) return null;
+    while (holds(all[hi + 1])) hi++;
+    const [first, last] = [all[lo]!, all[hi]!];
+    const from = ranges.find((r) => r.blockId === first.id)?.start ?? 0;
+    const to = ranges.filter((r) => r.blockId === last.id).at(-1)?.end;
     const ops: Op[] = [];
-    for (let i = hi; i >= lo; i--) ops.push({ type: "removeBlock", blockId: all[i]!.id });
-    fresh.forEach((b, k) => ops.push({ type: "insertBlock", index: lo + k, block: b }));
+    if (last.kind === "paragraph" && to !== undefined && to < runsTextLen(last.runs)) {
+      const newBlockId = freshBlockId();
+      ops.push({ type: "splitParagraph", at: { blockId: last.id, offset: to }, newBlockId, ...secondHalf(last) }, ...splitBreakOps(last, newBlockId));
+    }
+    if (from > 0) ops.push({ type: "deleteRange", blockId: first.id, start: from, end: lo === hi ? to! : runsTextLen((first as Paragraph).runs) });
+    const index = from > 0 ? lo + 1 : lo;
+    for (let i = hi; i >= index; i--) ops.push({ type: "removeBlock", blockId: all[i]!.id });
+    if (def?.kind === "builtin") ops.push({ type: "setField", id: fieldId, def: { ...def, kind: "custom" } });
+    const fresh = blocks.map((b): Block => ({ ...(b.kind === "paragraph" ? { ...b, runs: tag(b.runs) } : b), id: freshBlockId(), fieldId }));
+    fresh.forEach((block, k) => ops.push({ type: "insertBlock", index: index + k, block }));
     return tr(ops, caret(fresh[0]!.id, 0), "command");
   };
 }
@@ -1098,8 +1650,9 @@ const runsTextLen = (runs: Run[]): number => runs.reduce((n, r) => n + r.text.le
  *  pure (read from the model); PAGEREF's page needs layout, so the editor supplies
  *  it — absent, PAGEREF shows a "?" placeholder until Update Field. */
 export interface CrossRefResolvers {
+  shown?: string;
   refText?: (bookmark: string) => string | undefined;
-  pageRef?: (bookmark: string) => number | undefined;
+  pageRef?: (bookmark: string) => number | string | undefined;
 }
 
 /** The text a bookmark currently spans — a REF cross-reference's live result.
@@ -1111,6 +1664,7 @@ function bookmarkText(doc: EditorState["doc"], name: string): string | undefined
   const block = blockById(doc, range.start.blockId);
   if (!block || block.kind !== "paragraph") return undefined;
   const full = textOfRuns(block.runs);
+  if (range.whole) return full || undefined;
   const end = range.end.blockId === range.start.blockId ? range.end.offset : full.length;
   const text = full.slice(range.start.offset, end);
   return text.length > 0 ? text : undefined;
@@ -1132,26 +1686,60 @@ function fieldResultRuns(spec: FieldSpec, baseStyle: CharStyle, id: string, doc:
   return runs.map((r) => ({ text: r.text, style: { ...r.style, fieldId: id } }));
 }
 
-const fieldBaseStyle = (doc: EditorState["doc"], blockId: string, offset: number): CharStyle | undefined => {
+export const fieldBaseStyle = (doc: EditorState["doc"], blockId: string, offset: number): CharStyle | undefined => {
   const block = blockById(doc, blockId);
-  return block ? styleAtRuns(block.runs, offset) ?? block.runs[0]?.style : undefined;
+  return block && styleBehind(doc, block, block.runs, offset);
 };
 
 /** Insert a built-in field at the caret: register its FieldDef and insert the
  *  fieldId-tagged result runs. */
-export function insertFieldCmd(spec: FieldSpec, resolvers?: CrossRefResolvers): Command {
+export function insertFieldCmd(spec: FieldSpec, resolvers?: CrossRefResolvers, locale?: string): Command {
   return (state) => {
     const base = withSelectionDeleted(state);
     if (!base) return null;
-    const baseStyle = fieldBaseStyle(state.doc, base.at.blockId, base.at.offset);
-    if (!baseStyle) return null;
+    const around = fieldBaseStyle(state.doc, base.at.blockId, base.at.offset);
+    if (!around) return null;
+    // A date is written in the language it was chosen in, which names its month.
+    const baseStyle = locale ? { ...around, lang: { ...around.lang, val: locale } } : around;
     const id = freshBlockId();
     const def: FieldDef = { id, instruction: buildInstruction(spec), name: spec.type, kind: "builtin", spec };
-    const runs = fieldResultRuns(spec, baseStyle, id, state.doc, resolvers);
+    const build = (r?: CrossRefResolvers): [Run[], Op[]] => {
+      const runs = fieldResultRuns(spec, baseStyle, id, state.doc, r);
+      return [runs, [...base.ops, { type: "setField", id, def }, { type: "insertRuns", at: base.at, runs }]];
+    };
+    const [runs, ops] = withShown(state.doc, spec, id, build, resolvers);
     if (runs.length === 0) return null;
-    base.ops.push({ type: "setField", id, def }, { type: "insertRuns", at: base.at, runs });
-    return tr(base.ops, caret(base.at.blockId, base.at.offset + runsTextLen(runs)), "command");
+    return tr(ops, caret(base.at.blockId, base.at.offset + runsTextLen(runs)), "command");
   };
+}
+
+/** A page number in the middle of a line of its own: the caret's, if that is empty, or a new one below it. */
+export function insertPageNumberLine(): Command {
+  return (state) => {
+    const at = state.selection?.focus;
+    const p = at && blockById(state.doc, at.blockId);
+    if (!p) return null;
+    const length = textOfRuns(p.runs).length;
+    const blockId = length === 0 ? p.id : freshBlockId();
+    const ops: Op[] = [
+      ...(length === 0 ? [] : [{ type: "splitParagraph" as const, at: { blockId: p.id, offset: length }, newBlockId: blockId }]),
+      { type: "setParaStyle", blockId, patch: { align: "center" } },
+    ];
+    const field = insertFieldCmd({ type: "PAGE" })({ ...state, doc: applyOps(state.doc, ops), selection: caret(blockId, 0) });
+    return field && { ...field, ops: [...ops, ...field.ops] };
+  };
+}
+
+/** Build the edit that makes a field; if its text is worked out, build it again with the
+ *  text that the first one gives it there. */
+function withShown(
+  doc: EditorState["doc"], spec: FieldSpec, id: string,
+  build: (r?: CrossRefResolvers) => [Run[], Op[]], resolvers?: CrossRefResolvers,
+): [Run[], Op[]] {
+  const first = build(resolvers);
+  if (!isDerivedField(spec)) return first;
+  const shown = resolveReferences(applyOps(doc, first[1])).shown.get(id);
+  return shown === undefined ? first : build({ ...resolvers, shown });
 }
 
 /** Re-define an existing inline field and replace its result in place. */
@@ -1166,12 +1754,14 @@ export function editFieldCmd(fieldId: string, spec: FieldSpec, resolvers?: Cross
     const baseStyle = fieldBaseStyle(state.doc, blockId, start);
     if (!baseStyle) return null;
     const def: FieldDef = { id: fieldId, instruction: buildInstruction(spec), name: spec.type, kind: "builtin", spec };
-    const runs = fieldResultRuns(spec, baseStyle, fieldId, state.doc, resolvers);
-    const ops: Op[] = [
-      { type: "setField", id: fieldId, def },
-      { type: "deleteRange", blockId, start, end },
-      { type: "insertRuns", at: { blockId, offset: start }, runs },
-    ];
+    const [runs, ops] = withShown(state.doc, spec, fieldId, (r) => {
+      const result = fieldResultRuns(spec, baseStyle, fieldId, state.doc, r);
+      return [result, [
+        { type: "setField", id: fieldId, def },
+        { type: "deleteRange", blockId, start, end },
+        { type: "insertRuns", at: { blockId, offset: start }, runs: result },
+      ]];
+    }, resolvers);
     return tr(ops, caret(blockId, start + runsTextLen(runs)), "command");
   };
 }
@@ -1182,15 +1772,17 @@ export function editFieldCmd(fieldId: string, spec: FieldSpec, resolvers?: Cross
 export function updateFieldCmd(fieldId: string, resolvers?: CrossRefResolvers): Command {
   return (state) => {
     const def = state.doc.fields?.[fieldId];
-    if (!def?.spec || def.spec.type === "PAGE" || def.spec.type === "NUMPAGES") return null;
+    if (!def?.spec || def.spec.type === "PAGE" || def.spec.type === "NUMPAGES" || def.spec.type === "MERGEFIELD") return null;
     return editFieldCmd(fieldId, def.spec, resolvers)(state);
   };
 }
 
-/** The control wrapping the most cells of a table — the block-level container,
- *  distinguished from a stray inline field that tags a single cell. */
+/** The control wrapping a table — the block-level container: it is in several cells, and in most
+ *  of those with text. One within a cell isn't that of the others, as in a template with a
+ *  placeholder in each: what is typed elsewhere would go into it. */
 function dominantCellSdt(table: TableBlock): string | null {
   const cellsWith = new Map<string, number>();
+  let written = 0;
   for (const row of table.rows) {
     for (const cell of row.cells) {
       const ids = new Set<string>();
@@ -1198,11 +1790,12 @@ function dominantCellSdt(table: TableBlock): string | null {
         for (const bid of b.sdtPath ?? []) ids.add(bid);
         if (b.kind === "paragraph") for (const r of b.runs) for (const sid of r.style.sdtPath ?? []) ids.add(sid);
       }
+      if (cell.blocks.some((b) => b.kind !== "paragraph" || textOfRuns(b.runs).trim())) written++;
       for (const id of ids) cellsWith.set(id, (cellsWith.get(id) ?? 0) + 1);
     }
   }
   let best: string | null = null;
-  let bestN = 0;
+  let bestN = Math.max(1, written / 2);
   for (const [id, n] of cellsWith) {
     if (n > bestN) {
       best = id;
@@ -1255,7 +1848,7 @@ export function insertContentControl(type: SdtType, props: Partial<SdtProps> = {
     const at = isCollapsed(sel) ? sel.focus : orderedRange(state, sel)[0];
     const block = blockById(state.doc, at.blockId);
     if (!block) return null;
-    const inherited = styleAtRuns(block.runs, at.offset) ?? DEFAULT_CELL_CHAR;
+    const inherited = styleBehind(state.doc, block, block.runs, at.offset) ?? DEFAULT_CELL_CHAR;
     const isCheckbox = type === "checkbox";
     if (!isCheckbox) full.placeholder = true;
     ops.push({ type: "setSdtProps", id, props: full });
@@ -1268,7 +1861,6 @@ export function insertContentControl(type: SdtType, props: Partial<SdtProps> = {
         color: isCheckbox ? inherited.color : SDT_PLACEHOLDER_COLOR,
         sdtPath: pushSdt(inherited.sdtPath, id),
         link: undefined,
-        footnoteRef: undefined,
       },
     });
     const len = PLACEHOLDER_TEXT[type].length;
@@ -1320,6 +1912,26 @@ export function wrapImageInContentControl(blockId: string, type: SdtType = "rich
   };
 }
 
+const PLACEHOLDER_GRAY = "#767676";
+
+/** The text colour of a paragraph's style. */
+function styleColor(doc: EditorState["doc"], p: Paragraph): string {
+  const styles = doc.stylesheet?.styles ?? [];
+  let style = styles.find((s) => s.id === (p.style.namedStyle ?? doc.stylesheet?.defaultStyleId));
+  for (let depth = 0; style && depth < 20; depth++) {
+    if (style.char.color) return style.char.color;
+    const basedOn = style.basedOn;
+    style = styles.find((s) => s.id === basedOn);
+  }
+  // The style doesn't say, as in many Word files: the colour of most of its text.
+  const letters = new Map<string, number>();
+  for (const b of new Set<Block>([p, ...doc.blocks])) {
+    if (b.kind !== "paragraph" || b.style.namedStyle !== p.style.namedStyle) continue;
+    for (const { text, style: { color, link, sdtPath } } of b.runs) if (text && link === undefined && !sdtPath) letters.set(color, (letters.get(color) ?? 0) + text.length);
+  }
+  return [...letters].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "#202124";
+}
+
 /** Replace a control's content with `text` (dropdown pick, date pick, first
  *  typed character into a placeholder). Clears the placeholder flag. */
 export function setSdtContent(id: string, text: string, patch: Partial<SdtProps> = {}): Command {
@@ -1329,18 +1941,21 @@ export function setSdtContent(id: string, text: string, patch: Partial<SdtProps>
     if (!props || !range) return null;
     const block = blockById(state.doc, range.blockId);
     if (!block) return null;
-    const base = styleAtRuns(block.runs, range.start + 1) ?? DEFAULT_CELL_CHAR;
+    const was = styleAtRuns(block.runs, range.start + 1) ?? DEFAULT_CELL_CHAR;
+    const had = textOfRuns(block.runs).slice(range.start, range.end);
+    const empty = holdsEmptySdt(had, was);
+    const base = empty ? filledSdtStyle(was) : was;
     // Preserve the control's full ancestry up to and including `id`.
     const path = ancestryThrough(base.sdtPath, id) ?? [id];
+    // What replaces a placeholder looks like the text of its paragraph; a placeholder is gray.
+    const filling = props.placeholder === true && patch.placeholder !== true && !isFormField(props);
+    const emptied = patch.placeholder === true && !isFormField(props);
+    const style: CharStyle = { ...base, color: filling ? styleColor(state.doc, block) : emptied ? PLACEHOLDER_GRAY : base.color, sdtPath: path };
+    if (filling && style.charStyleId === "PlaceholderText") delete style.charStyleId;
     const ops: Op[] = [
       { type: "deleteRange", blockId: range.blockId, start: range.start, end: range.end },
-      {
-        type: "insertText",
-        at: { blockId: range.blockId, offset: range.start },
-        text,
-        style: { ...base, color: props.placeholder ? "#202124" : base.color, sdtPath: path },
-      },
-      { type: "setSdtProps", id, props: { ...props, ...patch, placeholder: false } },
+      { type: "insertText", at: { blockId: range.blockId, offset: range.start }, text, style },
+      { type: "setSdtProps", id, props: { ...props, placeholder: false, ...(filling && !empty ? { prompt: had } : {}), ...patch } },
     ];
     return tr(ops, caret(range.blockId, range.start + text.length), "command");
   };
@@ -1573,44 +2188,17 @@ export function removeContentControl(id: string, deleteContents: boolean): Comma
 // later ref in the same transaction, so model text and the page-bottom note
 // markers (which echo the ref text) can never disagree.
 
-/** A note reference marker's location: its host paragraph, run index, start
- *  offset within the paragraph, and the note id it points at. */
-interface NoteRefAt {
-  para: Paragraph;
-  runIdx: number;
-  offset: number;
-  id: string;
-}
-
-/** Every footnote/endnote reference of one kind in document order, walking body
- *  AND table-cell paragraphs so numbering stays correct wherever a ref lives.
- *  Shared by the insert commands (renumber-on-insert) and `deleteNoteCmd`
- *  (renumber-on-delete). Callers that need document ORDER of arbitrary blocks
- *  keep `body` around separately for that lookup. */
-function noteRefsIn(body: Paragraph[], refKey: "footnoteRef" | "endnoteRef"): NoteRefAt[] {
-  const refs: NoteRefAt[] = [];
-  body.forEach((para) => {
-    let off = 0;
-    para.runs.forEach((r, runIdx) => {
-      const id = r.style[refKey];
-      if (id) refs.push({ para, runIdx, offset: off, id });
-      off += r.text.length;
-    });
-  });
-  return refs;
-}
-
 export function insertFootnoteCmd(): Command {
-  return (state) => {
+  return inTextOnly("A footnote", (state) => {
     const sel = state.selection;
     if (!sel || !isCollapsed(sel)) return null;
-    const at = sel.focus;
+    const at = withSelectionDeleted(state)?.at ?? sel.focus; // not within a number
     const loc = locateParagraph(state.doc, at.blockId);
     // Body paragraphs OR body table cells — not header/footer bands or notes.
     if (loc?.kind !== "top" && !(loc?.kind === "cell" && loc.where === "body")) return null;
 
     const body = bodyParagraphs(state.doc);
-    const refs = noteRefsIn(body, "footnoteRef");
+    const refs = noteRefsIn(body, "footnoteRef").filter(isCounted);
     const orderOf = (blockId: string): number => body.findIndex((p) => p.id === blockId);
     const caretOrder = orderOf(at.blockId);
     let idx = 0;
@@ -1622,27 +2210,11 @@ export function insertFootnoteCmd(): Command {
     }
     const newNumber = idx + 1;
 
-    const ops: Op[] = [];
-    // Renumber subsequent refs (one setRuns per affected paragraph).
-    const renumber = new Map<string, Map<number, string>>();
-    for (let k = idx; k < refs.length; k++) {
-      const r = refs[k]!;
-      let m = renumber.get(r.para.id);
-      if (!m) {
-        m = new Map();
-        renumber.set(r.para.id, m);
-      }
-      m.set(r.runIdx, String(k + 2));
-    }
-    for (const [paraId, m] of renumber) {
-      const p = blockById(state.doc, paraId)!; // cell-aware (refs may live in cells)
-      const runs = p.runs.map((r, i) => (m.has(i) ? { ...r, text: m.get(i)! } : r));
-      ops.push({ type: "setRuns", blockId: paraId, runs });
-    }
+    const ops = numberOps(refs.slice(idx), (_, i) => String(newNumber + 1 + i));
 
     const noteId = `fn_${freshBlockId()}`;
     const block = blockById(state.doc, at.blockId)!;
-    const inherited = styleAtRuns(block.runs, at.offset) ?? DEFAULT_CELL_CHAR;
+    const inherited = styleBehind(state.doc, block, block.runs, at.offset) ?? DEFAULT_CELL_CHAR;
     ops.push({
       type: "insertText",
       at,
@@ -1653,13 +2225,13 @@ export function insertFootnoteCmd(): Command {
       kind: "paragraph",
       id: freshBlockId(),
       revision: 0,
-      runs: [{ text: "", style: { ...inherited, fontSizePx: 12, verticalAlign: undefined, footnoteRef: undefined, link: undefined } }],
+      runs: [{ text: "", style: { ...inherited, fontSizePx: 12, verticalAlign: undefined, link: undefined } }],
       style: { align: "left", lineHeight: 1.4, spaceBeforePx: 0, spaceAfterPx: 2, indentFirstLinePx: 0, indentLeftPx: 0 },
     };
     ops.push({ type: "setFootnote", noteId, paras: [notePara] });
     // Word drops the caret into the new note for immediate typing.
     return tr(ops, caret(notePara.id, 0), "command");
-  };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1668,16 +2240,16 @@ export function insertFootnoteCmd(): Command {
 // note body lives in Document.endnotes and lays out at the document end.
 
 export function insertEndnoteCmd(): Command {
-  return (state) => {
+  return inTextOnly("An endnote", (state) => {
     const sel = state.selection;
     if (!sel || !isCollapsed(sel)) return null;
-    const at = sel.focus;
+    const at = withSelectionDeleted(state)?.at ?? sel.focus; // not within a number
     const loc = locateParagraph(state.doc, at.blockId);
     // Body paragraphs OR body table cells — not header/footer bands or notes.
     if (loc?.kind !== "top" && !(loc?.kind === "cell" && loc.where === "body")) return null;
 
     const body = bodyParagraphs(state.doc);
-    const refs = noteRefsIn(body, "endnoteRef");
+    const refs = noteRefsIn(body, "endnoteRef").filter(isCounted);
     const orderOf = (blockId: string): number => body.findIndex((p) => p.id === blockId);
     const caretOrder = orderOf(at.blockId);
     let idx = 0;
@@ -1689,31 +2261,12 @@ export function insertEndnoteCmd(): Command {
     }
     const newNumber = idx + 1;
 
-    const ops: Op[] = [];
-    // Renumber subsequent refs (one setRuns per affected paragraph).
-    const renumber = new Map<string, Map<number, string>>();
-    for (let k = idx; k < refs.length; k++) {
-      const r = refs[k]!;
-      let m = renumber.get(r.para.id);
-      if (!m) {
-        m = new Map();
-        renumber.set(r.para.id, m);
-      }
-      m.set(r.runIdx, String(k + 2));
-    }
-    for (const [paraId, m] of renumber) {
-      const p = blockById(state.doc, paraId)!; // cell-aware (refs may live in cells)
-      const runs = p.runs.map((r, i) => (m.has(i) ? { ...r, text: m.get(i)! } : r));
-      ops.push({ type: "setRuns", blockId: paraId, runs });
-    }
+    const ops = numberOps(refs.slice(idx), (_, i) => String(newNumber + 1 + i));
 
     const noteId = `en_${freshBlockId()}`;
     const block = blockById(state.doc, at.blockId)!;
-    const inherited = styleAtRuns(block.runs, at.offset) ?? DEFAULT_CELL_CHAR;
-    // styleAtRuns can echo a preceding note marker's style, so drop BOTH ref
-    // flags before composing the new endnote runs — neither the superscript
-    // marker nor the seeded body may carry a stray footnoteRef/endnoteRef.
-    const baseNoteStyle = { ...inherited, footnoteRef: undefined, endnoteRef: undefined, verticalAlign: undefined, link: undefined };
+    const inherited = styleBehind(state.doc, block, block.runs, at.offset) ?? DEFAULT_CELL_CHAR;
+    const baseNoteStyle = { ...inherited, verticalAlign: undefined, link: undefined };
     ops.push({
       type: "insertText",
       at,
@@ -1730,7 +2283,7 @@ export function insertEndnoteCmd(): Command {
     ops.push({ type: "setEndnote", noteId, paras: [notePara] });
     // Word drops the caret into the new note for immediate typing.
     return tr(ops, caret(notePara.id, 0), "command");
-  };
+  });
 }
 
 /** Delete a footnote/endnote by id: drop its superscript marker run from the host
@@ -1752,43 +2305,14 @@ export function deleteNoteCmd(kind: "footnote" | "endnote", noteId: string): Com
     const target = refs.find((r) => r.id === noteId);
     // Orphan body (marker already gone) — just drop the dangling body.
     if (!target) return tr([noteOp(noteId, null)], state.selection ?? null, "command");
-
-    // Per-paragraph run edits: drop the target marker run; renumber the rest by
-    // their post-deletion document order (1-based).
-    const edits = new Map<string, Map<number, string | null>>(); // null → drop the run
-    const editFor = (paraId: string): Map<number, string | null> => {
-      let m = edits.get(paraId);
-      if (!m) {
-        m = new Map();
-        edits.set(paraId, m);
-      }
-      return m;
-    };
-    editFor(target.para.id).set(target.runIdx, null);
-    refs
-      .filter((r) => r.id !== noteId)
-      .forEach((r, i) => editFor(r.para.id).set(r.runIdx, String(i + 1)));
-
-    const ops: Op[] = [];
-    for (const [paraId, m] of edits) {
-      const p = blockById(doc, paraId)!; // cell-aware (refs may live in cells)
-      const runs: Run[] = [];
-      p.runs.forEach((r, i) => {
-        if (!m.has(i)) {
-          runs.push(r);
-          return;
-        }
-        const v = m.get(i);
-        if (v !== null) runs.push({ ...r, text: v! });
-      });
-      // A paragraph must keep at least one run; if dropping the marker emptied it,
-      // seed an empty run carrying a cleaned style (no stray ref/superscript flags).
-      if (runs.length === 0) {
-        const base = p.runs[target.runIdx] ?? p.runs[0]!;
-        runs.push({ text: "", style: { ...base.style, footnoteRef: undefined, endnoteRef: undefined, verticalAlign: undefined } });
-      }
-      ops.push({ type: "setRuns", blockId: paraId, runs });
+    if (state.review) {
+      // Suggested, it goes with its mark, as when that is deleted in the text.
+      const [mark] = unstruck({ start: target.offset, end: target.offset + target.run.text.length }, struckIn(state.review, target.para.id));
+      return mark ? tr([{ type: "deleteRange", blockId: target.para.id, ...mark }], caret(target.para.id, mark.start), "command") : null;
     }
+
+    const kept = refs.filter((r) => r.id !== noteId && isCounted(r));
+    const ops = numberOps(refs, (r) => (r.id === noteId ? "" : isCounted(r) ? String(kept.indexOf(r) + 1) : r.run.text));
     ops.push(noteOp(noteId, null));
     // Collapse the caret to where the marker was.
     return tr(ops, caret(target.para.id, target.offset), "command");
@@ -1797,29 +2321,31 @@ export function deleteNoteCmd(kind: "footnote" | "endnote", noteId: string): Com
 
 /** Ctrl+Enter: split at the caret; the new paragraph starts a fresh page. */
 export function insertPageBreak(): Command {
-  return (state) => {
+  return inTextOnly("A page break", (state) => {
     const base = withSelectionDeleted(state);
     if (!base) return null;
     if (isInCell(state.doc, base.at.blockId)) return null; // no page breaks inside cells
     const newBlockId = freshBlockId();
-    base.ops.push({ type: "splitParagraph", at: base.at, newBlockId });
+    const block = blockById(state.doc, base.at.blockId) ?? undefined;
+    base.ops.push({ type: "splitParagraph", at: base.at, newBlockId, ...secondHalf(block) }, ...splitBreakOps(block, newBlockId));
     base.ops.push({ type: "setParaStyle", blockId: newBlockId, patch: { pageBreakBefore: true } });
     return tr(base.ops, caret(newBlockId, 0), "command");
-  };
+  });
 }
 
 /** Ctrl+Shift+Enter: split; the new paragraph starts the next newspaper column
  *  (a layout no-op in single-column sections, exactly like Word). */
 export function insertColumnBreak(): Command {
-  return (state) => {
+  return inTextOnly("A column break", (state) => {
     const base = withSelectionDeleted(state);
     if (!base) return null;
     if (isInCell(state.doc, base.at.blockId)) return null;
     const newBlockId = freshBlockId();
-    base.ops.push({ type: "splitParagraph", at: base.at, newBlockId });
+    const block = blockById(state.doc, base.at.blockId) ?? undefined;
+    base.ops.push({ type: "splitParagraph", at: base.at, newBlockId, ...secondHalf(block) }, ...splitBreakOps(block, newBlockId));
     base.ops.push({ type: "setParaStyle", blockId: newBlockId, patch: { columnBreakBefore: true } });
     return tr(base.ops, caret(newBlockId, 0), "command");
-  };
+  });
 }
 
 export function toggleCharStyle(
@@ -1867,7 +2393,7 @@ function protectedBlockKey(doc: EditorState["doc"], block: Block): string | null
   if (block.kind === "paragraph") {
     // A populated TOC's entries carry `tocEntry`; an empty/placeholder TOC is just
     // the `tocAnchorBlockId` paragraph — treat both as one "toc" region.
-    if (block.style.tocEntry) return "toc";
+    if (block.style.tocEntry) return `toc${block.style.tocEntry.tocId ?? ""}`;
     if (doc.tocAnchorBlockId !== undefined && block.id === doc.tocAnchorBlockId) return "toc";
   }
   if (block.fieldId !== undefined) return "field:" + block.fieldId;
@@ -1911,12 +2437,24 @@ function caretInlineFieldKey(block: Block, offset: number): string | null {
  *  block is REDIRECTED to just after the whole region instead of splitting the flow. */
 function insertBlockAtCaret(state: EditorState, makeBlock: () => Block): Transaction | null {
   const sel = state.selection;
+  // It takes the place of a template's placeholder.
+  const temporary = selectedTemporary(state);
+  if (temporary) {
+    const { block, start, end } = temporary;
+    const taken: Op = { type: "deleteRange", blockId: block.id, start, end };
+    const made = insertBlockAtCaret({ ...state, doc: applyOp(state.doc, taken).doc, selection: caret(block.id, start) }, makeBlock);
+    return made && { ...made, ops: [taken, ...made.ops] };
+  }
   if (!sel || !isCollapsed(sel)) return null;
   const at = sel.focus;
-  const blocks = state.doc.blocks;
-  const bi = blocks.findIndex((b) => b.id === at.blockId);
-  if (bi < 0) return null; // inside a cell
-  const block = makeBlock();
+  const found = containerOf(state.doc, at.blockId);
+  if (!found) return null; // inside a cell
+  const blocks = containerBlocks(state.doc, found.where);
+  const bi = found.index;
+  const inBand = found.where !== "body" ? { where: found.where } : {};
+  let block = makeBlock();
+  const here = blocks[bi]!;
+  if (here.kind === "paragraph" && block.kind !== "table" && block.kind !== "paragraph" && block.kind !== "custom") block = { ...block, ...insertedSpacing(here) };
 
   // A2 guard: never split a field/TOC/SDT — insert past the end of the region.
   const regionKey = protectedBlockKey(state.doc, blocks[bi]!) ?? caretInlineFieldKey(blocks[bi]!, at.offset);
@@ -1928,13 +2466,27 @@ function insertBlockAtCaret(state: EditorState, makeBlock: () => Block): Transac
     // ends the document, or the next block isn't a paragraph (a table/image/shape can't
     // hold a text caret), keep the caret where it was — the block still lands correctly.
     const nextSel = after?.kind === "paragraph" ? caret(after.id, 0) : sel;
-    return tr([{ type: "insertBlock", index: end + 1, block }], nextSel, "command");
+    return tr([{ type: "insertBlock", index: end + 1, block, ...inBand }], nextSel, "command");
+  }
+  // An empty line above it would only push the text of every page down.
+  if (inBand.where && at.offset === 0) return tr([{ type: "insertBlock", index: bi, block, ...inBand }], sel, "command");
+
+  // A picture or table at the start of a paragraph goes in front of it, without an empty line, and
+  // takes the place of an empty one. A break before the paragraph has to stay before it: split there.
+  // So does a table at the very start, to have a line above, and after a table, which it would join.
+  const inFront = block.kind === "image" || (block.kind === "table" && bi > 0 && blocks[bi - 1]!.kind !== "table");
+  if (inFront && at.offset === 0 && here.kind === "paragraph" && !here.style.pageBreakBefore && !here.style.columnBreakBefore) {
+    const next = blocks[bi + 1];
+    const front: Op = { type: "insertBlock", index: bi, block };
+    if (textOfRuns(here.runs) !== "" || here.style.sectionBreak || next?.kind !== "paragraph") return tr([front], sel, "command");
+    return tr([{ type: "removeBlock", blockId: here.id }, front], caret(next.id, 0), "command");
   }
 
   const tailId = freshBlockId();
   const ops: Op[] = [
-    { type: "splitParagraph", at, newBlockId: tailId },
-    { type: "insertBlock", index: bi + 1, block },
+    { type: "splitParagraph", at, newBlockId: tailId, ...secondHalf(blocks[bi]) },
+    ...splitBreakOps(blocks[bi], tailId),
+    { type: "insertBlock", index: bi + 1, block, ...inBand },
   ];
   return tr(ops, caret(tailId, 0), "command");
 }
@@ -1957,6 +2509,70 @@ export function insertImage(src: string, widthPx: number, heightPx: number, medi
       return img;
     });
 }
+
+/** Puts another picture where this one is, as wide as it was and as high as the new one's own
+ *  proportions make that, with the same wrapping. What told about the old picture goes with it. */
+export function replaceImage(blockId: string, src: string, widthPx: number, heightPx: number, mediaId?: string): Command {
+  return (state) => {
+    const loc = locateImage(state.doc, blockId);
+    if (!loc) return null;
+    const { crop: _crop, alt: _alt, externalSrc: _from, mediaId: _media, drawingId: _drawing, ...kept } = loc.image;
+    // A new id: a suggestion keeps the old picture, which is struck out, next to the new one.
+    const image: ImageBlock = { ...kept, id: freshBlockId(), revision: 0, src, heightPx: Math.round((kept.widthPx * heightPx * 100) / widthPx) / 100 };
+    if (mediaId) image.mediaId = mediaId;
+    if (loc.kind === "top") {
+      return tr([{ type: "removeBlock", blockId }, { type: "insertBlock", index: loc.index, block: image, where: loc.where }], state.selection, "command");
+    }
+    const table = state.doc.blocks[loc.bi] as TableBlock;
+    const row = table.rows[loc.ri]!;
+    const cells = row.cells.slice();
+    cells[loc.ci] = { ...cells[loc.ci]!, blocks: cells[loc.ci]!.blocks.map((b) => (b.id === blockId ? image : b)) };
+    return tr([{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { ...row, cells } }], state.selection, "command");
+  };
+}
+
+/** A caret right behind a selected picture, drawing, equation or other object, and behind its
+ *  captions: where what is inserted goes. Where no paragraph follows, an empty one is added. */
+export function caretBehindObject(objectId: string): Command {
+  return (state) => {
+    const top = containerOf(state.doc, objectId);
+    let list: readonly Block[] = [];
+    let at = -1;
+    let put: (index: number, paragraph: Paragraph) => Op | null = () => null;
+    if (top) {
+      list = containerBlocks(state.doc, top.where);
+      at = top.index;
+      put = (index, block) => ({ type: "insertBlock", index, block, where: top.where });
+    } else {
+      for (const table of state.doc.blocks) {
+        if (table.kind !== "table") continue;
+        table.rows.forEach((row, rowIndex) =>
+          row.cells.forEach((cell, ci) => {
+            const i = cell.blocks.findIndex((b) => b.id === objectId);
+            if (i < 0) return;
+            list = cell.blocks;
+            at = i;
+            put = (index, paragraph) => {
+              const cells = row.cells.slice();
+              cells[ci] = { ...cell, blocks: [...cell.blocks.slice(0, index), paragraph, ...cell.blocks.slice(index)] };
+              return { type: "setTableRow", tableId: table.id, rowIndex, row: { ...row, cells } };
+            };
+          }),
+        );
+      }
+    }
+    if (at < 0) return null;
+    let next = at + 1;
+    while (isCaption(list[next])) next++;
+    const after = list[next];
+    if (after?.kind === "paragraph") return tr([], caret(after.id, 0), "command");
+    const paragraph: Paragraph = { kind: "paragraph", id: freshBlockId(), revision: 0, runs: [{ text: "", style: { ...DEFAULT_CHAR_STYLE } }], style: { ...DEFAULT_PARA_STYLE } };
+    const op = put(next, paragraph);
+    return op && tr([op], caret(paragraph.id, 0), "command");
+  };
+}
+
+const isCaption = (b: Block | undefined): boolean => b?.kind === "paragraph" && /^caption$/i.test(b.style.namedStyle ?? "");
 
 /** Default size for a freshly-inserted shape (px). A modest box the user resizes. */
 export const SHAPE_DEFAULT_WIDTH_PX = 180;
@@ -2040,16 +2656,20 @@ export function addShapeText(blockId: string, paraId: string): Command {
   };
 }
 
-/** Insert a display equation as its own block at the caret. */
+/** Insert a display equation as its own block at the caret, as large as the text there. */
 export function insertEquation(equation: MathEquation): Command {
-  return (state) =>
-    insertBlockAtCaret(state, (): EquationBlock => ({
+  return (state) => {
+    const at = state.selection?.focus;
+    const size = at && fieldBaseStyle(state.doc, at.blockId, at.offset)?.fontSizePx;
+    return insertBlockAtCaret(state, (): EquationBlock => ({
       kind: "equation",
       id: freshBlockId(),
       revision: 0,
       equation,
       align: "center",
+      ...(size ? { scale: Math.min(EQUATION_SCALE_MAX, Math.max(EQUATION_SCALE_MIN, size / EQUATION_DISPLAY_PX)) } : {}),
     }));
+  };
 }
 
 /** Replace an existing display equation's MathML (the editor's Apply). */
@@ -2159,7 +2779,7 @@ export function insertTable(rows: number, cols: number): Command {
     const sel = state.selection;
     if (!sel) return null;
     const block = blockById(state.doc, sel.focus.blockId);
-    const style = (block ? styleAtRuns(block.runs, sel.focus.offset) : undefined) ?? {
+    const style = (block ? styleBehind(state.doc, block, block.runs, sel.focus.offset) : undefined) ?? {
       fontFamily: "Georgia, serif",
       fontSizePx: 16,
       bold: false,
@@ -2182,14 +2802,16 @@ export function insertTable(rows: number, cols: number): Command {
         indentLeftPx: 0,
       },
     });
-    return insertBlockAtCaret(state, () => ({
+    const table = withTableLines({
       kind: "table",
       id: freshBlockId(),
       revision: 0,
       rows: Array.from({ length: rows }, () => ({
         cells: Array.from({ length: cols }, () => ({ id: freshBlockId(), blocks: [cellPara()] })),
       })),
-    }));
+    });
+    const done = insertBlockAtCaret(state, () => table);
+    return done && { ...done, selectionAfter: caret(table.rows[0]!.cells[0]!.blocks[0]!.id, 0) };
   };
 }
 
@@ -2198,6 +2820,7 @@ export function insertTable(rows: number, cols: number): Command {
 
 interface CellContext {
   table: TableBlock;
+  where: Container;
   bi: number;
   ri: number;
   ci: number;
@@ -2210,6 +2833,7 @@ function cellContext(state: EditorState): CellContext | null {
   if (loc?.kind !== "cell") return null;
   return {
     table: containerBlocks(state.doc, loc.where)[loc.bi] as TableBlock,
+    where: loc.where,
     bi: loc.bi,
     ri: loc.ri,
     ci: loc.ci,
@@ -2262,22 +2886,41 @@ function emptyCellPara(proto: Paragraph | undefined): Paragraph {
   };
 }
 
-export function insertTableRowCmd(side: "above" | "below"): Command {
+/** Where the caret's cell is in the table, counting what merged cells cover. */
+const slotOf = ({ table, ri, ci }: CellContext): GridSlot | undefined =>
+  buildTableGrid(table).slots[ri]?.find((s) => s?.ri === ri && s.ci === ci);
+
+/** An empty cell for a new row or column, in the look of the one that it grows from. */
+const emptyCellLike = (proto: TableCell | undefined): TableCell => ({
+  id: freshBlockId(),
+  blocks: [emptyCellPara(firstCellPara(proto))],
+  ...cloneCellFormat(proto),
+});
+
+/** "Below" is under the first row of a cell that is merged over several, as in Word: the cell
+ *  gets larger. Where every cell goes on there, the row wouldn't show, so it comes after them.
+ *  The caret stays in its column, or goes to the start of the row to fill it in. */
+export function insertTableRowCmd(side: "above" | "below", caretAt: "column" | "start" = "column"): Command {
   return (state) => {
     const ctx = cellContext(state);
-    if (!ctx) return null;
-    const protoRow = ctx.table.rows[ctx.ri]!;
-    const row: TableRow = {
-      cells: protoRow.cells.map((c) => ({
-        id: freshBlockId(),
-        blocks: [emptyCellPara(firstCellPara(c))],
-        ...cloneCellFormat(c),
-      })),
-    };
-    const rowIndex = side === "above" ? ctx.ri : ctx.ri + 1;
-    const caretCell = row.cells[Math.min(ctx.ci, row.cells.length - 1)]!;
+    const slot = ctx && slotOf(ctx);
+    if (!ctx || !slot) return null;
+    const lines = linesOf(ctx.table.rows, "row");
+    let rowIndex = side === "above" ? slot.originRow : slot.originRow + 1;
+    if (side === "below") while (lines[rowIndex]?.every((c, i) => c === lines[rowIndex - 1]![i])) rowIndex++;
+    const like = side === "above" ? rowIndex : rowIndex - 1;
+    const [proto, beyond] = [lines[like]!, lines[side === "above" ? like - 1 : rowIndex]];
+    // It leaves out the same columns at its start and end.
+    const gaps = Object.entries(ctx.table.rows[like]!.props?.carried ?? {}).filter(([tag]) => /^w:(?:grid|w)(?:Before|After)$/.test(tag));
+    const props = gaps.length > 0 ? { props: { carried: Object.fromEntries(gaps) } } : {};
+    const cells = [...new Set(proto)].map((c): TableCell => {
+      const colSpan = proto.filter((x) => x === c).length;
+      return { ...emptyCellLike(c), ...(colSpan > 1 ? { colSpan } : {}) };
+    });
+    const ends = proto.filter((c, i) => c !== beyond?.[i]);
+    const caretCell = cells[caretAt === "start" ? 0 : [...new Set(proto)].indexOf(ends.includes(slot.cell) ? slot.cell : ends[0])]!;
     return tr(
-      [{ type: "insertTableRow", tableId: ctx.table.id, rowIndex, row }],
+      [lineOpFor(ctx.table, { type: "insertTableRow", tableId: ctx.table.id, rowIndex, row: { cells, ...props } })],
       caret(caretCell.blocks[0]!.id, 0),
       "command",
     );
@@ -2287,60 +2930,57 @@ export function insertTableRowCmd(side: "above" | "below"): Command {
 export function insertTableColumnCmd(side: "left" | "right"): Command {
   return (state) => {
     const ctx = cellContext(state);
-    if (!ctx) return null;
-    const colIndex = side === "left" ? ctx.ci : ctx.ci + 1;
-    const cells = ctx.table.rows.map((row) => ({
-      id: freshBlockId(),
-      blocks: [emptyCellPara(firstCellPara(row.cells[ctx.ci]))],
-      ...cloneCellFormat(row.cells[ctx.ci]),
-    }));
-    const caretCell = cells[ctx.ri]!;
+    const slot = ctx && slotOf(ctx);
+    if (!ctx || !slot) return null;
+    const colIndex = side === "left" ? slot.originCol : slot.originCol + slot.colSpan;
+    const cells = linesOf(ctx.table.rows, "column")[side === "left" ? colIndex : colIndex - 1]!.map(emptyCellLike);
     return tr(
-      [{ type: "insertTableColumn", tableId: ctx.table.id, colIndex, cells }],
-      caret(caretCell.blocks[0]!.id, 0),
+      [lineOpFor(ctx.table, { type: "insertTableColumn", tableId: ctx.table.id, colIndex, cells })],
+      caret(cells[ctx.ri]!.blocks[0]!.id, 0),
       "command",
     );
   };
 }
 
 /** Caret target for after a whole table (or its last row/col) disappears. */
-function caretAfterTable(state: EditorState, bi: number): DocSelection | null {
-  const neighbor = state.doc.blocks[bi + 1] ?? state.doc.blocks[bi - 1];
+function caretAfterTable(state: EditorState, bi: number, where: Container = "body"): DocSelection | null {
+  const blocks = containerBlocks(state.doc, where);
+  const neighbor = blocks[bi + 1] ?? blocks[bi - 1];
   if (neighbor && neighbor.kind === "paragraph") return caret(neighbor.id, 0);
   return null;
 }
 
+/** Deletes the row in which the caret's cell begins, or all the columns that it is in, as Word
+ *  does. If the cell goes on in the next row, it stays, with the caret; otherwise the caret goes
+ *  to the cell before. */
+function deleteLine(state: EditorState, axis: "row" | "column"): Transaction | null {
+  const ctx = cellContext(state);
+  const slot = ctx && slotOf(ctx);
+  if (!ctx || !slot) return null;
+  const { table } = ctx;
+  const lines = linesOf(table.rows, axis);
+  const count = axis === "row" ? 1 : slot.colSpan;
+  if (lines.length <= count) return deleteTableCmd()(state);
+  const [index, place] = axis === "row" ? [slot.originRow, slot.originCol] : [slot.originCol, slot.originRow];
+  const beside = lines[index === 0 ? count : index - 1]!;
+  const stays = axis === "row" && slot.rowSpan > 1;
+  const caretPara = stays ? undefined : (firstCellPara(beside[place]) ?? firstCellPara(beside.find((c) => firstCellPara(c))));
+  const ops: Op[] = [];
+  for (let doc = state.doc, left = count; left > 0; left--) {
+    const now = tableById(doc, table.id)!;
+    const op = lineOpFor(now, axis === "row" ? { type: "removeTableRow", tableId: table.id, rowIndex: index } : { type: "removeTableColumn", tableId: table.id, colIndex: index });
+    ops.push(op);
+    doc = applyOp(doc, op).doc;
+  }
+  return tr(ops, caretPara ? caret(caretPara.id, 0) : state.selection, "command");
+}
+
 export function deleteTableRowCmd(): Command {
-  return (state) => {
-    const ctx = cellContext(state);
-    if (!ctx) return null;
-    if (ctx.table.rows.length <= 1) return deleteTableCmd()(state);
-    const targetRow = ctx.table.rows[ctx.ri === 0 ? 1 : ctx.ri - 1]!;
-    const caretPara =
-      firstCellPara(targetRow.cells[Math.min(ctx.ci, targetRow.cells.length - 1)]) ??
-      firstCellPara(targetRow.cells.find((c) => firstCellPara(c)));
-    return tr(
-      [{ type: "removeTableRow", tableId: ctx.table.id, rowIndex: ctx.ri }],
-      caretPara ? caret(caretPara.id, 0) : state.selection,
-      "command",
-    );
-  };
+  return (state) => deleteLine(state, "row");
 }
 
 export function deleteTableColumnCmd(): Command {
-  return (state) => {
-    const ctx = cellContext(state);
-    if (!ctx) return null;
-    const colCount = Math.max(...ctx.table.rows.map((r) => r.cells.length));
-    if (colCount <= 1) return deleteTableCmd()(state);
-    const row = ctx.table.rows[ctx.ri]!;
-    const caretPara = firstCellPara(row.cells[ctx.ci === 0 ? 1 : ctx.ci - 1]);
-    return tr(
-      [{ type: "removeTableColumn", tableId: ctx.table.id, colIndex: ctx.ci }],
-      caretPara ? caret(caretPara.id, 0) : state.selection,
-      "command",
-    );
-  };
+  return (state) => deleteLine(state, "column");
 }
 
 /** Find a body- or band-level table by id (cell selections are body-only today,
@@ -2400,7 +3040,8 @@ export function mergeCellsCmd(): Command {
     const grid = buildTableGrid(range.table);
     const rect = normalizeRect(grid, range.rect);
     if (rect.r0 === rect.r1 && rect.c0 === rect.c1) return null; // single cell — nothing to merge
-    const topLeft = grid.slots[rect.r0]![rect.c0]!.cell;
+    const topLeft = grid.slots[rect.r0]![rect.c0]?.cell;
+    if (!topLeft) return null; // a row that is too short
     const colSpan = rect.c1 - rect.c0 + 1;
     const rowSpan = rect.r1 - rect.r0 + 1;
     const merged: TableCell = {
@@ -2500,6 +3141,13 @@ export interface BorderEdgeFlags {
   insideV?: boolean;
 }
 
+/** Without what a file said of the continued cells of its merged ones: lines set here are for all of them. */
+function withoutContinued(row: TableRow): TableRow {
+  if (row.props?.carried?.["w:tr"] === undefined) return row;
+  const { "w:tr": _, ...carried } = row.props.carried;
+  return { ...row, props: { ...row.props, carried } };
+}
+
 /** Apply (spec) or clear (spec=null) borders on the targeted edges of every cell
  *  in the range. Each cell's physical edge is an OUTER edge when it lies on the
  *  selection perimeter and an INTERIOR edge otherwise, so the same flag set drives
@@ -2509,7 +3157,7 @@ export function setCellsBordersCmd(spec: CellBorder | null, edges: BorderEdgeFla
   return (state) => {
     const found = cellRangeFromState(state, range);
     if (!found) return null;
-    const grid = buildTableGrid(found.table);
+    const grid = buildTableGrid(withTableLines(found.table));
     const rect = normalizeRect(grid, found.rect);
     let changed = false;
     const rows = rebuildRows(grid, (cell, s) => {
@@ -2537,7 +3185,7 @@ export function setCellsBordersCmd(spec: CellBorder | null, edges: BorderEdgeFla
       return { ...cell, borders };
     });
     if (!changed) return null;
-    return tr([structureOp(found.table, rows)], state.selection, "command");
+    return tr([structureOp(found.table, rows.map(withoutContinued))], state.selection, "command");
   };
 }
 
@@ -2571,7 +3219,7 @@ export function deleteTableCmd(): Command {
     if (!ctx) return null;
     return tr(
       [{ type: "removeBlock", blockId: ctx.table.id }],
-      caretAfterTable(state, ctx.bi),
+      caretAfterTable(state, ctx.bi, ctx.where),
       "command",
     );
   };
@@ -3000,7 +3648,7 @@ export function removeBlockObject(blockId: string): Command {
       cells[loc.ci] = { ...cell, blocks: cell.blocks.filter((b) => b.id !== blockId) };
       const caretPara = firstCellPara(cells[loc.ci]);
       return tr(
-        [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { cells } }],
+        [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { ...row, cells } }],
         caretPara ? caret(caretPara.id, 0) : state.selection,
         "command",
       );
@@ -3023,43 +3671,67 @@ export function deleteImage(blockId: string): Command {
       cells[loc.ci] = { ...cell, blocks: cell.blocks.filter((b) => b.id !== blockId) };
       const caretPara = firstCellPara(cells[loc.ci]);
       return tr(
-        [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { cells } }],
+        [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { ...row, cells } }],
         caretPara ? caret(caretPara.id, 0) : state.selection,
         "command",
       );
     }
-    const bi = state.doc.blocks.findIndex((b) => b.id === blockId);
-    return tr([{ type: "removeBlock", blockId }], caretAfterTable(state, bi), "command");
+    return tr([{ type: "removeBlock", blockId }], caretAfterTable(state, loc.index, loc.where), "command");
   };
+}
+
+/** How wide a picture can be in the cell that has this paragraph. Null: it isn't in one. */
+export function cellRoomPx(doc: EditorState["doc"], blockId: string): number | null {
+  const loc = locateParagraph(doc, blockId);
+  if (loc?.kind !== "cell") return null;
+  const table = containerBlocks(doc, loc.where)[loc.bi] as TableBlock;
+  const slot = buildTableGrid(table).slots[loc.ri]?.find((s) => s?.ri === loc.ri && s.ci === loc.ci);
+  if (!slot) return null;
+  const { pageWidthPx, marginPx } = doc.section;
+  const width = table.preferredWidth?.type === "px" ? table.preferredWidth.value : pageWidthPx - marginPx.left - marginPx.right;
+  const share = effectiveFractions(table).slice(slot.originCol, slot.originCol + slot.colSpan).reduce((a, b) => a + b, 0);
+  const { left, right } = slot.cell.margin ?? { left: 7.2, right: 7.2 };
+  return Math.max(8, width * share - left - right);
 }
 
 /** Insert an image INSIDE the caret's table cell (after the caret paragraph). */
 export function insertImageInCell(src: string, widthPx: number, heightPx: number, mediaId?: string): Command {
   return (state) => {
     const sel = state.selection;
+    const temporary = selectedTemporary(state);
+    if (temporary) {
+      const { block, start, end } = temporary;
+      const taken: Op = { type: "deleteRange", blockId: block.id, start, end };
+      const made = insertImageInCell(src, widthPx, heightPx, mediaId)({ ...state, doc: applyOp(state.doc, taken).doc, selection: caret(block.id, start) });
+      return made && { ...made, ops: [taken, ...made.ops] };
+    }
     if (!sel || !isCollapsed(sel)) return null;
     const loc = locateParagraph(state.doc, sel.focus.blockId);
     if (loc?.kind !== "cell") return null;
     const table = containerBlocks(state.doc, loc.where)[loc.bi] as TableBlock;
     const row = table.rows[loc.ri]!;
     const cell = row.cells[loc.ci]!;
+    const scale = Math.min(1, cellRoomPx(state.doc, sel.focus.blockId)! / widthPx);
     const img: ImageBlock = {
       kind: "image",
       id: freshBlockId(),
       revision: 0,
       src,
-      widthPx,
-      heightPx,
+      widthPx: widthPx * scale,
+      heightPx: heightPx * scale,
       align: "center",
+      ...insertedSpacing(cell.blocks[loc.pi] as Paragraph),
     };
     // Content address so the bytes survive serialize/export (see insertImage).
     if (mediaId) img.mediaId = mediaId;
+    // At the start of the paragraph it goes in front, without an empty line. An empty paragraph
+    // stays here: the row is replaced as a whole, and what others type in it would be lost.
     const blocks = cell.blocks.slice();
-    blocks.splice(loc.pi + 1, 0, img);
+    blocks.splice(loc.pi + (sel.focus.offset === 0 ? 0 : 1), 0, img);
     const cells = row.cells.slice();
     cells[loc.ci] = { ...cell, blocks };
     return tr(
-      [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { cells } }],
+      [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { ...row, cells } }],
       sel,
       "command",
     );
@@ -3110,7 +3782,10 @@ export function setTableWidthModeAtSelectionCmd(mode: TableBlock["widthMode"]): 
   return (state) => {
     const ctx = cellContext(state);
     if (!ctx) return null;
-    return tr([{ type: "setTableWidthMode", blockId: ctx.table.id, mode }], state.selection, "command");
+    const ops: Op[] = [{ type: "setTableWidthMode", blockId: ctx.table.id, mode }];
+    // To the window means all of it.
+    if (mode === "autofitWindow" && ctx.table.preferredWidth) ops.push({ type: "setTablePreferredWidth", blockId: ctx.table.id, width: null });
+    return tr(ops, state.selection, "command");
   };
 }
 
@@ -3150,20 +3825,6 @@ export function tableAtSelection(state: EditorState): TableBlock | null {
 // Table Properties — cell vAlign / text direction, row props, table-level props
 // (issue #86). All reuse the existing setTableStructure / setRowHeight / a single
 // new setTableProps op, applied over the captured selection with free undo.
-
-/** rebuildRows that carries each source row's `props` across (the shared helper
- *  emits `{ cells }` only). Cell-property edits must NOT drop a row's height /
- *  cant-split / repeat-header. Grid rows map 1:1 to table rows. */
-function rebuildRowsKeepProps(
-  table: TableBlock,
-  grid: TableGrid,
-  mapCell: (cell: TableCell, slot: GridSlot) => TableCell,
-): TableRow[] {
-  return rebuildRows(grid, mapCell).map((row, ri) => {
-    const props = table.rows[ri]?.props;
-    return props ? { ...row, props } : row;
-  });
-}
 
 /** The grid rectangle to act on: an explicit `override` / live cell-selection /
  *  straddling text selection (via cellRangeFromState), else the single cell at
@@ -3208,7 +3869,7 @@ export function setCellVAlignCmd(
     const rect = normalizeRect(grid, found.rect);
     let changed = false;
     const clear = vAlign === null || vAlign === "top";
-    const rows = rebuildRowsKeepProps(found.table, grid, (cell, s) => {
+    const rows = rebuildRows(grid, (cell, s) => {
       if (s.originRow < rect.r0 || s.originRow > rect.r1 || s.originCol < rect.c0 || s.originCol > rect.c1) return cell;
       if (clear) {
         if (cell.vAlign === undefined) return cell;
@@ -3238,7 +3899,7 @@ export function setCellTextDirectionCmd(
     const rect = normalizeRect(grid, found.rect);
     let changed = false;
     const clear = dir === null || dir === "lrTb";
-    const rows = rebuildRowsKeepProps(found.table, grid, (cell, s) => {
+    const rows = rebuildRows(grid, (cell, s) => {
       if (s.originRow < rect.r0 || s.originRow > rect.r1 || s.originCol < rect.c0 || s.originCol > rect.c1) return cell;
       if (clear) {
         if (cell.textDirection === undefined) return cell;
@@ -3257,7 +3918,7 @@ export function setCellTextDirectionCmd(
 
 /** Toggle the boolean row props (w:cantSplit / w:tblHeader) on every row the
  *  selection covers. A falsy patch value clears the flag; an empty resulting
- *  `props` object is dropped. Reuses setTableStructure (cells are untouched, so
+ *  `props` object is dropped. One setTableRow per row (cells are untouched, so
  *  carets survive). */
 export function setRowPropsCmd(
   patch: { cantSplit?: boolean; repeatHeader?: boolean },
@@ -3266,9 +3927,9 @@ export function setRowPropsCmd(
   return (state) => {
     const rr = selectedRowRange(state, range);
     if (!rr) return null;
-    let changed = false;
-    const rows = rr.table.rows.map((row, ri) => {
-      if (ri < rr.r0 || ri > rr.r1) return row;
+    const ops: Op[] = [];
+    rr.table.rows.forEach((row, rowIndex) => {
+      if (rowIndex < rr.r0 || rowIndex > rr.r1) return;
       const props: RowProps = { ...(row.props ?? {}) };
       let rowChanged = false;
       for (const key of Object.keys(patch) as (keyof typeof patch)[]) {
@@ -3277,16 +3938,12 @@ export function setRowPropsCmd(
           if (props[key] !== undefined) { delete props[key]; rowChanged = true; }
         } else if (props[key] !== true) { props[key] = true; rowChanged = true; }
       }
-      if (!rowChanged) return row;
-      changed = true;
-      if (Object.keys(props).length === 0) {
-        const { props: _drop, ...rest } = row;
-        return rest;
-      }
-      return { ...row, props };
+      if (!rowChanged) return;
+      const { props: _drop, ...rest } = row;
+      ops.push({ type: "setTableRow", tableId: rr.table.id, rowIndex, row: Object.keys(props).length === 0 ? rest : { ...rest, props } });
     });
-    if (!changed) return null;
-    return tr([structureOp(rr.table, rows)], state.selection, "command");
+    if (ops.length === 0) return null;
+    return tr(ops, state.selection, "command");
   };
 }
 
@@ -3331,7 +3988,21 @@ export function setTablePropsAtSelectionCmd(patch: TablePropsPatch): Command {
     if (Object.keys(patch).length === 0) return null;
     const table = tableForPropsEdit(state);
     if (!table) return null;
-    return tr([{ type: "setTableProps", blockId: table.id, patch }], state.selection, "command");
+    if (patch.defaultBorders === undefined) return tr([{ type: "setTableProps", blockId: table.id, patch }], state.selection, "command");
+    // The lines of the whole table are those of its cells too, which are what is shown. A cell
+    // without any says so: one that says nothing may get the grid of a table from before.
+    const of = patch.defaultBorders ?? {};
+    const grid = buildTableGrid(table);
+    const rows = rebuildRows(grid, (cell, s) => {
+      const edges = {
+        top: s.originRow === 0 ? of.top : of.insideH,
+        bottom: s.originRow + s.rowSpan >= grid.rows ? of.bottom : of.insideH,
+        left: s.originCol === 0 ? of.left : of.insideV,
+        right: s.originCol + s.colSpan >= grid.cols ? of.right : of.insideV,
+      };
+      return { ...cell, borders: Object.fromEntries(Object.entries(edges).filter(([, line]) => line)) };
+    });
+    return tr([{ type: "setTableProps", blockId: table.id, patch }, structureOp(table, rows.map(withoutContinued))], state.selection, "command");
   };
 }
 
@@ -3383,18 +4054,19 @@ export function setCharStyle(patch: Partial<CharStyle>): Command {
  *  "Clear All Formatting" also reverts the paragraph to Normal, which the caller
  *  pairs with applyNamedStyle("Normal"). No-op on a collapsed caret. */
 export function clearCharFormatting(): Command {
-  return setCharStyle({
-    bold: false,
-    italic: false,
-    underline: false,
-    strikethrough: false,
-    color: "#202124",
-    highlightColor: undefined,
-    verticalAlign: undefined,
-    letterSpacingPx: 0,
-    link: undefined,
-  });
+  return setCharStyle(CLEARED_FORMAT);
 }
+export const CLEARED_FORMAT: Partial<CharStyle> = {
+  bold: false,
+  italic: false,
+  underline: false,
+  strikethrough: false,
+  color: "#202124",
+  highlightColor: undefined,
+  verticalAlign: undefined,
+  letterSpacingPx: 0,
+  link: undefined,
+};
 
 export type CaseMode = "upper" | "lower" | "sentence" | "title" | "toggle";
 
@@ -3428,9 +4100,66 @@ export function changeCaseCmd(mode: CaseMode): Command {
     const ops: Op[] = segments.map((s) => ({
       type: "setRuns",
       blockId: s.block.id,
-      runs: mapTextInRuns(s.block.runs, s.start, s.end, (t) => applyCase(t, mode)),
+      runs: mapTextInRuns(s.block.runs, s.start, s.end, (t) => {
+        const changed = applyCase(t, mode);
+        return changed.length === t.length ? keepTokens(t, changed) : changed;
+      }),
     }));
     return tr(ops, sel, "command");
+  };
+}
+
+/** Shift+F3: lowercase, Then Each Word, THEN ALL, and around again. At a caret, the word. */
+export function cycleCase(): Command {
+  return (state) => {
+    const sel = state.selection;
+    if (!sel) return null;
+    const at = sel.focus;
+    let range: DocSelection | null = sel;
+    if (isCollapsed(sel)) {
+      const block = blockById(state.doc, at.blockId);
+      const word = block && [...words.segment(textOfRuns(block.runs))].find((w) => w.isWordLike && at.offset >= w.index && at.offset <= w.index + w.segment.length);
+      range = word ? { anchor: { blockId: at.blockId, offset: word.index }, focus: { blockId: at.blockId, offset: word.index + word.segment.length } } : null;
+    }
+    if (!range) return null;
+    const inRange = { ...state, selection: range };
+    const text = selectedSegments(inRange).map((s) => textOfRuns(s.block.runs).slice(s.start, s.end)).join(" ").replace(TOKEN, "");
+    const mode: CaseMode = text === text.toLowerCase() ? "title" : text === text.toUpperCase() ? "lower" : "upper";
+    const change = changeCaseCmd(mode)(inRange);
+    return change && { ...change, selectionAfter: sel };
+  };
+}
+
+const SIZES_PT = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
+/** The next larger or smaller font size, as Word's buttons step. */
+export function steppedFontSize(px: number, direction: 1 | -1, by: "point" | "preset"): number {
+  const pt = Math.round(pxToPt(px) * 2) / 2;
+  const next =
+    by === "point" ? pt + direction
+    : direction > 0 ? (pt < 8 ? pt + 1 : (SIZES_PT.find((s) => s > pt) ?? (Math.floor(pt / 10) + 1) * 10))
+    : pt > 80 ? (Math.ceil(pt / 10) - 1) * 10
+    : pt <= 8 ? pt - 1
+    : SIZES_PT.filter((s) => s < pt).at(-1)!;
+  return ptToPx(Math.min(1638, Math.max(1, next)));
+}
+/** Every size in the selection by a step, so that large text stays larger than small. */
+export function stepFontSize(direction: 1 | -1, by: "point" | "preset"): Command {
+  return (state) => {
+    const segments = selectedSegments(state).filter((s) => s.end > s.start);
+    if (segments.length === 0) return null;
+    const ops: Op[] = segments.map((s) => ({
+      type: "setRuns",
+      blockId: s.block.id,
+      runs: normalizeRuns(
+        [
+          ...sliceRuns(s.block.runs, 0, s.start),
+          ...sliceRuns(s.block.runs, s.start, s.end).map((r) => ({ ...r, style: { ...r.style, fontSizePx: steppedFontSize(r.style.fontSizePx, direction, by) } })),
+          ...sliceRuns(s.block.runs, s.end, textOfRuns(s.block.runs).length),
+        ],
+        s.block.runs[0]!.style,
+      ),
+    }));
+    return tr(ops, state.selection, "command");
   };
 }
 
@@ -3475,7 +4204,7 @@ export const toggleVerticalAlign = (which: "sub" | "super"): Command =>
   toggleCharValue("verticalAlign", which);
 
 /** Set (url) or remove (null) a hyperlink. A collapsed caret expands to the
- *  word under it. */
+ *  link it is in, or else to the word under it. */
 export function setLinkCmd(url: string | null): Command {
   return (state) => {
     const sel = state.selection;
@@ -3487,12 +4216,26 @@ export function setLinkCmd(url: string | null): Command {
     const text = textOfRuns(block.runs);
     let start = 0;
     let end = 0;
-    for (const s of words.segment(text)) {
-      const sEnd = s.index + s.segment.length;
-      if (s.isWordLike && sel.focus.offset >= s.index && sel.focus.offset <= sEnd) {
-        start = s.index;
-        end = sEnd;
-        break;
+    const link = linkAtPosition(state.doc, sel.focus);
+    if (link !== null) {
+      let at = 0;
+      for (const r of block.runs) {
+        // The stretch with this link that the caret is in or at the edge of.
+        if (r.style.link !== link) {
+          if (end >= sel.focus.offset && end > start) break;
+          start = at + r.text.length;
+        }
+        at += r.text.length;
+        if (r.style.link === link) end = at;
+      }
+    } else {
+      for (const s of words.segment(text)) {
+        const sEnd = s.index + s.segment.length;
+        if (s.isWordLike && sel.focus.offset >= s.index && sel.focus.offset <= sEnd) {
+          start = s.index;
+          end = sEnd;
+          break;
+        }
       }
     }
     if (end <= start) return null;
@@ -3504,22 +4247,9 @@ export function setLinkCmd(url: string | null): Command {
   };
 }
 
-/** AutoCorrect helper: replace N chars before the collapsed caret + insert. */
-export function replaceBackAndInsert(deleteCount: number, text: string): Command {
-  return (state) => {
-    const sel = state.selection;
-    if (!sel || !isCollapsed(sel) || sel.focus.offset < deleteCount) return null;
-    const { blockId, offset } = sel.focus;
-    const at = offset - deleteCount;
-    return tr(
-      [
-        { type: "deleteRange", blockId, start: at, end: offset },
-        { type: "insertText", at: { blockId, offset: at }, text },
-      ],
-      caret(blockId, at + text.length),
-      "typing", // coalesces with the keystroke that triggered it
-    );
-  };
+/** Put linked text at the caret, or in place of the selection. */
+export function insertLink(text: string, url: string): Command {
+  return (state) => insertText(text, "command")({ ...state, pendingStyle: { ...state.pendingStyle, link: url } });
 }
 
 /** Paragraph-property patch (line spacing, indents...) over covered paragraphs. */
@@ -3569,14 +4299,17 @@ function paragraphsWithCharStyle(doc: EditorState["doc"], styleId: string): Para
   return paragraphsOf(doc).filter((p) => p.runs.some((r) => r.style.charStyleId === styleId));
 }
 
-const sheetOf = (state: EditorState): Stylesheet => state.doc.stylesheet ?? defaultStylesheet();
+export const sheetOf = (state: EditorState): Stylesheet => state.doc.stylesheet ?? defaultStylesheet();
 
 /** Restyle one paragraph to a style's RESOLVED templates: para props the style
  *  defines are set (plus the namedStyle ref); char fields the style defines are
  *  patched onto every run — direct formatting on other fields survives (Word). */
-function restyleOps(block: Paragraph, char: Partial<CharStyle>, para: Partial<ParaStyle>, styleId?: string): Op[] {
+function restyleOps(block: Paragraph, char: Partial<CharStyle>, para: Partial<ParaStyle>, styleId?: string, sheet?: Stylesheet): Op[] {
   const ops: Op[] = [];
   const paraPatch: Partial<ParaStyle> = { ...para };
+  // The number of a numbered heading goes with its style.
+  const given = sheet && block.style.namedStyle !== undefined ? resolveStyle(sheet, block.style.namedStyle).para.list : undefined;
+  if (given && !para.list && block.style.list?.listId === given.listId) paraPatch.list = undefined;
   if (styleId !== undefined) paraPatch.namedStyle = styleId;
   ops.push({ type: "setParaStyle", blockId: block.id, patch: paraPatch });
   if (Object.keys(char).length > 0) {
@@ -3602,9 +4335,39 @@ export function applyNamedStyle(styleId: string, origin: TransactionOrigin = "co
     for (const s of selectedSegments(state)) {
       if (seen.has(s.block.id)) continue;
       seen.add(s.block.id);
-      ops.push(...restyleOps(s.block, char, para, styleId));
+      ops.push(...restyleOps(s.block, char, para, styleId, sheet));
     }
     return ops.length ? tr(ops, sel, origin) : null;
+  };
+}
+
+/** What a heading level looks like that the document has no style for yet. */
+const HEADING_SIZES_PX = [24, 19, 17, 16, 15, 14];
+/** Make the paragraphs a heading of this level (1 to 6), adding the style if it is missing. */
+export function applyHeading(level: number): Command {
+  return (state) => {
+    const sheet = sheetOf(state);
+    const style = headingStyle(sheet, level);
+    if (sheet.styles.includes(style)) return applyNamedStyle(style.id)(state);
+    const { id: _new, ...spec } = style;
+    return upsertNamedStyle({ ...spec, type: "paragraph" })(state);
+  };
+}
+
+/** The document's style for a heading level, or a new one that isn't in the sheet yet. */
+export function headingStyle(sheet: Stylesheet, level: number): NamedStyle {
+  const id = `Heading${level}`;
+  // A file from another language's Word may call the style "berschrift3".
+  const own = sheet.styles.find((s) => styleType(s) === "paragraph" && (s.id === id || s.name.toLowerCase() === `heading ${level}`));
+  if (own) return own;
+  const above = sheet.styles.find((s) => s.id === `Heading${level - 1}`) ?? sheet.styles.find((s) => s.id === "Heading1");
+  return {
+    id,
+    name: `Heading ${level}`,
+    type: "paragraph",
+    basedOn: above?.id ?? sheet.defaultStyleId,
+    char: { fontSizePx: HEADING_SIZES_PX[level - 1]!, bold: true },
+    para: { spaceBeforePx: 12, spaceAfterPx: 4, keepWithNext: true },
   };
 }
 
@@ -3698,7 +4461,7 @@ const DIRECT_FORMAT_KEYS: (keyof CharStyle)[] = [
 export function hasDirectFormattingAt(doc: EditorState["doc"], pos: DocPosition): boolean {
   const block = blockById(doc, pos.blockId);
   if (!block || block.kind !== "paragraph") return false;
-  const runStyle = styleAtRuns(block.runs, pos.offset);
+  const runStyle = typingStyleAt(block.runs, pos.offset);
   if (!runStyle) return false;
   const sheet = doc.stylesheet ?? defaultStylesheet();
   const styleId = block.style.namedStyle ?? sheet.defaultStyleId;
@@ -3789,7 +4552,7 @@ export function updateStyleToSelection(styleId: string): Command {
     if (!existing) return null;
     const block = blockById(state.doc, sel.focus.blockId);
     if (!block) return null;
-    const char = styleAtRuns(block.runs, sel.focus.offset);
+    const char = typingStyleAt(block.runs, sel.focus.offset);
     if (!char) return null;
     if (styleType(existing) === "character") {
       return upsertNamedStyle({ id: styleId, name: existing.name, type: "character", char })(state);
@@ -3806,7 +4569,7 @@ export function createStyleFromSelection(name: string): Command {
     if (!sel || name.trim().length === 0) return null;
     const block = blockById(state.doc, sel.focus.blockId);
     if (!block) return null;
-    const char = styleAtRuns(block.runs, sel.focus.offset);
+    const char = typingStyleAt(block.runs, sel.focus.offset);
     if (!char) return null;
     const { namedStyle: _omit, ...para } = block.style;
     return upsertNamedStyle({ name, type: "paragraph", char, para })(state);

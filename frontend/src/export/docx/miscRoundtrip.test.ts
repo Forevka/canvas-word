@@ -144,8 +144,8 @@ describe("inline image paragraph spacing", () => {
   const inlineImage = (): ImageBlock => ({ kind: "image", id: "img0", revision: 0, src: "img1", widthPx: 150, heightPx: 110, align: "left" });
 
   it("pins the image paragraph to zero before/after and single (auto) line spacing", () => {
-    // The editor lays an image out at exactly heightPx with no paragraph spacing, so
-    // consecutive images render flush. Without an explicit spacing override the image
+    // The editor lays an image without spacing out at exactly heightPx, so consecutive
+    // images render flush. Without an explicit spacing override the image
     // w:p inherits Normal's space-after + line multiplier and Word opens an unclickable
     // gap around the image; pinning it keeps Word flush with the canvas.
     const doc: Document = { section: SECTION, blocks: [inlineImage()] };
@@ -243,6 +243,21 @@ describe("settings.xml — w:defaultTabStop + w:compat", () => {
     const out = roundTrip(doc);
     expect(out.defaultTabStopPx).toBeCloseTo(72, 1);
     expect(out.compatSettings).toEqual([{ name: "compatibilityMode", uri: "http://schemas.microsoft.com/office/word", val: "15" }]);
+  });
+
+  it("keeps the goal for the word count as a document variable, next to the file's own", () => {
+    const vars = `<w:docVars><w:docVar w:name="Client" w:val="Aspen"/></w:docVars>`;
+    const doc = runImport(docxWithSettings(vars)).doc;
+    expect(doc.wordGoal).toBeUndefined();
+    const xml = exportedSettingsXml({ ...doc, wordGoal: 20000 });
+    expect(xml.match(/<w:docVars>/g)).toHaveLength(1);
+    expect(xml).toContain('w:name="Client"');
+    const out = roundTrip({ ...doc, wordGoal: 20000 });
+    expect(out.wordGoal).toBe(20000);
+    // Without the goal, only the file's own variable is left.
+    const { wordGoal: _, ...rest } = out;
+    expect(exportedSettingsXml(rest)).toContain(vars);
+    expect(roundTrip({ section: SECTION, blocks: [para([run("hi")])], wordGoal: 900 }).wordGoal).toBe(900);
   });
 
   it("preserves w15:docId (accepting the w14 variant too)", () => {

@@ -68,6 +68,11 @@ describe("spec ⇄ instruction round-trip", () => {
   const round = (spec: FieldSpec): FieldSpec | undefined =>
     parseFieldSpec(parseFieldInstruction(buildInstruction(spec)), CHAR);
 
+  it("PAGE with plain numbers whatever the section's are", () => {
+    expect(round({ type: "PAGE", numFmt: "arabic" })).toEqual({ type: "PAGE", numFmt: "arabic" });
+    expect(evaluateField({ type: "PAGE", numFmt: "arabic" }, CHAR, ctx)).toEqual({ kind: "token", token: "{page}" }); // an older version doesn't know {page:arabic}
+  });
+
   it("PAGE with roman format", () => {
     expect(round({ type: "PAGE", numFmt: "roman" })).toEqual({ type: "PAGE", numFmt: "roman" });
   });
@@ -93,4 +98,11 @@ describe("spec ⇄ instruction round-trip", () => {
   it("custom field → no spec", () => {
     expect(parseFieldSpec(parseFieldInstruction(' MYCHART "x" '), CHAR)).toBeUndefined();
   });
+});
+
+it("shows the other text of a condition that isn't settled, if this one is empty", () => {
+  const rule = (a: string, yes: string, no: string) => evaluateIf({ type: "IF", operandA: a, op: "=", operandB: "", trueRuns: [{ text: yes, style: CHAR }], falseRuns: [{ text: no, style: CHAR }] }).map((r) => r.text).join("");
+  expect(rule("{ MERGEFIELD Company }", "Sir or Madam", "")).toBe("Sir or Madam");
+  expect(rule("{ MERGEFIELD Company }", "Sir or Madam", "{ MERGEFIELD Company }")).toBe("«Company»");
+  expect(rule("x", "Sir or Madam", "")).toBe("");
 });

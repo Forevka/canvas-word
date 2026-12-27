@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Document, Paragraph, SectionProps } from "./model/document";
 import { applyOp, type Op } from "./model/ops";
 import { textOfRuns } from "./model/text";
-import { transformOp } from "./transform";
+import { transformOp, transformOps } from "./transform";
 
 const section = (): SectionProps => ({ pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } });
 const CHAR = { fontFamily: "Georgia", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000" };
@@ -41,6 +41,12 @@ describe("transformOp — convergence (TP1)", () => {
     expect(viaA).toBe("abcXYdef"); // winner (a) before loser (b)
   });
 
+  it("text that continues what its author typed right before it stays with that, whoever was first", () => {
+    const s = docOf(para("p", "abcdef"));
+    const more: Op = { type: "insertText", at: { blockId: "p", offset: 3 }, text: "X", continues: true };
+    for (const { viaA, viaB } of [converges(s, more, ins("p", 3, "Y")), converges(s, ins("p", 3, "Y"), more)]) expect([viaA, viaB]).toEqual(["abcXYdef", "abcXYdef"]);
+  });
+
   it("insert vs delete", () => {
     const s = docOf(para("p", "abcdef"));
     const { viaA, viaB } = converges(s, ins("p", 2, "X"), del("p", 1, 4));
@@ -74,6 +80,31 @@ describe("transformOp — convergence (TP1)", () => {
     const { viaA, viaB } = converges(s, split("p", 3, "p-new"), ins("p", 5, "X"));
     expect(viaA).toBe(viaB);
     expect(viaA).toBe("abc⏎deXf");
+  });
+});
+
+describe("two who divide what was joined", () => {
+  it("divide it once, also if one has typed before", () => {
+    const s = docOf(para("p", "onetwo"));
+    const theirs = [split("p", 3, "q"), ins("q", 3, "!")];
+    for (const [first, want] of [[[split("p", 3, "q")], "one⏎two!"], [[ins("p", 1, "X"), split("p", 4, "q")], "oXne⏎two!"]] as const) {
+      expect(docText(applyMany(s, [...first, ...transformOps(theirs, first, "right")]))).toBe(want);
+    }
+  });
+});
+
+describe("two who put in the same block", () => {
+  const s = docOf(para("p", "one"), para("q", "two"));
+  const put = (index: number, block: Paragraph): Op => ({ type: "insertBlock", index, block });
+
+  it("have it once, where the first put it", () => {
+    const { viaA, viaB } = converges(s, put(0, para("m", "moved")), put(2, para("m", "moved")));
+    expect([viaA, viaB]).toEqual(["moved⏎one⏎two", "moved⏎one⏎two"]);
+  });
+
+  it("keep both if they differ, as one can have text that somebody typed", () => {
+    const { viaA, viaB } = converges(s, put(0, para("m", "moved")), put(2, para("m", "moved and typed")));
+    expect([viaA, viaB]).toEqual(["moved⏎one⏎two⏎moved and typed", "moved⏎one⏎two⏎moved and typed"]);
   });
 });
 

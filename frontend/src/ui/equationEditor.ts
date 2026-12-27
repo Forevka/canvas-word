@@ -5,6 +5,7 @@
 // what lands. Pattern mirrors ui/fieldConstructor.ts + makeFloatingDialog.
 
 import type { MathEquation } from "@cw/shared";
+import type { SurfaceManager } from "./surfaceManager";
 import { MATH_FONT_FAMILY } from "../fonts/clones";
 import { injectCssOnce } from "./styles";
 import { makeFloatingDialog } from "./floatingDialog";
@@ -16,8 +17,9 @@ import { equationBox } from "../layout/math/equationLayout";
 import { paintMathBoxCanvas } from "../paint/paintMath";
 
 export interface EquationEditorOptions {
-  /** Seed MathML when editing an existing equation; empty for a fresh insert. */
-  initialMathml?: string;
+  surfaces: SurfaceManager;
+  /** The equation to edit; none for a fresh insert. */
+  initial?: MathEquation;
   /** Called with the parsed equation when the user clicks Insert/Apply. The
    *  equation's `display` reflects the Display/Inline toggle. */
   onApply: (equation: MathEquation) => void;
@@ -84,6 +86,8 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
   backdrop.style.cssText = "position:fixed;inset:0;z-index:1001;";
   const modal = document.createElement("div");
   modal.className = "cw-eqe";
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-label", opts.editing ? "Edit equation" : "Insert equation");
   // Keep canvas selection/focus from being stolen when interacting with the panel.
   modal.addEventListener("mousedown", (e) => e.stopPropagation());
 
@@ -99,19 +103,20 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
   const body = document.createElement("div");
   body.className = "cw-eqe-body";
 
-  // Input mode: LaTeX is the friendly default for both new and existing equations
-  // (the stored MathML is converted to LaTeX to seed). If that conversion fails,
-  // fall back to showing the raw MathML so nothing is lost.
+  // LaTeX is the friendly default. If the equation can't be written so, show its MathML.
   let inputMode: InputMode = "latex";
   let seedText = "";
-  if (opts.initialMathml) {
+  if (opts.initial) {
     try {
-      seedText = mathToLatex(parseMathml(opts.initialMathml).root);
+      seedText = mathToLatex(opts.initial.root);
     } catch {
-      seedText = opts.initialMathml;
+      seedText = serializeMathml(opts.initial);
       inputMode = "mathml";
     }
   }
+  /** How the equation is written while nobody has changed it. */
+  const untouched = new Map([[inputMode, seedText.trim()]]);
+  const isUntouched = (text: string): boolean => opts.initial !== undefined && untouched.get(inputMode) === text;
 
   // Input-mode toggle (LaTeX / MathML).
   const inputRow = document.createElement("div");
@@ -131,8 +136,10 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
       const text = ta.value.trim();
       if (text) {
         try {
-          const root = inputMode === "latex" ? latexToMath(text) : parseMathml(text).root;
+          const same = opts.initial && isUntouched(text) ? opts.initial.root : undefined;
+          const root = same ?? (inputMode === "latex" ? latexToMath(text) : parseMathml(text).root);
           ta.value = val === "latex" ? mathToLatex(root) : serializeMathml({ root, display: displayMode });
+          if (same) untouched.set(val, ta.value.trim());
         } catch {
           /* unparseable in the current mode — leave the text for the user to fix */
         }
@@ -228,11 +235,14 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
   modal.append(head, body, foot);
   backdrop.appendChild(modal);
   document.body.appendChild(backdrop);
+  const surface = opts.surfaces.open({ el: backdrop, close: () => close(), kind: "dialog" });
 
   // ---- live preview --------------------------------------------------------
   function currentEquation(): MathEquation | null {
     const xml = ta.value.trim();
     if (!xml) return null;
+    // Neither way of writing says everything that an equation from Word has.
+    if (opts.initial && isUntouched(xml)) return { ...opts.initial, display: displayMode };
     try {
       const root = inputMode === "latex" ? latexToMath(xml) : parseMathml(xml).root;
       return { root, display: displayMode };
@@ -245,7 +255,7 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
     const eq = currentEquation();
     const ctx = canvas.getContext("2d");
     if (!eq || !ctx) {
-      err.textContent = eq ? "" : "Could not parse — check the syntax.";
+      err.textContent = eq || !ta.value.trim() ? "" : "Could not parse — check the syntax.";
       // Clear any stale render so a parse failure doesn't show the previous result.
       if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
       return;
@@ -272,7 +282,9 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
 
   // ---- lifecycle -----------------------------------------------------------
   const close = (): void => {
+    if (ac.signal.aborted) return;
     ac.abort();
+    surface.release();
     backdrop.remove();
   };
   x.addEventListener("click", close);
@@ -280,22 +292,16 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
   apply.addEventListener("click", () => {
     const eq = currentEquation();
     if (!eq) {
-      err.textContent = "Fix the MathML before inserting.";
+      err.textContent = ta.value.trim() ? "Correct the equation first." : "Enter an equation.";
       return;
     }
     opts.onApply(eq);
     close();
   });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); }, { signal: ac.signal, capture: true });
 
   makeFloatingDialog({ backdrop, modal, handle: head, signal: ac.signal, noDrag: ".cw-eqe-x" });
   update();
   ta.focus();
 
   return { close };
-}
-
-/** Serialize an equation back to MathML for seeding the editor when editing. */
-export function equationToMathmlString(eq: MathEquation): string {
-  return serializeMathml(eq);
 }

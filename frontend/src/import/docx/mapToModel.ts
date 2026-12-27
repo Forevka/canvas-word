@@ -8,7 +8,7 @@
 //   inline images    → block-level ImageBlock (paragraph splits around it)
 //   images in cells  → ImageBlock inside the cell's block list (incl. anchored/floating)
 
-import { CARRIED_OBJECT, type CarriedObject } from "@cw/shared";
+import { type MathRow, BIBLIOGRAPHY_BLOCK, CARRIED_OBJECT, type CarriedObject, CUT_AS_IN_WORD } from "@cw/shared";
 import type {
   Block,
   BookmarkRange,
@@ -16,23 +16,24 @@ import type {
   ColumnEntry,
   DocPosition,
   EmphasisMark,
+  EquationBlock,
   ImageBlock,
   PageBorderEdge,
   PageBorders,
   ParaStyle,
   LineNumbering,
+  ObjectSpacing,
   Paragraph,
   Run,
   SdtProps,
   RowProps,
-  SectionBreakType,
   SectionPatch,
   SectionProps,
   ShapeBlock,
   ShapeDash,
   ShapePath,
   ShapePreset,
-  ShapeStroke,
+  ShapeStroke, ShapeTextBody,
   TabAlign,
   TableBlock,
   TableCell,
@@ -41,14 +42,19 @@ import type {
   TabStop,
   UnderlineStyle,
 } from "@cw/shared";
-import type { NamedStyle, Stylesheet } from "@cw/shared";
+import { hasRtlChars } from "../../layout/bidi";
+import type { Carried, NamedStyle, Stylesheet } from "@cw/shared";
 import type { ListDefinition, ListLevel, ListNumberFormat } from "@cw/shared";
 import type { TableCond, TableCondProps, TableStyle } from "@cw/shared";
-import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, normalizeRuns, textOfRuns } from "@cw/shared";
-import { cellBordersFromIR, paraBordersFromIR, resolveCellBorders, runBorderFromIR, tableBordersFromIR, type BorderSources, type CellPosition } from "./borders";
+import { namesEastAsianFont } from "../../fonts/naturalHeights";
+import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, holdsEmptySdt, isHiddenParagraph, normalizeRuns, objectSpacing, PLAIN_LINK, textOfRuns, fontNames } from "@cw/shared";
+import { cellBordersFromIR, mergeBorders, paraBordersFromIR, resolveCellBorders, runBorderFromIR, tableBordersFromIR, type BorderSources, type CellPosition } from "./borders";
+import { carriedAnchor, toItsSide } from "./anchor";
+import { HOLDS, indentXml, listPlace, LOOSE, NOT_DEFAULT, PIECE, SYMBOL_BULLETS, LINES_READ } from "./carry";
 import type { MediaStore } from "./media";
 import type { NumberingData } from "./numbering";
-import type { ResolvedTableStyle, StyleResolver, StylesData } from "./styles";
+import { carriedGrid, columnsOfCells } from "./tableWidth";
+import type { ResolvedTableStyle, StyleResolver, StylesData, TableLayer, TableLayers } from "./styles";
 import type {
   IRBlock,
   IRBorders,
@@ -65,8 +71,12 @@ import type {
   IRTable,
   IRTableCell,
 } from "./types";
-import { WarningSink } from "./types";
+import { EMBEDDED_SKIPPED, WarningSink } from "./types";
+import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 import { emuToPx, halfPointsToPx, marginTwipsToPx, round2, round4, twipsToPx } from "./units";
+
+/** Word's w:header and w:footer when a section has none. */
+const DEFAULT_BAND_DISTANCE_PX = 48;
 
 const PAGE_BORDER_STYLES = new Set(["single", "double", "dashed", "dotted", "thick", "none"]);
 
@@ -96,13 +106,12 @@ function irPageBordersToModel(b: IRPageBorders): PageBorders {
   const edge = (e: IRPageBorders["top"]): PageBorderEdge | undefined => {
     if (!e) return undefined;
     const style = (PAGE_BORDER_STYLES.has(e.style) ? e.style : "single") as PageBorderEdge["style"];
-    const out: PageBorderEdge = {
+    return {
       style,
       widthPx: e.sz !== undefined ? round2(e.sz / 6) : 1, // w:sz is eighth-points
       color: !e.color || e.color === "auto" ? "#000000" : `#${e.color}`,
+      spacePx: round2(((e.space ?? 0) * 96) / 72), // w:space is points
     };
-    if (e.space !== undefined) out.spacePx = round2((e.space * 96) / 72); // w:space is points
-    return out;
   };
   const out: PageBorders = { offsetFrom: b.offsetFrom ?? "page" };
   const top = edge(b.top);
@@ -154,12 +163,6 @@ const DEFAULT_PARA: ParaStyle = {
   indentLeftPx: 0,
 };
 
-/** Word's default cell margins (TableNormal): 0 top/bottom, 108 twips (~7.2px)
- *  left/right. The base each table's w:tblCellMar and each cell's w:tcMar
- *  override per side. Vertical is intentionally 0 — a single-line row is only as
- *  tall as its line, which is why a symmetric pad makes Word tables too tall. */
-const WORD_CELL_MARGIN_TWIPS = { top: 0, right: 108, bottom: 0, left: 108 } as const;
-
 /** US Letter at 96dpi, 1in margins — matches sampleDoc. */
 const DEFAULT_SECTION: SectionProps = {
   pageWidthPx: 816,
@@ -170,7 +173,8 @@ const DEFAULT_SECTION: SectionProps = {
 export interface Mapper {
   /** Map a block list (document body, header story, footer story). resolveLink
    *  resolves that part's hyperlink rels (body and bands have separate rels). */
-  mapBlocks(blocks: IRBlock[], media: MediaStore, resolveLink?: LinkResolver): Block[];
+  /** `body`: these are the blocks of the document itself, which has pages to begin. */
+  mapBlocks(blocks: IRBlock[], media: MediaStore, resolveLink?: LinkResolver, body?: boolean): Block[];
   mapSection(section: IRSection | null): SectionProps;
   /** The editor assumes at least one block (the caret needs a home). */
   emptyParagraph(): Paragraph;
@@ -184,8 +188,12 @@ export interface Mapper {
   /** Endnotes referenced (in document order) — the pipeline maps their bodies
    *  into Document.endnotes. `noteId` is the model key, `docxId` the source id. */
   endnoteRefs(): { docxId: string; noteId: string }[];
-  /** The first `TOC` field's block id + verbatim instruction, or undefined. */
-  tocField(): { blockId: string; instruction: string } | undefined;
+  /** The sections before the last one that were kept, for their headers and footers. */
+  keptSections(): { props: IRParaProps; patch: SectionPatch }[];
+  /** The `TOC` fields in order: verbatim instruction, and the blocks of their results. */
+  tocFields(): { instruction: string; blockIds: string[] }[];
+  /** The ids of tables without a width, which are as wide as their columns. */
+  asWideAsColumns: ReadonlySet<string>;
 }
 
 /** Cell/table/table-style shading cascade pick (issue #150): return the first
@@ -199,34 +207,43 @@ function firstDefinedShd(...layers: (string | null | undefined)[]): string | nul
 
 export function createMapper(
   warnings: WarningSink,
-  resolver: StyleResolver,
+  styles: StyleResolver,
+  tableLayers: TableLayers,
   sdts: Record<string, IRSdtProps> = {},
   numbering: NumberingData = new Map(),
   tableStyle: (styleId: string) => ResolvedTableStyle = () => ({}),
-  /** The document (body) section's page size in twips — section breaks that
-   *  match it are geometry-preserving and flow rather than forcing a page. */
-  refPgSize?: { w: number; h: number },
-  /** The document (body) section's non-inheriting OWN properties (line numbering,
-   *  page-number restart). The body sectPr describes the LAST section, so it's the
-   *  "following section" for the final in-paragraph break — used to stop those
-   *  properties bleeding backward across a dropped break (see sectionOwnBleeds). */
-  refSectionOwn?: { lineNumbering?: IRLineNumbering | undefined; pageNumberStart?: number | undefined },
+  /** The last section, and the paragraphs that end the others. */
+  lastSection: IRSection | null = null,
+  endsOfSections: readonly IRParaProps[] = [],
+  tableIndent: (styleId: string | undefined) => number | undefined = () => undefined,
+  /** Before Word 2013 a table's indent is where its text begins, and not its edge. */
+  indentOfText = false,
 ): Mapper {
   // Import-distinct id prefix: commands.ts mints `n…`, sampleDoc `b…`.
   let nextId = 0;
   const id = (): string => `i${nextId++}`;
 
-  // Bookmark markers resolved to model positions, keyed by w:id; paired into
-  // ranges in bookmarks(). Start carries the name; end may live in a later block.
-  const bookmarkStarts = new Map<string, { name: string; pos: DocPosition }>();
-  const bookmarkEnds = new Map<string, DocPosition>();
+  // In a cell the style of its table counts too.
+  let inCell: TableLayer | undefined;
+  const resolver: StyleResolver = { ...styles, run: (p, direct) => styles.run(p, direct, inCell), para: (direct) => styles.para(direct, inCell) };
+
+  // Bookmarks with their place in the model. The end may be in a later block than the start, and
+  // is found by the w:id. In each part these are its own (`media` is that of the part), and where
+  // two have the same one, an end is that of the last one before it that is open.
+  const asWideAsColumns = new Set<string>();
+  const bookmarks: { name: string; start: DocPosition; end?: DocPosition }[] = [];
+  const openBookmarks = new Map<MediaStore, Map<string, typeof bookmarks>>();
 
   // Footnote markers numbered sequentially in document order (docx id → number),
   // matching the editor's renumber convention. The pipeline maps the referenced
   // bodies into Document.footnotes keyed by `fn<docxId>`.
   const footnoteNum = new Map<string, string>();
   const footnoteOrder: string[] = [];
-  const footnoteNumber = (docxId: string): string => {
+  const footnoteNumber = (docxId: string, own?: boolean): string => {
+    if (own) {
+      if (!footnoteOrder.includes(docxId)) footnoteOrder.push(docxId);
+      return "";
+    }
     let num = footnoteNum.get(docxId);
     if (num === undefined) {
       num = String(footnoteNum.size + 1);
@@ -241,7 +258,11 @@ export function createMapper(
   // Document.endnotes keyed by `en<docxId>`.
   const endnoteNum = new Map<string, string>();
   const endnoteOrder: string[] = [];
-  const endnoteNumber = (docxId: string): string => {
+  const endnoteNumber = (docxId: string, own?: boolean): string => {
+    if (own) {
+      if (!endnoteOrder.includes(docxId)) endnoteOrder.push(docxId);
+      return "";
+    }
     let num = endnoteNum.get(docxId);
     if (num === undefined) {
       num = String(endnoteNum.size + 1);
@@ -271,6 +292,7 @@ export function createMapper(
   const documentChar = mapCharStyle(resolver.run(undefined, {}));
   const documentPara = mapParaStyle(resolver.para({}));
 
+  const bibliography = (all: boolean): Block => ({ kind: "custom", id: id(), revision: 0, customType: BIBLIOGRAPHY_BLOCK, data: all ? { all } : {} });
   const emptyParagraph = (): Paragraph => ({
     kind: "paragraph",
     id: id(),
@@ -282,10 +304,11 @@ export function createMapper(
   /** Apply list membership to a resolved paragraph style. The engine ADDS the
    *  list level's indent to the paragraph's own (engine.ts ~L446), so subtract
    *  the level indent here to avoid double-counting; the marker hang is handled
-   *  by the level's hangingPx, so zero the paragraph's first-line indent.
+   *  by the level's hangingPx, so zero the paragraph's first-line indent. An indent
+   *  that can't be said so is kept as it was read (see `listPlace`).
    *  Returns the level indent (px) so soft-break continuation lines — which
    *  drop list membership — can restore it and stay aligned under the item. */
-  const applyListMembership = (style: ParaStyle, ref: IRParaProps["list"]): number => {
+  const applyListMembership = (style: ParaStyle, { list: ref, indentLeftTwips: left, indentFirstLineTwips: first }: IRParaProps): number => {
     // Tri-state (issue #152): null = explicit numId=0 removal (opt out of an
     // inherited style list) — record the marker so export re-emits it; undefined =
     // simply not in a list (inherit).
@@ -302,250 +325,120 @@ export function createMapper(
     style.list = { listId: ref.numId, level: ref.level };
     const lvl = def.levels[Math.min(ref.level, def.levels.length - 1)];
     const levelIndentPx = lvl ? lvl.indentLeftPx : 0;
-    style.indentLeftPx = Math.max(0, round2(style.indentLeftPx - levelIndentPx));
+    const added = left === undefined ? 0 : round2(style.indentLeftPx - levelIndentPx);
+    if (added < 0 || (first !== undefined && style.indentFirstLinePx !== -(lvl?.hangingPx ?? 0))) {
+      const px = { indentLeftPx: left === undefined ? levelIndentPx : style.indentLeftPx, indentRightPx: style.indentRightPx ?? 0, indentFirstLinePx: first === undefined ? -(lvl?.hangingPx ?? 0) : style.indentFirstLinePx };
+      style.carried = { ...style.carried, "w:ind": indentXml(px), "w:numPr": listPlace(style.list) };
+    }
+    style.indentLeftPx = Math.max(0, added);
     style.indentFirstLinePx = 0;
     return levelIndentPx;
   };
 
-  const sectionChangesGeometry = (props: IRParaProps): boolean => {
-    const sz = props.sectionPgSize;
-    return !!sz && !!refPgSize && (sz.w !== refPgSize.w || sz.h !== refPgSize.h);
-  };
+  /** The section that ends at a paragraph, read like the last one. */
+  const sectionOf = (p: IRParaProps): SectionProps =>
+    mapSection({
+      ...(p.sectionPgSize ? { pageWidthTwips: p.sectionPgSize.w, pageHeightTwips: p.sectionPgSize.h } : {}),
+      ...(p.sectionMarginTwips ? { marginTwips: p.sectionMarginTwips } : {}),
+      ...(p.sectionHeaderDistTwips !== undefined ? { headerDistTwips: p.sectionHeaderDistTwips } : {}),
+      ...(p.sectionFooterDistTwips !== undefined ? { footerDistTwips: p.sectionFooterDistTwips } : {}),
+      ...(p.sectionColumns ? { columns: p.sectionColumns } : {}),
+      ...(p.sectionPageNumberStart !== undefined ? { pageNumberStart: p.sectionPageNumberStart } : {}),
+      ...(p.sectionPageNumberFormat ? { pageNumberFormat: p.sectionPageNumberFormat } : {}),
+      ...(p.sectionPgBorders ? { pageBorders: p.sectionPgBorders } : {}),
+      ...(p.sectionLineNumbering ? { lineNumbering: p.sectionLineNumbering } : {}),
+      ...(p.sectionCarried ? { carried: p.sectionCarried } : {}),
+      ...(p.sectionBreak === "continuous" ? { breakType: p.sectionBreak } : p.sectionBreakType ? { breakType: p.sectionBreakType } : {}),
+    });
+  const last = mapSection(lastSection);
+  const sections = [...endsOfSections.map(sectionOf), last];
+  const indexOf = new Map(endsOfSections.map((p, i) => [p, i]));
 
-  /** A section worth its own page+geometry: different page size, newspaper
-   *  columns, or a page-number restart. (A bare footer/header switch with the
-   *  same geometry flows instead — see mapBlocks.) */
-  const sectionIsDistinct = (props: IRParaProps): boolean =>
-    sectionChangesGeometry(props) ||
-    !!props.sectionColumns ||
-    props.sectionPageNumberStart !== undefined ||
-    !!props.sectionPgBorders ||
-    // An even/odd page-parity break or line numbering is a real, page-breaking
-    // section even when the geometry is identical to the document section.
-    props.sectionBreakType === "evenPage" ||
-    props.sectionBreakType === "oddPage" ||
-    !!props.sectionLineNumbering;
-
-  /** Build a SectionPatch from a section-ending paragraph's geometry/columns. */
-  const buildSectionPatch = (props: IRParaProps): SectionPatch => {
-    const patch: SectionPatch = {};
-    if (props.sectionPgSize) {
-      patch.pageWidthPx = round2(twipsToPx(props.sectionPgSize.w));
-      patch.pageHeightPx = round2(twipsToPx(props.sectionPgSize.h));
-    }
-    if (props.sectionMarginTwips) {
-      patch.marginPx = marginTwipsToPx(props.sectionMarginTwips);
-    }
-    if (props.sectionColumns) patch.columns = irColumnsToModel(props.sectionColumns);
-    if (props.sectionPageNumberStart !== undefined) patch.pageNumberStart = props.sectionPageNumberStart;
-    if (props.sectionHeaderDistTwips !== undefined) patch.headerDistancePx = round2(twipsToPx(props.sectionHeaderDistTwips));
-    if (props.sectionFooterDistTwips !== undefined) patch.footerDistancePx = round2(twipsToPx(props.sectionFooterDistTwips));
-    if (props.sectionPgBorders) patch.pageBorders = irPageBordersToModel(props.sectionPgBorders);
-    if (props.sectionLineNumbering) patch.lineNumbering = irLineNumberingToModel(props.sectionLineNumbering);
-    if (props.sectionCarried) patch.carried = props.sectionCarried;
-    return patch;
-  };
+  /** A section other than the last. What it leaves out would be that of the last one here, and
+   *  isn't in Word. */
+  const patchOf = ({ breakType: _, ...own }: SectionProps): SectionPatch => ({
+    ...own,
+    ...(last.columns && !own.columns ? { columns: null } : {}),
+    ...(last.pageBorders && !own.pageBorders ? { pageBorders: { offsetFrom: "page" } } : {}),
+    ...(last.headerDistancePx !== undefined && own.headerDistancePx === undefined ? { headerDistancePx: DEFAULT_BAND_DISTANCE_PX } : {}),
+    ...(last.footerDistancePx !== undefined && own.footerDistancePx === undefined ? { footerDistancePx: DEFAULT_BAND_DISTANCE_PX } : {}),
+  });
 
   const lastParagraphOf = (mapped: Block[]): Paragraph | undefined => {
     for (let i = mapped.length - 1; i >= 0; i--) if (mapped[i]!.kind === "paragraph") return mapped[i] as Paragraph;
     return undefined;
   };
 
+  const keptSections: { props: IRParaProps; patch: SectionPatch }[] = [];
+
   // The first TOC field's anchor (block id + instruction), captured as blocks are
   // mapped (a paragraph may split into several blocks, so an ordinal can't find it).
-  let tocAnchor: { blockId: string; instruction: string } | undefined;
+  const tocBlocks = new Map<{ instruction: string }, string[]>();
 
-  const mapBlocks = (blocks: IRBlock[], media: MediaStore, resolveLink: LinkResolver = NO_LINKS): Block[] => {
+  const mapBlocks = (blocks: IRBlock[], media: MediaStore, resolveLink: LinkResolver = NO_LINKS, body = false): Block[] => {
     const out: Block[] = [];
-    // A paragraph carrying w:sectPr ends a section (OOXML: its props describe the
-    // section ending there). A *distinct* section (different geometry/columns/page
-    // numbering) becomes a real ParaStyle.sectionBreak on that paragraph — the
-    // engine pages and applies the geometry. But these generated reports emit a
-    // Next Page break wherever only the footer changes (dozens, identical
-    // geometry); a spec-literal page break would strand half of every page, so
-    // those FLOW — unless the next section opens with a heading (a real chapter
-    // boundary), which page-breaks. "continuous" never breaks.
-    let pending = false;
-    // The first page-type section break ends the title/cover page, which always
-    // stands alone — force it even though its new section (the Letter of
-    // Transmittal) opens with an address rather than a heading. Gated on the cover
-    // actually holding content (its title image/text), so a leading bare section
-    // break with nothing before it still flows.
-    let pendingForce = false;
-    let seenPageSection = false;
-    let coverHasContent = false;
-    const hasRealContent = (bs: Block[]): boolean =>
-      bs.some((b) => b.kind !== "paragraph" || b.runs.some((r) => r.text.trim().length > 0 && !r.style.hidden));
-
-    // Backward attribution: a w:sectPr describes the section it CLOSES, so whether a
-    // heading starts a new page depends on ITS OWN section's type — the NEXT sectPr,
-    // not the one before it. The forward `pending` above breaks the section AFTER a
-    // page-type break, which silently misses a heading-led page-type section sitting
-    // behind a "continuous" break (e.g. a full-page map between two chapters). We
-    // track where the current section began and its first visible line so, when the
-    // section closes as page-type, the break can land on that title directly.
-    let sectionStartBi = 0;
-    let sectionFirstVisible: Paragraph | null = null;
-    const firstVisiblePara = (bs: Block[]): Paragraph | undefined => {
-      for (const b of bs)
-        if (b.kind === "paragraph" && b.runs.some((r) => r.text.trim().length > 0 && !r.style.hidden)) return b;
-      return undefined;
-    };
-
-    // The non-inheriting OWN properties (line numbering, page-number restart) of
-    // the section that FOLLOWS the break ending at `afterIndex`: the next
-    // section-ending paragraph, or this body section when none follows. A
-    // geometry-preserving break is normally dropped and its section flowed into
-    // that following one — but these properties never inherit (see
-    // effectiveSection), so if the following section declares one this section
-    // lacks it would bleed BACKWARD across the merged boundary (e.g. line numbers
-    // appearing on every page before a line-numbered section).
-    //
-    // Only PAGE-type breaks are materialized (a "continuous" break is dropped and
-    // its OWN properties with it), so only a page break's OWN property can actually
-    // bleed backward. Skip continuous breaks here: otherwise a downstream continuous
-    // page-number restart — which we don't even keep — would spuriously force THIS
-    // (geometry-identical) break to materialize and page-break, stranding the next
-    // section's content (e.g. the Effective Age table pushed off the Flood Map page).
-    const nextSectionOwn = (
-      afterIndex: number,
-    ): { lineNumbering?: IRLineNumbering | undefined; pageNumberStart?: number | undefined } => {
-      for (let i = afterIndex + 1; i < blocks.length; i++) {
-        const b = blocks[i]!;
-        if (b.kind === "paragraph" && b.props.sectionBreak === "page") {
-          return { lineNumbering: b.props.sectionLineNumbering, pageNumberStart: b.props.sectionPageNumberStart };
-        }
-      }
-      return { lineNumbering: refSectionOwn?.lineNumbering, pageNumberStart: refSectionOwn?.pageNumberStart };
-    };
-    /** A geometry-preserving break must still be materialized (not flowed) when the
-     *  section it closes differs from the following section in a non-inheriting OWN
-     *  property — otherwise dropping the boundary lets that property bleed backward. */
-    const sectionOwnBleeds = (props: IRParaProps, bi: number): boolean => {
-      const next = nextSectionOwn(bi);
-      return (
-        JSON.stringify(props.sectionLineNumbering ?? null) !== JSON.stringify(next.lineNumbering ?? null) ||
-        (props.sectionPageNumberStart ?? null) !== (next.pageNumberStart ?? null)
-      );
-    };
-
-    // Looking PAST blank/hidden lead-in paragraphs, does the section beginning
-    // after `afterIndex` open with a real section title? These generated reports
-    // format titles directly (bold/centered) rather than with a Heading style, so
-    // isHeading misses them — but Word always bookmarks a section title for its
-    // TOC (_Toc<n> targets, or the TOC's own _Part_TOC anchor). A titled section
-    // starts a new page (Word's Next Page break); plain continuing body text
-    // after a footer-only break flows. Hidden-anchor paragraphs (w:vanish text,
-    // dropped on import) are skipped here via the IR's vanish flag.
-    const isHeadingLedSection = (afterIndex: number): boolean => {
-      for (let i = afterIndex + 1; i < blocks.length; i++) {
-        const b = blocks[i]!;
-        if (b.kind !== "paragraph") return false; // opens with a table/image, not a title
-        const visible = b.inlines.some(
-          (inl) => inl.kind === "run" && inl.text.trim().length > 0 && !inl.props.vanish,
-        );
-        if (!visible) continue; // blank line or hidden anchor — keep looking
-        if (resolver.isHeading(b.props.styleId)) return true;
-        return (b.bookmarks ?? []).some((n) => /toc/i.test(n));
-      }
-      return false;
-    };
-
-    for (let bi = 0; bi < blocks.length; bi++) {
-      const irBlock = blocks[bi]!;
+    let section = 0;
+    for (const irBlock of blocks) {
+      const start: Paragraph[] = [];
       const mapped: Block[] =
         irBlock.kind === "paragraph"
-          ? mapParagraph(irBlock, media, resolveLink)
-          : irBlock.kind === "math"
-            ? [{ kind: "equation", id: id(), revision: 0, equation: { root: irBlock.root, display: irBlock.display }, align: irBlock.align ?? "center", ...(irBlock.scale !== undefined ? { scale: irBlock.scale } : {}) }]
+          ? mapParagraph(irBlock, media, resolveLink, body ? start : undefined)
+            : irBlock.kind === "bibliography"
+            ? [bibliography(irBlock.all)]
             : [mapTable(irBlock, media, resolveLink)];
 
-      // Custom-field membership: an IR block in a field's result region stamps its
-      // fieldId onto every model block it produced (a paragraph may split).
+      // Custom-field membership of what doesn't say so itself. What does: see markRegions.
       if (irBlock.fieldId) for (const b of mapped) b.fieldId = irBlock.fieldId;
+      if (body) for (const b of mapped) toItsSide(b, sections[section]!);
 
       // Block-level content-control ancestry: stamp every produced model block.
       if (irBlock.sdtPath) for (const b of mapped) b.sdtPath = irBlock.sdtPath;
 
-      // TOC field anchor: record the real model block (first one this paragraph
-      // produced) so a headless render places the built TOC exactly here.
-      if (irBlock.kind === "paragraph" && irBlock.tocField !== undefined && tocAnchor === undefined) {
-        const p = mapped.find((b): b is Paragraph => b.kind === "paragraph") ?? mapped[0];
-        if (p) tocAnchor = { blockId: p.id, instruction: irBlock.tocField };
+      // TOC field anchor: record the real model blocks (paragraphs first) so a headless
+      // render places the built TOC exactly here.
+      if (irBlock.kind === "paragraph" && irBlock.tocField && mapped.length > 0) {
+        const paras = mapped.filter((b) => b.kind === "paragraph");
+        const ids = tocBlocks.get(irBlock.tocField) ?? [];
+        for (const b of paras.length > 0 ? paras : mapped) ids.push(b.id);
+        tocBlocks.set(irBlock.tocField, ids);
       }
 
-      // Resolve a pending (same-geometry) section break against this block.
-      // Blank/hidden lead-in paragraphs are skipped so the break lands on the
-      // section's first VISIBLE line (the title), not an empty anchor above it.
-      if (pending && mapped.length > 0) {
-        const first = mapped[0]!;
-        // Hidden runs count as blank — a w:vanish anchor paragraph is invisible.
-        const empty = first.kind === "paragraph" && first.runs.every((r) => r.text.length === 0 || r.style.hidden);
-        if (!empty) {
-          const heading = irBlock.kind === "paragraph" && resolver.isHeading(irBlock.props.styleId);
-          if (heading || pendingForce) {
-            if (first.kind === "paragraph") first.style.pageBreakBefore = true;
-            else mapped.unshift({ ...emptyParagraph(), style: { ...documentPara, pageBreakBefore: true } });
-          }
-          pending = false;
-          pendingForce = false;
+      const index = irBlock.kind === "paragraph" ? indexOf.get(irBlock.props) : undefined;
+      if (irBlock.kind === "paragraph" && index !== undefined) {
+        section = index + 1;
+        // OOXML: the w:sectPr of a paragraph, the type of the break included, describes the
+        // section that ends there. So does sectionBreak (engine pages at the next block).
+        let carrier = lastParagraphOf(mapped);
+        // An empty paragraph in front of a continuous section takes no room in Word, but
+        // does here.
+        const before = out[out.length - 1];
+        if (sections[index + 1]!.breakType === "continuous" && before?.kind === "paragraph" && !before.style.sectionBreak && mapped.length === 1 && carrier === mapped[0] && holdsNothing(irBlock)) {
+          carrier = before;
+          if (textOfRuns(before.runs) === "") before.style.carried = { ...before.style.carried, [HOLDS]: "folded" };
+          mapped.length = 0;
         }
-        // empty paragraph: keep pending and look past it for the real section start
-      }
-
-      // Does THIS paragraph end a (page-type) section?
-      if (irBlock.kind === "paragraph" && irBlock.props.sectionBreak === "page") {
-        const props = irBlock.props;
-        // Break THIS closing section's own title when it's titled — covers the
-        // heading-led page section the forward `pending` misses behind a preceding
-        // "continuous" break (e.g. FLOOD MAP / ZONING sit behind a continuous sectPr,
-        // yet their section closes with a page-type break). Runs for BOTH a
-        // materialized (distinct) and a flowed break: a distinct closing break used to
-        // skip this and stranded the title at the bottom of the previous page. Never
-        // the document's first section (it can't break).
-        if (sectionStartBi > 0 && sectionFirstVisible && isHeadingLedSection(sectionStartBi - 1)) {
-          sectionFirstVisible.style.pageBreakBefore = true;
+        if (!carrier) {
+          carrier = emptyParagraph();
+          if (mapped.length > 0) carrier.style.carried = { [HOLDS]: "before" };
+          mapped.push(carrier);
         }
-        if (sectionIsDistinct(props) || sectionOwnBleeds(props, bi)) {
-          // Apply the section's geometry: sectionBreak sits on the paragraph that
-          // ENDS the section (engine pages at the next block).
-          let carrier = lastParagraphOf(mapped);
-          if (!carrier) {
-            carrier = emptyParagraph();
-            mapped.push(carrier);
-          }
-          const breakType: SectionBreakType = props.sectionBreakType ?? "nextPage";
-          carrier.style.sectionBreak = { type: breakType, props: buildSectionPatch(props) };
-          pending = false;
-        } else {
-          if (props.sectionHasBands) {
-            warnings.add(
-              "section-bands-flattened",
-              "Per-section headers/footers on geometry-preserving section breaks were not applied (the document section's are used).",
-            );
-          }
-          pending = true;
-          // Break out of the section when it's the cover→body boundary OR the new
-          // section opens with a real title (heading style / TOC-bookmarked) —
-          // Word's Next Page behavior for titled sections (TOC, Flood Map, …).
-          pendingForce = (!seenPageSection && coverHasContent) || isHeadingLedSection(bi);
-        }
-        seenPageSection = true;
+        const patch = patchOf(sections[index]!);
+        carrier.style.sectionBreak = { type: sections[index]!.breakType ?? "nextPage", props: patch };
+        keptSections.push({ props: irBlock.props, patch });
       }
-      // Section boundary (page OR continuous): the next block opens a new section, so
-      // reset the title tracker; otherwise remember this section's first visible line.
-      if (irBlock.kind === "paragraph" && irBlock.props.sectionBreak !== undefined) {
-        sectionStartBi = bi + 1;
-        sectionFirstVisible = null;
-      } else if (!sectionFirstVisible) {
-        sectionFirstVisible = firstVisiblePara(mapped) ?? null;
-      }
-      out.push(...mapped);
-      if (!seenPageSection) coverHasContent ||= hasRealContent(mapped);
+      for (const s of start) out.push({ ...s, ...(irBlock.fieldId ? { fieldId: irBlock.fieldId } : {}), ...(irBlock.sdtPath ? { sdtPath: irBlock.sdtPath } : {}) });
+      for (const m of mapped) out.push(m);
     }
     keepHeadingWithFollowingFigure(out);
+    out.forEach((b, i) => {
+      if (b.kind === "paragraph" && i > 0 && out[i - 1]!.kind !== "paragraph" && resolver.isCaption(b.style.namedStyle)) b.style.carried = { ...b.style.carried, [LOOSE]: b.style.carried?.[LOOSE] ? "before next" : "before" };
+    });
     return out;
   };
+
+  /** An empty paragraph that is there only for its w:sectPr. */
+  const holdsNothing = (p: IRBlock): boolean =>
+    p.kind === "paragraph" && p.inlines.length === 0 && !p.bookmarks?.length && !p.fieldId && !p.sdtPath && p.tocField === undefined && !p.props.pageBreakBefore && !p.props.list;
 
   /** Don't strand a section heading above its figure: when a heading is followed
    *  — through only blank lines and a short caption — by an image or table, mark
@@ -578,55 +471,115 @@ export function createMapper(
         between.push(b);
       }
       if (figureAt < 0) continue;
-      h.style.keepWithNext = true;
-      for (const cap of between) cap.style.keepWithNext = true;
+      for (const p of [h, ...between]) {
+        if (p.style.keepWithNext) continue;
+        p.style.keepWithNext = true;
+        p.style.carried = { ...p.style.carried, [LOOSE]: "next" };
+      }
     }
   };
 
   // -------------------------------------------------------------------------
   // Paragraphs
 
-  /** One IR paragraph maps to 1..N model blocks: soft breaks split it (the
-   *  model has no intra-paragraph line break), and inline images surface as
-   *  block-level ImageBlocks between the text fragments. */
-  function mapParagraph(ir: IRParagraph, media: MediaStore, resolveLink: LinkResolver): Block[] {
+  /** One IR paragraph maps to 1..N model blocks: page and column breaks split it, and
+   *  inline images surface as block-level ImageBlocks between the text fragments. In the body,
+   *  one that begins with a block and is to begin a new page has a paragraph for that in
+   *  front of it, which goes to `start`. */
+  function mapParagraph(ir: IRParagraph, media: MediaStore, resolveLink: LinkResolver, start?: Paragraph[]): Block[] {
     const effPara = resolver.para(ir.props);
     const style = mapParaStyle(effPara);
     if (ir.carried) style.carried = ir.carried;
-    const listLevelIndentPx = applyListMembership(style, effPara.list);
+    const listLevelIndentPx = applyListMembership(style, effPara);
     // Empty paragraphs take the paragraph MARK's formatting (w:pPr/w:rPr over
     // the style cascade) — that's what sizes the empty line in Word.
     const markChar = mapCharStyle(resolver.run(ir.props.styleId, ir.props.markRunProps ?? {}));
     const blocks: Block[] = [];
+    /** Those of them that have a line of their own, with its font and what is drawn beyond them. */
+    const objects = new Map<Block, { line?: CharStyle; effect?: Pick<ObjectSpacing, "effectAbovePx" | "effectBelowPx"> }>();
     let runs: Run[] = [];
     let trailingBreak = false;
+    // Whether there is something on the line that we are in. A block of its own ends that
+    // line, so a line break beside one isn't another line.
+    let lineOpen = false;
+    // A line break beside a block of its own isn't in the text: what comes behind it says so.
+    let broken = false;
+    const behindBreak = new Set<Block>();
+    const floating = new Set<Block>();
     // Set by a page/column break; consumed by the NEXT emitted paragraph — what
     // follows the break starts a new page (or newspaper column).
     let pendingPageBreak = false;
     let pendingColumnBreak = false;
+    // Only its first part begins the new page that the paragraph itself is to begin.
+    let begun = false;
 
     const paraOf = (paraRuns: Run[]): Paragraph => {
       const paraStyle = { ...style };
+      if (begun) delete paraStyle.pageBreakBefore;
+      begun = true;
       if (pendingPageBreak) {
         paraStyle.pageBreakBefore = true;
+        if (paraRuns.length === 0 && markBeforeBreak) paraStyle.pageBreakOnly = blocks.length > 0 ? "end" : "line";
         pendingPageBreak = false;
       }
       if (pendingColumnBreak) {
         paraStyle.columnBreakBefore = true;
         pendingColumnBreak = false;
       }
-      return {
+      const para: Paragraph = {
         kind: "paragraph",
         id: id(),
         revision: 0,
         runs: normalizeRuns(paraRuns, markChar),
         style: paraStyle,
       };
+      if (isHiddenParagraph(para) && markChar.hidden !== true) paraStyle.markShown = true;
+      if (broken) behindBreak.add(para);
+      broken = false;
+      return para;
     };
     const flushPara = (): void => {
       if (runs.length === 0) return;
       blocks.push(paraOf(runs));
       runs = [];
+    };
+    /** `ownLine`: false for what floats, and takes no line. */
+    const pushBlock = (block: Block, inline: IRInline, ownLine: boolean): void => {
+      if (start && !begun && !pendingPageBreak && !pendingColumnBreak && (!ownLine || runs.length === 0)) {
+        if (style.pageBreakBefore) start.push({ ...emptyParagraph(), style: { ...documentPara, pageBreakBefore: true, pageBreakOnly: "start" } });
+        begun = true;
+      }
+      // It stands beside the text, whose lines go on: in front of them all here.
+      if (!ownLine && runs.length > 0) {
+        const textAt = blocks.length;
+        if (pendingPageBreak || pendingColumnBreak) blocks.push(paraOf([]));
+        for (const c of cuts) if (c.block === textAt) c.block = blocks.length + 1;
+        const own = { ...block, ...inResult(inline) };
+        blocks.push(own);
+        floating.add(own);
+        return;
+      }
+      const last = runs.at(-1);
+      const ended = last?.text.endsWith("\v") === true;
+      if (ended) runs[runs.length - 1] = { ...last!, text: last!.text.slice(0, -1) };
+      flushPara();
+      if (ended) broken = true;
+      // It can't carry a page/column break — give the break a carrier.
+      if (pendingPageBreak || pendingColumnBreak) {
+        blocks.push(paraOf([]));
+        trailingBreak = false;
+      }
+      const own = { ...block, ...inResult(inline) };
+      blocks.push(own);
+      if (!ownLine) return void floating.add(own);
+      if (broken) behindBreak.add(own);
+      broken = false;
+      // Word before 2013 takes the paragraph mark's, not that of the object's run.
+      const line = block.kind === "equation" ? undefined : runSetsLine && "props" in inline && inline.props ? mapCharStyle(resolver.run(ir.props.styleId, inline.props)) : markChar;
+      const effect = "effectEmu" in inline ? inline.effectEmu : undefined;
+      objects.set(own, { ...(line ? { line } : {}), ...(effect ? { effect: { effectAbovePx: round2(emuToPx(effect.above)), effectBelowPx: round2(emuToPx(effect.below)) } } : {}) });
+      trailingBreak = false;
+      lineOpen = true;
     };
 
     // Where each inline begins in the model: how many blocks are done, and how much text
@@ -640,36 +593,34 @@ export function createMapper(
       for (; counted.count < runs.length; counted.count++) counted.length += runs[counted.count]!.text.length;
       return counted.length;
     };
-    for (const inline of ir.inlines) {
+    const inResult = (x: IRInline): { fieldId?: string } => (x.fieldId !== undefined ? { fieldId: x.fieldId } : {});
+    const formula = (root: MathRow, inline: Extract<IRInline, { kind: "mathInline" | "mathPara" }>): Run => {
+      // The props (linkRelId, linkAnchor) of a w:hyperlink around it go through mapRun's resolveLink.
+      const run = mapRun("￼", resolver.run(ir.props.styleId, inline.props ?? {}), resolveLink, inline.sdtPath, inline.fieldId);
+      run.style = { ...run.style, equation: { root, display: false } };
+      return run;
+    };
+    for (const inline of apart(ir.inlines, style.list !== undefined)) {
       cut();
-      switch (inline.kind) {
+      switch (inline?.kind) {
         case "break":
-          if (!inline.page && !inline.column) {
-            warnings.add("soft-breaks", "Soft line breaks (Shift+Enter) became paragraph breaks.");
-            // A soft break with nothing before it is an empty visual line ("a\n\nb").
-            if (runs.length > 0) flushPara();
-            else blocks.push(paraOf([]));
-          } else {
-            // A page/column break flushes any preceding text but emits NO empty line
-            // of its own — the pending break rides the NEXT emitted paragraph. Pushing
-            // a blank "before" line here strands an empty paragraph that, after a
-            // full-page figure, becomes an entire blank page (the break-only paragraph
-            // Word places between a full-page map and the following section).
-            if (runs.length > 0) flushPara();
-            if (inline.page) pendingPageBreak = true;
-            if (inline.column) pendingColumnBreak = true;
+          // A page/column break flushes any preceding text but emits NO empty line
+          // of its own — the pending break rides the NEXT emitted paragraph. Pushing
+          // a blank "before" line here strands an empty paragraph that, after a
+          // full-page figure, becomes an entire blank page (the break-only paragraph
+          // Word places between a full-page map and the following section).
+          flushPara();
+          if (inline.page) {
+            if (pendingPageBreak) blocks.push(paraOf([])); // there is an empty page between two breaks
+            pendingPageBreak = true;
           }
+          if (inline.column) pendingColumnBreak = true;
           trailingBreak = true;
+          lineOpen = false;
           break;
         case "image": {
           const image = mapImage(inline, media, style.align);
-          if (image) {
-            flushPara();
-            // An image can't carry a page/column break — give the break a carrier.
-            if (pendingPageBreak || pendingColumnBreak) blocks.push(paraOf([]));
-            blocks.push(image);
-            trailingBreak = false;
-          }
+          if (image) pushBlock(image, inline, !inline.anchored);
           break;
         }
         case "object": {
@@ -679,24 +630,15 @@ export function createMapper(
             break;
           }
           warnings.add("object-kept", "Charts and diagrams can't be shown or edited here. They stay in the document and are there again in Word.");
-          flushPara();
-          if (pendingPageBreak || pendingColumnBreak) blocks.push(paraOf([]));
           const { label, xml, alt } = inline;
           const align = style.align === "center" || style.align === "right" ? style.align : "left";
           const data: CarriedObject = { label, xml, parts, align, widthPx: round2(emuToPx(inline.widthEmu)), heightPx: round2(emuToPx(inline.heightEmu)), ...(alt ? { alt } : {}) };
-          blocks.push({ kind: "custom", id: id(), revision: 0, customType: CARRIED_OBJECT, data });
-          trailingBreak = false;
+          pushBlock({ kind: "custom", id: id(), revision: 0, customType: CARRIED_OBJECT, data }, inline, true);
           break;
         }
         case "shape": {
           const shape = mapShape(inline, style.align, media, resolveLink);
-          if (shape) {
-            flushPara();
-            // A shape can't carry a page/column break — give the break a carrier.
-            if (pendingPageBreak || pendingColumnBreak) blocks.push(paraOf([]));
-            blocks.push(shape);
-            trailingBreak = false;
-          }
+          if (shape) pushBlock(shape, inline, !inline.anchored);
           break;
         }
         case "run": {
@@ -704,37 +646,74 @@ export function createMapper(
           // Hidden text (w:vanish) is PRESERVED with style.hidden (set via
           // applyRunProps) — never displayed, never caret-reachable, protected
           // from deletion — so a round-trip re-emits it instead of losing it.
-          runs.push(mapRun(inline.text, effective, resolveLink, inline.sdtPath, inline.fieldId));
-          trailingBreak = false;
+          const follows = lineOpen && runs.length === 0 && inline.text.startsWith("\v");
+          const text = follows ? inline.text.slice(1) : inline.text;
+          if (follows) broken = true;
+          trailingBreak = inline.text.endsWith("\v");
+          lineOpen = !trailingBreak;
+          if (text || !inline.text) runs.push(mapRun(text, effective, resolveLink, inline.sdtPath, inline.fieldId));
           break;
         }
         case "mathInline": {
-          // Inline equation → a single-U+FFFC run with CharStyle.equation. Pass
-          // the inline props (e.g. linkRelId/linkAnchor from a w:hyperlink) so a
-          // hyperlinked equation keeps its link via mapRun's resolveLink.
-          const eqRun = mapRun("￼", resolver.run(ir.props.styleId, inline.props ?? {}), resolveLink);
-          eqRun.style = { ...eqRun.style, equation: { root: inline.root, display: false } };
-          runs.push(eqRun);
+          // Inline equation → a single-U+FFFC run with CharStyle.equation.
+          const run = formula(inline.root, inline);
+          if (inline.object) {
+            const { xml, widthEmu, heightEmu, raiseHalfPoints, picture, led } = inline.object;
+            const parts = media.partsFor(xml);
+            if (!parts) {
+              warnings.add("embedded-skipped", EMBEDDED_SKIPPED);
+              const image = picture?.kind === "image" ? mapImage(picture, media, style.align) : undefined;
+              if (image) pushBlock(image, inline, true);
+              break;
+            }
+            warnings.add("embedded-kept", "Objects of other programs, such as formulas of MathType, can't be shown or edited here. They stay in the document and are there again in Word.");
+            if (led) warnings.add("embedded-address-removed", "An object of another program led to an address or a file outside of this document. That was removed, so that Word doesn't go there. The object is kept.");
+            let n = Object.keys(sdts).length;
+            while (`object${n}` in sdts) n++;
+            sdts[`object${n}`] = { type: "richText", object: { xml, parts } };
+            run.style.equation!.object = {
+              objectRef: `object${n}`, widthPx: round2(emuToPx(widthEmu)), heightPx: round2(emuToPx(heightEmu)), ...(raiseHalfPoints ? { raisePx: round2(halfPointsToPx(raiseHalfPoints)) } : {}),
+            };
+          }
+          runs.push(run);
           trailingBreak = false;
+          lineOpen = true;
+          break;
+        }
+        case "mathPara": {
+          const size = resolver.run(ir.props.styleId, inline.props ?? {}).sizeHalfPoints ?? 24;
+          const scale = halfPointsToPx(size) / EQUATION_DISPLAY_PX;
+          for (const root of inline.roots) {
+            const equation: EquationBlock = { kind: "equation", id: id(), revision: 0, equation: { root, display: true }, align: inline.align ?? "center", ...(Math.abs(scale - 1) >= 0.02 ? { scale } : {}) };
+            pushBlock(equation, inline, true);
+          }
           break;
         }
       }
     }
     cut();
-    flushPara();
-
-    // Trailing soft break = an empty line after it. A paragraph with no
-    // surviving content still occupies vertical space — but an image-only
+    // A break at the end = an empty line after it, which text that ends with "\v" has. A
+    // paragraph with no surviving content still occupies vertical space — but an image-only
     // paragraph shouldn't add a stray empty line.
-    if (trailingBreak || blocks.length === 0) blocks.push(paraOf([]));
+    if (runs.length > 0) flushPara();
+    else if (trailingBreak || !lineOpen) blocks.push(paraOf([]));
+    noteHolders(blocks, style.pageBreakBefore === true && !start?.length, floating);
+
+    const kept = objectPPr(style);
+    if (kept) for (const b of blocks) if (b.kind === "image" || b.kind === "shape") b.carried = { ...b.carried, ...kept };
 
     // Spacing belongs to the ORIGINAL paragraph: first split keeps the space
     // before, last keeps the space after, seams between splits hug.
+    const parts = blocks.filter((b) => b.kind === "paragraph" || objects.has(b));
+    parts.forEach((b, i) => {
+      const own = { spaceBeforePx: i > 0 ? 0 : style.spaceBeforePx, spaceAfterPx: i < parts.length - 1 ? 0 : style.spaceAfterPx };
+      if (b.kind === "paragraph") return void Object.assign(b.style, own);
+      const spacing = objectSpacing({ ...style, ...own }, objects.get(b)?.line, "heightPx" in b ? b.heightPx : undefined, objects.get(b)?.effect);
+      if (spacing && b.kind !== "table") b.spacing = spacing;
+    });
     const paragraphs = blocks.filter((b): b is Paragraph => b.kind === "paragraph");
     paragraphs.forEach((p, i) => {
-      if (i > 0) p.style.spaceBeforePx = 0;
-      if (i < paragraphs.length - 1) p.style.spaceAfterPx = 0;
-      // A soft break inside a list item is the SAME item: only the first split
+      // What follows an image inside a list item is the SAME item: only the first split
       // is numbered. Continuation lines drop list membership (no marker, no
       // counter bump) and restore the level indent so they align under the text.
       if (i > 0 && p.style.list) {
@@ -742,13 +721,14 @@ export function createMapper(
         p.style.indentLeftPx = round2(p.style.indentLeftPx + listLevelIndentPx);
       }
     });
+    notePieces(parts, behindBreak);
     // w14:paraId/textId belong to the source <w:p> — give them to its FIRST model
-    // paragraph; a soft-break split leaves continuation pieces without an id.
+    // paragraph; a split leaves continuation pieces without an id.
     if (paragraphs[0]) {
       if (ir.paraId) paragraphs[0].paraId = ir.paraId;
       if (ir.textId) paragraphs[0].textId = ir.textId;
     }
-    // Resolve this paragraph's bookmark markers to model positions. A soft break or an
+    // Resolve this paragraph's bookmark markers to model positions. A page break or an
     // image splits a w:p into several blocks, so each marker goes to the one that was being
     // filled at its place in the XML, or to the end of the last when none came after it.
     if (ir.bookmarkMarkers && blocks[0]) {
@@ -759,11 +739,57 @@ export function createMapper(
         const home = blocks[next]?.kind === "paragraph" ? blocks[next]! : (paragraphs.at(-1) ?? blocks[0]!);
         const offset = next === cut.block ? cut.offset : next >= 0 ? 0 : lengthOf(home);
         const pos: DocPosition = { blockId: home.id, offset: Math.min(offset, lengthOf(home)) };
-        if (m.kind === "start" && m.name) bookmarkStarts.set(m.id, { name: m.name, pos });
-        else if (m.kind === "end") bookmarkEnds.set(m.id, pos);
+        const open = openBookmarks.get(media) ?? new Map<string, typeof bookmarks>();
+        openBookmarks.set(media, open);
+        if (m.kind === "start" && m.name) {
+          const one = { name: m.name, start: pos };
+          bookmarks.push(one);
+          open.set(m.id, [...(open.get(m.id) ?? []), one]);
+        } else if (m.kind === "end") {
+          const one = open.get(m.id)?.pop();
+          if (one) one.end = pos;
+        }
       }
     }
     return blocks;
+  }
+
+  /** Word gives a display formula a line of its own only where nothing else is on that line, and
+   *  else sets it in the line. So these become inline, and of the others the spaces beside them go. */
+  function apart(all: IRInline[], numbered: boolean): (IRInline | undefined)[] {
+    if (!all.some((x) => x.kind === "mathPara")) return all;
+    const out: (IRInline | undefined)[] = [...all];
+    /** The spaces on one side of it, up to the end of the line, or undefined if there is more. */
+    const beside = (i: number, step: 1 | -1): number[] | undefined => {
+      const blank: number[] = [];
+      for (let j = i + step; ; j += step) {
+        const x = all[j];
+        if (!x) return step > 0 || !numbered ? blank : undefined;
+        if (x.kind === "break") return blank;
+        if (x.kind === "mathPara" || (x.kind !== "run" && "anchored" in x && x.anchored)) continue;
+        if (x.kind !== "run" || x.props.footnoteId !== undefined || x.props.endnoteId !== undefined) return undefined;
+        const breaks = x.text.includes("\v");
+        const near = breaks ? x.text.split("\v").at(step > 0 ? 0 : -1)! : x.text;
+        if (/[^ ]/.test(near)) return undefined;
+        if (near) blank.push(j);
+        if (breaks) return blank;
+      }
+    };
+    all.forEach((x, i) => {
+      if (x.kind !== "mathPara") return;
+      const [before, after] = x.props?.linkRelId !== undefined || x.props?.linkAnchor !== undefined || x.sdtPath ? [] : [beside(i, -1), beside(i, 1)];
+      if (!before || !after) {
+        const { roots, align: _, ...rest } = x;
+        out[i] = { ...rest, kind: "mathInline", root: { type: "row", children: roots.flatMap((r) => r.children) } };
+        return;
+      }
+      for (const j of [...before, ...after]) {
+        const run = out[j] as Extract<IRInline, { kind: "run" }> | undefined;
+        const text = run?.text.replace(j < i ? / +$/ : /^ +/, "");
+        out[j] = run && text ? { ...run, text } : undefined;
+      }
+    });
+    return out;
   }
 
   function mapImage(
@@ -802,6 +828,7 @@ export function createMapper(
     // Anchored with square/tight wrap → an honest float; the model flows
     // following text around it.
     if (inline.anchored && inline.anchorWrap === "square") image.wrap = "square";
+    if (inline.anchorXml) image.carried = carriedAnchor(inline.anchorXml, image.align);
     // wrapNone anchor → absolutely-positioned behind/in-front image: no flow
     // height, no reflow. Mutually exclusive with `wrap` (parser sets at most one).
     if (inline.anchorFloat) {
@@ -844,6 +871,7 @@ export function createMapper(
     fill?: { color: string } | { none: true };
     stroke?: { color: string; widthPt: number; dash?: string } | { none: true };
     text?: IRBlock[];
+    body?: Pick<ShapeTextBody, "insetsPx" | "anchor">;
     group?: IRShapeGroup;
   }
 
@@ -887,16 +915,24 @@ export function createMapper(
       }
     }
     // Text box body (wps:txbx → w:txbxContent). The model text body is a paragraph
-    // flow (like a table cell); map the nested blocks and keep the paragraphs. A
-    // nested table inside a text box is out of scope — drop it with a warning rather
-    // than silently, so the loss is visible.
+    // flow (like a table cell); map the nested blocks and keep the paragraphs. Of a
+    // table those of its cells stay, and a formula stands in a line. The rest is dropped.
     if (parts.text && parts.text.length > 0) {
-      const mapped = mapBlocks(parts.text, media, resolveLink);
+      const flow = (b: Block): Block[] => {
+        if (b.kind === "table") {
+          warnings.add("shape-table-text", "Tables in text boxes aren't supported. Their text stays, one cell below the other.");
+          return b.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks.flatMap(flow)));
+        }
+        if (b.kind !== "equation") return [b];
+        const p = emptyParagraph();
+        return [{ ...p, runs: [{ text: "￼", style: { ...p.runs[0]!.style, equation: { ...b.equation, display: false } } }] }];
+      };
+      const mapped = mapBlocks(parts.text, media, resolveLink).flatMap(flow);
       const paras = mapped.filter((b): b is Paragraph => b.kind === "paragraph");
       if (paras.length < mapped.length) {
-        warnings.add("shape-text-nonpara-dropped", "A text box contained non-paragraph content (e.g. a nested table) that was dropped — only paragraphs are supported.");
+        warnings.add("shape-text-nonpara-dropped", "A text box contained non-paragraph content (e.g. a picture) that was dropped — only paragraphs are supported.");
       }
-      if (paras.length > 0) shape.text = { blocks: paras };
+      if (paras.length > 0) shape.text = { blocks: paras, ...parts.body };
     }
     // Group container (wpg:wgp): map the child coordinate space + members recursively.
     // A member without an explicit a:xfrm/a:ext has a zero-size rect — skip it (with a
@@ -939,6 +975,7 @@ export function createMapper(
     const shape = buildShapeCore(inline, align, media, resolveLink);
     // Anchored square/tight wrap → an honest float (text flows beside it).
     if (inline.anchored && inline.anchorWrap === "square") shape.wrap = "square";
+    if (inline.anchorXml) shape.carried = carriedAnchor(inline.anchorXml, align);
     // wrapNone anchor → absolutely-positioned behind/in-front shape: no flow height,
     // no reflow. Mutually exclusive with `wrap` (parser sets at most one).
     if (inline.anchorFloat) {
@@ -964,40 +1001,48 @@ export function createMapper(
     return shape;
   }
 
+  /** A note's number stands where the file says; if it says nothing, it is raised. */
+  const raised = (props: IRRunProps): boolean => props.vertAlign === undefined && !resolver.has(props.styleId);
+
   function mapRun(rawText: string, effective: IRRunProps, resolveLink: LinkResolver, sdtPath?: string[], fieldId?: string): Run {
     // "\t" is preserved — the layout engine positions it at the paragraph's tab
     // stops (or the default interval); no flattening to spaces.
     let text = rawText;
     const style = mapCharStyle(effective);
-    if (effective.linkRelId) {
+    // Hebrew or Arabic of a file without w:rtl is so meant: saving doesn't add it (see withDirections).
+    if (effective.rtl === undefined && hasRtlChars(text)) style.rtl = false;
+    if (effective.linkUrl) style.link = effective.linkUrl;
+    else if (effective.linkRelId) {
       const url = resolveLink(effective.linkRelId);
       if (url) style.link = url;
       else warnings.add("links-unresolved", "A hyperlink target could not be resolved and was dropped.");
     } else if (effective.linkAnchor) {
       style.link = `#${effective.linkAnchor}`; // in-document bookmark
     }
+    if (style.link !== undefined && !style.link.startsWith("#") && !style.underline) style.carried = { ...style.carried, [PLAIN_LINK]: "" };
     if (effective.footnoteId !== undefined) {
       // The ref run's TEXT is its number (the engine paints it at page bottom);
       // numbers are sequential in document order, matching the editor's convention.
-      text = footnoteNumber(effective.footnoteId);
+      text = footnoteNumber(effective.footnoteId, effective.noteMark) || text;
       style.footnoteRef = `fn${effective.footnoteId}`;
-      style.verticalAlign = "super";
+      if (raised(effective)) style.verticalAlign = "super";
     }
     if (effective.endnoteId !== undefined) {
       // Same as footnotes, but the engine paints these at the document end.
-      text = endnoteNumber(effective.endnoteId);
+      text = endnoteNumber(effective.endnoteId, effective.noteMark) || text;
       style.endnoteRef = `en${effective.endnoteId}`;
-      style.verticalAlign = "super";
+      if (raised(effective)) style.verticalAlign = "super";
     }
+    if (effective.noteMark) style.noteMark = true;
     if (sdtPath && sdtPath.length > 0) {
       style.sdtPath = sdtPath;
       // Checkbox glyphs arrive in symbol fonts (MS Gothic / Wingdings private
       // chars) — normalize to the Unicode glyphs the editor toggles between. A
       // checkbox is always a leaf control, so key on the innermost id.
       const sdt = sdts[sdtPath[sdtPath.length - 1]!];
-      if (sdt?.type === "checkbox" && text.length > 0) {
+      if (sdt?.type === "checkbox" && text.length > 0 && !holdsEmptySdt(text, style)) {
         text = sdt.checked ? "☒" : "☐";
-        style.fontFamily = DEFAULT_CHAR.fontFamily;
+        if (/^\s*"?(?:Wingdings|Webdings|Symbol)/i.test(style.fontFamily)) style.fontFamily = DEFAULT_CHAR.fontFamily;
       }
     }
     if (fieldId) style.fieldId = fieldId; // inline built-in field result run
@@ -1019,6 +1064,11 @@ export function createMapper(
     startRow: number;
     startCol: number;
     colSpan: number;
+    gap?: boolean;
+    /** A cell right below can continue it. */
+    merges?: boolean;
+    /** The last one that continues it, which has the line below it. */
+    last?: IRTableCell;
   }
 
   /** Collapse the OOXML border/shading cascade onto one placed cell. Borders are
@@ -1031,6 +1081,7 @@ export function createMapper(
     hasBorderInfo: boolean,
     width: number,
     rowCount: number,
+    conds: ReadonlyMap<TableCell, TableLayer["lines"]>,
   ): void {
     const rowSpan = p.cell.rowSpan ?? 1;
     const pos: CellPosition = {
@@ -1047,31 +1098,50 @@ export function createMapper(
     if (shd === null) p.cell.shadingCleared = true;
     else if (shd) p.cell.shading = shd;
     if (hasBorderInfo) {
-      const src: BorderSources = { cell: p.ir?.borders, table: ir.borders, style: styled.borders };
+      const { bottom: _, ...borders } = p.ir?.borders ?? {};
+      const bottom = (p.last ?? p.ir)?.borders?.bottom;
+      const src: BorderSources = { conds: conds.get(p.cell), cell: { ...borders, ...(bottom ? { bottom } : {}) }, table: mergeBorders(ir.borders, ir.rows[p.startRow]?.borders), style: styled.borders };
       p.cell.borders = resolveCellBorders(src, pos);
     }
   }
 
+  const saysAnything = (b: IRBlock): boolean =>
+    b.kind === "paragraph" ? b.inlines.some((x) => (x.kind === "run" ? /\S/.test(x.text) : x.kind !== "break")) : b.kind !== "table" || b.rows.some((r) => r.cells.some((c) => c.blocks.some(saysAnything)));
+
   function mapTable(ir: IRTable, media: MediaStore, resolveLink: LinkResolver): TableBlock {
-    const buildCell = (irCell: IRTableCell): TableCell => {
+    // Column count: the widest row by grid columns. Merge-continuation cells are
+    // still present in their rows (each covered row carries a w:vMerge cell), so
+    // every row sums to the full width before we drop them. What a row leaves out beyond
+    // the grid and all cells isn't there.
+    const ends = ir.rows.map((r) => r.cells.reduce((s, c) => s + Math.max(1, c.gridSpan), r.gapBefore ?? 0));
+    const last = ends.reduce((a, b) => Math.max(a, b), Math.max(1, ir.colWidthsTwips?.length ?? 0));
+    const width = ends.reduce((most, end, i) => Math.max(most, Math.min(last, end + (ir.rows[i]!.gapAfter ?? 0))), 1);
+
+    const conds = new Map<TableCell, TableLayer["lines"]>();
+    const buildCell = (irCell: IRTableCell, row: number, col: number): TableCell => {
+      const around = inCell;
+      const layer = (inCell = tableLayers(ir.styleId, ir.look, row, col, ir.rows.length, width));
       const blocks: Block[] = [];
       for (const b of irCell.blocks) {
         const mapped: Block[] =
           b.kind === "paragraph"
             ? mapParagraph(b, media, resolveLink)
-            : b.kind === "math"
-              ? [{ kind: "equation", id: id(), revision: 0, equation: { root: b.root, display: b.display }, align: b.align ?? "center", ...(b.scale !== undefined ? { scale: b.scale } : {}) }]
+              : b.kind === "bibliography"
+              ? [bibliography(b.all)]
               : [mapTable(b, media, resolveLink)]; // nested table — model renders one level
         // Block-level control inside a cell: stamp every produced model block.
         if (b.sdtPath) for (const mb of mapped) mb.sdtPath = b.sdtPath;
-        blocks.push(...mapped);
+        if (b.fieldId) for (const mb of mapped) mb.fieldId = b.fieldId;
+        for (const m of mapped) blocks.push(m);
       }
+      inCell = around;
       const cell: TableCell = { id: id(), blocks: blocks.length > 0 ? blocks : [emptyParagraph()] };
+      if (layer.lines.length > 0) conds.set(cell, layer.lines);
       if (irCell.gridSpan > 1) cell.colSpan = irCell.gridSpan;
       // Cell-margin cascade: this cell's w:tcMar over the table's w:tblCellMar
-      // over Word's defaults, resolved per side (a cell may set only top/bottom).
+      // over that of its style and Word's defaults, resolved per side (a cell may set only top/bottom).
       const side = (s: "top" | "right" | "bottom" | "left"): number =>
-        irCell.marginTwips?.[s] ?? ir.cellMarginTwips?.[s] ?? WORD_CELL_MARGIN_TWIPS[s];
+        irCell.marginTwips?.[s] ?? ir.rows[row]?.cellMarginTwips?.[s] ?? ir.cellMarginTwips?.[s] ?? layer.marginTwips[s];
       cell.margin = marginTwipsToPx({ top: side("top"), right: side("right"), bottom: side("bottom"), left: side("left") });
       if (irCell.preferredWidth) {
         cell.preferredWidth =
@@ -1087,40 +1157,39 @@ export function createMapper(
       return cell;
     };
 
-    // Column count: the widest row by grid columns. Merge-continuation cells are
-    // still present in their rows (each covered row carries a w:vMerge cell), so
-    // every row sums to the full width before we drop them.
-    const width = Math.max(1, ...ir.rows.map((r) => r.cells.reduce((s, c) => s + Math.max(1, c.gridSpan), 0)));
-
-    // owner[col] = the cell currently spanning down into column `col` (HTML
-    // rowspan). A w:vMerge="continue" cell is dropped and bumps its owner's
-    // rowSpan; the row simply omits a cell for those columns.
-    const owner = new Array<TableCell | undefined>(width);
+    // owner[col] = the last cell in column `col` (HTML rowspan). A w:vMerge="continue"
+    // cell is dropped and bumps its owner's rowSpan; the row simply omits a cell for
+    // those columns.
+    const owner = new Array<PlacedCell | undefined>(width);
     const placedRows: PlacedCell[][] = ir.rows.map((irRow, ri) => {
       const placed: PlacedCell[] = [];
       let col = 0;
+      const place = (p: Omit<PlacedCell, "startRow" | "startCol">): void => {
+        const cell = { ...p, startRow: ri, startCol: col };
+        placed.push(cell);
+        owner.fill(cell, col, col + p.colSpan);
+        col += p.colSpan;
+      };
+      // The columns that a row leaves out are a cell without borders here (see `isGap`).
+      const gap = (columns: number | undefined): void => {
+        if (columns) place({ cell: { id: id(), blocks: [emptyParagraph()], borders: {}, ...(columns > 1 ? { colSpan: columns } : {}) }, ir: null, colSpan: columns, gap: true });
+      };
+      gap(irRow.gapBefore);
       for (const irCell of irRow.cells) {
         if (col >= width) break; // overflow beyond the declared grid — drop
         const span = Math.max(1, Math.min(irCell.gridSpan, width - col));
-        if (irCell.vMergeContinue) {
-          const o = owner[col];
-          if (o) o.rowSpan = (o.rowSpan ?? 1) + 1;
-          else warnings.add("cell-vmerge-orphan", "A merged-cell continuation had no cell above to extend.");
-          col += span; // owner[col..] persists so deeper continuations find it
-          continue;
-        }
-        const cell = buildCell(irCell);
-        placed.push({ cell, ir: irCell, startRow: ri, startCol: col, colSpan: span });
-        for (let k = 0; k < span && col + k < width; k++) owner[col + k] = cell;
-        col += span;
+        const above = owner[col];
+        // Without one as wide right above it, Word shows it as a cell of its own.
+        if (irCell.vMerge === "continue" && above?.merges && above.startCol === col && above.colSpan === span && above.startRow + (above.cell.rowSpan ?? 1) === ri) {
+          if (irCell.blocks.some(saysAnything)) warnings.add("merged-cell-text", "Cells that are merged with the one above them had text, which Word doesn't show either. It was left out.");
+          above.cell.rowSpan = (above.cell.rowSpan ?? 1) + 1;
+          above.last = irCell;
+          col += span;
+        } else place({ cell: buildCell(irCell, ri, col), ir: irCell, colSpan: span, merges: !!irCell.vMerge });
       }
-      // Genuinely short row (not rowspan holes): pad the trailing columns.
-      while (col < width) {
-        const cell: TableCell = { id: id(), blocks: [emptyParagraph()] };
-        placed.push({ cell, ir: null, startRow: ri, startCol: col, colSpan: 1 });
-        owner[col] = cell;
-        col += 1;
-      }
+      // A row can end early without saying so.
+      if (col < width) irRow.props = { ...irRow.props, carried: { "w:gridAfter": `<w:gridAfter w:val="${width - col}"/>`, ...irRow.props?.carried } };
+      gap(width - col);
       return placed;
     });
 
@@ -1133,8 +1202,9 @@ export function createMapper(
       !!styled.borders ||
       !!ir.borders ||
       !!ir.bordersSpecified ||
-      ir.rows.some((r) => r.cells.some((c) => c.borders || c.bordersSpecified));
-    for (const row of placedRows) for (const p of row) styleCell(p, ir, styled, hasBorderInfo, width, ir.rows.length);
+      placedRows.some((row) => row.some((p) => conds.has(p.cell))) ||
+      ir.rows.some((r) => r.borders || r.cells.some((c) => c.borders || c.bordersSpecified));
+    for (const row of placedRows) for (const p of row) if (!p.gap) styleCell(p, ir, styled, hasBorderInfo, width, ir.rows.length, conds);
 
     const rows: TableRow[] = placedRows.map((row, ri) => {
       const out: TableRow = { cells: row.map((p) => p.cell) };
@@ -1149,6 +1219,7 @@ export function createMapper(
         if (irProps.carried) props.carried = irProps.carried;
         if (Object.keys(props).length > 0) out.props = props;
       }
+      if (out.cells.some((c) => c.textDirection && c.textDirection !== "lrTbV")) out.props = { ...out.props, carried: { ...out.props?.carried, [CUT_AS_IN_WORD]: "" } };
       return out;
     });
     const table: TableBlock = { kind: "table", id: id(), revision: 0, rows };
@@ -1156,18 +1227,26 @@ export function createMapper(
     // Document.tableStyles via buildTableStyles; cells are baked above).
     if (ir.styleId) table.styleId = ir.styleId;
     if (ir.carried) table.carried = ir.carried;
+    if (ir.styleId) table.carried = { ...table.carried, [LINES_READ]: "" };
     if (ir.look) table.condOverrides = { ...ir.look };
     // Always emit colFractions of the true width: dropped continuation cells mean
     // a row's cell count no longer equals the column count, so the layout engine
     // can't infer the column count from cells.length anymore.
-    table.colFractions = columnFractions(ir.colWidthsTwips, width);
+    const ofStyle = tableLayers(ir.styleId, {}, 0, 0, 1, 1).marginTwips;
+    const { left, right } = { ...ofStyle, ...ir.cellMarginTwips };
+    const columns = columnsOfCells(ir, width, left + right);
+    if (columns) table.carried = { ...table.carried, ...carriedGrid(columns) };
+    table.colFractions = columnFractions(columns ?? ir.colWidthsTwips, width);
     if (ir.widthMode && ir.widthMode !== "fixed") table.widthMode = ir.widthMode;
+    if (ir.asWideAsColumns) asWideAsColumns.add(table.id);
     if (ir.preferredWidthTwips) table.preferredWidth = { type: "px", value: round2(twipsToPx(ir.preferredWidthTwips)) };
     else if (ir.preferredWidthPct) table.preferredWidth = { type: "pct", value: ir.preferredWidthPct };
     if (ir.align && ir.align !== "left") table.align = ir.align;
     // Minor & advanced table props (issue #61): indent + RTL column order drive
     // layout; overlap/caption/description round-trip as metadata.
-    if (ir.indentTwips) table.indentPx = round2(twipsToPx(ir.indentTwips));
+    const indent = ir.indentTwips ?? tableIndent(ir.styleId);
+    if (indent !== undefined && indentOfText && !inCell && !table.align) table.indentPx = round2(twipsToPx(indent) - (rows[0]?.cells[0]?.margin?.left ?? twipsToPx(left)));
+    else if (indent) table.indentPx = round2(twipsToPx(indent));
     if (ir.bidiVisual) table.bidiVisual = true;
     if (ir.overlap) table.overlap = ir.overlap;
     if (ir.caption) table.caption = ir.caption;
@@ -1183,13 +1262,7 @@ export function createMapper(
     else if (ir.bordersSpecified) table.defaultBorders = {};
     if (ir.shd) table.defaultShading = ir.shd;
     if (ir.cellMarginTwips) {
-      const m = ir.cellMarginTwips;
-      table.defaultCellMargin = marginTwipsToPx({
-        top: m.top ?? WORD_CELL_MARGIN_TWIPS.top,
-        right: m.right ?? WORD_CELL_MARGIN_TWIPS.right,
-        bottom: m.bottom ?? WORD_CELL_MARGIN_TWIPS.bottom,
-        left: m.left ?? WORD_CELL_MARGIN_TWIPS.left,
-      });
+      table.defaultCellMargin = marginTwipsToPx({ ...ofStyle, ...ir.cellMarginTwips });
     }
     return table;
   }
@@ -1208,6 +1281,7 @@ export function createMapper(
     };
     if (ir.columns) section.columns = irColumnsToModel(ir.columns);
     if (ir.pageNumberStart !== undefined) section.pageNumberStart = ir.pageNumberStart;
+    if (ir.pageNumberFormat) section.pageNumberFormat = ir.pageNumberFormat;
     if (ir.headerDistTwips !== undefined) section.headerDistancePx = round2(twipsToPx(ir.headerDistTwips));
     if (ir.footerDistTwips !== undefined) section.footerDistancePx = round2(twipsToPx(ir.footerDistTwips));
     if (ir.pageBorders) section.pageBorders = irPageBordersToModel(ir.pageBorders);
@@ -1218,6 +1292,7 @@ export function createMapper(
   }
 
   return {
+    asWideAsColumns,
     mapBlocks,
     mapSection,
     emptyParagraph,
@@ -1227,16 +1302,12 @@ export function createMapper(
       for (const numId of numbering.keys()) listDefFor(numId);
       return Object.fromEntries(usedLists);
     },
-    bookmarks: () => {
-      const out: Record<string, BookmarkRange> = {};
-      for (const [id, s] of bookmarkStarts) {
-        out[s.name] = { start: s.pos, end: bookmarkEnds.get(id) ?? s.pos }; // point bookmark if no end
-      }
-      return out;
-    },
+    // Without an end it is a point.
+    bookmarks: () => Object.fromEntries(bookmarks.map(({ name, start, end }): [string, BookmarkRange] => [name, { start, end: end ?? start }])),
     footnoteRefs: () => footnoteOrder.map((docxId) => ({ docxId, noteId: `fn${docxId}` })),
     endnoteRefs: () => endnoteOrder.map((docxId) => ({ docxId, noteId: `en${docxId}` })),
-    tocField: () => tocAnchor,
+    keptSections: () => keptSections,
+    tocFields: () => [...tocBlocks].map(([{ instruction }, blockIds]) => ({ instruction, blockIds })),
   };
 }
 
@@ -1253,25 +1324,54 @@ const NUM_FORMAT_MAP: Record<string, ListNumberFormat> = {
   bullet: "bullet",
 };
 
+/** What a picture's paragraph says besides, for its `carried`. */
+function objectPPr({ keepWithNext, keepLinesTogether, ...indent }: ParaStyle): Carried | undefined {
+  const { indentLeftPx, indentRightPx, indentFirstLinePx } = indent;
+  const out: Carried = {
+    ...(keepWithNext ? { "w:keepNext": "<w:keepNext/>" } : {}),
+    ...(keepLinesTogether ? { "w:keepLines": "<w:keepLines/>" } : {}),
+    ...(indentLeftPx || indentRightPx || indentFirstLinePx ? { "w:ind": indentXml({ indentLeftPx, indentRightPx: indentRightPx ?? 0, indentFirstLinePx }) } : {}),
+  };
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** Notes which of the blocks that a paragraph was divided into have a picture or shape between them, and no page or column break. */
+function notePieces(blocks: readonly Block[], behindBreak: ReadonlySet<Block>): void {
+  const say = (b: Block, what: string): void => {
+    const to = b.kind === "paragraph" ? b.style : b.kind === "image" || b.kind === "shape" ? b : undefined;
+    if (to) to.carried = { ...to.carried, [PIECE]: to.carried?.[PIECE] ? `${to.carried[PIECE]} ${what}` : what };
+  };
+  const inLine = (b: Block): boolean => b.kind === "image" || b.kind === "shape";
+  blocks.slice(1).forEach((b, i) => {
+    const before = blocks[i]!;
+    if (!(inLine(b) || inLine(before)) || !(inLine(b) || b.kind === "paragraph") || !(inLine(before) || before.kind === "paragraph")) return;
+    if (b.kind === "paragraph" && (b.style.pageBreakBefore || b.style.columnBreakBefore)) return;
+    if (before.kind === "paragraph" && before.style.carried?.[HOLDS] && textOfRuns(before.runs) === "") return; // only a break
+    say(before, "after");
+    say(b, behindBreak.has(b) ? "before line" : "before");
+  });
+}
+
+/** Notes where the page breaks of a paragraph were in it. `broken`: it begins on a new page itself. */
+function noteHolders(blocks: readonly Block[], broken: boolean, floating: ReadonlySet<Block>): void {
+  blocks.forEach((b, i) => {
+    if (b.kind !== "paragraph" || !b.style.pageBreakBefore || (broken && i === 0)) return;
+    // What floats in front of the break is on the page before it.
+    if (textOfRuns(b.runs) !== "" && blocks.slice(0, i).every((x) => floating.has(x))) b.style.carried = { ...b.style.carried, [HOLDS]: "own" };
+    if (textOfRuns(b.runs) !== "") return;
+    const after = blocks[i + 1];
+    if (after?.kind === "paragraph") return;
+    b.style.carried = { ...b.style.carried, [HOLDS]: after ? "after" : i > 0 ? "before" : "own" };
+  });
+}
+
 /** Symbol/Wingdings private-use code points Word uses for bullets → Unicode. */
 function bulletGlyph(glyph: string): string {
   if (glyph.length !== 1) return glyph; // already a real char, or multi-char marker
-  switch (glyph.charCodeAt(0)) {
-    case 0xf0b7: // Symbol  (filled round bullet)
-    case 0x00b7: // middle dot
-      return '•'; // •
-    case 0xf0a7: // Wingdings  (filled square)
-    case 0x00a7:
-      return '▪'; // ▪
-    case 0xf06f: // Wingdings  (open square)
-      return '▫'; // ▫
-    case 0xf0d8: // Wingdings  (arrowhead)
-      return '‣'; // ‣
-    case 0xf0fc: // Wingdings  (check)
-      return '✔'; // ✔
-    default:
-      return glyph;
-  }
+  const code = glyph.charCodeAt(0);
+  if (code === 0x00b7) return "•"; // middle dot
+  if (code === 0x00a7) return "▪";
+  return SYMBOL_BULLETS.find(([n]) => n === code)?.[1] ?? glyph;
 }
 
 function buildListDefinition(ir: IRListDefinition): ListDefinition {
@@ -1292,8 +1392,7 @@ function buildListLevel(ir: IRListDefinition["levels"][number] | undefined, i: n
   const level: ListLevel = {
     format,
     text: format === "bullet" ? "" : ir.lvlText,
-    indentLeftPx: ir.indentLeftTwips !== undefined ? round2(twipsToPx(ir.indentLeftTwips)) : 24 + i * 24,
-    hangingPx: ir.hangingTwips !== undefined ? round2(twipsToPx(ir.hangingTwips)) : 18,
+    ...ir.indent,
     start: ir.start,
   };
   if (format === "bullet") {
@@ -1346,7 +1445,7 @@ function mapTabStops(raw: NonNullable<IRParaProps["tabStops"]>): TabStop[] {
  *  the column count, else equal columns. The last cell absorbs rounding. */
 function columnFractions(widthsTwips: number[] | undefined, width: number): number[] {
   const fractions =
-    widthsTwips && widthsTwips.length === width && widthsTwips.reduce((s, w) => s + w, 0) > 0
+    widthsTwips && widthsTwips.length === width && widthsTwips.every((w) => w > 0)
       ? (() => {
           const total = widthsTwips.reduce((s, x) => s + x, 0);
           return widthsTwips.map((w) => Math.round((w / total) * 10000) / 10000);
@@ -1363,6 +1462,7 @@ function columnFractions(widthsTwips: number[] | undefined, width: number): numb
 function mapCharStyle(props: IRRunProps): CharStyle {
   const style: CharStyle = { ...DEFAULT_CHAR };
   applyRunProps(style, props);
+  if (props.themeFonts && props.themeId) style.carried = { "w:rFonts": props.themeFonts, fonts: fontNames(style), theme: props.themeId };
   return style;
 }
 
@@ -1395,12 +1495,14 @@ function applyRunProps(style: Partial<CharStyle>, props: IRRunProps): void {
   // ascii is the Latin slot the model lays out; hAnsi is its high-ANSI twin (used
   // when ascii is absent). cs/eastAsia are preserved for round-trip only, and only
   // when they name a DISTINCT face: Word writes w:cs (and often w:eastAsia) equal to
-  // w:ascii for plain Latin runs, which carries no extra information.
+  // w:ascii for plain Latin runs, which carries no extra information. An East Asian face named
+  // for both is one that was chosen: left out, the saved run would take the document's default
+  // for East Asian text (MS PMincho came back as MS Mincho).
   const latinFont = props.fontAscii ?? props.fontHAnsi;
   if (props.fontAscii) style.fontFamily = `${props.fontAscii}, serif`;
   else if (props.fontHAnsi) style.fontFamily = `${props.fontHAnsi}, serif`;
   if (props.fontCs && props.fontCs !== latinFont) style.fontFamilyComplexScript = `${props.fontCs}, serif`;
-  if (props.fontEastAsia && props.fontEastAsia !== latinFont) style.fontFamilyEastAsia = `${props.fontEastAsia}, serif`;
+  if (props.fontEastAsia && (props.fontEastAsia !== latinFont || namesEastAsianFont(props.fontEastAsia))) style.fontFamilyEastAsia = `${props.fontEastAsia}, serif`;
   if (props.letterSpacingTwips !== undefined) style.letterSpacingPx = round2(twipsToPx(props.letterSpacingTwips));
   if (props.sizeHalfPoints !== undefined) style.fontSizePx = round2(halfPointsToPx(props.sizeHalfPoints));
   if (props.bold !== undefined) style.bold = props.bold;
@@ -1444,6 +1546,7 @@ function applyRunProps(style: Partial<CharStyle>, props: IRRunProps): void {
   if (props.emboss !== undefined) style.emboss = props.emboss;
   if (props.imprint !== undefined) style.imprint = props.imprint;
   if (props.snapToGrid !== undefined) style.snapToGrid = props.snapToGrid;
+  if (props.noProof !== undefined) style.noProof = props.noProof;
   if (props.lang) style.lang = props.lang;
   if (props.runBorder) {
     const b = runBorderFromIR(props.runBorder);
@@ -1477,6 +1580,7 @@ export function mapSdts(ir: Record<string, IRSdtProps>): Record<string, SdtProps
     if (p.alias !== undefined) props.alias = p.alias;
     if (p.tag !== undefined) props.tag = p.tag;
     if (p.placeholder) props.placeholder = true;
+    if (p.temporary) props.temporary = true;
     if (p.listItems !== undefined) props.listItems = p.listItems;
     if (p.dateFormat !== undefined) props.dateFormat = p.dateFormat;
     if (p.checked !== undefined) props.checked = p.checked;
@@ -1485,6 +1589,7 @@ export function mapSdts(ir: Record<string, IRSdtProps>): Record<string, SdtProps
     if (p.lockContent) props.lockContent = true;
     if (p.lockControl) props.lockControl = true;
     if (p.carried) props.carried = p.carried;
+    if (p.object) props.object = p.object;
     out[id] = props;
   }
   return out;
@@ -1506,13 +1611,34 @@ function mapParaPatch(props: IRParaProps): Partial<ParaStyle> {
   return out;
 }
 
+/** Whether automatic space replaces a paragraph's own in the document being imported. Not with
+ *  w:doNotUseHTMLParagraphAutoSpacing. Set at the start of an import, which never awaits. */
+let autoSpacing = true;
+export const setAutoSpacing = (on: boolean): void => {
+  autoSpacing = on;
+};
+
+/** Whether an object's line has the font of its run: not in the compatibility modes of Word
+ *  before 2013. Set as autoSpacing. */
+let runSetsLine = true;
+export const setRunSetsLine = (on: boolean): void => {
+  runSetsLine = on;
+};
+
+/** Whether the mark of a paragraph that ends with a page break stays on the page before it. Not
+ *  with w:splitPgBreakAndParaMark. Set as autoSpacing. */
+let markBeforeBreak = true;
+export const setMarkBeforeBreak = (on: boolean): void => {
+  markBeforeBreak = on;
+};
+
 /** Shared paragraph-property mapping for full ParaStyle and partial style-gallery
  *  patches — mirrors applyRunProps for w:rPr. The full mapper layers defaults +
  *  its three extra fields (pageBreakBefore/outlineLevel/namedStyle) on top. */
 function applyParaProps(out: Partial<ParaStyle>, props: IRParaProps): void {
   if (props.align) out.align = props.align;
   if (props.direction) out.direction = props.direction;
-  if (props.lineHeight !== undefined) out.lineHeight = round2(props.lineHeight);
+  if (props.lineHeight !== undefined) out.lineHeight = round4(props.lineHeight); // 218/240 rounded to 0.91 is a point more on a page
   // "auto" carries a multiplier and clears any fixed rule; exact/atLeast set one.
   if (props.lineRule === "exact" || props.lineRule === "atLeast") {
     out.lineRule = props.lineRule;
@@ -1522,21 +1648,21 @@ function applyParaProps(out: Partial<ParaStyle>, props: IRParaProps): void {
   if (props.spaceAfterTwips !== undefined) out.spaceAfterPx = round2(twipsToPx(props.spaceAfterTwips));
   // Auto-spacing (issue #160): bake a concrete approximation into the px field (Word
   // ignores the explicit value when autospacing is on) and keep the flag for export.
-  // A per-context auto value + HTML-style margin collapsing are not reproduced.
+  // The layout works out what it comes to.
   if (props.spaceBeforeAuto !== undefined) {
     out.spaceBeforeAuto = props.spaceBeforeAuto;
-    if (props.spaceBeforeAuto) out.spaceBeforePx = AUTO_PARA_SPACING_PX;
+    if (props.spaceBeforeAuto && autoSpacing) out.spaceBeforePx = AUTO_PARA_SPACING_PX;
   }
   if (props.spaceAfterAuto !== undefined) {
     out.spaceAfterAuto = props.spaceAfterAuto;
-    if (props.spaceAfterAuto) out.spaceAfterPx = AUTO_PARA_SPACING_PX;
+    if (props.spaceAfterAuto && autoSpacing) out.spaceAfterPx = AUTO_PARA_SPACING_PX;
   }
   if (props.indentLeftTwips !== undefined) out.indentLeftPx = round2(twipsToPx(props.indentLeftTwips));
   if (props.indentRightTwips !== undefined) out.indentRightPx = round2(twipsToPx(props.indentRightTwips));
   if (props.indentFirstLineTwips !== undefined)
     out.indentFirstLinePx = round2(twipsToPx(props.indentFirstLineTwips));
-  if (props.keepWithNext) out.keepWithNext = true;
-  if (props.keepLinesTogether) out.keepLinesTogether = true;
+  if (props.keepWithNext !== undefined) out.keepWithNext = props.keepWithNext;
+  if (props.keepLinesTogether !== undefined) out.keepLinesTogether = props.keepLinesTogether;
   // Keep explicit false (w:contextualSpacing w:val="0") so a paragraph/style can
   // clear an inherited `true` through the cascade.
   if (props.contextualSpacing !== undefined) out.contextualSpacing = props.contextualSpacing;
@@ -1575,12 +1701,22 @@ function mapMinorParaProps(props: IRParaProps, out: Partial<ParaStyle>): void {
   if (props.autoSpaceDN !== undefined) out.autoSpaceDN = props.autoSpaceDN;
 }
 
+/** A style that numbers its paragraphs. As with a paragraph's own list, the level's indent
+ *  comes on top of the style's here. */
+function numberByStyle(para: Partial<ParaStyle>, ref: NonNullable<ParaStyle["list"]>, list: ListDefinition): void {
+  para.list = ref;
+  const own = round2((para.indentLeftPx ?? 0) - (list.levels[Math.min(ref.level, list.levels.length - 1)]?.indentLeftPx ?? 0));
+  if (own > 0) para.indentLeftPx = own;
+  else delete para.indentLeftPx;
+  delete para.indentFirstLinePx;
+}
+
 /** styles.xml → editor Stylesheet. ALL defined paragraph and character styles
  *  are carried over (not just the ones in use) so a style authored in the editor
  *  survives a save→reopen even before it's applied to any content — matching
  *  Word, which keeps style definitions regardless of use. Display names come from
  *  w:name; generated documents use opaque numeric styleIds. */
-export function buildStylesheet(data: StylesData): Stylesheet | undefined {
+export function buildStylesheet(data: StylesData, lists: Record<string, ListDefinition> = {}): Stylesheet | undefined {
   if (data.styles.size === 0) return undefined;
   const include = new Set<string>();
   for (const def of data.styles.values()) {
@@ -1599,6 +1735,8 @@ export function buildStylesheet(data: StylesData): Stylesheet | undefined {
       char: mapCharPatch(def.rPr),
       para: isChar ? {} : mapParaPatch(def.pPr),
     };
+    const list = !isChar && def.pPr.list ? lists[def.pPr.list.numId] : undefined;
+    if (list) numberByStyle(style.para, { listId: list.id, level: def.pPr.list!.level }, list);
     if (def.carried) style.carried = def.carried;
     // basedOn is kept only when it resolves to an included style of the same kind.
     if (def.basedOnId && include.has(def.basedOnId) && data.styles.get(def.basedOnId)?.type === def.type) {
@@ -1647,7 +1785,9 @@ export function buildTableStyles(data: StylesData): Record<string, TableStyle> |
     if (def.basedOnId && include.has(def.basedOnId)) style.basedOn = def.basedOnId;
     if (def.rowBandSize !== undefined) style.rowBandSize = def.rowBandSize;
     if (def.colBandSize !== undefined) style.colBandSize = def.colBandSize;
-    const carried = { ...def.carried, ...def.tableCarried };
+    // One that isn't the default has no say about padding, whatever its name (see `createTableLayers`).
+    const plain = def.name?.toLowerCase() === "normal table" && data.defaultTableStyleId !== id;
+    const carried = { ...def.carried, ...def.tableCarried, ...(plain ? { [NOT_DEFAULT]: "" } : {}) };
     if (Object.keys(carried).length > 0) style.carried = carried;
     out[id] = style;
   }

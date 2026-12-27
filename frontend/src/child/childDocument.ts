@@ -32,6 +32,7 @@ import type {
   TableStyle,
 } from "@cw/shared";
 import { insertImage as insertImageCmd } from "../editor/commands";
+import { isHuge } from "../media/imageSize";
 import type { ResolvedBehavior, ResolvedTheme } from "../config";
 
 /** A block-level rich fragment (paragraph runs + style), mirroring the editor's
@@ -220,7 +221,7 @@ export function createChildDocument(deps: ChildDeps): ChildDocument {
           blocks: [para(`cw-tbl-p-${r}-${c}`, [{ text, style: char }], { ...fallbackPara(), spaceAfterPx: 0, spaceBeforePx: 0 })],
         };
         if (props.shading !== undefined) cell.shading = props.shading;
-        if (props.borders && Object.keys(props.borders).length > 0) cell.borders = props.borders;
+        cell.borders = props.borders ?? {}; // said, also when there are none: see withTableLines
         if (props.margin) cell.margin = props.margin;
         cells.push(cell);
       }
@@ -391,6 +392,7 @@ export function createChildDocument(deps: ChildDeps): ChildDocument {
       getDocument: () => ed.getDocument(),
       insertImage: async (bytes, mime, imgOpts): Promise<void> => {
         if (!media) return; // no parent relationships to register into
+        if (isHuge(bytes)) throw new Error("The picture has too many pixels.");
         const mediaId = await media.register(bytes, mime);
         const src = media.resolve(mediaId);
         if (!src) return;

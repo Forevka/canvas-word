@@ -4,6 +4,7 @@
 
 import type { BandContainer, Block, CharStyle, Document, Paragraph, Run, ShapeBlock } from "./document";
 import { BAND_CONTAINERS } from "./document";
+import { besideMark } from "./marks";
 
 export const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 export const words = new Intl.Segmenter(undefined, { granularity: "word" });
@@ -37,6 +38,14 @@ export const resetParaScanStats = (): void => {
  *  is NOT hidden — it's a normal blank line. */
 export const isHiddenParagraph = (p: Paragraph): boolean =>
   p.runs.some((r) => r.text.length > 0) && p.runs.every((r) => r.text.length === 0 || r.style.hidden === true);
+
+/** An empty paragraph that is there only for a page break: it ends the page, and what follows
+ *  begins the next one. */
+export const isPageBreakOnly = (p: Paragraph): boolean =>
+  p.style.pageBreakOnly !== undefined && p.style.pageBreakOnly !== "start" && p.style.pageBreakBefore === true && p.runs.every((r) => r.text.length === 0);
+
+/** An empty paragraph that is there only so that what follows, a picture, begins a new page. */
+export const isPageStart = (p: Paragraph): boolean => p.style.pageBreakOnly === "start" && p.runs.every((r) => r.text.length === 0);
 
 const paragraphsInBlocks = (
   blocks: Block[],
@@ -136,6 +145,9 @@ const paraIndex = (doc: Document): DocParaIndex => {
 export const paragraphsOf = (doc: Document): Paragraph[] => paraIndex(doc).list;
 
 export const blockById = (doc: Document, blockId: string): Paragraph | undefined => {
+  // Where it is, is still known after most edits; the list is made anew after each.
+  const loc = paraIndexCache.has(doc) ? null : locateParagraph(doc, blockId);
+  if (loc) return paragraphAt(doc, loc);
   const idx = paraIndex(doc);
   const i = idx.byId.get(blockId);
   return i === undefined ? undefined : idx.list[i];
@@ -240,7 +252,7 @@ export const navigableBandParagraphs = (doc: Document, band: BandContainer): Par
  *  image, table) in body + bands, table ids, and paragraph/image ids nested in
  *  table cells. Used by the review layer's structural-suggestion GC, which keys
  *  on whole-block identity rather than a text offset range. */
-const collectBlockIds = (blocks: Block[], into: Set<string>): void => {
+export const collectBlockIds = (blocks: Block[], into: Set<string>): void => {
   for (const b of blocks) {
     into.add(b.id);
     if (b.kind === "table") {
@@ -250,13 +262,18 @@ const collectBlockIds = (blocks: Block[], into: Set<string>): void => {
 };
 
 /** Does a block with this id exist anywhere in the document (any kind, any
- *  container, including table cells)? */
+ *  container, including table cells)? Memoized per document identity: at every key
+ *  it is asked for each suggestion. */
+const blockIdCache = new WeakMap<Document, ReadonlySet<string>>();
 export const blockExists = (doc: Document, blockId: string): boolean => {
+  const known = blockIdCache.get(doc);
+  if (known) return known.has(blockId);
   const ids = new Set<string>();
   collectBlockIds(doc.blocks, ids);
   for (const band of BAND_CONTAINERS) collectBlockIds(doc.section[band] ?? [], ids);
   for (const paras of Object.values(doc.footnotes ?? {})) for (const p of paras) ids.add(p.id);
   for (const paras of Object.values(doc.endnotes ?? {})) for (const p of paras) ids.add(p.id);
+  blockIdCache.set(doc, ids);
   return ids.has(blockId);
 };
 
@@ -351,8 +368,20 @@ export function paragraphAt(doc: Document, loc: ParaLocation): Paragraph {
   return table.rows[loc.ri]!.cells[loc.ci]!.blocks[loc.pi] as Paragraph;
 }
 
+/** `next` has every paragraph where `doc` has it: what is known of that needn't be found out again. */
+export function samePlaces(doc: Document, next: Document): Document {
+  const idx = locIndexCache.get(doc);
+  if (idx) locIndexCache.set(next, idx);
+  return next;
+}
+
 /** Immutable path-clone replace; bumps the containing table's revision too. */
 export function replaceParagraphAt(doc: Document, loc: ParaLocation, p: Paragraph): Document {
+  const next = withParagraphAt(doc, loc, p);
+  return paragraphAt(doc, loc).id === p.id ? samePlaces(doc, next) : next;
+}
+
+function withParagraphAt(doc: Document, loc: ParaLocation, p: Paragraph): Document {
   if (loc.kind === "footnote") {
     const paras = doc.footnotes![loc.noteId]!.slice();
     paras[loc.pi] = p;
@@ -385,7 +414,7 @@ export function replaceParagraphAt(doc: Document, loc: ParaLocation, p: Paragrap
   const blocks = containerListOf(doc, loc.where).slice();
   const table = blocks[loc.bi] as Extract<Block, { kind: "table" }>;
   const rows = table.rows.slice();
-  const row = { cells: rows[loc.ri]!.cells.slice() };
+  const row = { ...rows[loc.ri]!, cells: rows[loc.ri]!.cells.slice() };
   const cell = { ...row.cells[loc.ci]!, blocks: row.cells[loc.ci]!.blocks.slice() };
   cell.blocks[loc.pi] = p;
   row.cells[loc.ci] = cell;
@@ -397,6 +426,10 @@ export function replaceParagraphAt(doc: Document, loc: ParaLocation, p: Paragrap
 
 export const isInCell = (doc: Document, blockId: string): boolean =>
   locateParagraph(doc, blockId)?.kind === "cell";
+
+/** Every stretch of white space with a line break in it (or another of `breaks`) as `by`. As
+ *  \s*\n\s* it would take time with the square of the length of a row of blanks. */
+export const joinLines = (text: string, by: string, breaks = /\n/): string => text.replace(/\s+/g, (blank) => (breaks.test(blank) ? by : blank));
 
 export const textOfRuns = (runs: Run[]): string => runs.map((r) => r.text).join("");
 
@@ -450,6 +483,16 @@ export function styleAtRuns(runs: Run[], offset: number): CharStyle | undefined 
     cum = end;
   }
   return runs[0]?.style;
+}
+
+/** The style for what is typed at `offset`: as styleAtRuns, but after a field or before it
+ *  text isn't part of the field, nor of the number of a note, a formula or a symbol. */
+export function typingStyleAt(runs: Run[], offset: number): CharStyle | undefined {
+  const at = styleAtRuns(runs, offset);
+  const style = at && besideMark(at, runs, offset);
+  if (style?.fieldId === undefined || (offset > 0 && styleOfCharAt(runs, offset)?.fieldId === style.fieldId)) return style;
+  const { fieldId: _, ...plain } = style;
+  return plain;
 }
 
 /** Style of the character AT `index` (the run covering it), or undefined when out

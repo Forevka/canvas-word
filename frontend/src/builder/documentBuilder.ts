@@ -8,13 +8,21 @@
 // stays usable afterwards (rebuild-on-data-change just calls the author's
 // function again with fresh data).
 
-import type { BandContainer, Block, Document, LineNumbering, ListLevel, ListNumberFormat, NamedStyle, SectionBreakType, SectionPatch, SectionProps, Stylesheet, TableStyle, TocOptions, TocSwitches } from "@cw/shared";
-import { buildTocInstruction, bulletListDefinition, defaultStylesheet, generateTocIntoDoc, multilevelListDefinition, numberListDefinition, styleById } from "@cw/shared";
+import type { BandContainer, Block, CitationStyleId, Document, HeadingNumbering, LineNumbering, ListLevel, ListNumberFormat, NamedStyle, PageNumFmt, SectionBreakType, SectionPatch, SectionProps, Source, Stylesheet, TableStyle, TextWatermark, TocOptions, TocSwitches } from "@cw/shared";
+import { BAND_CONTAINERS, buildCaptionList, buildTocInstruction, bulletListDefinition, citedTags, cleanSource, defaultStylesheet, deriveCitations, everyBlock, generateTocIntoDoc, HEADING_LIST_ID, keepTocBreaks, makeTag, multilevelListDefinition, newBibliography, numberListDefinition, paragraphsOf, parseSources, plainText, resolveReferences, sequenceName, sourcesOf, styleById, withNumberedHeadings, WORD_COMPAT } from "@cw/shared";
+import { PLAIN_WATERMARK } from "../layout/watermark";
 import { BuilderContext, type BuilderWarning } from "./blockFactory";
 import { StoryBuilder } from "./storyBuilder";
 import type { TableStylePreset } from "./tableStyles";
 import { prepareTemplate } from "./template";
+import { bytesToDataUrl } from "./media";
 import { PAGE_SIZES, type PageSize, type PageSizeName } from "./units";
+
+/** A watermark: text (as Word's "DRAFT" unless told otherwise: grey Calibri, diagonal,
+ *  semi-transparent, as large as fits), or a picture (washed out unless `washout: false`). */
+export type WatermarkOptions =
+  | ({ text: string } & Partial<Omit<TextWatermark, "kind" | "text">>)
+  | { src: string | { data: Uint8Array | ArrayBuffer; mime: string }; widthPx: number; heightPx: number; washout?: boolean; notOnFirst?: boolean };
 
 export interface PageSetup {
   pageSize?: PageSizeName | PageSize;
@@ -27,9 +35,12 @@ export interface PageSetup {
   headerDistancePx?: number;
   footerDistancePx?: number;
   pageNumberStart?: number;
+  /** How the section's page numbers look. Default 1, 2, 3. */
+  pageNumberFormat?: PageNumFmt;
   /** Line numbering in the margin (w:lnNumType) for the document section. */
   lineNumbering?: LineNumbering;
-  /** How the final (body) section starts: "nextPage" (default) or even/odd parity. */
+  /** How the final (body) section starts: "nextPage" (default), even/odd parity, or
+   *  "continuous", right below the section before it. */
   breakType?: SectionBreakType;
 }
 
@@ -54,20 +65,23 @@ export interface BandOptions {
   variant?: "default" | "first" | "even";
 }
 
-/** A `\nextPage` section break's per-section overrides. Geometry resolves like
+/** The section that a break ends, as overrides of the document's. Geometry resolves like
  *  pageSetup; band callbacks compile to the section's own header/footer stories. */
 export interface SectionBreakOptions {
   pageSize?: PageSizeName | PageSize;
   orientation?: "portrait" | "landscape";
   margins?: Partial<SectionProps["marginPx"]>;
-  /** Newspaper columns for the new section; null = single column. */
+  /** Newspaper columns; null = single column. */
   columns?: { count: number; gapPx?: number } | null;
   pageNumberStart?: number;
-  /** How the new section begins: "nextPage" (default) or force its first page
-   *  onto an even/odd page number ("evenPage"/"oddPage", a blank filler page is
-   *  inserted when the running parity is wrong). */
+  /** How the section's page numbers look. Default 1, 2, 3. */
+  pageNumberFormat?: PageNumFmt;
+  /** How this section begins: "nextPage" (default); its first page forced onto an
+   *  even/odd page number ("evenPage"/"oddPage", a blank filler page is inserted when
+   *  the running parity is wrong); or "continuous", right below the section before it.
+   *  The last section's is `pageSetup({ breakType })`. */
   breakType?: SectionBreakType;
-  /** Line numbering in the margin (w:lnNumType) for the new section. */
+  /** Line numbering in the margin (w:lnNumType) for the section. */
   lineNumbering?: LineNumbering;
   header?: (s: StoryBuilder) => void;
   footer?: (s: StoryBuilder) => void;
@@ -75,6 +89,13 @@ export interface SectionBreakOptions {
   footerFirst?: (s: StoryBuilder) => void;
   headerEven?: (s: StoryBuilder) => void;
   footerEven?: (s: StoryBuilder) => void;
+}
+
+export interface BibliographyOptions {
+  /** Also list the sources that nothing cites. */
+  all?: boolean;
+  /** Its text; false for none. Default: "References", "Works cited"…, as the style has it. */
+  heading?: string | false;
 }
 
 /** How to build a custom list definition for .listDefinition(id, spec). */
@@ -102,6 +123,7 @@ export class DocumentBuilder extends StoryBuilder {
       },
       blocks: [],
       stylesheet: opts.stylesheet ?? defaultStylesheet(),
+      compatSettings: WORD_COMPAT,
     };
     return new DocumentBuilder(new BuilderContext(doc, opts.idSeed));
   }
@@ -118,6 +140,8 @@ export class DocumentBuilder extends StoryBuilder {
 
   /** Set when .tableOfContents() ran — build() splices entries at the anchor. */
   private tocRequested = false;
+  /** By `tocId`, the lists of captions to fill in at build(). */
+  private readonly captionLists = new Map<string, TocOptions>();
   private tocOpts: TocOptions = {};
 
   private constructor(ctx: BuilderContext) {
@@ -179,8 +203,23 @@ export class DocumentBuilder extends StoryBuilder {
     if (setup.headerDistancePx !== undefined) section.headerDistancePx = setup.headerDistancePx;
     if (setup.footerDistancePx !== undefined) section.footerDistancePx = setup.footerDistancePx;
     if (setup.pageNumberStart !== undefined) section.pageNumberStart = setup.pageNumberStart;
+    if (setup.pageNumberFormat !== undefined) section.pageNumberFormat = setup.pageNumberFormat;
     if (setup.lineNumbering !== undefined) section.lineNumbering = setup.lineNumbering;
     if (setup.breakType !== undefined) section.breakType = setup.breakType;
+    return this;
+  }
+
+  /** Put text or a picture behind the text of every page. */
+  watermark(content: string | WatermarkOptions): this {
+    const w = typeof content === "string" ? { text: content } : content;
+    if ("text" in w ? w.text.trim() === "" : !(w.widthPx > 0 && w.heightPx > 0)) {
+      this.ctx.warn("watermark-invalid", ".watermark() needs a text, or a picture with positive widthPx and heightPx; watermark skipped.");
+      return this;
+    }
+    this.ctx.doc.watermark =
+      "text" in w
+        ? { kind: "text", ...PLAIN_WATERMARK, ...w }
+        : { kind: "picture", washout: true, ...w, src: typeof w.src === "string" ? w.src : bytesToDataUrl(w.src.data, w.src.mime) };
     return this;
   }
 
@@ -189,6 +228,13 @@ export class DocumentBuilder extends StoryBuilder {
    *  the next multiple of this. Non-positive values are ignored. */
   defaultTabStop(px: number): this {
     if (px > 0) this.ctx.doc.defaultTabStopPx = px;
+    return this;
+  }
+
+  /** Set how many words the document should get; the editor shows it next to the word
+   *  count. Non-positive values are ignored. */
+  wordGoal(words: number): this {
+    if (words > 0) this.ctx.doc.wordGoal = Math.round(words);
     return this;
   }
 
@@ -270,9 +316,68 @@ export class DocumentBuilder extends StoryBuilder {
     return this;
   }
 
-  /** End the current section and start a new one on the next page, with the
-   *  given per-section overrides (page size/orientation/margins, newspaper
-   *  columns, page-number restart, and its own header/footer bands). */
+  /** Add sources that .citation() refers to by their tag. Text is read as BibTeX, RIS or
+   *  CSL-JSON, as reference managers export it. A source without a tag gets one ("Smith2020"). */
+  sources(sources: Source | readonly Source[] | string): this {
+    const all = (this.ctx.doc.sources ??= {});
+    const used = { has: (tag: string): boolean => Object.prototype.hasOwnProperty.call(all, tag) };
+    for (const s of typeof sources === "string" ? parseSources(sources) : Array.isArray(sources) ? (sources as readonly Source[]) : [sources as Source]) {
+      const source = cleanSource(s);
+      if (!source) this.ctx.warn("source-empty", ".sources() — a source without a title, an author or an address was left out.");
+      else {
+        const tag = source.tag || makeTag(source, used);
+        all[tag] = { ...source, tag };
+      }
+    }
+    return this;
+  }
+
+  /** How sources are cited and listed (default "apa"). */
+  citationStyle(style: CitationStyleId): this {
+    this.ctx.doc.citationSettings = { style };
+    return this;
+  }
+
+  /** Insert the list of sources, under a heading in the document's language. It lists what is
+   *  cited, also after this call, and follows when that changes. Set .citationStyle() first,
+   *  since the heading goes by it. The heading has no number, also where headings are numbered. */
+  bibliography(opts: BibliographyOptions = {}): this {
+    const { stylesheet, heading, list } = newBibliography(this.ctx.doc, opts.all ?? false, () => this.ctx.ids.next());
+    if (stylesheet) this.ctx.doc.stylesheet = stylesheet;
+    if (typeof opts.heading === "string") heading.runs[0]!.text = opts.heading;
+    if (opts.heading !== false) this.push(heading);
+    this.push(list);
+    return this;
+  }
+
+  /** Insert a list of the captions with this label (a "list of figures"), with their page
+   *  numbers. Like tableOfContents() it is filled in at build(), and there can be one of
+   *  each label. Of `opts`, those about levels other than 1 have no effect. */
+  listOfCaptions(label = "Figure", opts: TocOptions = {}): this {
+    const tocId = this.ctx.ids.next();
+    const instruction = buildTocInstruction({
+      useOutlineLevels: false, hyperlinks: opts.hyperlink ?? true, hideInWeb: true, captions: { label: sequenceName(label) },
+    });
+    (this.ctx.doc.tocs ??= {})[tocId] = { instruction };
+    this.captionLists.set(tocId, opts);
+    this.push(this.ctx.paragraph([], { tocEntry: { targetId: "", level: 1, tocId } }));
+    return this;
+  }
+
+  /** Number the heading styles as a multilevel list: "decimal" is 1, 1.1, 1.1.1; "outline"
+   *  is I., A., 1.; "chapter" is Chapter 1, 1.1. Call BEFORE adding headings — as with
+   *  .style(), withStyle() takes the style as it is at that time. */
+  numberHeadings(kind: HeadingNumbering = "decimal"): this {
+    const { doc } = this.ctx;
+    const { sheet, def } = withNumberedHeadings({ ...doc, stylesheet: this.ctx.stylesheet() }, kind);
+    doc.stylesheet = sheet;
+    if (def) (doc.lists ??= {})[HEADING_LIST_ID] = def;
+    return this;
+  }
+
+  /** End the current section here: `opts` say how it began and what sets it apart from
+   *  the document's page setup (page size/orientation/margins, newspaper columns,
+   *  page-number restart, and its own header/footer bands). */
   sectionBreak(opts: SectionBreakOptions = {}): this {
     const patch = this.compileSectionPatch(opts);
     const type: SectionBreakType = opts.breakType ?? "nextPage";
@@ -301,6 +406,7 @@ export class DocumentBuilder extends StoryBuilder {
     if (opts.margins !== undefined) patch.marginPx = { ...section.marginPx, ...opts.margins };
     if (opts.columns !== undefined) patch.columns = opts.columns === null ? null : { count: opts.columns.count, gapPx: opts.columns.gapPx ?? 48 };
     if (opts.pageNumberStart !== undefined) patch.pageNumberStart = opts.pageNumberStart;
+    if (opts.pageNumberFormat !== undefined) patch.pageNumberFormat = opts.pageNumberFormat;
     // Line numbering is non-inheriting in the engine, so a new section without its
     // own w:lnNumType would silently lose numbering the current section has. Carry
     // the document section's setting forward by default; an explicit option wins.
@@ -319,11 +425,35 @@ export class DocumentBuilder extends StoryBuilder {
   build(): Document {
     this.flushPendingPageBreak();
     let doc = structuredClone(this.ctx.doc);
+    // What citations say is worked out when they are shown; whoever reads the text finds it too.
+    const cited = deriveCitations(doc);
+    for (const p of doc.fields ? paragraphsOf(doc) : []) {
+      for (const r of p.runs) {
+        const says = r.style.fieldId ? cited.citation(r.style.fieldId) : undefined;
+        if (says) r.text = plainText(says);
+      }
+    }
+    for (const tag of citedTags(doc)) {
+      if (!sourcesOf(doc).has(tag)) this.ctx.warn(`source-missing:${tag}`, `.citation("${tag}") — there is no source with this tag.`);
+    }
     // Resolve a requested TOC against the FINAL set of headings (splices entries
     // at the anchor + replaces it). Runs on the clone, so the live doc keeps the
     // anchor and a second build() regenerates cleanly (idempotent).
     if (this.tocRequested && doc.tocAnchorBlockId !== undefined) {
       doc = generateTocIntoDoc(doc, this.tocOpts).doc;
+    }
+    for (const [tocId, opts] of this.captionLists) {
+      const entries = buildCaptionList(doc, tocId, doc.tocs![tocId]!.instruction, opts);
+      // A new document, as what one shows is remembered (resolveReferences).
+      doc = { ...doc, blocks: doc.blocks.flatMap((b) => (b.kind === "paragraph" && b.style.tocEntry?.tocId === tocId ? (keepTocBreaks([b], entries), entries) : [b])) };
+    }
+    // Likewise the names of chapters.
+    const named = new Set(Object.values(doc.fields ?? {}).flatMap((f) => (f.spec?.type === "STYLEREF" && !f.spec.number ? [f.id] : [])));
+    if (named.size > 0) {
+      const { shown } = resolveReferences({ ...doc });
+      for (const b of everyBlock([...doc.blocks, ...BAND_CONTAINERS.flatMap((k) => doc.section[k] ?? [])])) {
+        if (b.kind === "paragraph") for (const r of b.runs) if (named.has(r.style.fieldId ?? "")) r.text = shown.get(r.style.fieldId!) || r.text;
+      }
     }
     // The caret-home guard goes on the SNAPSHOT — building an empty document
     // must not leave a stray paragraph in the builder's live block list.

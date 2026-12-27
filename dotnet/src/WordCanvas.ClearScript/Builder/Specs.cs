@@ -33,7 +33,13 @@ public enum ListKind { Bullet, Number }
 public enum TextAlign { Left, Center, Right, Justify }
 public enum Orientation { Portrait, Landscape }
 /// <summary>How a section begins (OOXML w:sectPr/w:type).</summary>
-public enum SectionBreakType { NextPage, EvenPage, OddPage }
+public enum SectionBreakType { NextPage, EvenPage, OddPage, Continuous }
+/// <summary>How page numbers look: 1, i, I, a or A (OOXML w:pgNumType/@w:fmt).</summary>
+public enum PageNumberFormat { Decimal, LowerRoman, UpperRoman, LowerLetter, UpperLetter }
+/// <summary>How sources are cited and listed.</summary>
+public enum CitationStyle { Apa, Mla, Chicago, Harvard, Ieee, Vancouver, Dstu }
+/// <summary>What kind of work a source is.</summary>
+public enum SourceType { Book, Chapter, Article, Conference, Thesis, Report, Webpage, Standard, Law, Other }
 /// <summary>When line numbering restarts (OOXML w:lnNumType/@w:restart).</summary>
 public enum LineNumberRestart { Continuous, NewPage, NewSection }
 public enum ImageWrap { Block, Square }
@@ -48,6 +54,11 @@ public enum ShapeRelV { Page, Margin, Paragraph, Line, TopMargin, BottomMargin }
 public enum PageSizeName { Letter, Legal, A4, A3, Tabloid }
 /// <summary>Block/inline equation horizontal placement (display equations only).</summary>
 public enum EquationAlign { Left, Center, Right }
+/// <summary>1, 1.1, 1.1.1; I., A., 1.; or Chapter 1, 1.1.</summary>
+public enum HeadingNumbering { Decimal, Outline, Chapter }
+/// <summary>What a cross-reference shows: the text of its bookmark, the page it is on, the number of
+/// its paragraph among the headings or in a list, or "above"/"below".</summary>
+public enum ReferenceKind { Text, Page, Number, Position }
 /// <summary>Paragraph base writing direction (OOXML w:bidi).</summary>
 public enum Direction { Ltr, Rtl }
 /// <summary>Fixed line-spacing rule (docx w:spacing/@w:lineRule).</summary>
@@ -146,7 +157,18 @@ internal static class EnumJs
     {
         SectionBreakType.EvenPage => "evenPage",
         SectionBreakType.OddPage => "oddPage",
+        SectionBreakType.Continuous => "continuous",
         _ => "nextPage",
+    };
+    public static string Citation(CitationStyle s) => s.ToString().ToLowerInvariant();
+    /// <summary>The model's name of a page number format: "arabic", "roman", "Roman", "alpha", "Alpha".</summary>
+    public static string PageNumber(PageNumberFormat f) => f switch
+    {
+        PageNumberFormat.LowerRoman => "roman",
+        PageNumberFormat.UpperRoman => "Roman",
+        PageNumberFormat.LowerLetter => "alpha",
+        PageNumberFormat.UpperLetter => "Alpha",
+        _ => "arabic",
     };
     public static string LineRestart(LineNumberRestart r) => r switch
     {
@@ -167,6 +189,19 @@ internal static class EnumJs
         EquationAlign.Left => "left",
         EquationAlign.Right => "right",
         _ => "center",
+    };
+    public static string Headings(HeadingNumbering n) => n switch
+    {
+        HeadingNumbering.Outline => "outline",
+        HeadingNumbering.Chapter => "chapter",
+        _ => "decimal",
+    };
+    public static string Reference(ReferenceKind k) => k switch
+    {
+        ReferenceKind.Page => "pageRef",
+        ReferenceKind.Number => "number",
+        ReferenceKind.Position => "position",
+        _ => "ref",
     };
     public static string Dir(Direction d) => d == Direction.Rtl ? "rtl" : "ltr";
     public static string LineRule(LineRule r) => r == Builder.LineRule.Exact ? "exact" : "atLeast";
@@ -310,6 +345,8 @@ public sealed record CharStyle
     public string? VerticalAlign { get; init; }
     /// <summary>All-caps display (OOXML w:caps): every letter renders uppercased.</summary>
     public bool? Caps { get; init; }
+    /// <summary>Leave this text out of spellcheck (OOXML w:noProof), such as a name or code.</summary>
+    public bool? NoProof { get; init; }
     /// <summary>Small-capitals display (OOXML w:smallCaps): uppercased, originally-lowercase letters drawn smaller.</summary>
     public bool? SmallCaps { get; init; }
     /// <summary>Explicit right-to-left run (OOXML w:rtl).</summary>
@@ -340,6 +377,7 @@ public sealed record CharStyle
         if (Hidden is { } hd) Js.Set(o, "hidden", hd);
         if (Caps is { } cp) Js.Set(o, "caps", cp);
         if (SmallCaps is { } sc) Js.Set(o, "smallCaps", sc);
+        if (NoProof is { } np) Js.Set(o, "noProof", np);
         if (Rtl is { } rtl) Js.Set(o, "rtl", rtl);
         if (CharStyleId is { } csi) Js.Set(o, "charStyleId", csi);
         return o;
@@ -497,6 +535,8 @@ public sealed record PageSetup
     public double? HeaderDistancePx { get; init; }
     public double? FooterDistancePx { get; init; }
     public int? PageNumberStart { get; init; }
+    /// <summary>How the section's page numbers look, also in the contents.</summary>
+    public PageNumberFormat? PageNumberFormat { get; init; }
     /// <summary>Line numbering in the margin (w:lnNumType) for the document section.</summary>
     public LineNumbering? LineNumbering { get; init; }
     /// <summary>How the final (body) section starts: next page (default) or even/odd parity.</summary>
@@ -512,8 +552,40 @@ public sealed record PageSetup
         if (HeaderDistancePx is { } hd) Js.Set(o, "headerDistancePx", hd);
         if (FooterDistancePx is { } fd) Js.Set(o, "footerDistancePx", fd);
         if (PageNumberStart is { } pns) Js.Set(o, "pageNumberStart", pns);
+        if (PageNumberFormat is { } pnf) Js.Set(o, "pageNumberFormat", EnumJs.PageNumber(pnf));
         if (LineNumbering is { } ln) Js.Set(o, "lineNumbering", ln.ToJs(e));
         if (BreakType is { } bt) Js.Set(o, "breakType", EnumJs.BreakType(bt));
+        return o;
+    }
+}
+
+/// <summary>How the text of a watermark looks; by default as Word's "DRAFT".</summary>
+public sealed record WatermarkOptions
+{
+    public string FontFamily { get; init; } = "Calibri";
+    public string Color { get; init; } = "#c0c0c0";
+    public bool Bold { get; init; }
+    public bool Italic { get; init; }
+    /// <summary>Omitted: as large as fits between the margins.</summary>
+    public double? FontSizePx { get; init; }
+    public bool Diagonal { get; init; } = true;
+    public bool Semitransparent { get; init; } = true;
+    /// <summary>Leave out the pages that have a first-page header.</summary>
+    public bool NotOnFirst { get; init; }
+
+    internal ScriptObject ToJs(WordCanvasEngine e, string text)
+    {
+        var o = Js.Obj(e);
+        Js.Set(o, "kind", "text");
+        Js.Set(o, "text", text);
+        Js.Set(o, "fontFamily", FontFamily);
+        Js.Set(o, "color", Color);
+        if (Bold) Js.Set(o, "bold", true);
+        if (Italic) Js.Set(o, "italic", true);
+        if (FontSizePx is { } size) Js.Set(o, "fontSizePx", size);
+        Js.Set(o, "diagonal", Diagonal);
+        Js.Set(o, "semitransparent", Semitransparent);
+        if (NotOnFirst) Js.Set(o, "notOnFirst", true);
         return o;
     }
 }
@@ -982,7 +1054,7 @@ public sealed record CellSpec
     public bool? ShadingCleared { get; init; }
     public CharStyle? Style { get; init; }
     public TextAlign? Align { get; init; }
-    /// <summary>Per-edge borders; absent = the renderer's default light grid.</summary>
+    /// <summary>Per-edge borders; absent = the table's, which without any is a half-point grid. Empty: none.</summary>
     public CellBorders? Borders { get; init; }
     /// <summary>Inner padding override, px per side.</summary>
     public CellMargin? Margin { get; init; }
@@ -1252,6 +1324,123 @@ public sealed record TocOptions
     }
 }
 
+/// <summary>A person by family and given name, or an organisation as <see cref="Literal"/>.</summary>
+public sealed record SourceName
+{
+    public string? Family { get; init; }
+    public string? Given { get; init; }
+    /// <summary>"Jr.", "III".</summary>
+    public string? Suffix { get; init; }
+    public string? Literal { get; init; }
+
+    internal ScriptObject ToJs(WordCanvasEngine e)
+    {
+        var o = Js.Obj(e);
+        Js.Set(o, "family", Family);
+        Js.Set(o, "given", Given);
+        Js.Set(o, "suffix", Suffix);
+        Js.Set(o, "literal", Literal);
+        return o;
+    }
+}
+
+/// <summary>A source that the document can cite: a book, an article, a web page.</summary>
+public sealed record Source
+{
+    /// <summary>What citations refer to it by, unique in the document: "Smith2020".</summary>
+    public string? Tag { get; init; }
+    public required SourceType Type { get; init; }
+    public string? Title { get; init; }
+    public IReadOnlyList<SourceName>? Author { get; init; }
+    public IReadOnlyList<SourceName>? Editor { get; init; }
+    public IReadOnlyList<SourceName>? Translator { get; init; }
+    /// <summary>What it is part of: the journal, the book of a chapter, the website.</summary>
+    public string? ContainerTitle { get; init; }
+    /// <summary>For a thesis, the university.</summary>
+    public string? Publisher { get; init; }
+    public string? PublisherPlace { get; init; }
+    public string? Year { get; init; }
+    public int? Month { get; init; }
+    public int? Day { get; init; }
+    public string? Volume { get; init; }
+    public string? Issue { get; init; }
+    public string? Pages { get; init; }
+    public string? Edition { get; init; }
+    public string? Doi { get; init; }
+    public string? Isbn { get; init; }
+    public string? Url { get; init; }
+    /// <summary>The day it was read, for a web page.</summary>
+    public DateOnly? Accessed { get; init; }
+    public string? Number { get; init; }
+    /// <summary>What kind of thesis, report or law it is: "PhD thesis".</summary>
+    public string? Genre { get; init; }
+    /// <summary>A language tag: "en", "uk".</summary>
+    public string? Language { get; init; }
+
+    internal ScriptObject ToJs(WordCanvasEngine e)
+    {
+        var o = Js.Obj(e);
+        void Names(string key, IReadOnlyList<SourceName>? names)
+        {
+            if (names is not null) Js.Set(o, key, Js.ToArray(e, names.Select(n => (object?)n.ToJs(e))));
+        }
+        Js.Set(o, "tag", Tag);
+        Js.Set(o, "type", Type.ToString().ToLowerInvariant());
+        Js.Set(o, "title", Title);
+        Names("author", Author);
+        Names("editor", Editor);
+        Names("translator", Translator);
+        Js.Set(o, "containerTitle", ContainerTitle);
+        Js.Set(o, "publisher", Publisher);
+        Js.Set(o, "publisherPlace", PublisherPlace);
+        Js.Set(o, "year", Year);
+        Js.Set(o, "month", Month);
+        Js.Set(o, "day", Day);
+        Js.Set(o, "volume", Volume);
+        Js.Set(o, "issue", Issue);
+        Js.Set(o, "pages", Pages);
+        Js.Set(o, "edition", Edition);
+        Js.Set(o, "DOI", Doi);
+        Js.Set(o, "ISBN", Isbn);
+        Js.Set(o, "URL", Url);
+        Js.Set(o, "number", Number);
+        Js.Set(o, "genre", Genre);
+        Js.Set(o, "language", Language);
+        if (Accessed is { } seen)
+        {
+            var d = Js.Obj(e);
+            Js.Set(d, "year", seen.Year.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Js.Set(d, "month", seen.Month);
+            Js.Set(d, "day", seen.Day);
+            Js.Set(o, "accessed", d);
+        }
+        return o;
+    }
+}
+
+/// <summary>One source in a citation.</summary>
+public sealed record CitationItem
+{
+    public required string Tag { get; init; }
+    /// <summary>The pages: "12", "12-15", "chapter 3".</summary>
+    public string? Locator { get; init; }
+    public string? Prefix { get; init; }
+    public string? Suffix { get; init; }
+    /// <summary>For "Smith (2020) shows": the text already names the author.</summary>
+    public bool SuppressAuthor { get; init; }
+
+    internal ScriptObject ToJs(WordCanvasEngine e)
+    {
+        var o = Js.Obj(e);
+        Js.Set(o, "tag", Tag);
+        Js.Set(o, "locator", Locator);
+        Js.Set(o, "prefix", Prefix);
+        Js.Set(o, "suffix", Suffix);
+        if (SuppressAuthor) Js.Set(o, "suppressAuthor", true);
+        return o;
+    }
+}
+
 /// <summary>Block/inline display-equation options.</summary>
 public sealed record EquationOptions
 {
@@ -1260,11 +1449,43 @@ public sealed record EquationOptions
     /// <summary>Uniform size multiplier (drag-to-resize), default 1. Clamped to [0.25, 4].</summary>
     public double? Scale { get; init; }
 
+    /// <summary>Put "(1)" at the right margin, counted through the document.</summary>
+    public bool? Numbered { get; init; }
+
+    /// <summary>With <see cref="Numbered"/>: a name for the number, for CrossReference() to show.</summary>
+    public string? Bookmark { get; init; }
+
     internal ScriptObject ToJs(WordCanvasEngine e)
     {
         var o = Js.Obj(e);
         if (Align is { } a) Js.Set(o, "align", EnumJs.EqAlign(a));
         if (Scale is { } s) Js.Set(o, "scale", s);
+        if (Numbered is { } n) Js.Set(o, "numbered", n);
+        if (Bookmark is { } b) Js.Set(o, "bookmark", b);
+        return o;
+    }
+}
+
+/// <summary>Options of a caption.</summary>
+public sealed record CaptionOptions
+{
+    /// <summary>The caption stands above what comes next, as is usual for tables, and stays on its
+    /// page. Default: it belongs to what came before.</summary>
+    public bool? Above { get; init; }
+
+    /// <summary>Put the number of the last heading of this level (1–9) before the caption's:
+    /// "Figure 2-1". The headings must be numbered, see DocumentBuilder.NumberHeadings().</summary>
+    public int? ChapterLevel { get; init; }
+
+    /// <summary>A name for the label and number, for CrossReference() to show: "Figure 1".</summary>
+    public string? Bookmark { get; init; }
+
+    internal ScriptObject ToJs(WordCanvasEngine e)
+    {
+        var o = Js.Obj(e);
+        if (Above is { } a) Js.Set(o, "above", a);
+        if (ChapterLevel is { } c) Js.Set(o, "chapterLevel", c);
+        if (Bookmark is { } b) Js.Set(o, "bookmark", b);
         return o;
     }
 }
@@ -1296,6 +1517,9 @@ public sealed record CellBorder
     public required string Color { get; init; }
     public required double WidthPx { get; init; }
     public BorderStyle? Style { get; init; }
+    /// <summary>Of a paragraph's border: the room between the line and the text, px (w:space).
+    /// Default 1 pt above and below, 4 pt at the sides.</summary>
+    public double? SpacePx { get; init; }
 
     internal ScriptObject ToJs(WordCanvasEngine e)
     {
@@ -1303,11 +1527,12 @@ public sealed record CellBorder
         Js.Set(o, "color", Color);
         Js.Set(o, "widthPx", WidthPx);
         if (Style is { } s) Js.Set(o, "style", EnumJs.Border(s));
+        if (SpacePx is { } sp) Js.Set(o, "spacePx", sp);
         return o;
     }
 }
 
-/// <summary>Per-edge cell borders; absent edges keep the renderer's default grid.</summary>
+/// <summary>Per-edge cell borders; an absent edge draws no line.</summary>
 public sealed record CellBorders
 {
     public CellBorder? Top { get; init; }

@@ -6,7 +6,7 @@
 // Pure: the mirror speaks it, and index.ts supplies the line and the page from the layout.
 
 import type { Document, DocSelection, Paragraph, TableBlock } from "@cw/shared";
-import { blockById, buildTableGrid, containerListOf, gridOriginOfCell, isCollapsed, locateParagraph, textOfRuns } from "@cw/shared";
+import { blockById, buildTableGrid, containerListOf, gridOriginOfCell, isCollapsed, locateParagraph, sliceRuns, textOfRuns, tokenName, tokensIn, withTokenNames } from "@cw/shared";
 import { headingLevelOf } from "./mirror";
 
 export interface CaretPlace {
@@ -15,7 +15,7 @@ export interface CaretPlace {
   /** The part of the paragraph on the caret's line. */
   line: { start: number; end: number } | null;
   /** The number on the page the caret is on. */
-  page: number | null;
+  page: string | null;
   /** The bullet or number in front of the paragraph. */
   marker?: string | undefined;
 }
@@ -94,7 +94,7 @@ function arrival(from: CaretPlace | null, to: CaretPlace, para: Paragraph, text:
     if (level !== null) said.push(level === 0 ? "title" : `heading ${level}`);
     if (para.style.list) said.push(to.marker && /[\p{L}\p{N}]/u.test(to.marker) ? to.marker : "bullet");
   }
-  const line = to.line ? text.slice(to.line.start, to.line.end) : text;
+  const line = textOfRuns(withTokenNames(to.doc, para, to.line ? sliceRuns(para.runs, to.line.start, to.line.end) : para.runs));
   const readable = line.replaceAll("\ufffc", " object ").replace(/\s+/g, " ").trim();
   said.push(readable || "blank");
   return said.join(", ");
@@ -120,13 +120,15 @@ export function describeCaretMove(from: CaretPlace | null, to: CaretPlace): stri
     const gone = was.length - text.length;
     // Something deleted at the caret: say what went, as for a key that was pressed.
     if (gone > 0 && was.slice(0, offset) + was.slice(offset + gone) === text) {
-      const removed = was.slice(offset, offset + gone);
+      const removed = textOfRuns(withTokenNames(from.doc, before, sliceRuns(before.runs, offset, offset + gone)));
       return removed.length > 60 ? `deleted ${removed.trim().split(/\s+/).length} words` : `deleted ${spoken(removed)}`;
     }
     return null;
   }
 
   if (old.offset === offset) return null;
+  const token = tokensIn(to.doc, para).find((t) => t.start === offset);
+  if (token) return tokenName(token.text);
   // By the lines, not the offset: where a line wraps, one offset ends it and starts the next.
   const sameLine = !!to.line && from.line?.start === to.line.start;
   if (isOneStep(text, old.offset, offset)) return characterAt(text, offset);

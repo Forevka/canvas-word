@@ -5,8 +5,10 @@
 
 /** Version of the protocol described in docs/PROTOCOL.md. The editor states its own in
  *  `hello`, and learns the server's from `ready`. Raise it for anything the other side
- *  has to know about; additions that can be ignored need no new version. */
-export const PROTOCOL_VERSION = 1;
+ *  has to know about; additions that can be ignored need no new version. Snapshots written
+ *  under a lower one are not used (see migration V12), so raising it takes a migration that
+ *  marks those there are with the new one. */
+export const PROTOCOL_VERSION = 2;
 /** The oldest editor this server still talks to. */
 export const MIN_PROTOCOL_VERSION = 1;
 
@@ -58,8 +60,20 @@ export const WEBHOOK_EVENT = {
   SessionEnded: "document.session_ended",
   /** A review op @-mentioned someone. */
   CommentMention: "comment.mention",
+  /** Somebody started a thread, or answered in one. */
+  CommentCreated: "comment.created",
+  CommentReplied: "comment.replied",
+  /** A thread was resolved, or opened again. */
+  CommentResolved: "comment.resolved",
+  CommentReopened: "comment.reopened",
+  /** Somebody made suggestions, or accepted or rejected some, and has stopped. */
+  SuggestionCreated: "suggestion.created",
+  SuggestionResolved: "suggestion.resolved",
   /** Sent on request, to try an endpoint out. */
   Test: "webhook.test",
 } as const;
+
+/** Subscribes a webhook to every event, those of later versions included. */
+export const ALL_WEBHOOK_EVENTS = "*";
 
 export type WebhookEvent = (typeof WEBHOOK_EVENT)[keyof typeof WEBHOOK_EVENT];

@@ -7,12 +7,13 @@
 import type { AddressInfo } from "node:net";
 import type { FastifyInstance } from "fastify";
 import {
-  adoptDocument, applyEdit, applyReviewOp, completeOp, emptyReview, freshId, mapReviewAnchors, serializeDocument, textOfRuns, tryApplyEdit,
+  acceptAllSuggestions, adoptDocument, applyEdit, applyReviewOp, captionNumberSpec, completeOp, emptyReview, freshId, mapReviewAnchors, rejectAllSuggestions, resolveReferences, serializeDocument, textOfRuns, tryApplyEdit,
   type Block, type Change, type CharStyle, type Document, type Op, type Paragraph, type ReviewLayer, type ReviewOp, type TableBlock,
 } from "@cw/shared";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocket as NodeWebSocket } from "ws";
 import { SyncClient, type ConnectionState, type SyncEditor } from "../../frontend/src/sync/SyncClient";
+import { intercept } from "../../frontend/src/review/intercept";
 import { createApp } from "../src/app";
 import { createPool } from "../src/db";
 import { RedisRooms } from "../src/realtime/RedisRooms";
@@ -162,6 +163,16 @@ class HeadlessEditor implements SyncEditor {
 // ---- random editing ------------------------------------------------------------
 
 let words = 0;
+/** What the editor sends for a caption. The number is only what this client sees now. */
+function insertCaption(e: HeadlessEditor, index: number): void {
+  const [id, fieldId] = [freshId(), freshId()];
+  const caption: Paragraph = { ...para(id, ""), runs: [{ text: "Figure ", style: S }, { text: "1", style: { ...S, fieldId } }, { text: ": A caption", style: S }] };
+  e.edit(
+    { type: "setField", id: fieldId, def: { id: fieldId, name: "SEQ", kind: "builtin", instruction: "SEQ Figure", spec: captionNumberSpec("Figure") } },
+    { type: "insertBlock", index, block: caption },
+  );
+}
+
 /** One random edit. `keep` leaves out everything that removes text, and returns the
  *  word it typed, if any. */
 function randomEdit(e: HeadlessEditor, rng: Rng, keep: boolean): string | null {
@@ -192,7 +203,8 @@ function randomEdit(e: HeadlessEditor, rng: Rng, keep: boolean): string | null {
     e.edit({ type: "setParaStyle", blockId: p.id, patch: rng.chance(0.5) ? { list: { listId: "l", level: rng.int(3) } } : ({ list: undefined } as never) });
   } else if (roll === 10) {
     const where = e.doc.blocks;
-    e.edit({ type: "insertBlock", index: rng.int(where.length + 1), block: para(freshId(), "new block ") });
+    if (rng.chance(0.5)) insertCaption(e, rng.int(where.length + 1));
+    else e.edit({ type: "insertBlock", index: rng.int(where.length + 1), block: para(freshId(), "new block ") });
   } else if (roll <= 13) {
     const end = rng.pick(spots);
     if (end !== at.offset) e.edit({ type: "deleteRange", blockId: p.id, start: Math.min(at.offset, end), end: Math.max(at.offset, end) });
@@ -279,19 +291,24 @@ class Session {
   /** Wait until every client has everything, with the network behaving. */
   async settle(): Promise<void> {
     dropRate = 0;
-    const deadline = Date.now() + 8_000;
+    const deadline = Date.now() + 60_000; // more than a busy computer takes
     for (;;) {
       const head = await this.store.getHead(this.docId);
       const done = this.editors.every((e) => {
         const { state, pending } = e.sync.status();
-        return state === "online" && pending === 0 && e.sync.getVersion() === head;
+        // Online comes first, then the comments and suggestions are fetched.
+        return state === "online" && pending === 0 && e.sync.getVersion() === head && e.sync["reviewReady"];
       });
       if (done) {
         await sleep(40); // let the last review broadcasts land
         if ((await this.store.getHead(this.docId)) === head) return;
       }
       if (Date.now() > deadline) {
-        throw new Error(`not settled: head ${head}, ${JSON.stringify(this.editors.map((e) => [e.sync.status(), e.sync.getVersion(), e.refused]))}`);
+        const waiting = this.editors.map((e) => {
+          const { inflight, buffer, outboundReview, ws, admitted, catchingUp, held, attempts, retryTimer, ackTimer, readyTimer, failures, reviewReady } = e.sync as unknown as Record<string, any>;
+          return { ...e.sync.status(), version: e.sync.getVersion(), refused: e.refused, sent: inflight && { id: inflight.id, onThisSocket: inflight.sentOn === ws }, queued: buffer.length, reviews: [...outboundReview.values()].map((o) => o.after), socket: ws?.readyState, admitted, catchingUp, held: held.length, attempts, retry: !!retryTimer, answer: !!ackTimer, ready: !!readyTimer, failures: [...failures.values()], reviewReady };
+        });
+        throw new Error(`not settled after a minute: head ${head}, ${JSON.stringify(waiting)}`);
       }
       this.editors.forEach((e) => e.sync.retryNow());
       await sleep(10);
@@ -332,6 +349,12 @@ async function expectSame(s: Session): Promise<Document> {
   for (const e of s.editors) {
     expect(e.refused).toEqual([]);
     expect(content(e.doc)).toEqual(content(server.doc));
+    // Nobody sends a number: each works out the same ones, without a gap. An emptied paragraph
+    // can keep the mark of one that was there.
+    const emptied = new Set(paragraphs(e.doc.blocks).filter((p) => textOfRuns(p.runs) === "").map((p) => p.id));
+    const numbers = paragraphs(resolveReferences(e.doc).doc.blocks).filter((p) => !emptied.has(p.id))
+      .flatMap((p) => p.runs).filter((r) => r.style.fieldId !== undefined).map((r) => r.text);
+    expect(numbers).toEqual(numbers.map((_, i) => String(i + 1)));
   }
   return server.doc;
 }
@@ -341,13 +364,13 @@ describe("convergence", () => {
     const s = new Session(new MemoryChangeStore());
     await chaos(s, seed, { keep: false, edits: 120, drops: 0 });
     await expectSame(s);
-  }, 40_000);
+  }, 100_000);
 
   it.each(seeds)("any edits, dropped connections and a restart (seed %i)", async (seed) => {
     const s = new Session(new MemoryChangeStore());
     await chaos(s, seed, { keep: false, edits: 120, drops: 0.02 });
     await expectSame(s);
-  }, 40_000);
+  }, 100_000);
 
   // Splitting, merging, restyling and moving things around never eats typed text.
   it.each(seeds)("every typed word survives, intact and once (seed %i)", async (seed) => {
@@ -356,21 +379,80 @@ describe("convergence", () => {
     const text = allText(await expectSame(s));
     expect(typed.length).toBeGreaterThan(20);
     for (const w of typed) expect(text.split(w).length - 1, `"${w}" in ${text}`).toBe(1);
-  }, 40_000);
+  }, 100_000);
 
   it.runIf(dbUp).each(seeds.slice(0, 3))("the same against Postgres (seed %i)", async (seed) => {
     const s = new Session(new PgChangeStore(pool));
     await chaos(s, seed, { keep: false, edits: 100, drops: 0.02 });
     await expectSame(s);
     await pool.query("DELETE FROM documents WHERE id = $1", [s.docId]);
-  }, 40_000);
+  }, 100_000);
 
   it.runIf(dbUp && process.env.REDIS_URL).each(seeds)("spread over two servers, one of which restarts (seed %i)", async (seed) => {
     const s = new Session(new PgChangeStore(pool), 2);
     await chaos(s, seed, { keep: false, edits: 100, drops: 0.02 });
     await expectSame(s);
     await pool.query("DELETE FROM documents WHERE id = $1", [s.docId]);
-  }, 40_000);
+  }, 100_000);
+});
+
+describe("suggestions", () => {
+  it.each(seeds)("never take in what somebody else types beside or within them (seed %i)", async (seed) => {
+    const s = new Session(new MemoryChangeStore());
+    const rng = new Rng(seed * 31);
+    net = new Rng(seed);
+    await s.start();
+    for (let i = 0; i < 3; i++) await s.join();
+    dropRate = 0.03;
+    const [ann, ben, cleo] = s.editors as [HeadlessEditor, HeadlessEditor, HeadlessEditor];
+    const typed = /[\u4e00-\u9fff]/g; // each word is a letter of its own, four times
+    let now = 1;
+    const suggest = (e: HeadlessEditor, op: Op): void => {
+      const name = e === ann ? "ann" : "ben";
+      const r = intercept({ ops: [op], origin: "typing", selectionAfter: null }, e.review, e.doc, { id: name, firstName: name, lastName: "" }, now++);
+      if (r.core.ops.length > 0) e.edit(...r.core.ops);
+      r.reviewOps.forEach((x) => e.comment(x));
+    };
+    const [plain, suggested]: [string[], string[]] = [[], []];
+    for (let i = 0; i < 120; i++) {
+      const e = rng.pick(s.editors);
+      const p = rng.pick(paragraphs(e.doc.blocks));
+      const text = textOfRuns(p.runs);
+      const ends = e.review.suggestions.flatMap((x) => [x.anchor.start, x.anchor.end]).filter((x) => x.blockId === p.id).map((x) => x.offset);
+      let offset = ends.length > 0 && rng.chance(0.7) ? rng.pick(ends) : rng.int(text.length + 1);
+      const roll = rng.int(10);
+      if (roll === 0) e.edit({ type: "splitParagraph", at: { blockId: p.id, offset }, newBlockId: freshId() });
+      else if (roll <= 3 && e !== cleo) {
+        const old = [...text.matchAll(/[ -~]+/g)];
+        const m = old.length > 0 && rng.pick(old);
+        if (m) suggest(e, { type: "deleteRange", blockId: p.id, start: m.index + rng.int(m[0].length), end: m.index + m[0].length });
+      } else {
+        const letter = String.fromCharCode(0x4e00 + i);
+        (e === cleo ? plain : suggested).push(letter);
+        for (let k = 0; k < 4; k++) {
+          const op: Op = { type: "insertText", at: { blockId: p.id, offset: offset++ }, text: letter };
+          if (e === cleo) e.edit(op);
+          else suggest(e, op);
+        }
+      }
+      if (rng.chance(0.4)) await sleep(rng.int(6));
+    }
+    await s.settle();
+    await s.join(); // somebody who gets it all from the server
+    await s.settle();
+    const doc = await expectSame(s);
+    const { review } = (await loadWithReview(s.store, s.docId))!;
+    const sorted = (l: ReviewLayer): unknown => content([...l.suggestions].sort((a, b) => (a.id < b.id ? -1 : 1)));
+    for (const e of s.editors) expect(sorted({ ...e.review, suggestions: e.review.suggestions.filter((x) => review.suggestions.some((y) => y.id === x.id)) })).toEqual(sorted(review));
+    const after = (settle: typeof acceptAllSuggestions): string => allText(settle(doc, review)!.ops.reduce((d, op) => applyEdit(d, op).doc, doc));
+    const [accepted, refused] = [after(acceptAllSuggestions), after(rejectAllSuggestions)];
+    const count = (text: string, letter: string): number => text.split(letter).length - 1;
+    expect(plain.length).toBeGreaterThan(10);
+    expect(suggested.length).toBeGreaterThan(10);
+    for (const w of [...plain, ...suggested]) expect(count(accepted, w), `"${w}" in ${accepted}`).toBe(4);
+    for (const w of plain) expect(count(refused, w), `"${w}" in ${refused}`).toBe(4);
+    expect(refused.replace(typed, (w) => (plain.includes(w) ? "" : w)).replace(/\n/g, "")).toBe(allText(startDoc()).replace(/\n/g, ""));
+  }, 100_000);
 });
 
 describe("comments", () => {
@@ -425,7 +507,7 @@ describe("comments", () => {
       expect(quoted(doc, review, id), "server").toBe(word);
       for (const e of s.editors) expect(quoted(e.doc, e.review, id), e === late ? "late joiner" : "editor").toBe(word);
     }
-  }, 40_000);
+  }, 100_000);
 });
 
 describe.runIf(process.env.REDIS_URL)("two servers", () => {
@@ -441,10 +523,43 @@ describe.runIf(process.env.REDIS_URL)("two servers", () => {
     expect(allText(b.doc)).toMatch(/^hello The first/);
     expect(b.review.threads).toHaveLength(1);
     expect(fetched).not.toHaveBeenCalled();
-  }, 20_000);
+  }, 100_000);
 });
 
 describe("being offline", () => {
+  it("what is typed stays where two people joined the same paragraphs in opposite directions", async () => {
+    const s = new Session(new MemoryChangeStore());
+    const doc = { ...startDoc(), blocks: [para("p0", "Zero. "), para("p", "One. "), para("q", "Two. ")], bookmarks: {} } as Document;
+    s.docId = (await s.store.createDocument(serializeDocument(doc))).docId;
+    await s.start();
+    const [anna, ben] = [await s.join(), await s.join()];
+    // An editor from before 0.14 doesn't say what a new block is next to.
+    const send = anna.sync.localEdit.bind(anna.sync);
+    anna.sync.localEdit = (ops) => send(ops.map((op) => {
+      if (op.type !== "insertBlock") return op;
+      const { after: _, before: __, ...older } = op;
+      return older;
+    }));
+    await s.settle();
+    const stored = (n: number): Promise<void> => expect.poll(() => s.store.getHead(s.docId)).toBe(n);
+    // What Anna sends arrives, but she gets no answer.
+    const ws = (anna.sync as unknown as { ws: FlakySocket }).ws;
+    ws.onmessage = () => {};
+    ben.edit({ type: "mergeParagraphs", firstBlockId: "p0" });
+    await stored(1);
+    anna.edit({ type: "insertBlock", index: 2, block: para("x", "New. ") }); // before "Two."
+    await stored(2);
+    await expect.poll(() => ben.doc.blocks.map((b) => b.id)).toEqual(["p0", "q", "x"]); // after it for Ben
+    ben.edit({ type: "mergeParagraphs", firstBlockId: "q" });
+    await stored(3);
+    anna.edit({ type: "mergeParagraphs", firstBlockId: "x" });
+    anna.edit(...[..."typed "].map((text, i): Op => ({ type: "insertText", at: { blockId: "x", offset: "New. ".length + i }, text })));
+    ws.kill();
+    await s.settle();
+    const text = allText(await expectSame(s));
+    for (const word of ["New. ", "Two. ", "typed "]) expect(text.split(word), word).toHaveLength(2);
+  });
+
   it("keeps edits and comments, says so, and delivers them later", async () => {
     const s = new Session(new MemoryChangeStore());
     await s.start();
@@ -453,14 +568,30 @@ describe("being offline", () => {
     dropRate = 1; // nothing gets through
     a.edit({ type: "insertText", at: { blockId: "a", offset: 0 }, text: "offline " });
     a.comment({ type: "addThread", t: { id: "t1", status: "open", anchor: { start: { blockId: "a", offset: 0 }, end: { blockId: "a", offset: 7 } }, comments: [] } });
-    await sleep(30);
-    expect(a.sync.status()).toMatchObject({ state: "reconnecting", pending: 2 });
+    await expect.poll(() => a.sync.status()).toMatchObject({ state: "reconnecting", pending: 2 });
     dropRate = 0;
     await s.settle();
     expect(allText(b.doc)).toContain("offline The first");
     expect(b.review.threads).toHaveLength(1);
     expect(a.sync.status()).toEqual({ state: "online", pending: 0 });
-  }, 20_000);
+  }, 100_000);
+
+  it("a reply to a comment that was deleted meanwhile comes back to its author", async () => {
+    const s = new Session(new MemoryChangeStore());
+    await s.start();
+    const [a, b] = [await s.join(), await s.join()];
+    await s.settle();
+    a.comment({ type: "addThread", t: { id: "t1", status: "open", anchor: { start: { blockId: "a", offset: 0 }, end: { blockId: "a", offset: 3 } }, comments: [] } });
+    await s.settle();
+    (a.sync as unknown as { ws: FlakySocket }).ws.kill();
+    b.comment({ type: "removeThread", id: "t1" });
+    await expect.poll(async () => (await s.store.getReviewOps(s.docId)).length).toBe(2);
+    a.comment({ type: "addComment", threadId: "t1", c: { id: "c1", author: { id: "ann", firstName: "Ann", lastName: "" }, body: [{ text: "Wait", style: S }], createdAt: 1 } });
+    await s.settle();
+    expect(a.refused).toEqual(["409 This comment was deleted."]);
+    expect([a.review.threads, b.review.threads]).toEqual([[], []]);
+    expect(a.sync.status()).toEqual({ state: "online", pending: 0 });
+  }, 100_000);
 
   it("a comment made while someone was away is there when they return", async () => {
     const s = new Session(new MemoryChangeStore());
@@ -472,7 +603,7 @@ describe("being offline", () => {
     a.comment({ type: "addThread", t: { id: "t1", status: "open", anchor: { start: { blockId: "a", offset: 0 }, end: { blockId: "a", offset: 3 } }, comments: [] } });
     await s.settle();
     expect(b.review.threads).toHaveLength(1);
-  }, 20_000);
+  }, 100_000);
 });
 
 describe("long histories", () => {
@@ -488,7 +619,7 @@ describe("long histories", () => {
       });
       await store.appendReviewOp(docId, { id: "r", dependsOnSeq: 0, op: { type: "addThread", t: { id: "t", status: "open", anchor: { start: { blockId: "a", offset: 4 }, end: { blockId: "a", offset: 9 } }, comments: [] } } });
       for (let i = 0; i < total; i++) await app.inject({ method: "POST", url: `/docs/${docId}/changes`, payload: insert(i) });
-      await sleep(20);
+      await expect.poll(async () => (await store.getReviewSnapshot(docId))?.version).toBe(CHECKPOINT_EVERY * 3);
       let read = 0;
       const counted = store.getChanges.bind(store);
       store.getChanges = async (...args) => {
@@ -519,8 +650,7 @@ describe("long histories", () => {
       await add(0, { type: "insertText", at: { blockId: "b", offset: 0 }, text: "zz " });
       await add(1, { type: "removeBlock", blockId: "a" });
       for (let i = 2; i < CHECKPOINT_EVERY; i++) await add(i, { type: "insertText", at: { blockId: "b", offset: 0 }, text: "x" });
-      await sleep(20);
-      expect(await store.getReviewSnapshot(docId)).toMatchObject({ version: CHECKPOINT_EVERY });
+      await expect.poll(() => store.getReviewSnapshot(docId)).toMatchObject({ version: CHECKPOINT_EVERY });
       const at = (blockId: string, from: number, to: number) => ({ start: { blockId, offset: from }, end: { blockId, offset: to } });
       await store.appendReviewOp(docId, { id: "1", dependsOnSeq: 0, op: { type: "addThread", t: { id: "t", status: "open", anchor: at("b", 2, 8), comments: [] } } });
       await store.appendReviewOp(docId, { id: "2", dependsOnSeq: 0, op: { type: "addThread", t: { id: "gone", status: "open", anchor: at("a", 0, 3), comments: [] } } });
@@ -556,7 +686,7 @@ describe("versions", () => {
     expect(allText(b.doc)).toMatch(/^paragraph\./);
     await expectSame(s);
     expect((await app.inject({ url: `/docs/${s.docId}/versions/99/document` })).statusCode).toBe(404);
-  }, 20_000);
+  }, 100_000);
 });
 
 describe("a document whose history no longer fits", () => {

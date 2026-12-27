@@ -5,6 +5,7 @@
 // installMeasureHost() from "@forevka/wordcanvas/export/measure" before exporting
 // so layout/PDF rendering have a DOM-free measurement context.
 
+import type { TocOptions } from "./generate-toc.js";
 import type { Document } from "./model.js";
 import type { ReviewLayer } from "./wordcanvas.js";
 
@@ -79,3 +80,14 @@ export declare function runExport(
   /** For a .docx: write these as Word's tracked changes and comments. */
   review?: ReviewLayer,
 ): Promise<ExportResult>;
+
+/** What a document says, for a search index: a line for each paragraph and row of a table,
+ *  notes at the end, no headers, footers or hidden text. With `review`, `tracked` says what
+ *  becomes of its suggestions (default "accept"). */
+export declare function documentText(doc: Document, review?: ReviewLayer, tracked?: "accept" | "reject"): { text: string; words: number };
+
+/** The document with every suggestion accepted or rejected, and the comments that are left. */
+export declare function bakeSuggestions(doc: Document, review: ReviewLayer, mode: "accept" | "reject"): { doc: Document; review: ReviewLayer };
+
+/** Fill an empty table of contents from the headings. A filled one stays as it is. */
+export declare function generateTocIntoDoc(doc: Document, opts?: TocOptions): { doc: Document; generated: number; headings: number };

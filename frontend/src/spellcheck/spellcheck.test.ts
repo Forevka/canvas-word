@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CharStyle, Paragraph } from "@cw/shared";
 import type { InlineFragment, Page, PlacedBlock } from "../layout/layoutTree";
-import { createSpelling, wordsOf, type SpellcheckOptions } from "./spellcheck";
+import { createSpelling, withoutDeleted, wordsOf, type SpellcheckOptions } from "./spellcheck";
 import { dictionaryFor, ranked } from "./local";
 
 vi.mock("../layout/geometry", () => ({ xWithinFrag: (f: InlineFragment, offset: number) => f.x + (offset - f.startOffset) * 10 }));
@@ -21,8 +21,17 @@ describe("which words are checked", () => {
   it("reads a word that changes its formatting halfway, and gives its place", () => {
     expect(wordsOf(para("p", "so be", ["autiful", { bold: true }]), "en")[1]).toEqual({ start: 3, end: 12, text: "beautiful", language: "en" });
   });
+  it("reads what is suggested instead of a word by itself, and no word that loses letters in the middle", () => {
+    const p = para("p", "within thirty", ["fourteen", { bold: true }], " days in colour");
+    expect(wordsOf(withoutDeleted(p, [{ start: 7, end: 13 }]), "en")).toEqual([[0, 6, "within"], [13, 21, "fourteen"], [22, 26, "days"], [27, 29, "in"], [30, 36, "colour"]].map(([start, end, text]) => ({ start, end, text, language: "en" })));
+    expect(wordsOf(withoutDeleted(p, [{ start: 34, end: 35 }]), "en").map((w) => w.text)).toEqual(["within", "thirtyfourteen", "days", "in"]);
+    expect(wordsOf(withoutDeleted(p, [{ start: 0, end: 20 }]), "en").map((w) => w.text)).toEqual(["days", "in", "colour"]);
+  });
   it("leaves out a word that something hidden is part of", () => {
     expect(texts(para("p", "un", ["secret", { hidden: true }], "seen word"))).toEqual(["word"]);
+  });
+  it("leaves out what a field shows", () => {
+    expect(texts(para("p", "Dear ", ["«Frist Name»", { fieldId: "f" }], ", hello"))).toEqual(["Dear", "hello"]);
   });
   it("uses the language of the text, and skips what is hidden or marked as no language", () => {
     const p = para("p", "one ", ["zwei ", { lang: { val: "de-DE" } }], ["none ", { lang: { val: "zxx" } }], ["gone ", { hidden: true }], ["שלום", { lang: { val: "en-US", bidi: "he-IL" } }]);
@@ -159,4 +168,46 @@ it("puts the likeliest correction first", () => {
   expect(ranked("teh", ["ten", "eh", "meh", "tea", "tech", "NEH", "the"])[0]).toBe("the");
   expect(ranked("becuase", ["becalm", "because", "Bertha"])[0]).toBe("because");
   expect(ranked("Pairs", ["pears", "Paris"])[0]).toBe("Paris");
+});
+
+describe("going from one wrong word to the next", () => {
+  const texts = ["xa good xb", "good", "", "xc xlocked"];
+  const paras = texts.map((t, i) => para(`p${i}`, t));
+  const ids = paras.map((p) => p.id);
+  const make = (check: SpellcheckOptions["check"] = (words) => words.filter((w) => w.startsWith("x"))) => {
+    const s = createSpelling({ paragraph: (id) => paras.find((p) => p.id === id), caret: () => null, repaint: () => {}, defaultLanguage: () => "en" });
+    s.setOptions({ check });
+    const next = async (blockId: string, offset: number): Promise<string | null | undefined> => {
+      const word = await s.next(ids, { blockId, offset }, (_, w) => w.text !== "xlocked");
+      return word && `${word.blockId} ${word.text}`;
+    };
+    return { s, next };
+  };
+
+  it("goes through the document and round, also where nobody has looked", async () => {
+    const { s, next } = make();
+    expect([await next("p0", 0), await next("p0", 2), await next("p0", 10), await next("p3", 2)]).toEqual(["p0 xa", "p0 xb", "p3 xc", "p0 xa"]);
+    s.ignore({ text: "xc", language: "en", start: 0, end: 2 });
+    s.ignore({ text: "xa", language: "en", start: 0, end: 2 });
+    expect([await next("p0", 10), await next("p1", 0)]).toEqual(["p0 xb", "p0 xb"]);
+    s.ignore({ text: "xb", language: "en", start: 0, end: 2 });
+    expect(await next("p0", 0)).toBeNull();
+  });
+
+  it("says so if the words can't be checked, and asks again the next time", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let down = true;
+    const { next } = make((words) => (down ? Promise.reject(new Error("down")) : words.filter((w) => w.startsWith("x"))));
+    await expect(next("p0", 0)).rejects.toThrow("down");
+    down = false;
+    expect(await next("p0", 0)).toBe("p0 xa");
+    warn.mockRestore();
+  });
+
+  it("stops when the source changes meanwhile", async () => {
+    const { s, next } = make(() => new Promise((done) => setTimeout(() => done([]), 5)));
+    const found = next("p0", 0);
+    s.setOptions(null);
+    expect(await found).toBeUndefined();
+  });
 });

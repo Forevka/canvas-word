@@ -5,12 +5,12 @@
 // everything it understands (even what the model can't hold yet); mapToModel
 // decides what survives and emits an ImportWarning for every lossy decision.
 
-import type { Carried } from "@cw/shared";
-import type { Document, FieldDef, MathRow, ShapePath, ReviewLayer } from "@cw/shared";
+import type { Carried, SdtProps, ShapeTextBody } from "@cw/shared";
+import type { Document, FieldDef, MathRow, PageNumFmt, ShapePath, ReviewLayer } from "@cw/shared";
 
 export type ImportPhase = "unzip" | "styles" | "parse" | "map";
 
-export type ImportErrorCode = "NOT_ZIP" | "ENCRYPTED" | "NO_DOCUMENT_PART" | "MALFORMED_XML";
+export type ImportErrorCode = "NOT_ZIP" | "ENCRYPTED" | "NO_DOCUMENT_PART" | "MALFORMED_XML" | "TOO_LARGE";
 
 export class ImportError extends Error {
   readonly code: ImportErrorCode;
@@ -76,6 +76,15 @@ export interface RunImportOpts {
   /** Change the main document part before it is read. For adapters that handle markup the
    *  importer knows nothing about. */
   rewrite?: (part: string, xml: string) => string;
+  /** Refuse files that need more than this, with the code TOO_LARGE. */
+  limits?: ImportLimits;
+}
+
+export interface ImportLimits {
+  /** Bytes that may be unpacked. */
+  unpacked?: number;
+  /** Bytes of JavaScript's heap that reading the XML may take, by a careful guess. */
+  heap?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -122,6 +131,10 @@ export interface IRRunProps {
   letterSpacingTwips?: number;
   /** w:rFonts w:ascii. */
   fontAscii?: string;
+  /** The whole w:rFonts element, where it refers to a theme font. */
+  themeFonts?: string;
+  /** The theme that it was read with, see fontSchemeId. */
+  themeId?: string;
   /** w:rFonts w:asciiTheme — theme font slot ("minorHAnsi", "majorHAnsi", …). */
   fontThemeAscii?: string;
   /** w:rFonts w:hAnsi / w:hAnsiTheme — high-ANSI (Latin) slot. Falls back to the
@@ -177,6 +190,8 @@ export interface IRRunProps {
   imprint?: boolean;
   /** w:snapToGrid — snap glyph advances to the document grid (Word default ON; explicit "0" = off). */
   snapToGrid?: boolean;
+  /** w:noProof — left out of spelling and grammar checks. */
+  noProof?: boolean;
   /** w:lang — proofing language (@w:val/@w:eastAsia/@w:bidi); at least one attr present. */
   lang?: { val?: string; eastAsia?: string; bidi?: string };
   /** w:bdr — raw run border (mapped to a CellBorder in mapToModel). */
@@ -191,12 +206,16 @@ export interface IRRunProps {
    *  an in-document bookmark (kept as "#name"). */
   linkRelId?: string;
   linkAnchor?: string;
+  /** The address of a link that is a field, which has it in its instruction. */
+  linkUrl?: string;
   /** w:footnoteReference w:id — this run is a footnote marker. mapToModel sets
    *  the run text to the sequential note number and CharStyle.footnoteRef. */
   footnoteId?: string;
   /** w:endnoteReference w:id — this run is an endnote marker. mapToModel sets
    *  the run text to the sequential note number and CharStyle.endnoteRef. */
   endnoteId?: string;
+  /** This run is the note's own mark (w:customMarkFollows), and not its number. */
+  noteMark?: boolean;
 }
 
 /** w:sdtPr — content-control properties, decoded faithfully (mapToModel turns
@@ -205,10 +224,13 @@ export interface IRSdtProps {
   /** What the model doesn't know (see carry.ts). */
   carried?: Carried;
   type: "richText" | "plainText" | "checkbox" | "dropDown" | "comboBox" | "date";
+  object?: SdtProps["object"];
   alias?: string;
   tag?: string;
   /** w:showingPlcHdr — the content is currently the gray placeholder. */
   placeholder?: boolean;
+  /** w:temporary: the control goes away once its content is edited. */
+  temporary?: boolean;
   listItems?: { display: string; value: string }[];
   dateFormat?: string;
   checked?: boolean;
@@ -220,22 +242,47 @@ export interface IRSdtProps {
   lockControl?: boolean;
 }
 
+/** What the warning `embedded-skipped` says. */
+export const EMBEDDED_SKIPPED =
+  "An object of another program, such as a formula of MathType, could not be kept, because of where it stands, or because a part of it is missing or too large. Where a picture can stand, its picture is there instead.";
+
 export type IRInline =
   | { kind: "run"; text: string; props: IRRunProps; sdtPath?: string[]; fieldId?: string }
   /** Inline equation (w:p-level m:oMath) — becomes a single-U+FFFC run carrying
    *  the MathML on CharStyle.equation. `props` carries run-like metadata the
    *  w:hyperlink backfill tags on (linkRelId/linkAnchor) so a linked equation
    *  keeps its hyperlink. */
-  | { kind: "mathInline"; root: MathRow; props?: IRRunProps }
-  /** w:br / w:cr — soft line break (model has none; mapToModel splits the
-   *  paragraph). page=true for w:br w:type="page" (→ pageBreakBefore on the
-   *  follower); column=true for w:br w:type="column" (→ columnBreakBefore). */
-  | { kind: "break"; page?: boolean; column?: boolean }
+  | {
+      kind: "mathInline"; root: MathRow; props?: IRRunProps; sdtPath?: string[]; fieldId?: string;
+      /** An object of another program (w:object); `root` says what it is. `picture`: what is left
+       *  of it if it can't be kept. `led`: an address that led out of the document was removed. */
+      object?: { xml: string; led?: boolean; widthEmu: number; heightEmu: number; raiseHalfPoints?: number; picture?: IRInline };
+    }
+  /** m:oMathPara, one root for each m:oMath: an EquationBlock where it has a line of its own,
+   *  and inline where it hasn't (see `apart` in mapToModel). */
+  | {
+      kind: "mathPara";
+      roots: MathRow[];
+      /** m:oMathParaPr/m:jc. */
+      align?: "left" | "center" | "right";
+      props?: IRRunProps;
+      sdtPath?: string[];
+      fieldId?: string;
+    }
+  /** page=true for w:br w:type="page" (→ pageBreakBefore on the follower);
+   *  column=true for w:br w:type="column" (→ columnBreakBefore). A line break is "\v" in
+   *  the text of its run. */
+  | { kind: "break"; page?: boolean; column?: boolean; fieldId?: string }
   /** A drawing that is only carried: a chart, SmartArt. */
-  | { kind: "object"; label: string; xml: string; alt?: string; widthEmu: number; heightEmu: number }
+  | { kind: "object"; label: string; xml: string; alt?: string; widthEmu: number; heightEmu: number; props?: IRRunProps; effectEmu?: { above: number; below: number }; fieldId?: string }
   /** w:drawing / w:pict — becomes a block-level ImageBlock (model has no inline images). */
   | {
       kind: "image";
+      /** Of its run, which sets the height of its line. */
+      props?: IRRunProps;
+      /** wp:effectExtent of what is in line with the text. */
+      effectEmu?: { above: number; below: number };
+      fieldId?: string;
       relId: string;
       /** wp:docPr @descr — alternative text. */
       alt?: string;
@@ -252,6 +299,8 @@ export type IRInline =
       anchorWrap?: "square" | "block";
       /** wp:positionH/wp:align when present. */
       anchorAlign?: "left" | "right" | "center";
+      /** The wp:anchor itself (see `keepAnchor`). */
+      anchorXml?: string;
       /** wp14:anchorId / wp14:editId on the wp:inline|wp:anchor container — Word's
        *  persistent drawing ids, preserved verbatim → ImageBlock.drawingId. */
       anchorId?: string;
@@ -275,6 +324,11 @@ export type IRInline =
    *  presets are still parsed (mapShape maps them to rect + warns). */
   | {
       kind: "shape";
+      /** Of its run, which sets the height of its line. */
+      props?: IRRunProps;
+      /** wp:effectExtent of what is in line with the text. */
+      effectEmu?: { above: number; below: number };
+      fieldId?: string;
       /** wp:docPr @descr — alternative text. */
       alt?: string;
       /** a:prstGeom@prst — the raw preset name (rect/ellipse/roundRect/…). Falls
@@ -298,6 +352,8 @@ export type IRInline =
       /** wps:txbx → w:txbxContent block flow (the text box body) — mapped to
        *  ShapeBlock.text (paragraphs only; PR 3). Absent = no text box. */
       text?: IRBlock[];
+      /** Margins and vertical place of the text box. */
+      body?: Pick<ShapeTextBody, "insetsPx" | "anchor">;
       /** wpg:wgp group container — the member drawings in their child coordinate
        *  space. Maps to ShapeBlock.group (mapShape). Absent = a leaf shape. */
       group?: IRShapeGroup;
@@ -308,6 +364,8 @@ export type IRInline =
       anchorWrap?: "square" | "block";
       /** wp:positionH/wp:align when present. */
       anchorAlign?: "left" | "right" | "center";
+      /** The wp:anchor itself (see `keepAnchor`). */
+      anchorXml?: string;
       /** Set for wrapNone anchors (shape sits behind/in-front of text). Maps to
        *  ShapeBlock.anchor — positioned absolutely, no flow height, no text reflow. */
       anchorFloat?: {
@@ -352,6 +410,8 @@ export interface IRShapeChild {
   fill?: { color: string } | { none: true };
   stroke?: { color: string; widthPt: number; dash?: string } | { none: true };
   text?: IRBlock[];
+  /** Margins and vertical place of the text box. */
+  body?: Pick<ShapeTextBody, "insetsPx" | "anchor">;
   /** Set when this member is itself a nested group. */
   group?: IRShapeGroup;
 }
@@ -396,29 +456,26 @@ export interface IRParaProps {
   /** w:numPr — list membership. numId "0" / null = explicitly NOT a list
    *  (overrides an inherited list from the paragraph style). */
   list?: { numId: string; level: number } | null;
-  /** w:pPr/w:sectPr — this paragraph ENDS a section. "page" (nextPage/odd/even)
-   *  implies the following content starts a new page; "continuous" doesn't. */
+  /** w:pPr/w:sectPr — this paragraph ENDS a section, which itself started on a new page
+   *  ("page": nextPage/odd/even) or didn't. */
   sectionBreak?: "page" | "continuous";
-  /** The exact w:sectPr/w:type of the ending section's FOLLOWING section start —
+  /** How the ending section itself starts (w:sectPr/w:type) —
    *  "evenPage"/"oddPage" force its first page onto an even/odd page number.
    *  Absent (or "nextPage") = a plain next-page break. */
   sectionBreakType?: "nextPage" | "evenPage" | "oddPage";
   /** The ending section's w:sectPr/w:lnNumType (line numbering), raw OOXML units. */
   sectionLineNumbering?: IRLineNumbering;
-  /** The ending section's page size (twips), when its w:sectPr declares pgSz.
-   *  A "page" break only forces a new page when this differs from the document's
-   *  page size — geometry-preserving breaks (footer/header switches, which these
-   *  generated reports emit by the dozen) flow instead of leaving half-empty
-   *  pages, matching Word. */
+  /** The ending section's page size (twips), when its w:sectPr declares pgSz. */
   sectionPgSize?: { w: number; h: number };
   /** What the model doesn't know of the ending section (see carry.ts). */
   sectionCarried?: Carried;
-  /** The ending section's margins (twips) — for a SectionPatch when geometry differs. */
+  /** The ending section's margins (twips). */
   sectionMarginTwips?: { top: number; right: number; bottom: number; left: number };
   /** The ending section's newspaper columns (count > 1). */
   sectionColumns?: { count: number; spaceTwips?: number; sep?: boolean; cols?: { wTwips: number; spaceTwips: number }[] };
   /** The ending section's w:pgNumType w:start (page-number restart). */
   sectionPageNumberStart?: number;
+  sectionPageNumberFormat?: PageNumFmt;
   /** The ending section's w:pgMar header/footer band distances (twips). */
   sectionHeaderDistTwips?: number;
   sectionFooterDistTwips?: number;
@@ -427,6 +484,8 @@ export interface IRParaProps {
   /** The ending section's sectPr declares its own header/footer references —
    *  when such a section is flowed (not page-broken) its bands aren't applied. */
   sectionHasBands?: boolean;
+  /** The ending section's header/footer references and w:titlePg. */
+  sectionBands?: SectionBands;
   /** w:pPr/w:rPr — the paragraph MARK's run formatting. Word styles empty
    *  paragraphs (and the ¶ itself) with this; we use it for empty-run style. */
   markRunProps?: IRRunProps;
@@ -514,14 +573,15 @@ export interface IRParagraph {
   bookmarks?: string[];
   /** Start/end markers with offsets — resolved to model ranges in mapToModel. */
   bookmarkMarkers?: BookmarkMarker[];
-  /** Custom-field result membership — mapped onto Block.fieldId. */
+  /** It is in the result of this field and has nothing in it that says so itself. */
   fieldId?: string;
   /** Block-level content-control ancestry (outer→inner) — mapped onto Block.sdtPath. */
   sdtPath?: string[];
-  /** Set when this paragraph holds a `TOC` field — its verbatim instrText. Lets a
-   *  headless render anchor a freshly-built TOC at this exact block (mapToModel
-   *  records the resulting block id), instead of fragile ordinal counting. */
-  tocField?: string;
+  /** Set when this paragraph is in the result of a `TOC` field: the same object for each
+   *  paragraph of one field, with its verbatim instrText. Lets a headless render anchor a
+   *  freshly-built TOC at this exact block (mapToModel records the resulting block ids),
+   *  instead of fragile ordinal counting. */
+  tocField?: { instruction: string };
   /** w14:paraId / w14:textId — Word's persistent paragraph ids, preserved verbatim.
    *  mapToModel puts them on the FIRST model block this paragraph produces. */
   paraId?: string;
@@ -537,6 +597,8 @@ export interface IRRawBorder {
   sizeEighthPt?: number;
   /** w:color — hex without '#', or "auto". */
   color?: string;
+  /** w:space — points between a paragraph's border and its text. */
+  spacePt?: number;
 }
 
 export interface IRBorders {
@@ -563,8 +625,8 @@ export interface IRTableCell {
   blocks: IRBlock[];
   /** w:gridSpan — columns this cell covers (1 = normal). Maps to TableCell.colSpan. */
   gridSpan: number;
-  /** w:vMerge continuation — this cell is swallowed by the cell above. */
-  vMergeContinue: boolean;
+  /** w:vMerge — it begins a merged cell, or continues the one above. */
+  vMerge?: "restart" | "continue";
   /** w:tcPr/w:tcBorders. */
   borders?: IRBorders;
   /** A w:tcBorders element is present — even if empty (all edges nil/absent), the
@@ -597,7 +659,13 @@ export interface IRTableCell {
 }
 
 export interface IRTableRow {
+  /** w:gridBefore, w:gridAfter: so many columns are left out at the start and at the end. */
+  gapBefore?: number;
+  gapAfter?: number;
   cells: IRTableCell[];
+  /** w:tblPrEx: its lines and padding, instead of those of the table. */
+  borders?: IRBorders;
+  cellMarginTwips?: IRCellMargin;
   /** w:trPr row properties (→ TableRow.props). `heightTwips`/`heightRule` from
    *  w:trHeight; `cantSplit` from w:cantSplit; `tblHeader` from w:tblHeader. */
   props?: {
@@ -623,6 +691,8 @@ export interface IRTable {
    *  `preferredWidthTwips` = absolute dxa; `preferredWidthPct` = 0..100 percent. */
   preferredWidthTwips?: number;
   preferredWidthPct?: number;
+  /** Fixed columns and no width: the table is as wide as its columns. */
+  asWideAsColumns?: true;
   /** w:tblPr/w:jc → table alignment within the content width (→ TableBlock.align). */
   align?: "left" | "center" | "right";
   /** w:tblPr/w:tblInd preferred indent in twips (dxa) (→ TableBlock.indentPx). */
@@ -648,7 +718,7 @@ export interface IRTable {
    *  (issue #150): a CSS fill, `null` for a present-but-empty w:shd (a table-level
    *  clear of a fill inherited from the table style), or absent (inherit). */
   shd?: string | null;
-  /** w:tblPr/w:tblCellMar — table-wide cell-margin default (twips), the base each
+  /** w:tblPr/w:tblCellMar — table-wide cell-margin default (twips) over that of the table style, the base each
    *  cell's own w:tcMar overrides per side. */
   cellMarginTwips?: IRCellMargin;
   /** Custom-field result membership — mapped onto Block.fieldId. */
@@ -657,25 +727,16 @@ export interface IRTable {
   sdtPath?: string[];
 }
 
-/** w:oMathPara — a display (block) equation. The OMML is converted to a MathML
- *  AST at parse time (see import/docx/documentParser → ommlToMathml). */
-export interface IRMath {
-  kind: "math";
-  root: MathRow;
-  display: boolean;
-  /** m:oMathParaPr/m:jc — mapped onto EquationBlock.align. */
-  align?: "left" | "center" | "right";
-  /** Uniform size multiplier from the equation paragraph's run font size
-   *  (w:pPr/w:rPr/w:sz relative to the base display size) — mapped onto
-   *  EquationBlock.scale. Absent when the equation is at its default size. */
-  scale?: number;
-  /** Custom-field result membership — mapped onto Block.fieldId. */
+/** A BIBLIOGRAPHY field with all it says: the list of sources, which the editor makes itself. */
+export interface IRBibliography {
+  kind: "bibliography";
+  /** Also what isn't cited, as Word does. */
+  all: boolean;
   fieldId?: string;
-  /** Block-level content-control ancestry — mapped onto Block.sdtPath. */
   sdtPath?: string[];
 }
 
-export type IRBlock = IRParagraph | IRTable | IRMath;
+export type IRBlock = IRParagraph | IRTable | IRBibliography;
 
 // ---------------------------------------------------------------------------
 // Numbering (numbering.xml) — raw decode; mapToModel converts to model lists.
@@ -688,8 +749,8 @@ export interface IRListLevel {
   /** Raw w:lvlText w:val — "%1." pattern, or the bullet glyph for bullets. */
   lvlText: string;
   start: number;
-  indentLeftTwips?: number;
-  hangingTwips?: number;
+  /** Where it stands (see `levelIndent`). */
+  indent: { indentLeftPx: number; hangingPx: number };
   /** w:lvl/w:rPr — marker glyph styling (esp. the bullet font). */
   markerRunProps?: IRRunProps;
 }
@@ -728,13 +789,15 @@ export interface IRSection {
   };
   /** w:pgNumType w:start — restart page numbering at this value. */
   pageNumberStart?: number;
+  /** w:pgNumType w:fmt, where it is roman numbers or letters. */
+  pageNumberFormat?: PageNumFmt;
   /** w:pgBorders — page border box (raw twips/eighth-points, mapped downstream). */
   pageBorders?: IRPageBorders;
   /** w:lnNumType — line numbering (raw OOXML units, mapped downstream). */
   lineNumbering?: IRLineNumbering;
   /** w:sectPr/w:type on the BODY section — an even/odd page-parity start for the
-   *  final section. Absent (or "nextPage") = a plain next-page start. */
-  breakType?: "nextPage" | "evenPage" | "oddPage";
+   *  final section, or "continuous". Absent (or "nextPage") = a plain next-page start. */
+  breakType?: "nextPage" | "evenPage" | "oddPage" | "continuous";
 }
 
 /** w:lnNumType attributes as parsed — countBy/start are plain counts; distance is
@@ -768,6 +831,20 @@ export interface BandRefs {
   even?: string;
 }
 
+/** A watermark found in a header (Word's own, known by the shape's name). */
+export type IRWatermark = { widthEmu: number; heightEmu: number } & (
+  | { kind: "text"; text: string; fontFamily?: string; fontSizeEmu?: number; bold: boolean; italic: boolean; color?: string; opacity: number; rotated: boolean }
+  | { kind: "picture"; relId: string; washout: boolean }
+);
+
+/** What a w:sectPr says about its headers and footers. A reference it leaves out is the
+ *  one of the section before. */
+export interface SectionBands {
+  headerRefs?: BandRefs;
+  footerRefs?: BandRefs;
+  titlePg?: boolean;
+}
+
 export interface IRDocument {
   blocks: IRBlock[];
   section: IRSection | null;
@@ -778,3 +855,5 @@ export interface IRDocument {
   /** w:document/w:background @w:color — document-global page fill ("RRGGBB"). */
   pageColorHex?: string;
 }
+
+export type IRDrawing = Extract<IRInline, { kind: "image" | "shape" | "object" }>;

@@ -11,6 +11,7 @@ import {
   type MathRow,
   type MathVariant,
 } from "@cw/shared";
+import { MOST_CELLS } from "./marks";
 import { attr, childEls, local, text } from "./xmlNode";
 
 const KNOWN_VARIANTS = new Set<string>([
@@ -43,11 +44,14 @@ export function parseMathml(xml: string): MathEquation {
     // No <math> wrapper — treat the top-level elements as the row contents.
     return { root: rowOf(roots), display: false };
   }
-  return {
-    root: rowOf(childEls(mathEl)),
-    display: (attr(mathEl, "display") ?? attr(mathEl, "mode")) === "block",
-  };
+  return mathOf(mathEl);
 }
+
+/** The equation of a `<math>` element. */
+export const mathOf = (mathEl: TNode): MathEquation => ({
+  root: rowOf(childEls(mathEl)),
+  display: (attr(mathEl, "display") ?? attr(mathEl, "mode")) === "block",
+});
 
 function findMath(roots: TNode[]): TNode | undefined {
   for (const r of roots) {
@@ -120,8 +124,7 @@ function nodeFrom(n: TNode): MathNode {
         type: "fenced",
         open: attr(n, "open") ?? "(",
         close: attr(n, "close") ?? ")",
-        ...(attr(n, "separators") !== undefined ? { separators: attr(n, "separators")! } : {}),
-        child: collapse(els),
+        ...(els.length > 1 ? { child: separated(els, attr(n, "separators")) } : { ...(attr(n, "separators") !== undefined ? { separators: attr(n, "separators")! } : {}), child: collapse(els) }),
       };
     case "mover":
       return { type: "limit", base: slot(els, 0), over: slot(els, 1), ...accentFlags(n, { over: true }) };
@@ -145,6 +148,13 @@ function nodeFrom(n: TNode): MathNode {
   }
 }
 
+/** What is in brackets, with the signs between: a comma if nothing is said, and the last one again if there are too few. */
+function separated(els: TNode[], signs = ","): MathRow {
+  const all = [...signs.replace(/\s+/g, "")];
+  const between = (i: number): MathNode[] => (i > 0 && all.length > 0 ? [{ type: "op", text: all[Math.min(i, all.length) - 1]! }] : []);
+  return { type: "row", children: els.flatMap((e, i) => [...between(i), nodeFrom(e)]) };
+}
+
 /** Read MathML's two independent accent hints: `accent` ties the OVER script to
  *  the base (hat/overbrace), `accentunder` ties the UNDER script (underbrace/
  *  underbar). Each is only meaningful for the script it governs, so a caller
@@ -158,12 +168,22 @@ function accentFlags(n: TNode, slots: { over?: boolean; under?: boolean }): { ac
 }
 
 function matrixFrom(rowEls: TNode[]): MathMatrix {
-  const rows: MathNode[][] = [];
+  const rows: { cells: MathNode[]; number?: MathNode | undefined }[] = [];
   for (const tr of rowEls) {
-    if (local(tr.tagName) !== "mtr") continue;
-    rows.push(childEls(tr).filter((td) => local(td.tagName) === "mtd").map((td) => collapse(childEls(td))));
+    const tag = local(tr.tagName);
+    if (tag !== "mtr" && tag !== "mlabeledtr") continue;
+    const cells = childEls(tr).filter((td) => local(td.tagName) === "mtd").map((td) => collapse(childEls(td)));
+    rows.push(tag === "mtr" ? { cells } : { number: cells[0], cells: cells.slice(1) }); // its number comes first
   }
-  return { type: "matrix", rows };
+  if (!rows.some((r) => r.number)) return { type: "matrix", rows: rows.map((r) => r.cells) };
+  const columns = rows.reduce((most, r) => Math.max(most, r.cells.length), 0);
+  if (rows.length * columns > MOST_CELLS) return { type: "matrix", rows: rows.map(({ cells, number }) => (number ? [...cells, number] : cells)) };
+  return {
+    type: "matrix",
+    rows: rows.map(({ cells, number }) => [...cells, ...Array.from({ length: columns - cells.length }, emptyMathRow), number ?? emptyMathRow()]),
+    colAlign: [...Array.from({ length: columns }, (_, i) => (columns === 1 ? "center" as const : i % 2 ? "left" as const : "right" as const)), "right"],
+    equations: "numbered",
+  };
 }
 
 function parseEm(w: string | undefined): number | undefined {

@@ -4,13 +4,14 @@
 // the single source of truth; anything unmapped falls back to its literal char,
 // which the LaTeX parser reads straight back.
 
-import type { MathNode, MathRow, MathVariant } from "@cw/shared";
-import { ACCENTS, BIG, GREEK, OPS } from "./latex";
+import { isEmptyMathRow, type MathNode, type MathRow, type MathVariant } from "@cw/shared";
+import { ACCENTS, BIG, FUNCS, GREEK, OPS } from "./latex";
+import { BAR, drawnAccent, isLetter, sole } from "./marks";
 
 /** Invert a name→glyph table to glyph→`\name`, keeping the FIRST name as canonical
  *  (table order puts the preferred spelling first, e.g. `leq` before `le`). */
 function invert(table: Record<string, string>): Record<string, string> {
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null); // any text is looked up in it
   for (const [name, glyph] of Object.entries(table)) if (!(glyph in out)) out[glyph] = "\\" + name;
   return out;
 }
@@ -18,7 +19,9 @@ function invert(table: Record<string, string>): Record<string, string> {
 const GREEK_R = invert(GREEK);
 const OPS_R = invert(OPS);
 const BIG_R = invert(BIG);
-const ACCENT_R = invert(ACCENTS);
+const ACCENT_R = invert(Object.fromEntries(Object.entries(ACCENTS).map(([name, sign]) => [name, drawnAccent(sign) ?? sign])));
+/** What goes over or under a whole part of a formula, and has a command of its own. */
+const WIDE: Record<string, [over: string, under: string]> = { "‾": ["\\overline", "\\underline"], "⏞": ["\\overbrace", ""], "⏟": ["", "\\underbrace"] };
 
 const VARIANT_CMD: Partial<Record<MathVariant, string>> = {
   "double-struck": "mathbb",
@@ -49,10 +52,11 @@ const ENV_FOR_FENCE: Record<string, string> = {
 function node(n: MathNode): { tex: string; tight: boolean } {
   switch (n.type) {
     case "row": {
-      const parts = n.children.map(node);
+      const parts = n.children.map(node).filter((p) => p.tex !== "");
       return { tex: parts.map((p) => p.tex).join(" "), tight: parts.length <= 1 };
     }
     case "ident": {
+      if (n.variant === "normal" && FUNCS.has(n.text)) return { tex: `\\${n.text}`, tight: true };
       const base = GREEK_R[n.text] ?? n.text;
       if (n.variant && n.variant !== "italic" && VARIANT_CMD[n.variant]) {
         return { tex: `\\${VARIANT_CMD[n.variant]}{${base}}`, tight: true };
@@ -67,6 +71,7 @@ function node(n: MathNode): { tex: string; tight: boolean } {
       return { tex: n.text, tight: [...n.text].length === 1 };
     }
     case "op":
+      if (n.text === "\u2061") return { tex: "", tight: true }; // \sin says it
       return { tex: OPS_R[n.text] ?? BIG_R[n.text] ?? n.text, tight: [...n.text].length === 1 };
     case "text":
       // Special LaTeX chars in ordinary text must be escaped or the output is
@@ -81,7 +86,7 @@ function node(n: MathNode): { tex: string; tight: boolean } {
         tight: true,
       };
     case "script": {
-      const base = arg(n.base);
+      const base = isEmptyMathRow(n.base) ? "{}" : arg(n.base); // or they would go to what is before them
       const sub = n.sub !== undefined ? `_{${inner(n.sub)}}` : "";
       const sup = n.sup !== undefined ? `^{${inner(n.sup)}}` : "";
       return { tex: `${base}${sub}${sup}`, tight: false };
@@ -96,7 +101,8 @@ function node(n: MathNode): { tex: string; tight: boolean } {
     case "limit": {
       // Accent (hat/bar/vec…) → the accent command.
       if (n.accent && n.over && (n.over.type === "op" || n.over.type === "ident")) {
-        const cmd = ACCENT_R[n.over.text];
+        const bar = BAR.test(n.over.text);
+        const cmd = bar && !isLetter(sole(n.base)) ? "\\overline" : ACCENT_R[bar ? "‾" : (drawnAccent(n.over.text) ?? n.over.text)];
         if (cmd) return { tex: `${cmd}{${inner(n.base)}}`, tight: true };
       }
       // Big operator with limits → the natural ∑_{}^{} form (round-trips, and
@@ -106,9 +112,14 @@ function node(n: MathNode): { tex: string; tight: boolean } {
         const sup = n.over !== undefined ? `^{${inner(n.over)}}` : "";
         return { tex: `${BIG_R[n.base.text]}${sub}${sup}`, tight: false };
       }
-      let t = arg(n.base);
-      if (n.under) t = `\\underset{${inner(n.under)}}{${t}}`;
-      if (n.over) t = `\\overset{${inner(n.over)}}{${t}}`;
+      let t = inner(n.base);
+      const put = (what: MathNode | undefined, side: 0 | 1): void => {
+        if (!what) return;
+        const wide = what.type === "op" && WIDE[BAR.test(what.text) ? "‾" : what.text]?.[side];
+        t = wide ? `${wide}{${t}}` : `\\${side ? "underset" : "overset"}{${inner(what)}}{${t}}`;
+      };
+      put(n.under, 1);
+      put(n.over, 0);
       return { tex: t, tight: true };
     }
     case "nary": {

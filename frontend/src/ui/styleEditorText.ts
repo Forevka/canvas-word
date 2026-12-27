@@ -64,6 +64,7 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 const field = (label: string, control: HTMLElement): HTMLElement => {
   const w = el("div", "cw-se-field");
   w.append(el("label", undefined, label), control);
+  w.querySelector("input, select")?.setAttribute("aria-label", label);
   return w;
 };
 const option = (sel: HTMLSelectElement, value: string, label: string): void => {
@@ -197,6 +198,7 @@ export function mountTextStyleEditor(host: HTMLElement, init: TextStyleEditorIni
   // -- Paragraph (paragraph styles only) -------------------------------------
   let alignSel: HTMLSelectElement | undefined;
   let lineInput: HTMLInputElement | undefined;
+  const shownLineHeight = String(Math.round((pa.lineHeight ?? 1.5) * 100) / 100);
   let beforeInput: HTMLInputElement | undefined;
   let afterInput: HTMLInputElement | undefined;
   let indLeft: HTMLInputElement | undefined;
@@ -218,7 +220,7 @@ export function mountTextStyleEditor(host: HTMLElement, init: TextStyleEditorIni
 
     lineInput = el("input");
     lineInput.type = "number"; lineInput.min = "0.5"; lineInput.max = "4"; lineInput.step = "0.05";
-    lineInput.value = String(pa.lineHeight ?? 1.5);
+    lineInput.value = shownLineHeight;
     lineInput.addEventListener("input", () => { markP("lineHeight"); fire(); });
     pGrp.append((() => { const r = el("div", "cw-se-row"); r.append(field("Alignment", alignSel!), field("Line spacing", lineInput!)); return r; })());
 
@@ -281,7 +283,7 @@ export function mountTextStyleEditor(host: HTMLElement, init: TextStyleEditorIni
     const para: Partial<ParaStyle> = {};
     if (isPara) {
       if (definedPara.has("align")) para.align = alignSel!.value as ParaStyle["align"];
-      if (definedPara.has("lineHeight")) para.lineHeight = Number(lineInput!.value) || 1.5;
+      if (definedPara.has("lineHeight")) para.lineHeight = lineInput!.value === shownLineHeight ? pa.lineHeight ?? 1.5 : Number(lineInput!.value) || 1.5;
       if (definedPara.has("spaceBeforePx")) para.spaceBeforePx = Number(beforeInput!.value) || 0;
       if (definedPara.has("spaceAfterPx")) para.spaceAfterPx = Number(afterInput!.value) || 0;
       if (definedPara.has("indentLeftPx")) para.indentLeftPx = Number(indLeft!.value) || 0;

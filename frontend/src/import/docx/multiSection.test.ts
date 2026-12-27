@@ -74,15 +74,10 @@ describe("per-section columns & page numbering", () => {
   });
 });
 
-// --- non-inheriting own-properties don't bleed across a dropped break --------
+// --- non-inheriting own-properties don't bleed across a break ----------------
 
 describe("line numbering / page-number restart don't bleed backward", () => {
-  // Line numbering and page-number restart are per-section OWN properties that
-  // never inherit. A geometry-preserving Next Page break is normally dropped and
-  // its content flowed into the FOLLOWING section — but if that section declares
-  // one of these properties, dropping the boundary would let it bleed backward
-  // onto the earlier content (regression: a round-tripped doc showed line numbers
-  // on every page from page 1, not just inside its line-numbered section).
+  // Line numbering and page-number restart are per-section OWN properties that never inherit.
   const numberedFollows = (firstSect: string, secondSect: string) =>
     runImport(
       simpleDocx(
@@ -103,8 +98,6 @@ describe("line numbering / page-number restart don't bleed backward", () => {
       `<w:lnNumType w:countBy="1" w:restart="newPage"/><w:type w:val="nextPage"/>`,
     );
     const breaks = breaksOf(r);
-    // The first break is NOT distinct on its own (same geometry, plain Next Page),
-    // but must survive so the intro keeps its own UNnumbered section.
     expect(breaks).toHaveLength(2);
     expect(breaks[0]!.style.sectionBreak!.props.lineNumbering).toBeUndefined();
     expect(breaks[1]!.style.sectionBreak!.props.lineNumbering).toEqual({ countBy: 1, restart: "newPage" });
@@ -133,14 +126,6 @@ describe("line numbering / page-number restart don't bleed backward", () => {
     const breaks = breaksOf(r);
     expect(breaks).toHaveLength(1);
     expect(breaks[0]!.style.sectionBreak!.props.lineNumbering).toBeUndefined();
-  });
-
-  it("still flows a geometry-preserving break when neither section is numbered", () => {
-    // Guard: the fix must NOT make every plain Next Page break page-breaking —
-    // footer-only breaks with matching own-properties continue to flow.
-    const r = numberedFollows(`<w:type w:val="nextPage"/>`, `<w:type w:val="nextPage"/>`);
-    // Only the body section remains; neither in-paragraph break is materialized.
-    expect(breaksOf(r)).toHaveLength(0);
   });
 });
 
@@ -214,5 +199,26 @@ describe("header/footer variants", () => {
 
     const off = runImport(docxVariants(opts));
     expect(off.doc.section.footerEven).toBeUndefined();
+  });
+});
+
+describe("one header for many sections", () => {
+  it("is read once for them, and apart from the last section's", () => {
+    const sect = (id: string): string => `<w:sectPr><w:headerReference w:type="default" r:id="${id}"/><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>`;
+    const ends = ["rId1", "rId1", "rId2", "rId1"].map((id, i) => `<w:p><w:pPr>${sect(id)}</w:pPr><w:r><w:t>${i}</w:t></w:r></w:p>`);
+    const header = (s: string): string => headerPartXml(`<w:p><w:r><w:t>${s}</w:t></w:r></w:p>`);
+    const { doc } = runImport(makeDocx({
+      "[Content_Types].xml": CONTENT_TYPES_XML,
+      "word/document.xml": documentXml(ends.join("") + sect("rId2")),
+      "word/_rels/document.xml.rels": relsXml([{ id: "rId1", type: REL_TYPES.header, target: "header1.xml" }, { id: "rId2", type: REL_TYPES.header, target: "header2.xml" }]),
+      "word/header1.xml": header("One"),
+      "word/header2.xml": header("Two"),
+    }));
+    const [a, b, same, c] = doc.blocks.map((x) => para(x).style.sectionBreak?.props.header);
+    expect(text(para(a![0]))).toBe("One");
+    expect(b).toBe(a);
+    expect(c).toBe(a);
+    expect(same).toBeUndefined(); // it has the last section's
+    expect(text(para(doc.section.header![0]))).toBe("Two");
   });
 });

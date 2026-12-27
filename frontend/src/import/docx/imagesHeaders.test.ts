@@ -3,6 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
 import type { ImageBlock, Paragraph, TableBlock } from "@cw/shared";
+import { anchorAsRead } from "./anchor";
 import { runImport } from "./pipeline";
 import { writeDocx } from "../../export/docx/writeDocx";
 import {
@@ -27,6 +28,10 @@ const image = (b: unknown): ImageBlock => {
 };
 const text = (p: Paragraph): string => p.runs.map((r) => r.text).join("");
 const codes = (r: ReturnType<typeof runImport>): string[] => r.warnings.map((w) => w.code);
+
+/** 624 px of text: two columns of 300 px, 24 px apart. */
+const COLUMNS =
+  `<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:num="2" w:space="360"/></w:sectPr>`;
 
 /** document.xml + rels + a PNG media part. */
 function docxWithImage(body: string, extra: Record<string, string | Uint8Array> = {}): Uint8Array {
@@ -91,6 +96,28 @@ describe("images — embedded", () => {
     expect(img.wrap).toBe("square");
     expect(img.align).toBe("right");
     expect(codes(r)).not.toContain("images-anchored"); // faithful float, no warning
+  });
+
+  it.each<[string, string, number, string, "left" | "right", number?, string?]>([
+    ["dragged to the right", "column", 4_572_000, "", "right"],
+    ["at the left", "column", 0, "", "left"],
+    ["at the left of a line in the middle", "column", 0, '<w:pPr><w:jc w:val="center"/></w:pPr>', "left"],
+    ["at the page's right edge", "page", 6_400_000, "", "right"],
+    ["just left of the middle, from the edge of the page", "page", 3_300_000, "", "left"],
+    ["in the right margin", "rightMargin", 0, "", "right"],
+    ["in the left margin", "leftMargin", 100_000, "", "left"],
+    ["wider than the text", "column", 0, "", "left", 700 * 9525],
+    ["at the left of the second column", "margin", 324 * 9525, "", "left", 914_400, COLUMNS],
+    ["at the right of the first column", "margin", 200 * 9525, "", "right", 914_400, COLUMNS],
+    ["at the right of its column", "column", 200 * 9525, "", "right", 914_400, COLUMNS],
+  ])("puts a wrapped picture on the side where Word has it: %s", (_what, from, offset, pPr, side, width = 914_400, section = "") => {
+    const anchor =
+      `<w:drawing><wp:anchor><wp:positionH relativeFrom="${from}"><wp:posOffset>${offset}</wp:posOffset></wp:positionH>` +
+      `<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="${width}" cy="457200"/><wp:wrapSquare wrapText="bothSides"/>` +
+      `<a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rId10"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing>`;
+    const img = image(runImport(docxWithImage(`<w:p>${pPr}<w:r>${anchor}<w:t>wrapped text</w:t></w:r></w:p>${section}`)).doc.blocks[0]);
+    expect([img.wrap, img.align]).toEqual(["square", side]);
+    expect(anchorAsRead(img)).toBeDefined(); // and is saved where it was
   });
 
   it("maps a wrapNone behindDoc anchor to a behind-text background image (not block flow)", () => {
@@ -165,12 +192,12 @@ describe("images — embedded", () => {
     expect(r.mediaUrls).toContain(img.src);
   });
 
-  it("skips unsupported formats (metafiles) with a warning", () => {
+  it("skips a picture that is of no known kind, with a warning", () => {
     const bytes = makeDocx({
       "[Content_Types].xml": CONTENT_TYPES_XML,
       "word/document.xml": documentXml(`<w:p><w:r>${drawingXml("rId10", 914400, 914400)}</w:r></w:p>`),
-      "word/_rels/document.xml.rels": relsXml([{ id: "rId10", type: REL_TYPES.image, target: "media/img.emf" }]),
-      "word/media/img.emf": PNG_1PX,
+      "word/_rels/document.xml.rels": relsXml([{ id: "rId10", type: REL_TYPES.image, target: "media/img.pcx" }]),
+      "word/media/img.pcx": PNG_1PX,
     });
     const r = runImport(bytes);
     expect(r.doc.blocks.every((b) => b.kind !== "image")).toBe(true);

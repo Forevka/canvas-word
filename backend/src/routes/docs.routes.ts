@@ -4,8 +4,12 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
   blankDocument,
   DOCX_MIME,
+  forOlderEditors,
+  isKnownTo,
   PDF_MIME,
   serializeDocument,
+  soundDocument,
+  withoutLeftovers,
   WS_CLOSE,
   type Change,
   type ReviewOpEnvelope,
@@ -14,19 +18,24 @@ import {
 } from "@cw/shared";
 import type { ResolvedFontsConfig } from "@forevka/wordcanvas/export";
 import type { AppContext } from "../context";
+import { copyDocument, type CopyOptions } from "../store/copyDocument";
 import { loadDocument, loadWithReview } from "../store/history";
+import { cut, DocumentTexts } from "../export/plainText";
 import { exportDoc } from "../export/serverExport";
 import { normalizeFontsConfig } from "../export/fontsConfig";
-import { sanitizeFilename } from "../http/headers";
-import { allows } from "../auth/access";
-import { authoriseReviewOp, mediaIdsIn } from "../auth/authorship";
+import { attachment, cleanTitle, sanitizeFilename } from "../http/headers";
+import { allows, lacks, NO_HISTORY, type Principal } from "../auth/access";
+import { mediaIdsIn } from "../auth/authorship";
 
 // Reusable schema fragments.
 const docIdParam = { type: "object", properties: { id: { type: "string", format: "uuid" } }, required: ["id"] } as const;
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const freeObject = { type: "object", additionalProperties: true } as const;
 
-export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, documents, access, bcast, dispatcher, emit, fetch: fetcher }: AppContext): void {
+export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, documents, access, cursors, bcast, emit, report, fetch: fetcher }: AppContext): void {
+  /** Whether they may create a document under this id, or under one of the server's choice. */
+  const mayCreate = (p: Principal, docId: string | undefined): boolean => (p.docId === "*" || p.docId === docId) && allows(p, "write");
+
   // POST /docs — create a document from a base snapshot. Body is either a bare
   // SerializedDocument, or { snapshot, createdBy?, user? } for attribution.
   app.post(
@@ -64,17 +73,17 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       const snapshot = wrapped ? (body.snapshot ?? serializeDocument(blankDocument(body.page === "a4" ? "a4" : "letter"))) : body;
       const docId = wrapped ? body.docId : undefined;
       if (docId !== undefined && !UUID.test(docId)) return reply.code(400).send({ error: "docId must be a UUID" });
-      const title = wrapped && typeof body.title === "string" ? body.title.trim().slice(0, 500) : "";
+      const title = wrapped && typeof body.title === "string" ? cleanTitle(body.title) : "";
       const p = await access.resolveRequest(req, docId ?? null);
       if (!p) return reply.code(401).send({ error: "missing or invalid credentials" });
-      if ((p.docId !== "*" && p.docId !== docId) || !allows(p, "write")) return reply.code(403).send({ error: "not allowed" });
+      if (!mayCreate(p, docId)) return reply.code(403).send({ error: "not allowed" });
       if (!Array.isArray(snapshot.doc?.blocks) || !snapshot.doc.section) return reply.code(400).send({ error: "the snapshot holds no document" });
       const store = rootStore.scoped(p.namespace);
       const user = p.user ?? (wrapped ? body.user : undefined);
       const createdBy = p.user?.id ?? (wrapped ? body.createdBy : undefined);
       const fontsConfig = normalizeFontsConfig(wrapped ? body.fontsConfig : undefined);
       if (user) await store.upsertUser(user);
-      const created = await store.createDocument(snapshot, {
+      const created = await store.createDocument({ ...snapshot, doc: soundDocument(snapshot.doc) }, {
         ...(docId ? { docId } : {}),
         ...(title ? { title } : {}),
         ...(createdBy ? { createdBy } : {}),
@@ -82,7 +91,8 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
         ...(fontsConfig ? { fontsConfig } : {}),
       });
       emit({ type: "document.created", namespace: p.namespace, docId: created.docId, ...(createdBy ? { userId: createdBy } : {}) });
-      return reply.code(201).send(created);
+      const about = await store.getBrief(created.docId);
+      return reply.code(201).send({ ...created, ...(about ? { cursor: cursors.sign(p.namespace, created.docId, about.created, created.version) } : {}) });
     },
   );
 
@@ -140,11 +150,157 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
     },
   );
 
-  // GET /docs/:id — newest snapshot + head version.
+  // GET /docs/:id/info and POST /docs/info — what the host's admin wants to see at a glance.
+  const info = {
+    type: "object",
+    properties: {
+      docId: { type: "string", format: "uuid" },
+      title: { type: ["string", "null"] },
+      createdBy: { type: ["string", "null"] },
+      createdAt: { type: "integer", description: "epoch ms" },
+      trashedAt: { type: ["integer", "null"], description: "when it was moved to the trash, if it is there" },
+      version: { type: "integer", description: "the newest version: how many changes there have been" },
+      namedVersions: { type: "integer" },
+      bytes: {
+        type: "object",
+        description: "as stored; an image that several documents use counts for each of them",
+        properties: { snapshots: { type: "integer" }, changes: { type: "integer" }, images: { type: "integer" } },
+      },
+      lastChange: {
+        type: ["object", "null"],
+        properties: {
+          at: { type: "integer", description: "epoch ms, by the author's clock" },
+          by: { type: ["object", "null"], properties: { id: { type: "string" }, firstName: { type: "string" }, lastName: { type: "string" } } },
+        },
+      },
+      connections: { type: ["integer", "null"], description: "how many have it open, on all server instances; null if that can't be found out now" },
+    },
+  } as const;
+  const infoOf = async ({ namespace, history }: Principal, ids: string[]) =>
+    Promise.all(
+      (await rootStore.scoped(namespace).getDocumentInfo(ids)).map(async ({ lastChange, namedVersions, ...d }) => ({
+        ...d,
+        ...(history === false ? {} : { lastChange, namedVersions }),
+        connections: await bcast.connections(namespace, d.docId).catch((e: unknown) => (report("could not count connections", e), null)),
+      })),
+    );
+  app.get(
+    "/docs/:id/info",
+    {
+      onRequest: access.backendMay("read"),
+      schema: {
+        tags: ["docs"],
+        summary: "Size, versions, last change and open connections",
+        description: "Also for a document in the trash. Without `lastChange` and `namedVersions` for whom `restrict` gives `history: false`. Needs an API key or an admin token.",
+        security: backendSecurity,
+        params: docIdParam,
+        response: { 200: info, 401: { $ref: "Error#" }, 404: { $ref: "Error#" } },
+      },
+    },
+    async (req, reply) => {
+      const [found] = await infoOf(req.principal, [(req.params as { id: string }).id]);
+      return found ?? reply.code(404).send({ error: "document not found" });
+    },
+  );
+  app.post(
+    "/docs/info",
+    {
+      onRequest: access.backendMay("read"),
+      schema: {
+        tags: ["docs"],
+        summary: "The same for up to 200 documents",
+        description: "In the order asked for. Documents that don't exist are left out. Needs an API key or an admin token.",
+        security: backendSecurity,
+        body: {
+          type: "object",
+          properties: { ids: { type: "array", maxItems: 200, items: { type: "string", format: "uuid" } } },
+          required: ["ids"],
+        },
+        response: {
+          200: { type: "object", properties: { documents: { type: "array", items: info } } },
+          400: { $ref: "Error#" },
+          401: { $ref: "Error#" },
+        },
+      },
+    },
+    async (req) => {
+      const ids = [...new Set((req.body as { ids: string[] }).ids.map((id) => id.toLowerCase()))];
+      return { documents: await infoOf(req.principal, ids) };
+    },
+  );
+
+  // POST /docs/:id/copy — a duplicate, or a document from a template.
+  app.post(
+    "/docs/:id/copy",
+    {
+      onRequest: access.guard("read"),
+      schema: {
+        tags: ["docs"],
+        summary: "Make a new document from this one",
+        description:
+          "Text, styles, settings, headers, fonts and images; no history. The images stay when the original is deleted. " +
+          "Needs an API key, or a token that may read this document and create the new one: a token for \"*\" with write.",
+        params: docIdParam,
+        body: {
+          type: ["object", "null"],
+          additionalProperties: false,
+          properties: {
+            docId: { type: "string", format: "uuid", description: "id of the new document; 409 if taken" },
+            title: { type: "string", description: "default: the title of the original" },
+            version: { type: "integer", minimum: 0, description: "copy it as it was at this version; default: as it is now" },
+            tracked: { type: "string", enum: ["accept", "reject", "keep"], default: "keep", description: "what becomes of suggestions" },
+            comments: { type: "boolean", default: false, description: "take the comments along" },
+            createdBy: { type: "string", description: "with an API key: the user it is for" },
+            user: {
+              type: "object",
+              additionalProperties: false,
+              properties: { id: { type: "string" }, firstName: { type: "string" }, lastName: { type: "string" } },
+              description: "with an API key, for names in the history",
+            },
+          },
+        },
+        response: {
+          201: { type: "object", properties: { docId: { type: "string", format: "uuid" }, version: { type: "integer" } } },
+          400: { $ref: "Error#" }, 401: { $ref: "Error#" }, 403: { $ref: "Error#" }, 404: { $ref: "Error#" }, 409: { $ref: "Error#" }, 422: { $ref: "Error#" }, 503: { $ref: "Error#" },
+        },
+      },
+    },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const { docId, title, version, tracked, comments, createdBy, user } = (req.body ?? {}) as CopyOptions & { user?: UserInfo };
+      const p = req.principal;
+      if (version !== undefined && p.history === false) return reply.code(403).send({ error: NO_HISTORY });
+      if (comments && p.comments === false) return reply.code(403).send({ error: "the comments on this document are not open to you" });
+      if (!mayCreate(p, docId)) {
+        // Your own `authorize` may answer differently for the new document.
+        const q = docId ? await access.resolveRequest(req, docId) : null;
+        if (!q || q.namespace !== p.namespace || !mayCreate(q, docId)) return reply.code(403).send({ error: "not allowed to create a document" });
+      }
+      const store = rootStore.scoped(p.namespace);
+      const who = p.user ?? user;
+      const creator = p.user?.id ?? createdBy ?? user?.id;
+      if (who) await store.upsertUser(who);
+      const name = cleanTitle(title ?? "");
+      const copy = await copyDocument(store, id, {
+        ...(docId !== undefined ? { docId } : {}),
+        ...(version !== undefined ? { version } : {}),
+        ...(tracked !== undefined ? { tracked } : {}),
+        ...(comments !== undefined ? { comments } : {}),
+        allSources: p.history !== false,
+        ...(name ? { title: name } : {}),
+        ...(creator ? { createdBy: creator } : {}),
+      });
+      if (!copy) return reply.code(404).send({ error: "no such version" });
+      emit({ type: "document.created", namespace: p.namespace, docId: copy.docId, ...(creator ? { userId: creator } : {}) });
+      return reply.code(201).send(copy);
+    },
+  );
+
+  // GET /docs/:id — newest snapshot + head version. The snapshot can be older than head.
   app.get(
     "/docs/:id",
     {
-      onRequest: access.guard("read"),
+      onRequest: access.guard("read", { past: true }),
       schema: {
         tags: ["docs"],
         summary: "Newest snapshot + head version",
@@ -185,7 +341,11 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
         params: docIdParam,
         querystring: {
           type: "object",
-          properties: { since: { type: "integer", default: 0, description: "return changes with seq >= since" } },
+          properties: {
+            since: { type: "integer", default: 0, description: "return changes with seq >= since" },
+            cursor: { type: "string", description: "from /document, for a token with `history: false`: only changes since that version are returned" },
+            protocol: { type: "integer", default: 1, description: "the version of the protocol that the caller speaks. In 1, operations that came later are left out, and if there were any, the last change ends with the whole document" },
+          },
         },
         response: {
           200: {
@@ -197,15 +357,26 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
             },
             additionalProperties: true,
           },
+          403: { $ref: "Error#" },
         },
       },
     },
-    async (req) => {
+    async (req, reply) => {
       const { id } = req.params as { id: string };
-      const store = rootStore.scoped(req.principal.namespace);
-      const since = Number((req.query as { since?: string }).since ?? 0);
+      const { namespace, history } = req.principal;
+      const store = rootStore.scoped(namespace);
+      const { since, cursor, protocol } = req.query as { since: number; cursor?: string; protocol: number };
+      if (history === false) {
+        const about = await store.getBrief(id);
+        const from = about && cursors.verify(namespace, id, about.created, cursor);
+        if (from === null || since < from) return reply.code(403).send({ error: NO_HISTORY });
+      }
       const changes = await store.getChanges(id, since);
-      return { docId: id, since, changes };
+      if (changes.every((c) => isKnownTo(protocol, c))) return { docId: id, since, changes };
+      const now = await loadWithReview(store, id, since + changes.length);
+      if (!now) throw new Error("the changes are not those of the document");
+      const doc = history === false ? withoutLeftovers(now.doc, now.review.suggestions) : now.doc;
+      return { docId: id, since, changes: forOlderEditors(changes, serializeDocument(doc).doc) };
     },
   );
 
@@ -248,6 +419,9 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
               version: { type: "integer" },
               doc: { $ref: "Document#" },
               role: { type: "string", enum: ["read", "comment", "write"], description: "what the caller may do" },
+              history: { type: "boolean", description: "false if the caller may not see earlier versions; otherwise absent" },
+              comments: { type: "boolean", description: "false if the caller may not see comments; otherwise absent" },
+              cursor: { type: "string", description: "goes with /changes, to catch up from this version without a right to the history" },
             },
             additionalProperties: true,
           },
@@ -257,10 +431,63 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
-      const store = rootStore.scoped(req.principal.namespace);
-      const now = await loadDocument(store, id);
+      const p = req.principal;
+      const store = rootStore.scoped(p.namespace);
+      const about = await store.getBrief(id);
+      let now;
+      if (p.history === false) {
+        const all = await loadWithReview(store, id);
+        now = all && { version: all.version, doc: withoutLeftovers(all.doc, all.review.suggestions) };
+      } else now = await loadDocument(store, id);
+      if (!now || !about) return reply.code(404).send({ error: "document not found" });
+      // For everybody: the right to the history can end while the document is open.
+      return { docId: id, version: now.version, doc: now.doc, role: p.role, ...lacks(p), cursor: cursors.sign(p.namespace, id, about.created, now.version) };
+    },
+  );
+
+  // GET /docs/:id/text — for the host's search index.
+  const texts = new DocumentTexts(report);
+  app.get(
+    "/docs/:id/text",
+    {
+      onRequest: access.guard("read"),
+      schema: {
+        tags: ["docs"],
+        summary: "The text of the latest version, without formatting",
+        description:
+          "A line for each paragraph and each row of a table, with tabs between cells; footnotes and endnotes at the end. " +
+          "Without hidden text, headers and footers. 422 means that this version has none to give, such as one that takes " +
+          "too long to work out: ask again when the document has changed. 503 means try again in a minute.",
+        params: docIdParam,
+        querystring: {
+          type: "object",
+          properties: {
+            tracked: { type: "string", enum: ["accept", "reject"], default: "accept", description: "accept: with what suggestions insert and without what they delete. reject: the original" },
+            max: { type: "integer", minimum: 0, description: "return at most so many characters; the words are counted all the same" },
+          },
+        },
+        response: {
+          200: {
+            type: "object",
+            properties: {
+              docId: { type: "string" },
+              version: { type: "integer" },
+              text: { type: "string" },
+              words: { type: "integer", description: "in the whole document" },
+              truncated: { type: "boolean", description: "whether `max` cut something off" },
+            },
+          },
+          401: { $ref: "Error#" }, 403: { $ref: "Error#" }, 404: { $ref: "Error#" }, 422: { $ref: "Error#" }, 503: { $ref: "Error#" },
+        },
+      },
+    },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const { tracked, max = Infinity } = req.query as { tracked: "accept" | "reject"; max?: number };
+      const { namespace } = req.principal;
+      const now = await texts.get(rootStore.scoped(namespace), namespace, id, tracked);
       if (!now) return reply.code(404).send({ error: "document not found" });
-      return { docId: id, version: now.version, doc: now.doc, role: req.principal.role };
+      return { docId: id, version: now.version, text: cut(now.text, max), words: now.words, truncated: now.text.length > max };
     },
   );
 
@@ -274,6 +501,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       schema: {
         tags: ["docs"],
         summary: "Review overlay (track changes + comments) rehydrated to HEAD",
+        description: "Without comments for a token with `comments: false`.",
         params: docIdParam,
         response: {
           200: {
@@ -290,7 +518,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       const store = rootStore.scoped(req.principal.namespace);
       const now = await loadWithReview(store, id);
       if (!now) return reply.code(404).send({ error: "document not found" });
-      return { docId: id, version: now.version, layer: now.review };
+      return { docId: id, version: now.version, layer: req.principal.comments === false ? { ...now.review, threads: [] } : now.review };
     },
   );
 
@@ -310,12 +538,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
     },
     async (req) => {
       const { id } = req.params as { id: string };
-      const store = rootStore.scoped(req.principal.namespace);
-      const review = await authoriseReviewOp(store, id, req.principal, req.body as ReviewOpEnvelope);
-      if (await store.appendReviewOp(id, review)) {
-        bcast.publishReview(req.principal.namespace, id, review);
-        void dispatcher.onReviewOp(id, req.principal.namespace, review.op);
-      }
+      await documents.review(id, req.principal, req.body as ReviewOpEnvelope);
       return { ok: true };
     },
   );
@@ -324,7 +547,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
   app.get(
     "/docs/:id/activity",
     {
-      onRequest: access.guard("read"),
+      onRequest: access.guard("read", { past: true }),
       schema: {
         tags: ["docs"],
         summary: "Edit history with author names (attribution)",
@@ -362,7 +585,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
   app.get(
     "/docs/:id/versions",
     {
-      onRequest: access.guard("read"),
+      onRequest: access.guard("read", { past: true }),
       schema: {
         tags: ["docs"],
         summary: "Named versions, newest first",
@@ -378,24 +601,26 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
   app.post(
     "/docs/:id/versions",
     {
-      onRequest: access.guard("write"),
+      onRequest: access.guard("write", { past: true }),
       schema: {
         tags: ["docs"],
         summary: "Name the document as it is now",
         params: docIdParam,
         body: { type: "object", properties: { name: { type: "string", minLength: 1, maxLength: 200 } }, required: ["name"] },
-        response: { 201: freeObject },
+        response: { 201: freeObject, 400: { $ref: "Error#" } },
       },
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
+      const name = cleanTitle((req.body as { name: string }).name);
+      if (!name) return reply.code(400).send({ error: "name required" });
       const store = rootStore.scoped(req.principal.namespace);
       const user = req.principal.user;
       if (user) await store.upsertUser(user);
       return reply.code(201).send(
         await store.createVersion(id, {
           version: (await store.getHead(id))!,
-          name: (req.body as { name: string }).name,
+          name,
           ...(user ? { createdBy: user.id } : {}),
         }),
       );
@@ -406,51 +631,53 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
     properties: { id: docIdParam.properties.id, version: { type: "integer", minimum: 0 } },
     required: ["id", "version"],
   } as const;
+  const namedQuery = {
+    type: "object",
+    properties: { named: { type: "string", format: "uuid", description: "id of the named version that is meant: it tells what had been suggested when it was named" } },
+  } as const;
   app.get(
     "/docs/:id/versions/:version/document",
     {
-      onRequest: access.guard("read"),
+      onRequest: access.guard("read", { past: true }),
       schema: {
         tags: ["docs"],
         summary: "The document as it was at a version",
+        description: "`suggestions` are the ones that were open then. Without them the text has both what they insert and what they delete.",
         params: versionParam,
+        querystring: namedQuery,
         response: { 200: freeObject, 404: { $ref: "Error#" } },
       },
     },
     async (req, reply) => {
       const { id, version } = req.params as { id: string; version: number };
-      const then = await loadDocument(rootStore.scoped(req.principal.namespace), id, version);
+      const { named } = req.query as { named?: string };
+      const store = rootStore.scoped(req.principal.namespace);
+      const meant = named === undefined ? undefined : await store.getNamedVersion(id, named, version);
+      const then = meant === null ? null : await loadWithReview(store, id, version, meant?.lastOp);
       if (!then) return reply.code(404).send({ error: "no such version" });
-      return { docId: id, version, doc: then.doc };
+      return { docId: id, version, doc: then.doc, suggestions: then.review.suggestions };
     },
   );
   app.post(
     "/docs/:id/versions/:version/restore",
     {
-      onRequest: access.guard("write"),
+      onRequest: access.guard("write", { past: true }),
       schema: {
         tags: ["docs"],
         summary: "Make the document what it was at a version",
-        description: "Adds a new change on top; nothing is removed from the history, so a restore can itself be undone.",
+        description:
+          "Its suggestions are open again, and later ones go; comments stay. Adds a new change on top; nothing is removed from " +
+          "the history, so a restore can itself be undone: `before` is the id of a named version of what there was.",
         params: versionParam,
-        response: { 200: freeObject, 404: { $ref: "Error#" } },
+        querystring: namedQuery,
+        response: { 200: freeObject, 404: { $ref: "Error#" }, 503: { $ref: "Error#" } },
       },
     },
     async (req, reply) => {
       const { id, version } = req.params as { id: string; version: number };
-      const store = rootStore.scoped(req.principal.namespace);
-      const then = await loadDocument(store, id, version);
-      if (!then) return reply.code(404).send({ error: "no such version" });
-      const { change } = await documents.submit(id, req.principal, {
-        id: randomUUID(),
-        docId: id,
-        baseVersion: (await store.getHead(id))!,
-        siteId: "server",
-        origin: "command",
-        ts: Date.now(),
-        ops: [{ type: "setDocument", doc: serializeDocument(then.doc).doc }],
-      });
-      return { docId: id, restored: version, version: change.seq! + 1 };
+      const restored = await documents.restore(id, req.principal, version, (req.query as { named?: string }).named);
+      if (!restored) return reply.code(404).send({ error: "no such version" });
+      return { docId: id, restored: version, ...restored };
     },
   );
 
@@ -482,7 +709,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
     // A link is for the document, and is passed on. What people said about it needs a credential.
     if (tracked === "keep" && req.byLink) return reply.code(403).send({ error: "a download link doesn't include comments and suggestions" });
     const started = Date.now();
-    const exported = await exportDoc(id, format, store, tracked, fetcher);
+    const exported = await exportDoc(id, format, store, tracked, fetcher, lacks(req.principal));
     if (!exported) return reply.code(404).send({ error: "document not found" });
     const { namespace } = req.principal;
     emit({ type: "export.completed", namespace, docId: id, format, bytes: exported.bytes.byteLength, durationMs: Date.now() - started });
@@ -490,7 +717,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
     const mime = format === "pdf" ? PDF_MIME : DOCX_MIME;
     return reply
       .code(200)
-      .header("content-disposition", `attachment; filename="${filename}"`)
+      .header("content-disposition", attachment(filename))
       .type(mime)
       // What could not be written as it is in the document. Codes only, no content.
       .headers(exported.warnings.length > 0 ? { "x-export-warnings": exported.warnings.join(",") } : {})

@@ -73,6 +73,12 @@ describe("minor run effects .docx round-trip", () => {
     expect(p.runs.find((r) => r.text === "plain")!.style.snapToGrid).toBeUndefined();
   });
 
+  it("keeps text out of spellcheck (w:noProof), and an explicit off", () => {
+    const p = roundTrip([styledRun("name", { noProof: true }), styledRun("checked", { noProof: false })]);
+    const of = (text: string): boolean | undefined => p.runs.find((r) => r.text === text)!.style.noProof;
+    expect([of("name"), of("checked")]).toEqual([true, false]);
+  });
+
   it("preserves the proofing language on a run (w:lang, issue #168)", () => {
     const p = roundTrip([
       styledRun("full", { lang: { val: "fr-FR", eastAsia: "ja-JP", bidi: "ar-SA" } }),

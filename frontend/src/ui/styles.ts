@@ -18,9 +18,15 @@ const CSS = `
   color: #323130;
 }
 
+.cw-off { display: none !important; } /* a feature that the host leaves out */
+
 /* ===== Word-style ribbon ============================================ */
 /* Someone who may only read the document: pages, find and zoom, nothing to edit with. */
-.cw-reader .cw-toolbar, .cw-reader .cw-ruler-row, .cw-reader .cw-vruler { display: none !important; }
+.cw-reader .cw-skip, .cw-reader .cw-toolbar, .cw-reader .cw-ruler-row, .cw-reader .cw-vruler { display: none !important; }
+/* Someone who may comment but not change the text */
+.cw-commenter :is(.cw-ruler-row, .cw-vruler, .cw-mode-select, .cw-header-inspect, [data-ribbon-group="review.suggestions"], .rib-tab:is([data-ribbon-tab="home"], [data-ribbon-tab="insert"], [data-ribbon-tab="layout"], [data-ribbon-tab="references"], [data-ribbon-tab="mailings"], [data-ribbon-tab="table"], [data-ribbon-tab="picture"], [data-ribbon-tab="shape"])) { display: none !important; }
+/* What the server keeps from this user */
+.cw-no-history :is(.cw-history-btn, [data-ribbon-group="file.history"]), .cw-no-comments .cw-review-tab-comments { display: none !important; }
 .cw-toolbar {
   flex: 0 0 auto; display: flex; flex-direction: column;
   background: #f3f2f1; border-bottom: 1px solid #e1dfdd; user-select: none;
@@ -176,13 +182,13 @@ const CSS = `
 .rib-bodies {
   background: #fff; border-top: 1px solid #e1dfdd; border-bottom: 1px solid #e1dfdd;
 }
-.rib-panel { display: none; align-items: stretch; min-height: 94px; padding: 0 2px; }
+.rib-panel { display: none; align-items: stretch; min-height: 106px; padding: 0 2px; } /* as high as Home, or the page moves with every tab */
 .rib-panel.active { display: flex; }
 
 /* --- group: stacked controls + caption, divider on the right --- */
 .rib-group {
   display: flex; flex-direction: column; align-items: center;
-  padding: 5px 7px 3px; position: relative;
+  padding: 5px 7px 3px; position: relative; flex: 0 0 auto;
 }
 .rib-group + .rib-group::before {
   content: ""; position: absolute; left: 0; top: 8px; bottom: 8px;
@@ -192,6 +198,12 @@ const CSS = `
 /* two stacked rows (Font, Paragraph) */
 .rib-rows { display: flex; flex-direction: column; gap: 3px; flex: 1; justify-content: center; }
 .rib-row { display: flex; align-items: center; gap: 2px; }
+/* a group that has no room: its button, and what it opens */
+.rib-group:not(.folded) > .rib-fold, .rib-group.folded:not(.open) > :is(.rib-controls, .rib-rows), .rib-group.folded > .rib-label { display: none !important; }
+.rib-group.folded.open > :is(.rib-controls, .rib-rows) {
+  position: absolute; top: 100%; z-index: 40; min-height: 78px; padding: 6px 8px; white-space: nowrap;
+  background: #fff; border: 1px solid #c8c6c4; border-radius: 6px; box-shadow: 0 6px 20px rgba(0,0,0,0.18);
+}
 .rib-label {
   font-size: 11px; color: #605e5c; padding-top: 3px; white-space: nowrap;
 }
@@ -254,17 +266,10 @@ const CSS = `
 }
 .style-card:hover { border-color: #2b579a; }
 .style-card.active { border-color: #2b579a; box-shadow: inset 0 0 0 1px #2b579a; background: #eef3fb; }
-/* position: relative + a fixed box so the canvas sample (rendered async by the
-   child document) can overlay a plain-text fallback — no flash of blank rows
-   before the canvas paints (critique V5). */
 .style-card .preview {
-  position: relative; width: 70px; height: 24px; overflow: hidden;
+  width: 70px; height: 24px; overflow: hidden;
   display: flex; align-items: center; justify-content: center;
-  font-size: 13px; line-height: 1; color: #323130;
 }
-/* the child-document canvas host sets an inline position:relative, so override
-   it (!important beats the inline style) to overlay the text fallback. */
-.style-card .preview > div { position: absolute !important; inset: 0; }
 .style-card .name { font-size: 10px; color: #605e5c; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 72px; }
 
 /* work area: optional outline drawer + ruler + the scrolling page canvas.
@@ -347,6 +352,7 @@ const CSS = `
 .outline-chevron:hover { background: #e6e4e2; color: #323130; }
 .outline-chevron.leaf { visibility: hidden; }
 .outline-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outline-label:focus-visible, .cw-swatches button:focus-visible, .cw-grid .cell:focus-visible { outline: 2px solid #2b579a; outline-offset: -2px; }
 .outline-page { flex: 0 0 auto; color: #a19f9d; font-size: 11px; font-variant-numeric: tabular-nums; padding-left: 6px; }
 /* Level styling (O4): weight/size/colour differentiate H1..H3+, not just indent. */
 .outline-item.lvl-0 .outline-label, .outline-item.lvl-1 .outline-label { font-weight: 600; font-size: 13px; color: #201f1e; }
@@ -540,6 +546,8 @@ const CSS = `
 .cw-btn:hover { background: #f8f9fa; box-shadow: 0 1px 2px rgba(60,64,67,.15); }
 .cw-btn.cw-btn-primary { background: #1a73e8; border-color: #1a73e8; color: #fff; }
 .cw-btn.cw-btn-primary:hover { background: #1b66c9; }
+.cw-skip { position: absolute; left: 8px; top: 8px; z-index: 80; }
+.cw-skip:not(:focus) { opacity: 0; pointer-events: none; }
 .cw-btn.cw-btn-accept { color: #137333; border-color: #c6e0c9; background: #e6f4ea; }
 .cw-btn.cw-btn-accept:hover { background: #d3ecd9; }
 .cw-btn.cw-btn-reject { color: #c5221f; border-color: #f3c7c5; background: #fce8e6; }
@@ -559,6 +567,7 @@ const CSS = `
 .cw-sug-kind { font-weight: 600; font-size: 12.5px; color: #202124; display: flex; align-items: center; gap: 6px; }
 .cw-sug-kind .cw-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--cw-author, #1a73e8); }
 .cw-sug-meta { margin-left: auto; color: #80868b; font-size: 11.5px; white-space: nowrap; }
+.cw-sug-text { display: block; max-height: 160px; overflow-y: auto; margin-bottom: 8px; color: #5f6368; font-size: 12.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .cw-sug-actions { display: flex; gap: 8px; }
 
 /* avatar + comment card */
@@ -586,6 +595,11 @@ const CSS = `
 /* inline reply editor inside a thread */
 .cw-reply-box { display: none; gap: 8px; margin-top: 8px; }
 .cw-reply-box.open { display: flex; }
+.cw-reply-box textarea:focus { box-shadow: 0 0 0 1px #2b579a; }
+/* What is there is shown below it. */
+.cw-review-missing { padding: 10px 12px; margin-bottom: 10px; border: 1px solid #f0d28a; border-radius: 6px; background: #fff8e1; color: #5f4300; font-size: 12.5px; line-height: 1.5; }
+.cw-draft-why { color: #b3261e; font-size: 12px; line-height: 1.4; margin-top: 6px; }
+.cw-comment-bubble .cw-draft-why { margin-top: 0; }
 
 /* ===== Comment composer bubble (Google-Docs style, floats by selection) === */
 .cw-comment-bubble {
@@ -637,13 +651,15 @@ const CSS = `
    The pointer:coarse half of the mobile @media block below carries the same body
    rules for touch devices regardless of width. */
 .cw-toolbar.compact .rib-panel {
-  min-height: 0; overflow-x: auto; overflow-y: hidden;
+  min-height: 0; overflow-x: scroll; overflow-y: hidden;
   flex-wrap: nowrap; -webkit-overflow-scrolling: touch;
 }
+.cw-toolbar.compact .rib-panel::before { content: ""; flex: none; height: 88px; } /* as high as Home, with the bar below it */
 .cw-toolbar.compact .rib-label { display: none; }
 .cw-toolbar.compact .rib-group { padding: 4px 6px; }
-.cw-toolbar.compact .rib-panel::-webkit-scrollbar { height: 8px; }
-.cw-toolbar.compact .rib-panel::-webkit-scrollbar-thumb { background: #c1c1c1; border-radius: 4px; }
+/* whatever the width: a bar that is there already doesn't become thinner when it gets narrow */
+.rib-panel::-webkit-scrollbar { height: 8px; }
+.rib-panel::-webkit-scrollbar-thumb { background: #c1c1c1; border-radius: 4px; }
 
 /* ===== Status bar ================================================== */
 .cw-statusbar {
@@ -653,6 +669,13 @@ const CSS = `
 .cw-statusbar .sb-left, .cw-statusbar .sb-right { display: flex; align-items: center; gap: 16px; }
 .cw-statusbar .sb-right { gap: 8px; }
 .cw-statusbar .sb-item { white-space: nowrap; }
+.cw-statusbar button.sb-words {
+  position: relative; height: 20px; padding: 0 6px; margin: 0 -6px; border: none; border-radius: 3px;
+  background: transparent; color: inherit; font: inherit; cursor: pointer;
+}
+.cw-statusbar button.sb-words:hover { background: rgba(255,255,255,0.18); }
+.cw-statusbar .sb-goal { position: absolute; left: 6px; right: 6px; bottom: 0; height: 2px; border-radius: 1px; background: rgba(255,255,255,0.3); overflow: hidden; }
+.cw-statusbar .sb-goal > i { display: block; height: 100%; background: #fff; }
 .cw-statusbar .sb-sep { width: 1px; height: 14px; background: rgba(255,255,255,0.35); }
 .cw-statusbar button.sb-btn {
   background: transparent; border: none; color: #fff; cursor: pointer; font-size: 15px;
@@ -665,17 +688,9 @@ const CSS = `
 /* ===== Popovers (palettes, menus, pickers, dialogs) ================ */
 .cw-pop {
   position: fixed; background: #fff; border: 1px solid #c8c6c4; border-radius: 6px;
-  box-shadow: 0 4px 18px rgba(0,0,0,0.18); z-index: 50; font-size: 13px; padding: 4px;
+  box-shadow: 0 4px 18px rgba(0,0,0,0.18); z-index: 50; font: 13px "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; padding: 4px;
 }
-.cw-menu { display: flex; flex-direction: column; min-width: 168px; }
-.cw-menu button {
-  display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
-  border: none; background: transparent; cursor: pointer; padding: 7px 10px; border-radius: 4px;
-  font: inherit; color: #323130;
-}
-.cw-menu button:hover { background: #f3f2f1; }
-.cw-menu .check { width: 14px; color: #2b579a; }
-.cw-menu .sample { color: #605e5c; }
+
 .cw-pop-title { font-size: 11px; color: #605e5c; padding: 4px 6px 2px; }
 .cw-swatches { display: grid; grid-template-columns: repeat(6, 22px); gap: 4px; padding: 4px 6px; }
 .cw-swatches button { width: 22px; height: 22px; border: 1px solid rgba(0,0,0,0.18); border-radius: 3px; cursor: pointer; padding: 0; }
@@ -744,7 +759,8 @@ const CSS = `
 /* Layout: genuinely narrow viewports only. */
 @media (max-width: 760px) {
   /* Ribbon body: single scrollable row instead of a tall multi-group block. */
-  .rib-panel { min-height: 0; overflow-x: auto; overflow-y: hidden; flex-wrap: nowrap; -webkit-overflow-scrolling: touch; }
+  .rib-panel { min-height: 0; overflow-x: scroll; overflow-y: hidden; flex-wrap: nowrap; -webkit-overflow-scrolling: touch; }
+  .rib-panel::before { content: ""; flex: none; height: 88px; }
   .rib-label { display: none; }
   .rib-group { padding: 4px 6px; }
 
@@ -796,6 +812,7 @@ const CSS = `
    controls and the ribbon does not widen into an overflow. */
 @media (any-pointer: coarse) and (max-width: 760px) {
   .cw-toolbar button.rib-btn { min-width: 40px; height: 40px; }
+  .rib-panel::before, .cw-toolbar.compact .rib-panel::before { height: 130px; } /* Home with these buttons */
   .cw-toolbar button.rib-btn svg { width: 18px; height: 18px; }
   .rib-tab { padding: 9px 14px; font-size: 14px; }
   .cw-toolbar select, .cw-toolbar input[type="number"] { height: 36px; font-size: 14px; }
@@ -858,7 +875,6 @@ const CSS = `
 :root[data-theme="dark"] .rib-gallery { background: #2a2c30; border-color: #4a4a4a; }
 :root[data-theme="dark"] .style-card { background: #26282c; border-color: #3a3a3a; }
 :root[data-theme="dark"] .style-card .name { color: #9aa0a6; }
-:root[data-theme="dark"] .style-card .preview { color: #e6e6e6; }
 /* Status bar */
 :root[data-theme="dark"] .cw-statusbar { background: #17181b; color: #d0d0d0; }
 /* Outline pane */
@@ -885,7 +901,7 @@ const CSS = `
 :root[data-theme="dark"] .cw-review-head, :root[data-theme="dark"] .cw-review-tabs { background: #1e1f22; border-color: #34373c; }
 :root[data-theme="dark"] .cw-float-drawer { background: #1e1f22; border-color: #34373c; color: #d0d0d0; }
 /* Shared popovers / menus / dialogs */
-:root[data-theme="dark"] .cw-pop { background: #26282c; border-color: #4a4a4a; color: #e6e6e6; }
+:root[data-theme="dark"] :is(.cw-pop, .rib-group.open > :is(.rib-controls, .rib-rows)) { background: #26282c; border-color: #4a4a4a; color: #e6e6e6; }
 :root[data-theme="dark"] .cw-menu { background: #26282c; border-color: #4a4a4a; color: #e6e6e6; }
 :root[data-theme="dark"] .cw-dialog input,
 :root[data-theme="dark"] .cw-dialog button { background: #2a2c30; color: #e6e6e6; border-color: #4a4a4a; }

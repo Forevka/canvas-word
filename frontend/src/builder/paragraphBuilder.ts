@@ -8,12 +8,12 @@
 // text() in this scope — "make this paragraph bold" is the dominant authoring
 // intent. Mixed formatting within a paragraph uses text(t, { …patch }).
 
-import type { Block, CellBorder, CharStyle, Document, EmphasisMark, FieldSpec, IfOp, NamedStyle, PageNumFmt, ParaBorders, ParaStyle, Paragraph, Run, RunLang, SdtProps, ShapePreset, TableStyle, TabStop, UnderlineStyle } from "@cw/shared";
+import type { Block, CellBorder, CharStyle, CitationItem, Document, EmphasisMark, FieldSpec, HeadingNumbering, IfOp, NamedStyle, PageNumFmt, ParaBorders, ParaStyle, Paragraph, Run, RunLang, SdtProps, ShapePreset, TableStyle, TabStop, UnderlineStyle } from "@cw/shared";
 import { AUTO_PARA_SPACING_PX, buildInstruction, defaultListDefinition, evaluateField, resolveStyle, styleById, textOfRuns } from "@cw/shared";
 import type { BuilderContext } from "./blockFactory";
-import type { BandOptions, DocumentBuilder, ListDefinitionSpec, PageSetup, SectionBreakOptions } from "./documentBuilder";
+import type { BandOptions, DocumentBuilder, ListDefinitionSpec, PageSetup, SectionBreakOptions, WatermarkOptions } from "./documentBuilder";
 import { equationFromLatex, equationFromMathml } from "./mathInput";
-import type { EquationOptions, ImageOptions, ListItem, ListOptions, ShapeOptions } from "./storyBuilder";
+import type { CaptionOptions, EquationOptions, ImageOptions, ListItem, ListOptions, ShapeGroupOptions, ShapeOptions } from "./storyBuilder";
 import { StoryBuilder } from "./storyBuilder";
 import type { CellContent, TableBuilder, TableOptions } from "./tableBuilder";
 import type { TableStylePreset } from "./tableStyles";
@@ -53,8 +53,8 @@ export interface IndentOptions {
  *  sdtPath/runBorder compare by reference — builder-authored neighbors share
  *  them via the charPatch spread, and a content-equal-but-distinct object just
  *  skips the merge, which is harmless). Deliberately STRICTER than the editor's
- *  styleEq, which skips fields (charStyleId, rtl, endnoteRef, theme metadata)
- *  that must still keep author-time runs apart. */
+ *  styleEq, which looks into borders and languages and takes an absent flag for an
+ *  off one where Word does. */
 function identicalStyles(a: CharStyle, b: CharStyle): boolean {
   const ka = Object.keys(a);
   if (ka.length !== Object.keys(b).length) return false;
@@ -287,6 +287,11 @@ export class ParagraphBuilder<P extends StoryBuilder> {
     return this.applyChar({ lang });
   }
 
+  /** Leave the run out of spellcheck (OOXML w:noProof), such as a name or code. */
+  noProof(on = true): this {
+    return this.applyChar({ noProof: on });
+  }
+
   /** Make the paragraph's text a hyperlink (painted blue+underlined, Ctrl+click). */
   link(url: string): this {
     return this.applyChar({ link: url });
@@ -411,6 +416,13 @@ export class ParagraphBuilder<P extends StoryBuilder> {
     return this.emitField(numFmt ? { type: "NUMPAGES", numFmt } : { type: "NUMPAGES" }, opts);
   }
 
+  /** The name of the chapter: in a header or footer that of each page, elsewhere the last one
+   *  before. `level` is that of the heading a chapter starts with. `number` gives its number
+   *  instead, and `last` the last that starts on a page, not the first. */
+  chapterField(level = 1, opts?: { number?: boolean; last?: boolean; style?: Partial<CharStyle> }): this {
+    return this.emitField({ type: "STYLEREF", level, ...(opts?.number ? { show: "number" } : {}), ...(opts?.last ? { last: true } : {}) }, opts?.style ? { style: opts.style } : undefined);
+  }
+
   dateField(format = "M/d/yyyy", opts?: { now?: Date }): this {
     return this.emitField({ type: "DATE", format }, opts);
   }
@@ -428,6 +440,19 @@ export class ParagraphBuilder<P extends StoryBuilder> {
     });
   }
 
+  /** Cite one or several sources of the document (see DocumentBuilder.sources) by their tags,
+   *  or with pages and words around them. What it says follows the document's citation style. */
+  citation(items: string | CitationItem | readonly (string | CitationItem)[], opts?: { style?: Partial<CharStyle> }): this {
+    const list = (Array.isArray(items) ? items : [items]) as readonly (string | CitationItem)[];
+    return this.emitField({ type: "CITATION", items: list.map((it) => (typeof it === "string" ? { tag: it } : { ...it })) }, opts);
+  }
+
+  /** What a letter says to each recipient: the column `name` of the list of recipients.
+   *  Shown as «name» until the letters are made. */
+  mergeField(name: string, opts?: { style?: Partial<CharStyle> }): this {
+    return this.emitField({ type: "MERGEFIELD", name }, opts);
+  }
+
   /** A non-built-in (host-resolved) field: verbatim instruction + cached result.
    *  The escape hatch for PAGEREF/REF/SEQ/STYLEREF/etc. (see crossReference). */
   customField(instruction: string, resultText: string, opts?: { name?: string; style?: Partial<CharStyle> }): this {
@@ -438,15 +463,16 @@ export class ParagraphBuilder<P extends StoryBuilder> {
     return this.pushRun(this.ctx.run(resultText, { ...this.charPatch, ...opts?.style, fieldId: fid }));
   }
 
-  /** A cross-reference to a bookmark, as a typed REF/PAGEREF built-in field. REF
-   *  shows the bookmarked text, PAGEREF its page number; the actual value is
-   *  resolved live in the editor (and refreshed via Update Field), so the builder
-   *  bakes a cached `resultText` (default: the bookmark name / "1"). */
-  crossReference(bookmarkName: string, opts?: { kind?: "ref" | "pageRef"; resultText?: string }): this {
+  /** A cross-reference to a bookmark, as a typed REF/PAGEREF built-in field: "ref" shows
+   *  the bookmarked text, "pageRef" its page, "number" its paragraph's number in a list or
+   *  among the headings, "position" says "above" or "below". What it reads follows from the
+   *  document wherever that is shown or exported; `resultText` is what the model stores
+   *  (default: the bookmark name / "1"). */
+  crossReference(bookmarkName: string, opts?: { kind?: "ref" | "pageRef" | "number" | "position"; resultText?: string }): this {
     const kind = opts?.kind ?? "ref";
     const spec: FieldSpec = kind === "pageRef"
       ? { type: "PAGEREF", bookmark: bookmarkName }
-      : { type: "REF", bookmark: bookmarkName };
+      : { type: "REF", bookmark: bookmarkName, ...(kind === "ref" ? {} : { show: kind }) };
     const resultText = opts?.resultText ?? (kind === "pageRef" ? "1" : bookmarkName);
     const fields = (this.ctx.doc.fields ??= {});
     const fid = this.ctx.ids.next();
@@ -817,6 +843,10 @@ export class ParagraphBuilder<P extends StoryBuilder> {
     return this.parent.shape(preset, opts) as P;
   }
 
+  shapeGroup(opts: ShapeGroupOptions): P {
+    return this.parent.shapeGroup(opts) as P;
+  }
+
   list(items: (string | ListItem)[], opts?: ListOptions): P {
     return this.parent.list(items, opts) as P;
   }
@@ -831,6 +861,10 @@ export class ParagraphBuilder<P extends StoryBuilder> {
 
   equationMathml(mathml: string, opts?: EquationOptions): P {
     return this.parent.equationMathml(mathml, opts) as P;
+  }
+
+  caption(label: string, text?: string, opts?: CaptionOptions): P {
+    return this.parent.caption(label, text, opts) as P;
   }
 
   numberedList(items: (string | ListItem)[]): P {
@@ -877,6 +911,18 @@ export class ParagraphBuilder<P extends StoryBuilder> {
 
   tableOfContents(this: ParagraphBuilder<DocumentBuilder>, opts?: TocOptions): DocumentBuilder {
     return this.parent.tableOfContents(opts);
+  }
+
+  watermark(this: ParagraphBuilder<DocumentBuilder>, content: string | WatermarkOptions): DocumentBuilder {
+    return this.parent.watermark(content);
+  }
+
+  listOfCaptions(this: ParagraphBuilder<DocumentBuilder>, label?: string, opts?: TocOptions): DocumentBuilder {
+    return this.parent.listOfCaptions(label, opts);
+  }
+
+  numberHeadings(this: ParagraphBuilder<DocumentBuilder>, kind?: HeadingNumbering): DocumentBuilder {
+    return this.parent.numberHeadings(kind);
   }
 
   sectionBreak(this: ParagraphBuilder<DocumentBuilder>, opts?: SectionBreakOptions): DocumentBuilder {

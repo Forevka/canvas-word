@@ -5,14 +5,17 @@
 // The store assigns each change its canonical seq; that is the single source of order.
 // Reconstructing a version is base snapshot + replay (shared).
 import type { Server } from "node:http";
+import type { Socket } from "node:net";
+import { MIN_PROTOCOL_VERSION, PROTOCOL_VERSION } from "@cw/shared";
 import cors, { type FastifyCorsOptions } from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance } from "fastify";
 import { AdminAuth, adminFromEnv, type AdminCredentials } from "./admin/auth";
 import { Access, type Authorize, type Restrict } from "./auth/access";
 import { authorizerFromEnv } from "./auth/docToken";
+import { Cursors } from "./auth/cursor";
 import { ExportLinks } from "./auth/exportLink";
-import { BODY_LIMIT, WS_MAX_PAYLOAD } from "./config";
+import { BODY_LIMIT, CLOSE_GRACE_MS, CLOSE_LIMIT_MS, WS_MAX_PAYLOAD } from "./config";
 import type { AppContext } from "./context";
 import { emitter, type ServerEventListener } from "./events";
 import { corsOptions } from "./plugins/cors";
@@ -31,7 +34,7 @@ import { registerRenderRoutes } from "./routes/render.routes";
 import { registerUploadRoutes } from "./routes/upload.routes";
 import { registerWsRoutes } from "./routes/ws.routes";
 import type { ChangeStore } from "./store/ChangeStore";
-import { WebhookDispatcher } from "./webhooks/dispatcher";
+import { WebhookDispatcher, type MayDeliver } from "./webhooks/dispatcher";
 
 export interface AppOptions {
   /** Decides who may open which document. Defaults to what AUTH_MODE says; null
@@ -40,10 +43,14 @@ export interface AppOptions {
   /** Limits what valid credentials may do, API keys included: suspended customers, rate
    *  limits, read-only periods. */
   restrict?: Restrict;
+  /** Asked before every call of a webhook, first tries and later ones: whether this namespace
+   *  may have it. `restrict` only sees requests. What it says no to is not sent later. */
+  mayDeliver?: MayDeliver;
   /** Credentials of the admin panel. Defaults to ADMIN_USERNAME and so on; false turns
    *  the admin routes off. */
   admin?: AdminCredentials | false;
-  /** Signs the download links in webhooks. Defaults to EXPORT_LINK_SECRET, else a key
+  /** Signs the download links in webhooks, and what lets somebody without the right to the
+   *  history catch up. The same on every instance. Defaults to EXPORT_LINK_SECRET, else a key
    *  derived from the admin token secret. Give every instance the same one. */
   linkSecret?: string;
   /** Where clients and webhook receivers reach this server. Default PUBLIC_BASE_URL. */
@@ -52,10 +59,16 @@ export interface AppOptions {
   rooms?: Rooms;
   /** How long after the last person left a session counts as over. */
   sessionEndMs?: number;
+  /** How long somebody has to leave suggestions alone before webhooks are told of theirs, if
+   *  the session doesn't end first. Default two minutes, or SUGGESTION_QUIET_MS. */
+  suggestionQuietMs?: number;
   /** How often the credential of an open socket is checked again, by `authorize` and
    *  `restrict`, so that revoking it reaches whoever is connected. Default a minute, or
    *  AUTH_RECHECK_MS; 0 for never, if your tokens work only once. */
   recheckMs?: number;
+  /** The oldest version of the protocol an editor may speak (docs/PROTOCOL.md). Tabs with an
+   *  older one are told to reload. Default 1, or MIN_PROTOCOL: all of them. */
+  minProtocol?: number;
   /** Told what happens: metering, audit, analytics. */
   onEvent?: ServerEventListener;
   /** Told what went wrong on the server's side, for error tracking. It is logged as well.
@@ -90,17 +103,26 @@ export async function createApp(store: ChangeStore, opts: AppOptions = {}): Prom
   const admin = creds ? new AdminAuth(creds) : null;
   const access = new Access(store, opts.authorize !== undefined ? opts.authorize : authorizerFromEnv(env), admin, links, opts.restrict);
 
+  const minProtocol = opts.minProtocol ?? Number(env.MIN_PROTOCOL || MIN_PROTOCOL_VERSION);
+  if (!Number.isInteger(minProtocol) || minProtocol < MIN_PROTOCOL_VERSION || minProtocol > PROTOCOL_VERSION) {
+    throw new Error(`minProtocol (or MIN_PROTOCOL) must be a whole number from ${MIN_PROTOCOL_VERSION} to ${PROTOCOL_VERSION}`);
+  }
+
   const report = reporter(opts.onError);
   const fetcher = opts.fetch ?? fetch;
-  const dispatcher = new WebhookDispatcher(store, links, fetcher);
+  const dispatcher = new WebhookDispatcher(store, links, fetcher, {
+    report,
+    ...(opts.mayDeliver ? { mayDeliver: opts.mayDeliver } : {}),
+    suggestionQuietMs: opts.suggestionQuietMs ?? Number(env.SUGGESTION_QUIET_MS ?? 120_000),
+  });
   const bcast = new Broadcaster({
     report,
     ...(opts.rooms ? { rooms: opts.rooms } : {}),
     sessionEndMs: opts.sessionEndMs ?? Number(env.SESSION_END_DEBOUNCE_MS ?? 8000),
     onSessionEnd: (docId, end) => void dispatcher.onSessionEnded(docId, end),
   });
-  const documents = new Documents(store, bcast);
-  const ctx: AppContext = { store, access, bcast, documents, dispatcher, emit: emitter(opts.onEvent, report), report, fetch: fetcher, recheckMs: opts.recheckMs ?? Number(env.AUTH_RECHECK_MS ?? 60_000) };
+  const documents = new Documents(store, bcast, dispatcher, report);
+  const ctx: AppContext = { store, access, cursors: new Cursors(linkSecret), bcast, documents, dispatcher, emit: emitter(opts.onEvent, report), report, fetch: fetcher, recheckMs: opts.recheckMs ?? Number(env.AUTH_RECHECK_MS ?? 60_000), minProtocol };
 
   const app = Fastify({
     bodyLimit: BODY_LIMIT,
@@ -133,6 +155,29 @@ export async function createApp(store: ChangeStore, opts: AppOptions = {}): Prom
   app.addHook("preClose", async () => {
     // What is still being stored has to reach the other processes too.
     await bcast.close(() => documents.idle());
+    await dispatcher.close();
+    // Browsers open connections ahead and may never use them, which Node doesn't count as idle,
+    // and a sleeping tab doesn't answer. Closing would wait for both.
+    setTimeout(() => {
+      closing = true;
+      for (const c of connections) if (!busy.has(c)) c.destroy();
+    }, CLOSE_GRACE_MS).unref();
+    setTimeout(() => connections.forEach((c) => c.destroy()), CLOSE_LIMIT_MS).unref();
+  });
+  const connections = new Set<Socket>();
+  /** Those with a request that is being answered. WebSockets don't count. */
+  const busy = new Set<Socket>();
+  let closing = false;
+  app.server.on("connection", (c) => {
+    connections.add(c);
+    c.once("close", () => connections.delete(c));
+  });
+  app.server.on("request", ({ socket: c }, res) => {
+    busy.add(c);
+    res.once("close", () => {
+      busy.delete(c);
+      if (closing) c.destroySoon();
+    });
   });
 
   await app.ready();

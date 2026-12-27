@@ -4,9 +4,38 @@
 // matters); unapplied/never-referenced styles are intentionally not retained.
 import { describe, expect, it } from "vitest";
 import type { CharStyle, Document, Paragraph, SectionProps, TableBlock, TableStyle } from "@cw/shared";
-import { numberListDefinition, styleType } from "@cw/shared";
+import { blankDocument, numberListDefinition, styleType } from "@cw/shared";
 import { runImport } from "../../import/docx/pipeline";
 import { writeDocx } from "./writeDocx";
+import { strFromU8, unzipSync } from "fflate";
+
+describe("the defaults of a document", () => {
+  const defaults = (doc: Document): string[] => strFromU8(unzipSync(writeDocx(doc).bytes)["word/styles.xml"]!).match(/<w:docDefaults>.*?<\/w:docDefaults>/g) ?? [];
+  const plain: Document = { section: { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } }, blocks: [] };
+
+  it("are always written, as Word has others in every version, and once", () => {
+    const none = "<w:docDefaults><w:rPrDefault><w:rPr/></w:rPrDefault><w:pPrDefault><w:pPr/></w:pPrDefault></w:docDefaults>";
+    expect(defaults(plain)).toEqual([none]);
+    expect(defaults(runImport(writeDocx(plain).bytes).doc)).toEqual([none]);
+    const own = '<w:docDefaults><w:rPrDefault><w:rPr><w:kern w:val="2"/></w:rPr></w:rPrDefault></w:docDefaults>';
+    expect(defaults({ ...plain, stylesheet: { styles: [], carried: { "w:docDefaults": own } } as unknown as NonNullable<Document["stylesheet"]> })).toEqual([own]);
+  });
+
+  it("have a new document kerned, and text in it that isn't says so", () => {
+    const made = blankDocument();
+    const [p] = made.blocks as Paragraph[];
+    const { kerningMinPx: _, ...unkerned } = p!.runs[0]!.style;
+    const doc: Document = { ...made, blocks: [{ ...p!, runs: [{ text: "Kerned", style: p!.runs[0]!.style }, { text: "not", style: unkerned }] }] };
+    const kern = (of: Document, part: string): string[] => strFromU8(unzipSync(writeDocx(of).bytes)[`word/${part}.xml`]!).match(/<w:kern w:val="\d+"\/>/g) ?? [];
+    expect(kern(doc, "styles")).toEqual(['<w:kern w:val="2"/>']);
+    expect(kern(doc, "document")).toEqual(['<w:kern w:val="2"/>', '<w:kern w:val="0"/>']);
+    expect((runImport(writeDocx(doc).bytes).doc.blocks[0] as Paragraph).runs.map((r) => r.style.kerningMinPx)).toEqual([1.33, 0]);
+    // Where no style asks for it, nothing has to be said.
+    const without: Document = { ...doc, stylesheet: { ...made.stylesheet!, styles: made.stylesheet!.styles.map(({ char: { kerningMinPx: __, ...char }, ...s }) => ({ ...s, char })) } };
+    expect(kern(without, "document")).toEqual(['<w:kern w:val="2"/>']);
+  });
+});
+
 
 const CHAR: CharStyle = { fontFamily: "Georgia, serif", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#202124" };
 const PARA = { align: "left" as const, lineHeight: 1.5, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 };

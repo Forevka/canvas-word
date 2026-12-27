@@ -2,7 +2,7 @@
 // Proves the m: namespace, m:oMathPara emit, and the OMML→MathML import all line up.
 
 import { beforeAll, describe, expect, it } from "vitest";
-import { strFromU8, unzipSync } from "fflate";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import type { CharStyle, Document, EquationBlock, FieldDef, Paragraph, Run } from "@cw/shared";
 import { runExport } from "../pipeline";
 import { runImport } from "../../import/docx/pipeline";
@@ -65,7 +65,7 @@ describe("equation docx round-trip", () => {
     };
     const { bytes } = await runExport(doc, "docx");
     const xml = strFromU8(unzipSync(bytes)["word/document.xml"]!);
-    expect(xml).toContain("<w:p><m:oMathPara");
+    expect(xml).toMatch(/<w:p><w:pPr><w:spacing [^>]*\/><\/w:pPr><m:oMathPara/);
     // The bug: a bare m:oMathPara sitting directly under w:body.
     expect(xml).not.toContain("<w:body><m:oMathPara");
     expect(xml).not.toMatch(/<\/w:p><m:oMathPara/);
@@ -92,26 +92,64 @@ describe("equation docx round-trip", () => {
       ],
     };
     const { bytes } = await runExport(doc, "docx");
-    // The scale rides on the equation paragraph's run font size (w:pPr/w:rPr/w:sz).
+    // Word goes by the size of each letter, and of the fraction for its bar and distances. That
+    // of the paragraph's mark, where it was once, says nothing.
     const xml = strFromU8(unzipSync(bytes)["word/document.xml"]!);
-    expect(xml).toMatch(/<w:p><w:pPr><w:rPr><w:sz w:val="\d+"\/><w:szCs w:val="\d+"\/><\/w:rPr><\/w:pPr><m:oMathPara/);
+    const look = '<w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/><w:sz w:val="50"/><w:szCs w:val="50"/></w:rPr>';
+    expect(xml.match(/<m:r>.*?<\/m:r>/g)!.every((r) => r.includes(look))).toBe(true);
+    expect(xml).toContain(`<m:f><m:fPr><m:ctrlPr>${look}</m:ctrlPr></m:fPr>`);
+    expect(xml).toMatch(/<w:pPr><w:spacing [^>]*\/><\/w:pPr><m:oMathPara/);
 
     const { doc: back } = runImport(bytes);
     const eq = back.blocks.find((b): b is EquationBlock => b.kind === "equation");
     expect(eq?.scale).toBeCloseTo(1.5, 1); // half-point rounding tolerates ~1%
   });
 
-  it("emits no w:pPr/w:sz for an unscaled equation (scale 1 stays byte-identical)", async () => {
+  it("writes the size of an unscaled equation too: without one, Word takes that of the text", async () => {
     const doc: Document = {
       section: { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } },
       blocks: [{ kind: "equation", id: "e1", revision: 0, align: "center", equation: { ...parseMathml(FRAC), display: true } } satisfies EquationBlock],
     };
     const { bytes } = await runExport(doc, "docx");
     const xml = strFromU8(unzipSync(bytes)["word/document.xml"]!);
-    expect(xml).toContain("<w:p><m:oMathPara"); // no w:pPr inserted
+    // The spacing is written, or Word would take that of the default style.
+    expect(xml).toContain('<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><m:oMathPara');
+    expect(xml).toContain('<w:sz w:val="33"/>'); // 22 px
     const { doc: back } = runImport(bytes);
     const eq = back.blocks.find((b): b is EquationBlock => b.kind === "equation");
     expect(eq?.scale).toBeUndefined();
+  });
+
+  it("reads the size where Word looks for it", async () => {
+    const file = async (scale?: number) => (await runExport({
+      section: { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } },
+      stylesheet: { defaultStyleId: "Normal", styles: [{ id: "Normal", name: "Normal", char: { fontFamily: "Calibri", fontSizePx: 16 }, para: {} }] },
+      blocks: [{ kind: "equation", id: "e1", revision: 0, align: "center", equation: { ...parseMathml(FRAC), display: true }, ...(scale ? { scale } : {}) } satisfies EquationBlock],
+    }, "docx")).bytes;
+    const px = (bytes: Uint8Array, change: (xml: string) => string): number => {
+      const parts = unzipSync(bytes);
+      parts["word/document.xml"] = strToU8(change(strFromU8(parts["word/document.xml"]!)));
+      return 22 * (runImport(zipSync(parts)).doc.blocks.find((b): b is EquationBlock => b.kind === "equation")!.scale ?? 1);
+    };
+    const bytes = await file(1.5);
+    const mark = (xml: string): string => xml.replace("</w:pPr><m:oMathPara", '<w:rPr><w:sz w:val="40"/></w:rPr></w:pPr><m:oMathPara');
+    const plain = (xml: string): string => xml.replace(/<m:oMathPara>.*<\/m:oMathPara>/, (m) => m.replace(/<w:rPr>.*?<\/w:rPr>/g, ""));
+    const noSize = (xml: string): string => xml.replace(/<m:oMathPara>.*<\/m:oMathPara>/, (m) => m.replace(/<w:sz(Cs)? [^>]*>/g, ""));
+    expect(px(bytes, mark)).toBeCloseTo(33, 0); // its own, and not that of the mark
+    expect(px(bytes, noSize)).toBeCloseTo(16, 1); // that of the style
+    expect(px(bytes, (x) => mark(noSize(x)))).toBeCloseTo(16, 1);
+    expect(px(bytes, (x) => mark(plain(x)))).toBeCloseTo(26.67, 1); // a file of ours up to 0.13
+  });
+
+  it("keeps the size of an equation in a line", async () => {
+    const run: Run = { text: "\uFFFC", style: { fontFamily: "Calibri", fontSizePx: 24, bold: false, italic: false, underline: false, strikethrough: false, color: "#000000", equation: { ...parseMathml(FRAC), display: false } } };
+    const { bytes } = await runExport({
+      section: { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } },
+      blocks: [{ kind: "paragraph", id: "p", revision: 0, runs: [run], style: { align: "left", lineHeight: 1, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 } }],
+    }, "docx");
+    expect(strFromU8(unzipSync(bytes)["word/document.xml"]!)).toContain('<w:sz w:val="36"/>');
+    const back = runImport(bytes).doc.blocks[0] as Paragraph;
+    expect(back.runs.find((r) => r.style.equation)!.style.fontSizePx).toBe(24);
   });
 
   it("preserves munderover, a double-struck variant, and mspace through the full pipeline", async () => {

@@ -7,7 +7,7 @@
 // module only registers tools, so it stays trivially testable with a fake context.
 
 import type { CharStyle, Document, DocSelection, Fragment, ParaStyle } from "@cw/shared";
-import { blockById, blockIndexOf, DEFAULT_CHAR_STYLE, paragraphsOf, textOfBlock, textOfRuns } from "@cw/shared";
+import { blockById, blockIndexOf, DEFAULT_CHAR_STYLE, displayDocument, paragraphsOf, textOfBlock, textOfRuns } from "@cw/shared";
 import type { Editor } from "../index";
 import { dumpLayout, type LayoutDumpOptions } from "./layoutDump";
 
@@ -78,7 +78,7 @@ function searchOpts(args: Record<string, unknown>): { matchCase?: boolean; whole
 
 /** Plain text of the whole body (one line per paragraph, incl. table cells). */
 function documentText(doc: Document): string {
-  return paragraphsOf(doc)
+  return paragraphsOf(displayDocument(doc).doc)
     .map((p) => textOfRuns(p.runs))
     .join("\n");
 }
@@ -325,6 +325,7 @@ export function registerAgentTools(
       inputSchema: { type: "object", properties: { id: { type: "string", description: "Suggestion id; omit to accept all" } } },
       execute: (args) => {
         const id = str(args.id);
+        if (editor.getMode() === "view") return fail("not in view mode: it changes the text");
         if (id) editor.acceptSuggestion(id);
         else editor.acceptAllSuggestions();
         return ok(id ? `accepted ${id}` : "accepted all");
@@ -337,6 +338,7 @@ export function registerAgentTools(
       inputSchema: { type: "object", properties: { id: { type: "string", description: "Suggestion id; omit to reject all" } } },
       execute: (args) => {
         const id = str(args.id);
+        if (editor.getMode() === "view") return fail("not in view mode: it changes the text");
         if (id) editor.rejectSuggestion(id);
         else editor.rejectAllSuggestions();
         return ok(id ? `rejected ${id}` : "rejected all");

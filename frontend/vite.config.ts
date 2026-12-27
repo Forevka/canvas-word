@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vite";
+import { defineConfig, transformWithEsbuild } from "vite";
 import { nodePolyfills } from "vite-plugin-node-polyfills";
 
 // The export worker bundles pdfkit, which expects Node globals/builtins
@@ -57,6 +57,7 @@ export default defineConfig(({ mode }) => {
               export: fileURLToPath(new URL("src/review/ooxml/exportReview.ts", import.meta.url)),
               measure: fileURLToPath(new URL("src/export/shared/measureHost.ts", import.meta.url)),
               spellcheck: fileURLToPath(new URL("src/spellcheck/local.ts", import.meta.url)),
+              citations: fileURLToPath(new URL("src/citations.ts", import.meta.url)),
               "recalc-docx": fileURLToPath(new URL("src/recalc/patchTocDocx.ts", import.meta.url)),
               "generate-toc": fileURLToPath(new URL("src/recalc/generateTocDocx.ts", import.meta.url)),
             },
@@ -84,6 +85,42 @@ export default defineConfig(({ mode }) => {
           load(id: string) {
             if (!/[\\/]bundledFonts\.ts$/.test(id)) return null;
             return 'export const loadBundledFont = (file) => Promise.reject(new Error("the page did not send " + file));';
+          },
+        },
+        {
+          // `import` and `require` get a copy of the same polyfill each otherwise.
+          name: "one-buffer-in-workers",
+          enforce: "pre" as const,
+          load(id: string) {
+            return /[\\/]shims[\\/]buffer[\\/]dist[\\/]index\.cjs$/.test(id) ? 'export * from "./index.js"; export { default } from "./index.js";' : null;
+          },
+        },
+        {
+          // Only the zlib polyfill asks for it, and for no more than these.
+          name: "small-assert-in-workers",
+          enforce: "pre" as const,
+          load(id: string) {
+            if (!/[\\/]assert[\\/]build[\\/]assert\.js$/.test(id)) return null;
+            return "const ok = (v, m) => { if (!v) throw new Error(m || 'assertion failed'); }; module.exports = ok; ok.ok = ok; ok.equal = (a, b, m) => ok(a == b, m);";
+          },
+        },
+        {
+          // fontkit unpacks WOFF2 with it, which exports don't take (docs/FONTS.md). Its dictionary is 50 kB gzipped.
+          name: "no-woff2-in-workers",
+          enforce: "pre" as const,
+          load(id: string) {
+            return /[\\/]brotli[\\/]decompress\.js$/.test(id) ? 'export default () => { throw new Error("WOFF2 fonts are not supported: use TTF or OTF"); };' : null;
+          },
+        },
+        {
+          // Vite leaves the whitespace in a library, so that apps can still shake it. Nothing shakes a worker.
+          name: "no-whitespace-in-workers",
+          // After Vite's own minifying, which would write it back.
+          async generateBundle(_: unknown, bundle: Record<string, { type: string; code?: string }>) {
+            if (!lib) return;
+            for (const [name, chunk] of Object.entries(bundle)) {
+              if (chunk.type === "chunk") chunk.code = (await transformWithEsbuild(chunk.code!, name, { minifyWhitespace: true, target: "es2022", charset: "utf8", sourcemap: false })).code;
+            }
           },
         },
       ],

@@ -84,6 +84,7 @@ const ROUTES: Array<[string, () => string, "read" | "comment" | "write", (() => 
   ["GET", () => `/docs/${docId}/changes`, "read"],
   ["GET", () => `/docs/${docId}/document`, "read"],
   ["GET", () => `/docs/${docId}/review`, "read"],
+  ["GET", () => `/docs/${docId}/text`, "read"],
   ["GET", () => `/docs/${docId}/activity`, "read"],
   ["GET", () => `/docs/${docId}/export.docx`, "read"],
   ["GET", () => `/docs/${docId}/export.pdf`, "read"],
@@ -127,7 +128,7 @@ describe("routes that must have a guard", () => {
         seen.push(path);
       }
     }
-    expect(seen.length).toBe(ROUTES.length + 3); // + POST /docs, and the two for the backend only
+    expect(seen.length).toBe(ROUTES.length + 6); // + creating and copying, and the four for the backend only
     // The hash-only image routes exist on an open server only.
     expect((await call("GET", `/media/${imageHash}`, token())).status).toBe(404);
   });
@@ -180,6 +181,15 @@ describe("server-side credentials", () => {
 });
 
 describe("an export", () => {
+  it("can have any title", async () => {
+    const title = 'Łódź "Їжак"\n山 🎓';
+    const { docId: id } = await store.createDocument(serializeDocument(text("x")), { title });
+    for (const format of ["docx", "pdf"]) {
+      const res = await call("GET", `/docs/${id}/export.${format}`, token({ doc: id }));
+      expect(res.status).toBe(200);
+      expect(decodeURIComponent(res.headers.get("content-disposition")!.split("filename*=UTF-8''")[1]!)).toBe(`Łódź _Їжак_山 🎓.${format}`);
+    }
+  });
   it("says what could not be written, by code", async () => {
     const image = { kind: "image", id: "i", revision: 0, src: "", mediaId: "f".repeat(64), widthPx: 10, heightPx: 10, align: "left" } as const;
     const doc = text("x");
@@ -269,7 +279,7 @@ const connect = async (doc: string, url = base) => {
       const v = get();
       if (v) return v;
       await new Promise<void>((r, reject) => {
-        const t = setTimeout(() => reject(new Error(`timed out; got ${JSON.stringify(msgs)}, closed ${closed}`)), 2000);
+        const t = setTimeout(() => reject(new Error(`timed out; got ${JSON.stringify(msgs)}, closed ${closed}`)), 4000); // the shortest token lives for up to 2 s
         waiters.push(() => (clearTimeout(t), r()));
       });
     }
@@ -401,6 +411,101 @@ describe("comment authorship", () => {
     expect((await post("bea", "write", thread("t-new", "ada"))).status).toBe(200);
     expect((await store.getReviewOps(docId)).at(-1)).toMatchObject({ op: { t: { comments: [{ author: { id: "bea" } }] } } });
   });
+
+  it("leaves a pasted copy of a comment to who wrote it, with what they wrote", async () => {
+    const post = (sub: string, role: string, op: ReviewOpEnvelope["op"]) => call("POST", `/docs/${docId}/review/ops`, token({ sub, role }), { dependsOnSeq: 0, op });
+    const last = async () => (await store.getReviewOps(docId)).at(-1)!.op;
+    const user = (id: string) => ({ id, firstName: "", lastName: "" });
+    const { t } = thread("t-first", "ada").op as Extract<ReviewOpEnvelope["op"], { type: "addThread" }>;
+    const said = (words: string) => [{ text: words, style: {} as never }];
+    await post("ada", "write", { type: "addThread", t: { ...t, comments: [{ ...t.comments[0]!, body: said("Ada's words") }] } });
+    const copy = (id: string, copyOf: string): ReviewOpEnvelope["op"] => ({ type: "addThread", t: { ...t, id, comments: [{ id: `${id}-c`, copyOf, author: user("ada"), body: said("other words"), createdAt: 9 }] } });
+    expect((await post("bea", "write", copy("t-copy", "t-first-c"))).status).toBe(200);
+    expect(await last()).toMatchObject({ t: { comments: [{ id: "t-copy-c", author: { id: "ada" }, body: [{ text: "Ada's words" }], createdAt: 1 }] } });
+    await post("bea", "write", copy("t-copy2", "t-copy-c")); // a copy of the copy
+    expect(await last()).toMatchObject({ t: { comments: [{ id: "t-copy2-c", author: { id: "ada" }, body: [{ text: "Ada's words" }] }] } });
+    await post("bea", "write", copy("t-lie", "nothing"));
+    expect(await last()).toMatchObject({ t: { comments: [{ author: { id: "bea" } }] } });
+    await post("carl", "comment", copy("t-carl", "t-first-c")); // who can't write can't paste
+    expect(await last()).toMatchObject({ t: { comments: [{ author: { id: "carl" } }] } });
+
+    // Also one's own, which nobody is told of: it can't say something new.
+    await post("ada", "write", copy("t-own", "t-first-c"));
+    expect(await last()).toMatchObject({ t: { comments: [{ copyOf: "t-first-c", body: [{ text: "Ada's words" }] }] } });
+    await post("bea", "write", copy("t-lie2", "nothing"));
+    expect(JSON.stringify(await last())).not.toContain("copyOf");
+  });
+
+  it("takes nobody's word for who suggested something", async () => {
+    const head = (await store.getHead(docId))!; // a version was restored since the first
+    const post = async (sub: string, op: ReviewOpEnvelope["op"]) => expect((await call("POST", `/docs/${docId}/review/ops`, token({ sub, role: "write" }), { dependsOnSeq: head, op })).status).toBe(200);
+    const by = async () => ((await store.getReviewOps(docId)).at(-1)!.op as Extract<ReviewOpEnvelope["op"], { type: "addSuggestion" }>).s.author.id;
+    const at = { blockId: "b", offset: 0 };
+    const suggestion = (id: string, more: object = {}): ReviewOpEnvelope["op"] => ({ type: "addSuggestion", s: { id, kind: "delete", anchor: { start: at, end: { ...at, offset: 2 } }, author: { id: "ada", firstName: "", lastName: "" }, createdAt: 1, ...more } as never });
+    await post("ada", suggestion("s-first"));
+    await post("bea", suggestion("s-copy", { copyOf: "s-first" }));
+    expect(await by()).toBe("bea");
+    // It comes back where text that was cut is pasted, or by an undo, but as nothing else.
+    await post("bea", { type: "removeSuggestion", id: "s-first" });
+    await post("bea", suggestion("s-first", { anchor: { start: { blockId: "c", offset: 0 }, end: { blockId: "c", offset: 2 } } }));
+    expect(await by()).toBe("ada");
+    await post("bea", suggestion("s-first", { kind: "insert" }));
+    expect(await by()).toBe("bea");
+  });
+});
+
+describe("guests", () => {
+  const guest = (n: string, over: object = {}): string => token({ sub: `guest:${n}`, name: "", role: "comment", ...over });
+  const post = (tok: string, op: ReviewOpEnvelope["op"], id = docId) => call("POST", `/docs/${id}/review/ops`, tok, { dependsOnSeq: 0, op });
+
+  it("are told apart by their id, not by their name", async () => {
+    expect((await post(guest("1"), thread("t-g", "ada").op)).status).toBe(200);
+    expect((await store.getReviewOps(docId)).at(-1)).toMatchObject({ author: { id: "guest:1", firstName: "" }, op: { t: { comments: [{ author: { id: "guest:1", firstName: "" } }] } } });
+    const reword: ReviewOpEnvelope["op"] = { type: "editComment", threadId: "t-g", commentId: "t-g-c", body: [] };
+    expect((await post(guest("2"), reword)).status).toBe(403);
+    expect((await post(guest("1"), reword)).status).toBe(200);
+  });
+
+  it("can't touch the comments a document was created with", async () => {
+    const { t } = thread("t-file", "word:Zoe").op as Extract<ReviewOpEnvelope["op"], { type: "addThread" }>;
+    const { docId: id } = await store.createDocument(serializeDocument(text("hello")), { review: { docId: "", baseVersion: 0, suggestions: [], threads: [t] } });
+    const tok = guest("1", { doc: id });
+    const ops: ReviewOpEnvelope["op"][] = [
+      { type: "editComment", threadId: "t-file", commentId: "t-file-c", body: [] },
+      { type: "removeComment", threadId: "t-file", commentId: "t-file-c" },
+      { type: "removeThread", id: "t-file" },
+      { type: "addThread", t },
+    ];
+    for (const op of ops) expect((await post(tok, op, id)).status, op.type).toBe(403);
+    // Somebody who may delete it, and then undoes that, doesn't become its author.
+    const writer = token({ doc: id, sub: "bea" });
+    expect((await post(writer, ops[2]!, id)).status).toBe(200);
+    expect((await post(writer, ops[3]!, id)).status).toBe(200);
+    expect((await store.getReviewOps(id)).at(-1)).toMatchObject({ op: { t: { comments: [{ author: { id: "word:Zoe" } }] } } });
+  });
+
+  it("don't fill the list of users, unless they get to write", async () => {
+    const known: string[] = [];
+    const upsert = store.upsertUser.bind(store);
+    store.upsertUser = async (u) => (known.push(u.id), upsert(u));
+    try {
+      const visit = async (tok: string) => {
+        const c = await connect(docId);
+        c.hello(tok);
+        await c.next(WS_MSG.Ready);
+        return c;
+      };
+      const promoted = await visit(guest("3"));
+      const reader = await visit(guest("4", { role: "read" }));
+      const writer = await visit(token({ sub: "bea" }));
+      await expect.poll(() => known).toEqual(["bea"]);
+      promoted.send({ type: WS_MSG.Auth, token: guest("3", { role: "write" }) });
+      await expect.poll(() => known).toEqual(["bea", "guest:3"]);
+      for (const c of [promoted, reader, writer]) c.ws.close();
+    } finally {
+      store.upsertUser = upsert;
+    }
+  });
 });
 
 describe("other people's words", () => {
@@ -426,6 +531,9 @@ describe("other people's words", () => {
 
   it("a writer can restore somebody's comment but not reword it", async () => {
     expect(await post("ada", "write", { type: "editComment", threadId: "t-mix", commentId: "by-bea", body: [] })).toBe(403);
+    // Not into a thread that is gone, but once that is back.
+    expect(await post("ada", "write", reply("by-bea", "Bea's view"))).toBe(409);
+    expect(await post("carl", "comment", thread("t-mix", "carl").op)).toBe(200);
     const forged = { ...reply("by-bea", "I agree with Ada"), c: { ...(reply("by-bea", "I agree with Ada") as never as { c: object }).c, author: { id: "bea", firstName: "", lastName: "" } } };
     expect(await post("ada", "write", forged as ReviewOpEnvelope["op"])).toBe(200);
     expect((await store.getReviewOps(docId)).at(-1)).toMatchObject({ op: { c: { author: { id: "bea" }, body: [{ text: "Bea's view" }] } } });
@@ -456,6 +564,68 @@ describe("sending something twice", () => {
     expect(count(sender, WS_MSG.ReviewAck)).toBe(2);
     expect(count(other, WS_MSG.Review)).toBe(1);
     expect([count(sender, WS_MSG.Change, change.id), count(other, WS_MSG.Change, change.id)]).toEqual([2, 1]);
+  });
+});
+
+describe("a comment that was deleted", () => {
+  type Op = ReviewOpEnvelope["op"];
+  const said = { id: "late", author: { id: "bea", firstName: "", lastName: "" }, body: [{ text: "My view", style: {} as never }], createdAt: 1 };
+  const reply: Op = { type: "addComment", threadId: "t-del", c: said };
+  const onIt: [string, Op][] = [
+    ["a reply", reply],
+    ["another text", { type: "editComment", threadId: "t-del", commentId: "t-del-c", body: said.body }],
+    ["resolving it", { type: "setThreadStatus", threadId: "t-del", status: "resolved" }],
+    ["reopening it", { type: "setThreadStatus", threadId: "t-del", status: "open" }],
+  ];
+  const as = (role: string | null, doc: string) => async (op: Op, id?: string) => {
+    const res = await call("POST", `/docs/${doc}/review/ops`, role ? token({ doc, sub: "bea", role }) : key.token, { dependsOnSeq: 0, op, ...(id ? { id } : {}) });
+    return [res.status, ((await res.json()) as { error?: string }).error];
+  };
+  const key = newApiToken();
+  beforeAll(async () => void (await store.createApiToken({ name: "k", tokenHash: key.tokenHash, prefix: key.prefix })));
+  const gone = [409, "This comment was deleted."];
+  const fresh = async (): Promise<string> => (await store.createDocument(serializeDocument(text("hello")))).docId;
+
+  it.each([["writer", "write"], ["commenter", "comment"], ["backend", null]])("refuses what a %s adds to it, and confirms that it is deleted", async (_who, role) => {
+    const doc = await fresh();
+    const post = as(role, doc);
+    const { op } = thread("t-del", "bea");
+    for (const [what, op] of onIt) expect(await post(op), what).toEqual(gone);
+    expect((await post(op))[0]).toBe(200);
+    for (const [what, op] of onIt) expect((await post(op))[0], what).toBe(200);
+    const remove: Op = { type: "removeThread", id: "t-del" };
+    const writer = as("write", doc);
+    expect((await writer({ type: "removeComment", threadId: "t-del", commentId: "t-del-c" }))[0]).toBe(200);
+    expect(await writer(onIt[1]![1])).toEqual(gone); // that one comment
+    expect((await writer(remove))[0]).toBe(200);
+    const stored = (await store.getReviewOps(doc)).length;
+    for (const [what, op] of onIt) expect(await post(op), what).toEqual(gone);
+    expect((await store.getReviewOps(doc)).length).toBe(stored);
+    for (const op of [remove, { type: "removeComment", threadId: "t-del", commentId: "late" }, { type: "removeSuggestion", id: "none" }] as Op[]) expect((await writer(op))[0], op.type).toBe(200);
+  });
+
+  it("confirms what was stored before it was deleted, when that comes again", async () => {
+    const doc = await fresh();
+    const post = as("comment", doc);
+    expect((await post(thread("t-del", "bea").op, "first"))[0]).toBe(200);
+    for (const [i, [, op]] of onIt.entries()) expect((await post(op, `op${i}`))[0]).toBe(200);
+    expect((await as("write", doc)({ type: "removeThread", id: "t-del" }))[0]).toBe(200);
+    const stored = (await store.getReviewOps(doc)).length;
+    for (const [i, [what, op]] of onIt.entries()) expect((await post(op, `op${i}`))[0], what).toBe(200);
+    expect((await store.getReviewOps(doc)).length).toBe(stored);
+    expect(await post(reply, "another")).toEqual(gone);
+  });
+
+  it("doesn't get a reply that arrives while it is being deleted", async () => {
+    const doc = await fresh();
+    const post = as("write", doc);
+    await post(thread("t-del", "bea").op);
+    const [removed, replied] = await Promise.all([post({ type: "removeThread", id: "t-del" }), post(reply)]);
+    const log = (await store.getReviewOps(doc)).map((o) => o.op.type);
+    expect(removed[0]).toBe(200);
+    // Whichever came first.
+    if (replied[0] === 200) expect(log).toEqual(["addThread", "addComment", "removeThread"]);
+    else expect([replied, log]).toEqual([gone, ["addThread", "removeThread"]]);
   });
 });
 

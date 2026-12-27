@@ -1,6 +1,6 @@
 // patch-in-place TOC recalculation: rewrite cached PAGEREF result digits in the
 // original document.xml without disturbing anything else.
-import { strFromU8, unzipSync } from "fflate";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { beforeAll, describe, expect, it } from "vitest";
 import { textOfRuns, type Paragraph } from "@cw/shared";
 import { runImport } from "../import/docx/pipeline";
@@ -45,6 +45,14 @@ describe("patchTocPageNumbers", () => {
     expect(out.changed).toBe(0);
     expect(out.skipped).toBe(1);
     expect(docXml(out.bytes)).toContain("<w:t>iv</w:t>");
+  });
+
+  it("writes a roman number where the page has one, but not into a field with a format of its own", () => {
+    const roman = (cached: string, bytes = tocDocx(`<w:r><w:t>${cached}</w:t></w:r>`)): string => entryText(patchTocPageNumbers(bytes, { _Toc1: "vi" }).bytes);
+    expect([roman("iv"), roman("4")]).toEqual(["Chapter One\tvi", "Chapter One\tvi"]);
+    const parts = unzipSync(tocDocx(`<w:r><w:t>4</w:t></w:r>`));
+    parts["word/document.xml"] = strToU8(strFromU8(parts["word/document.xml"]!).replace("_Toc1 \\h ", "_Toc1 \\h \\* Arabic "));
+    expect(roman("", zipSync(parts))).toBe("Chapter One\t4");
   });
 
   it("handles a page number split across runs (sets first, blanks the rest)", () => {

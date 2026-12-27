@@ -90,25 +90,27 @@ describe("docx pipeline — lossy policies emit warnings", () => {
     expect(warningCodes(r)).not.toContain("tabs");
   });
 
-  it("splits soft line breaks into paragraphs with hugged spacing", () => {
+  it("keeps a paragraph with line breaks in one piece", () => {
     const r = importBody(
       `<w:p><w:pPr><w:spacing w:before="240" w:after="240"/></w:pPr>` +
-        `<w:r><w:t>line1</w:t><w:br/><w:t>line2</w:t></w:r></w:p>`,
+        `<w:r><w:t>one</w:t><w:br/><w:t>two</w:t><w:cr/><w:t>three</w:t></w:r>` +
+        `<w:r><w:rPr><w:b/></w:rPr><w:br w:type="textWrapping" w:clear="all"/><w:t>four</w:t></w:r></w:p>`,
     );
-    expect(r.doc.blocks).toHaveLength(2);
-    const [p1, p2] = [para(r.doc.blocks[0]), para(r.doc.blocks[1])];
-    expect(p1.runs[0]!.text).toBe("line1");
-    expect(p2.runs[0]!.text).toBe("line2");
-    expect(p1.style.spaceAfterPx).toBe(0); // split halves hug each other
-    expect(p2.style.spaceBeforePx).toBe(0);
-    expect(p2.style.spaceAfterPx).toBe(16); // outer spacing survives on the last
-    expect(warningCodes(r)).toContain("soft-breaks");
+    expect(r.doc.blocks).toHaveLength(1);
+    const p = para(r.doc.blocks[0]);
+    expect(p.runs.map((x) => [x.text, x.style.bold])).toEqual([["one\vtwo\vthree", false], ["\vfour", true]]);
+    expect(p.style).toMatchObject({ spaceBeforePx: 16, spaceAfterPx: 16 });
+    expect(r.warnings).toEqual([]);
   });
 
-  it("preserves empty lines from consecutive and trailing soft breaks", () => {
-    const r = importBody(`<w:p><w:r><w:t>a</w:t><w:br/><w:br/><w:t>b</w:t><w:br/></w:r></w:p>`);
-    const texts = r.doc.blocks.map((b) => para(b).runs.map((x) => x.text).join(""));
-    expect(texts).toEqual(["a", "", "b", ""]);
+  it.each([
+    ["<w:t>a</w:t><w:br/><w:br/><w:t>b</w:t><w:br/>", ["a\v\vb\v"]],
+    ["<w:br/>", ["\v"]],
+    ['<w:t>a</w:t><w:br/><w:br w:type="page"/><w:t>b</w:t>', ["a\v", "b"]],
+    ['<w:br w:type="page"/><w:br/><w:t>b</w:t>', ["\vb"]],
+  ])("keeps the empty lines of %s", (content, texts) => {
+    const r = importBody(`<w:p><w:r>${content}</w:r></w:p>`);
+    expect(r.doc.blocks.map((b) => para(b).runs.map((x) => x.text).join(""))).toEqual(texts);
   });
 
   it("maps w:pageBreakBefore onto ParaStyle.pageBreakBefore", () => {
@@ -123,7 +125,7 @@ describe("docx pipeline — lossy policies emit warnings", () => {
     expect(r.doc.blocks).toHaveLength(2);
     expect(para(r.doc.blocks[0]).style.pageBreakBefore).toBeUndefined();
     expect(para(r.doc.blocks[1]).style.pageBreakBefore).toBe(true);
-    expect(warningCodes(r)).not.toContain("soft-breaks"); // faithful, not lossy
+    expect(r.warnings).toEqual([]); // faithful, not lossy
   });
 
   it("carries a trailing page break on an empty follower paragraph", () => {
@@ -147,106 +149,20 @@ describe("docx pipeline — lossy policies emit warnings", () => {
     expect(para(r.doc.blocks[1]).style.pageBreakBefore).toBeUndefined();
   });
 
-  it("flows a geometry-preserving mid-document section break (footer-only)", () => {
-    // Same page size as the document and no own bands → nothing to apply, so it
-    // flows (a page break would just strand the rest of the page) — silently.
+  it("keeps a section that is like the next one", () => {
     const r = importBody(
       `<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr></w:p>` +
         `<w:p><w:r><w:t>second section</w:t></w:r></w:p>`,
     );
-    expect(para(r.doc.blocks[0]).style.sectionBreak).toBeUndefined();
+    expect(para(r.doc.blocks[0]).style.sectionBreak?.type).toBe("nextPage");
     expect(para(r.doc.blocks[1]).style.pageBreakBefore).toBeUndefined();
   });
 
-  it("forces a page break out of the cover/title page even when the next section is not a heading", () => {
-    // A title page (real content) ending in a Next Page section break, followed by
-    // a non-heading section (e.g. a Letter of Transmittal address). The cover
-    // stands alone, so its first body content page-breaks despite the same
-    // geometry and no heading.
-    const r = importBody(
-      `<w:p><w:r><w:t>COVER TITLE</w:t></w:r></w:p>` +
-        `<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr></w:p>` +
-        `<w:p><w:r><w:t>Arrow Adhesives Company</w:t></w:r></w:p>`,
-    );
-    // blocks: 0 = "COVER TITLE", 1 = empty section-ending para, 2 = the address.
-    expect(para(r.doc.blocks[2]).style.pageBreakBefore).toBe(true);
-  });
-
-  it("page-breaks a titled section (TOC bookmark, past a hidden anchor) but flows footer-only breaks", () => {
-    // Mirrors the generated-report shape: each section break is followed by a
-    // hidden w:vanish anchor, then the section title — formatted directly (bold)
-    // rather than with a Heading style, but bookmarked for the TOC (_Toc<n>).
-    const sect = `<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr></w:p>`;
-    const hiddenAnchor =
-      `<w:p><w:bookmarkStart w:id="9" w:name="_Part_x"/><w:r><w:rPr><w:vanish/></w:rPr><w:t>hidden</w:t></w:r></w:p>`;
-    const r = importBody(
-      `<w:p><w:r><w:t>COVER</w:t></w:r></w:p>` + sect + // 1st break: cover -> body, always breaks
-        `<w:p><w:r><w:t>letter body</w:t></w:r></w:p>` + sect + // 2nd break: plain body follows -> flows
-        `<w:p><w:r><w:t>just more body</w:t></w:r></w:p>` + sect + // 3rd break: titled section follows -> breaks
-        hiddenAnchor +
-        `<w:p><w:bookmarkStart w:id="2" w:name="_Toc0000000022"/><w:r><w:rPr><w:b/></w:rPr><w:t>FLOOD MAP</w:t></w:r></w:p>`,
-    );
-    const find = (t: string): Paragraph =>
-      para(r.doc.blocks.find((b) => para(b).runs.some((rn) => rn.text === t))!);
-    expect(find("just more body").style.pageBreakBefore).toBeUndefined(); // footer-only -> flow
-    expect(find("FLOOD MAP").style.pageBreakBefore).toBe(true); // TOC-bookmarked title -> new page
-    // The hidden anchor itself flowed (no break stranded above the title).
-    const floodIdx = r.doc.blocks.indexOf(find("FLOOD MAP"));
-    expect(para(r.doc.blocks[floodIdx - 1]!).style.pageBreakBefore).toBeUndefined();
-  });
-
-  it("page-breaks a titled section that sits behind a continuous break and closes with a DISTINCT break", () => {
-    // FLOOD MAP / ZONING regression: these titles are opened by a "continuous"
-    // section break (so the forward pending mechanism never sees them) and their
-    // section closes with a page-type break carrying distinct geometry (landscape /
-    // page-number restart), which materializes as a section carrier. The
-    // backward-attribution that page-breaks such a title used to run only for a
-    // FLOWED closing break, so a distinct one left the title stranded at the bottom
-    // of the previous page.
-    const pageSect = `<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr></w:p>`;
-    const contSect = `<w:p><w:pPr><w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr></w:p>`;
-    const landscapeSect = `<w:p><w:pPr><w:sectPr><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/></w:sectPr></w:pPr></w:p>`;
-    const hiddenAnchor =
-      `<w:p><w:bookmarkStart w:id="9" w:name="_Part_y"/><w:r><w:rPr><w:vanish/></w:rPr><w:t>hidden</w:t></w:r></w:p>`;
-    const r = importBody(
-      `<w:p><w:r><w:t>COVER</w:t></w:r></w:p>` + pageSect + // cover -> body
-        `<w:p><w:r><w:t>chapter body</w:t></w:r></w:p>` + contSect + // continuous: opens the titled section
-        hiddenAnchor +
-        `<w:p><w:bookmarkStart w:id="2" w:name="_Toc0000000022"/><w:r><w:rPr><w:b/></w:rPr><w:t>FLOOD MAP</w:t></w:r></w:p>` +
-        `<w:p><w:r><w:t>According to the flood maps…</w:t></w:r></w:p>` +
-        landscapeSect + // DISTINCT page break closes the FLOOD MAP section
-        `<w:p><w:r><w:t>after</w:t></w:r></w:p>`,
-    );
-    const find = (t: string): Paragraph =>
-      para(r.doc.blocks.find((b) => para(b).runs.some((rn) => rn.text === t))!);
-    expect(find("FLOOD MAP").style.pageBreakBefore).toBe(true); // titled section -> new page
-    // The break landed on the title, not on the flowed hidden anchor above it.
-    const floodIdx = r.doc.blocks.indexOf(find("FLOOD MAP"));
-    expect(para(r.doc.blocks[floodIdx - 1]!).style.pageBreakBefore).toBeUndefined();
-  });
-
-  it("flows a geometry-identical break when only a downstream CONTINUOUS break restarts numbering", () => {
-    // Effective Age table regression: a geometry-preserving Next Page break should
-    // flow (footer-only churn). It was instead materialized because a *continuous*
-    // break further down restarts page numbering — a property we drop with that
-    // continuous break, so it can't actually bleed backward. Materializing the
-    // earlier break page-broke the following content (the table pushed off its page).
-    const pageSect = `<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr></w:p>`;
-    const contRestart =
-      `<w:p><w:pPr><w:sectPr><w:type w:val="continuous"/><w:pgNumType w:start="1"/><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr></w:p>`;
-    const r = importBody(
-      `<w:p><w:r><w:t>COVER</w:t></w:r></w:p>` + pageSect + // cover -> body (so the next break isn't the cover boundary)
-        `<w:p><w:r><w:t>chapter body</w:t></w:r></w:p>` + pageSect + // geometry-identical -> must FLOW
-        `<w:p><w:r><w:t>table stand-in</w:t></w:r></w:p>` + // must stay on the same page (no break above it)
-        contRestart + // downstream continuous page-number restart (dropped)
-        `<w:p><w:r><w:t>later</w:t></w:r></w:p>`,
-    );
-    const find = (t: string): Paragraph =>
-      para(r.doc.blocks.find((b) => para(b).runs.some((rn) => rn.text === t))!);
-    // The geometry-identical Next Page break flowed: no section carrier materialized,
-    // and the following content carries no page break.
-    expect(r.doc.blocks.some((b) => b.kind === "paragraph" && !!(b as Paragraph).style.sectionBreak)).toBe(false);
-    expect(find("table stand-in").style.pageBreakBefore).toBeUndefined();
+  it("starts each section the way its own w:type says, not the one before", () => {
+    const sect = (inner: string): string => `<w:p><w:r><w:t>end</w:t></w:r></w:p><w:p><w:pPr><w:sectPr>${inner}<w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr></w:p>`;
+    const r = importBody(sect("") + sect(`<w:type w:val="continuous"/>`) + sect(`<w:type w:val="oddPage"/>`) + `<w:p><w:r><w:t>last</w:t></w:r></w:p>`);
+    expect(r.doc.blocks.flatMap((b) => para(b).style.sectionBreak?.type ?? [])).toEqual(["nextPage", "continuous", "oddPage"]);
+    expect(r.doc.section.breakType).toBeUndefined();
   });
 
   it("keeps a heading with a closely-following figure so it isn't stranded above it", () => {
@@ -284,13 +200,13 @@ describe("docx pipeline — lossy policies emit warnings", () => {
     expect(heading.style.keepWithNext).toBeUndefined();
   });
 
-  it("warns when a flowed section break carries its own header/footer", () => {
+  it("warns when the header or footer of a section is missing from the file", () => {
     const r = importBody(
       `<w:p><w:pPr><w:sectPr><w:footerReference w:type="default" r:id="rF"/>` +
         `<w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr></w:p>` +
         `<w:p><w:r><w:t>next</w:t></w:r></w:p>`,
     );
-    expect(warningCodes(r)).toContain("section-bands-flattened");
+    expect(warningCodes(r)).toContain("header-missing");
   });
 
   it("applies geometry via a sectionBreak on the section's last paragraph", () => {

@@ -3,6 +3,7 @@
 // mapper so selections survive edits. This seam is also where OT/CRDT
 // collaboration would slot in later.
 
+import type { Stretch } from "../kept";
 import type {
   BandContainer,
   Block,
@@ -22,17 +23,25 @@ import type {
   TableBlock,
   TableCell,
   TableRow,
+  Watermark,
 } from "./document";
+import { isForeignField } from "../fields";
+import { own } from "../citations/clean";
 import { BAND_CONTAINERS } from "./document";
 import type { MathEquation } from "./math";
 import { sdtPathEq } from "./sdt";
+import { missingCell, rowChange, tableChange } from "./tableChange";
+import { applyStyleOp } from "./styleOps";
 import { DEFAULT_CHAR_STYLE } from "./defaults";
+import { besideMark, isMark, isNewMark, noteOf, partMarkRuns } from "./marks";
 import type { DocPosition } from "./position";
 import {
   locateParagraph,
   paragraphAt,
   replaceParagraphAt,
   styleAtRuns,
+  typingStyleAt,
+  styleOfCharAt,
   textOfRuns,
   type ParaLocation,
 } from "./text";
@@ -111,31 +120,46 @@ function normalizeCrop(c: NonNullable<ImageBlock["crop"]>): NonNullable<ImageBlo
 }
 
 export type Op =
-  | { type: "insertText"; at: DocPosition; text: string; style?: CharStyle }
-  | { type: "insertRuns"; at: DocPosition; runs: Run[] }
+  /** `suggestion` is the id of the suggested insertion that the text is part of. `continues`: right
+   *  before it is what the same person typed, and what others put there at that moment goes behind it. */
+  | { type: "insertText"; at: DocPosition; text: string; style?: CharStyle; suggestion?: string; continues?: true }
+  /** `back`: undoing puts text back that was deleted here, and what was on it returns. */
+  | { type: "insertRuns"; at: DocPosition; runs: Run[]; suggestion?: string; back?: true; continues?: true }
   | { type: "deleteRange"; blockId: string; start: number; end: number }
   /** Restyle a paragraph by writing its runs. With `range`, only that stretch: this is
    *  what a restyle becomes when its paragraph has meanwhile been merged. */
   | { type: "setRuns"; blockId: string; runs: Run[]; range?: { start: number; end: number } }
   /** `unset` names fields to clear. A patch value of `undefined` clears too, but
-   *  JSON drops it; wireOps() moves those here before an op leaves the process. */
-  | { type: "setParaStyle"; blockId: string; patch: Partial<ParaStyle>; unset?: (keyof ParaStyle)[] }
+   *  JSON drops it; wireOps() moves those here before an op leaves the process.
+   *  `breakChanges` names what changes in the record of a section that ends here, for when
+   *  somebody else changes it too (transform.ts); applying the op doesn't need it.
+   *  completeOp() fills it in. */
+  | { type: "setParaStyle"; blockId: string; patch: Partial<ParaStyle>; unset?: (keyof ParaStyle)[]; breakChanges?: string[] }
   /** `tailAfter` places the new paragraph after that sibling instead of right after the
    *  first half: undoing a merge puts back a paragraph that was further down. */
-  | { type: "splitParagraph"; at: DocPosition; newBlockId: string; newStyle?: ParaStyle; newSdtPath?: string[]; tailAfter?: string }
+  | { type: "splitParagraph"; at: DocPosition; newBlockId: string; newStyle?: ParaStyle; newSdtPath?: string[]; tailAfter?: string; index?: number }
   /** Without `second`, merges whatever paragraph comes next. Commands leave it out;
    *  completeOp() fills it in before the op is shared. */
   | { type: "mergeParagraphs"; firstBlockId: string; second?: MergedParagraph }
-  | { type: "insertBlock"; index: number; block: Block; where?: Container }
-  | { type: "removeBlock"; blockId: string }
+  /** `after` and `before` name the blocks it goes between, null for the start and the end, for
+   *  when others change what is further up (placeBlocks). Applying the op goes by `index` alone,
+   *  as every version does. completeOp() fills them in.
+   *  `moved`: this and a removeBlock together move a block. What others do in it meanwhile, and
+   *  the comments and bookmarks on it, go with it. There `index` is where it was, and in a split
+   *  where the divided block is, for those who move or insert blocks at the same time. */
+  | { type: "insertBlock"; index: number; block: Block; where?: Container; after?: string | null; before?: string | null; moved?: true }
+  | { type: "removeBlock"; blockId: string; moved?: true; index?: number }
   | { type: "setImageProps"; blockId: string; patch: ImagePropsPatch }
   | { type: "setShapeProps"; blockId: string; patch: ShapePropsPatch }
   | { type: "setEquation"; blockId: string; equation: MathEquation }
   | { type: "setEquationAlign"; blockId: string; align: "left" | "center" | "right" }
   | { type: "setEquationScale"; blockId: string; scale: number }
   | { type: "setCustomBlockData"; blockId: string; data: unknown }
-  | { type: "setTableRow"; tableId: string; rowIndex: number; row: TableRow }
-  | { type: "setTableStructure"; tableId: string; rows: TableRow[]; colFractions?: number[] }
+  /** This and the next carry text that others may be changing. `change` says what of it is new,
+   *  so that both can be kept (transformTables.ts); applying them doesn't need it. completeOp()
+   *  fills it in. Without it, all of it counts as new. */
+  | { type: "setTableRow"; tableId: string; rowIndex: number; row: TableRow; change?: TableChange }
+  | { type: "setTableStructure"; tableId: string; rows: TableRow[]; colFractions?: number[]; change?: TableChange }
   | { type: "setTableStyleRef"; tableId: string; styleId: string | null; condOverrides?: import("./document").TableCondOverrides | null }
   | { type: "setTableColFractions"; blockId: string; fractions: number[] }
   | { type: "setTableWidthMode"; blockId: string; mode: TableBlock["widthMode"] }
@@ -148,17 +172,63 @@ export type Op =
   | { type: "insertTableColumn"; tableId: string; colIndex: number; cells: TableCell[]; fractions?: number[] }
   | { type: "removeTableColumn"; tableId: string; colIndex: number }
   | { type: "setStylesheet"; stylesheet: import("./stylesheet").Stylesheet }
+  /** Add, change or take away one style (see styleOps.ts). A new one goes at the end, or
+   *  `before` another. `unused`: take it away only if nobody uses it, for undoing. */
+  | { type: "setStyle"; id: string; style: import("./stylesheet").NamedStyle | null; before?: string; unused?: true }
+  | { type: "setDefaultStyle"; id: string }
   | { type: "setTableStyleSheet"; tableStyles: Record<string, import("./tableStyles").TableStyle> }
   | { type: "setListDefinition"; listId: string; def: import("./lists").ListDefinition | null }
-  | { type: "setSectionProps"; geometry: SectionGeometry }
+  /** `changes` names what it changes, like `breakChanges` in setParaStyle. */
+  | { type: "setSectionProps"; geometry: SectionGeometry; changes?: string[] }
   | { type: "setSectionBand"; band: BandContainer; blocks: Block[] | null }
+  | { type: "setWatermark"; watermark: Watermark | null }
   | { type: "setFootnote"; noteId: string; paras: Paragraph[] | null }
   | { type: "setEndnote"; noteId: string; paras: Paragraph[] | null }
   | { type: "setSdtProps"; id: string; props: SdtProps | null }
   | { type: "setField"; id: string; def: FieldDef | null }
+  /** `lost`: it is sent along for those who don't have it (definitionOps). Where there is one
+   *  under this tag, that one stays. */
+  | { type: "setSource"; tag: string; source: import("../citations/types").Source | null; lost?: true }
+  | { type: "setCitationSettings"; settings: import("../citations/types").CitationSettings | null }
   | { type: "setTocInstruction"; instruction: string | null }
+  /** Of a further list, such as one of figures (`Document.tocs`). An operation of its own:
+   *  a version that doesn't know it has to leave it, not take it for the table of contents. */
+  | { type: "setTocList"; tocId: string; instruction: string | null }
+  | { type: "setWordGoal"; words: number | null }
   | { type: "setBookmark"; name: string; range: BookmarkRange | null }
-  | { type: "setDocument"; doc: Document };
+  /** `replaced`, where a version is restored: the paragraphs and tables that say something else
+   *  now, for the edits of those who don't know of it yet (transformRestored.ts). `kept`: what is
+   *  left of the text of those paragraphs. */
+  | { type: "setDocument"; doc: Document; replaced?: string[]; kept?: Kept[] };
+
+/** A paragraph that had `length` letters, and which of them it still has. */
+export interface Kept {
+  id: string;
+  length: number;
+  stretches: Stretch[];
+}
+
+/** Null takes a property away. */
+export type CellPatch = { [K in Exclude<keyof TableCell, "id" | "blocks" | "colSpan" | "rowSpan">]?: TableCell[K] | null };
+
+export interface TableChange {
+  /** Properties of cells, by the cells' ids. */
+  cells?: Record<string, CellPatch>;
+  /** The blocks in cells that came, went or changed. */
+  blocks?: string[];
+  /** The rows from this one on came at the end. */
+  added?: number;
+  /** Properties of the row (setTableRow). */
+  props?: { [K in keyof RowProps]?: RowProps[K] | null };
+  /** Cells were merged or divided: which cell is now in the place of one that is gone, and
+   *  where the text of paragraphs that went with it is now. */
+  into?: Record<string, string>;
+  joins?: Extract<Op, { type: "mergeParagraphs" }>[];
+  /** A column went or came back. `id` is of a cell in it. */
+  column?: { index: number; id: string; back: boolean };
+  /** A row went or came, where a merged cell had to change with it. */
+  row?: { index: number; back: boolean };
+}
 
 /** The paragraph a merge does away with. Edits made to it meanwhile can only follow
  *  its text if the op says where that went. */
@@ -185,6 +255,8 @@ export interface SectionGeometry {
   columns: { count: number; gapPx: number; sep?: boolean; cols?: import("./document").ColumnEntry[] } | null;
   /** `null` = continue numbering from the previous section. */
   pageNumberStart: number | null;
+  /** `null` = 1, 2, 3. Absent = as it is (ops of clients that don't know it). */
+  pageNumberFormat?: import("./document").PageNumFmt | null;
   /** `null` = inherit (center band in margin). px from page top to header top. */
   headerDistancePx: number | null;
   /** `null` = inherit (center band in margin). px from page bottom to footer bottom. */
@@ -194,7 +266,8 @@ export interface SectionGeometry {
   /** `null` = no page border. */
   pageBorders: import("./document").PageBorders | null;
   /** OOXML w:sectPr/w:type for the section START. `null` = the default ("nextPage");
-   *  "evenPage"/"oddPage" force the section's first page onto an even/odd page. */
+   *  "evenPage"/"oddPage" force the section's first page onto an even/odd page,
+   *  "continuous" starts it right below the section before it. */
   breakType: import("./document").SectionBreakType | null;
   /** w:sectPr/w:lnNumType — line numbering in the margin. `null` = off. */
   lineNumbering: import("./document").LineNumbering | null;
@@ -204,11 +277,28 @@ export interface SectionGeometry {
  *  (default header/footer + first/even variants). */
 export type Container = "body" | BandContainer;
 
+/** Text that an op puts in. */
+export interface Inserted {
+  at: DocPosition;
+  length: number;
+  suggestion?: string;
+}
+/** Where positions go. Of inserted text a suggestion has to know more: whether it is part of it.
+ *  And a comment, what went or came back; without the inverse, only where. */
+/** `still`: it leaves every position where it is. */
+export type MapPosition = ((pos: DocPosition) => DocPosition) & { still?: boolean; inserted?: Inserted; edit?: { op: Op; inverse?: Op } };
+
+export function insertedBy(op: Op): Inserted | null {
+  if (op.type !== "insertText" && op.type !== "insertRuns") return null;
+  const length = op.type === "insertText" ? op.text.length : textOfRuns(op.runs).length;
+  return { at: op.at, length, ...(op.suggestion !== undefined ? { suggestion: op.suggestion } : {}) };
+}
+
 export interface ApplyResult {
   doc: Document;
   inverse: Op;
   /** Remaps any stored position across this edit (selection, bookmarks). */
-  mapPosition(pos: DocPosition): DocPosition;
+  mapPosition: MapPosition;
   dirtyBlockIds: string[];
 }
 
@@ -221,11 +311,17 @@ function symbolEq(a: CharStyle["symbol"], b: CharStyle["symbol"]): boolean {
   return a.font === b.font && a.char === b.char;
 }
 
+/** The fonts of a run, to tell whether somebody has changed them. */
+export const fontNames = (s: Partial<CharStyle>): string => [s.fontFamily, s.fontFamilyComplexScript, s.fontFamilyEastAsia].join("|");
+
 export function styleEq(a: CharStyle, b: CharStyle): boolean {
   return (
     a.fontFamily === b.fontFamily &&
     a.fontFamilyComplexScript === b.fontFamilyComplexScript &&
     a.fontFamilyEastAsia === b.fontFamilyEastAsia &&
+    a.carried?.["w:rFonts"] === b.carried?.["w:rFonts"] &&
+    a.carried?.["fonts"] === b.carried?.["fonts"] &&
+    a.carried?.["theme"] === b.carried?.["theme"] &&
     a.fontSizePx === b.fontSizePx &&
     a.bold === b.bold &&
     a.italic === b.italic &&
@@ -241,7 +337,14 @@ export function styleEq(a: CharStyle, b: CharStyle): boolean {
     !!a.caps === !!b.caps && // case transforms change the rendered glyphs — never merge across
     !!a.smallCaps === !!b.smallCaps &&
     a.link === b.link &&
+    // Right-to-left decides in which order a run's neutral characters and its words are read. An explicit
+    // off (w:rtl="0") overrides a style that is right-to-left, so it differs from no word on it too.
+    a.rtl === b.rtl &&
+    a.charStyleId === b.charStyleId &&
+    !!a.highlightCleared === !!b.highlightCleared &&
     a.footnoteRef === b.footnoteRef && // adjacent refs must never merge into one run
+    a.endnoteRef === b.endnoteRef &&
+    !!a.noteMark === !!b.noteMark &&
     sdtPathEq(a.sdtPath, b.sdtPath) && // content-control boundaries (incl. nesting) survive normalization
     a.fieldId === b.fieldId && // inline-field boundaries survive normalization
     a.equation === b.equation && // inline equations are atomic — never merge (reference identity)
@@ -260,6 +363,7 @@ export function styleEq(a: CharStyle, b: CharStyle): boolean {
     // run must not merge with a plain (default-on) neighbour (issue #161).
     (a.snapToGrid ?? true) === (b.snapToGrid ?? true) &&
     (a.fitTextPx ?? 0) === (b.fitTextPx ?? 0) &&
+    !!a.noProof === !!b.noProof &&
     langEq(a.lang, b.lang) && // proofing language (w:lang) — runs with different tags must not merge
     runBorderEq(a.runBorder, b.runBorder) &&
     symbolEq(a.symbol, b.symbol) // symbol glyphs (w:sym) carry font+codepoint — never merge with text
@@ -286,7 +390,7 @@ function runBorderEq(a: CharStyle["runBorder"], b: CharStyle["runBorder"]): bool
  *  empty run so the paragraph mark still carries a style (Word behavior). */
 export function normalizeRuns(runs: Run[], fallback: CharStyle): Run[] {
   const nonEmpty = runs.filter((r) => r.text.length > 0);
-  if (nonEmpty.length === 0) return [{ text: "", style: runs[0]?.style ?? fallback }];
+  if (nonEmpty.length === 0) return [{ text: "", style: besideMark(runs[0]?.style ?? fallback, [], 0) }];
   const out: Run[] = [{ ...nonEmpty[0]! }];
   for (let i = 1; i < nonEmpty.length; i++) {
     const r = nonEmpty[i]!;
@@ -322,7 +426,65 @@ export function sliceRuns(runs: Run[], start: number, end: number): Run[] {
 }
 
 function fallbackStyle(runs: Run[], offset: number): CharStyle {
-  return styleAtRuns(runs, offset) ?? { ...DEFAULT_CHAR_STYLE };
+  return besideMark(styleAtRuns(runs, offset) ?? { ...DEFAULT_CHAR_STYLE }, runs, offset);
+}
+
+/** Text of these is written anew by the program the field belongs to, or by us. */
+const isCited = (doc: Document, id: string | undefined): boolean =>
+  id !== undefined && (doc.fields?.[id]?.spec?.type === "CITATION" || isForeignField(doc.fields?.[id]));
+
+/** The style for text typed at the edge of a citation, which must not become part of it. */
+function besideCitation(doc: Document, runs: Run[], offset: number, given: CharStyle | undefined): CharStyle | undefined {
+  const style = given ?? styleAtRuns(runs, offset);
+  const id = style?.fieldId;
+  if (!style || !isCited(doc, id)) return given;
+  if (offset > 0 && styleOfCharAt(runs, offset - 1)?.fieldId === id && styleOfCharAt(runs, offset)?.fieldId === id) return given;
+  const { fieldId: _, ...beside } = style;
+  return beside;
+}
+
+/** The style for text typed beside a mark (marks.ts), which must not become part of it. One that
+ *  is new comes as text too. */
+const besideMarks = (doc: Document, runs: Run[], offset: number, text: string, given: CharStyle | undefined): CharStyle | undefined =>
+  !given || !isMark(given) || isNewMark(doc, runs, text, given) ? given : besideMark(given, runs, offset);
+
+/** A restyle doesn't make text part of a citation or of a note's number: an editor that doesn't
+ *  know `besideCitation` and `besideMarks` writes back what was typed beside one as if it were. */
+function restyled(doc: Document, was: Run[], now: Run[]): Run[] {
+  const cited = (r: Run): string | undefined => (isCited(doc, r.style.fieldId) ? `field ${r.style.fieldId}` : noteOf(r.style));
+  if (!now.some(cited) || textOfRuns(was) !== textOfRuns(now)) return now;
+  const before = new Set(was.map(cited));
+  const out: Run[] = [];
+  let changed = false;
+  let [at, i, start] = [0, 0, 0]; // where was[i] starts
+  for (const r of now) {
+    const end = at + r.text.length;
+    const id = cited(r);
+    if (id === undefined || !before.has(id)) {
+      out.push(r);
+      at = end;
+      continue;
+    }
+    while (at < end) {
+      while (start + was[i]!.text.length <= at) start += was[i++]!.text.length;
+      const to = Math.min(end, start + was[i]!.text.length);
+      const { fieldId: _, ...unfielded } = r.style;
+      const beside = noteOf(r.style) === id ? besideMark(r.style, now, at) : unfielded;
+      const outside = cited(was[i]!) !== id;
+      changed ||= outside;
+      out.push({ text: r.text.slice(r.text.length - (end - at), r.text.length - (end - to)), style: outside ? beside : r.style });
+      at = to;
+    }
+  }
+  return changed ? normalizeRuns(out, out[0]!.style) : now;
+}
+
+/** The style to give along with text that takes the place of [start, end): without one it would
+ *  become part of a field that begins or ends right there, and be gone when that is worked out. */
+export function styleInPlaceOf(runs: Run[], start: number, end: number): CharStyle | undefined {
+  const left = deleteInRuns(runs, start, end);
+  const style = typingStyleAt(left, start);
+  return style === styleAtRuns(left, start) ? undefined : style;
 }
 
 export function insertTextInRuns(runs: Run[], offset: number, text: string, style?: CharStyle): Run[] {
@@ -342,6 +504,13 @@ export function deleteInRuns(runs: Run[], start: number, end: number): Run[] {
   return normalizeRuns([...head, ...tail], fallbackStyle(runs, start));
 }
 
+/** A reference to theme fonts ends with another font, and would keep the run apart from its neighbours. */
+function patched(style: CharStyle, patch: Partial<CharStyle>): CharStyle {
+  const out = { ...style, ...patch };
+  if (out.carried && out.carried["fonts"] !== fontNames(out)) delete out.carried;
+  return out;
+}
+
 export function applyStylePatchToRuns(
   runs: Run[],
   start: number,
@@ -350,7 +519,7 @@ export function applyStylePatchToRuns(
 ): Run[] {
   const [head, fromStart] = splitRunsAt(runs, start);
   const [middle, tail] = splitRunsAt(fromStart, end - start);
-  const styled = middle.map((r) => ({ text: r.text, style: { ...r.style, ...patch } }));
+  const styled = middle.map((r) => ({ text: r.text, style: patched(r.style, patch) }));
   return normalizeRuns([...head, ...styled, ...tail], fallbackStyle(runs, start));
 }
 
@@ -384,7 +553,11 @@ export function mapTextInRuns(
 // ---------------------------------------------------------------------------
 // applyOp
 
-const identity = (p: DocPosition): DocPosition => p;
+const identity: MapPosition = Object.assign((p: DocPosition): DocPosition => p, { still: true });
+
+/** Where `offset` is after `length` characters have taken the place of a range. */
+export const pastRange = (offset: number, { start, end }: { start: number; end: number }, length: number): number =>
+  offset >= end ? offset + length - (end - start) : offset > start ? Math.min(offset, start + length) : offset;
 
 /** Content ops accept ANY paragraph (top-level or table cell). */
 function mustLocate(doc: Document, blockId: string): { loc: ParaLocation; block: Paragraph } {
@@ -446,7 +619,7 @@ function replaceCellBlocks(
   const blocks = containerBlocks(doc, where).slice();
   const table = blocks[bi] as TableBlock;
   const rows = table.rows.slice();
-  const row = { cells: rows[ri]!.cells.slice() };
+  const row = { ...rows[ri]!, cells: rows[ri]!.cells.slice() };
   row.cells[ci] = { ...row.cells[ci]!, blocks: cellBlocks };
   rows[ri] = row;
   blocks[bi] = { ...table, rows, revision: table.revision + 1 };
@@ -610,23 +783,42 @@ export function effectiveFractions(t: TableBlock): number[] {
   return Array.from({ length: n }, () => 1 / n);
 }
 
+const withChange = (change: TableChange | undefined): { change?: TableChange } => (change ? { change } : {});
+
 function bump(block: Paragraph, runs: Run[]): Paragraph {
   return { ...block, runs, revision: block.revision + 1 };
 }
+
+/** The blocks that one at `index` goes between. */
+export const neighbours = (blocks: readonly Block[], index: number): { after?: string | null; before?: string | null } => {
+  const after = index > 0 ? blocks[index - 1]?.id : null;
+  const before = index < blocks.length ? blocks[index]?.id : null;
+  return { ...(after !== undefined ? { after } : {}), ...(before !== undefined ? { before } : {}) };
+};
+
+/** The properties in which two setups of a section differ. */
+function changesOf(was: Record<string, unknown>, now: Record<string, unknown>): string[] {
+  const differs = (k: string): boolean => was[k] !== now[k] && JSON.stringify(was[k]) !== JSON.stringify(now[k]);
+  return [...new Set([...Object.keys(was), ...Object.keys(now)])].filter(differs);
+}
+
+/** The same for the records of two breaks, `type` among them. */
+const changesOfBreak = (a: ParaStyle["sectionBreak"], b: ParaStyle["sectionBreak"]): { breakChanges?: string[] } =>
+  a && b ? { breakChanges: changesOf({ ...a.props, type: a.type }, { ...b.props, type: b.type }) } : {};
 
 export function applyOp(doc: Document, op: Op): ApplyResult {
   switch (op.type) {
     case "insertText": {
       const { loc, block } = mustLocate(doc, op.at.blockId);
-      const runs = insertTextInRuns(block.runs, op.at.offset, op.text, op.style);
+      const runs = insertTextInRuns(block.runs, op.at.offset, op.text, besideMarks(doc, block.runs, op.at.offset, op.text, besideCitation(doc, block.runs, op.at.offset, op.style)));
       const len = op.text.length;
       return {
         doc: replaceParagraphAt(doc, loc, bump(block, runs)),
         inverse: { type: "deleteRange", blockId: block.id, start: op.at.offset, end: op.at.offset + len },
-        mapPosition: (p) =>
+        mapPosition: Object.assign((p: DocPosition) =>
           p.blockId === block.id && p.offset >= op.at.offset
             ? { blockId: p.blockId, offset: p.offset + len }
-            : p,
+            : p, { inserted: insertedBy(op)! }),
         dirtyBlockIds: [block.id],
       };
     }
@@ -634,14 +826,15 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
     case "insertRuns": {
       const { loc, block } = mustLocate(doc, op.at.blockId);
       const len = textOfRuns(op.runs).length;
-      const runs = insertRunsInRuns(block.runs, op.at.offset, op.runs);
+      const beside = noteOf(styleOfCharAt(block.runs, op.at.offset - 1)) ?? noteOf(styleOfCharAt(block.runs, op.at.offset));
+      const runs = insertRunsInRuns(block.runs, op.at.offset, partMarkRuns(op.runs, beside));
       return {
         doc: replaceParagraphAt(doc, loc, bump(block, runs)),
         inverse: { type: "deleteRange", blockId: block.id, start: op.at.offset, end: op.at.offset + len },
-        mapPosition: (p) =>
+        mapPosition: Object.assign((p: DocPosition) =>
           p.blockId === block.id && p.offset >= op.at.offset
             ? { blockId: p.blockId, offset: p.offset + len }
-            : p,
+            : p, { inserted: insertedBy(op)! }),
         dirtyBlockIds: [block.id],
       };
     }
@@ -653,7 +846,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       const len = op.end - op.start;
       return {
         doc: replaceParagraphAt(doc, loc, bump(block, runs)),
-        inverse: { type: "insertRuns", at: { blockId: block.id, offset: op.start }, runs: removed },
+        inverse: { type: "insertRuns", at: { blockId: block.id, offset: op.start }, runs: removed, back: true },
         mapPosition: (p) => {
           if (p.blockId !== block.id || p.offset <= op.start) return p;
           return { blockId: p.blockId, offset: p.offset >= op.end ? p.offset - len : op.start };
@@ -666,23 +859,22 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       const { loc, block } = mustLocate(doc, op.blockId);
       if (op.range) {
         const { start, end } = op.range;
-        const runs = insertRunsInRuns(deleteInRuns(block.runs, start, end), start, op.runs);
+        const was = sliceRuns(block.runs, start, end);
+        const runs = insertRunsInRuns(deleteInRuns(block.runs, start, end), start, partMarkRuns(restyled(doc, was, op.runs)));
+        const length = textOfRuns(op.runs).length;
         return {
           doc: replaceParagraphAt(doc, loc, bump(block, runs)),
-          inverse: {
-            type: "setRuns",
-            blockId: block.id,
-            runs: sliceRuns(block.runs, start, end),
-            range: { start, end: start + textOfRuns(op.runs).length },
-          },
-          mapPosition: identity,
+          inverse: length === 0
+            ? { type: "insertRuns", at: { blockId: block.id, offset: start }, runs: was, back: true }
+            : { type: "setRuns", blockId: block.id, runs: was, range: { start, end: start + length } },
+          mapPosition: length === end - start ? identity : (p) => (p.blockId === block.id ? { ...p, offset: pastRange(p.offset, op.range!, length) } : p),
           dirtyBlockIds: [block.id],
         };
       }
       return {
-        doc: replaceParagraphAt(doc, loc, bump(block, op.runs)),
+        doc: replaceParagraphAt(doc, loc, bump(block, partMarkRuns(restyled(doc, block.runs, op.runs)))),
         inverse: { type: "setRuns", blockId: block.id, runs: block.runs },
-        mapPosition: identity, // callers use setRuns for length-preserving restyles
+        mapPosition: identity, // without a range, callers use setRuns for length-preserving restyles
         dirtyBlockIds: [block.id],
       };
     }
@@ -707,7 +899,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       };
       return {
         doc: replaceParagraphAt(doc, loc, styled),
-        inverse: { type: "setParaStyle", blockId: block.id, patch: oldPatch },
+        inverse: { type: "setParaStyle", blockId: block.id, patch: oldPatch, ...changesOfBreak(block.style.sectionBreak, op.patch.sectionBreak) },
         mapPosition: identity,
         dirtyBlockIds: [block.id],
       };
@@ -869,7 +1061,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       blocks.splice(op.index, 0, op.block);
       return {
         doc: withContainerBlocks(doc, where, blocks),
-        inverse: { type: "removeBlock", blockId: op.block.id },
+        inverse: { type: "removeBlock", blockId: op.block.id, ...(op.moved ? { moved: true, index: op.index } : {}) },
         mapPosition: identity,
         dirtyBlockIds: [op.block.id],
       };
@@ -884,9 +1076,9 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       const neighbor = blocks[Math.min(found.index, blocks.length - 1)];
       return {
         doc: withContainerBlocks(doc, found.where, blocks),
-        inverse: { type: "insertBlock", index: found.index, block, where: found.where },
+        inverse: { type: "insertBlock", index: found.index, block, where: found.where, ...neighbours(blocks, found.index), ...(op.moved ? { moved: true } : {}) },
         mapPosition: (p) =>
-          p.blockId === op.blockId && neighbor
+          p.blockId === op.blockId && neighbor && !op.moved
             ? { blockId: neighbor.id, offset: 0 }
             : p,
         dirtyBlockIds: [op.blockId],
@@ -1162,7 +1354,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       const fallback = firstParagraphInRows([op.row]);
       return {
         doc: replaceTable(doc, where, bi, { ...block, rows }),
-        inverse: { type: "setTableRow", tableId: op.tableId, rowIndex: op.rowIndex, row: old },
+        inverse: { type: "setTableRow", tableId: op.tableId, rowIndex: op.rowIndex, row: old, ...withChange(rowChange(op.row, old)) },
         mapPosition: (p) => {
           if (!removedIds.has(p.blockId)) return p;
           // position survives if its paragraph still exists in the new row
@@ -1253,12 +1445,14 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       const oldIds = new Set(
         block.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks.map((p) => p.id))),
       );
-      const fallback = firstParagraphInRows(op.rows);
+      const { column, row } = op.change ?? {};
+      const fallback = (row && firstParagraphInRows(op.rows.slice(row.index))) ?? firstParagraphInRows(op.rows);
       const next: TableBlock = { ...block, rows: op.rows };
       if (op.colFractions) next.colFractions = op.colFractions;
       else delete next.colFractions;
       const inverse: Op = { type: "setTableStructure", tableId: op.tableId, rows: block.rows };
       if (block.colFractions) inverse.colFractions = block.colFractions;
+      Object.assign(inverse, withChange(column ? { column: { ...column, back: !column.back } } : row ? { row: { ...row, back: !row.back } } : tableChange(op.rows, block.rows)));
       return {
         doc: replaceTable(doc, where, bi, next),
         inverse,
@@ -1275,7 +1469,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
 
     case "insertTableColumn": {
       const { where, bi, block } = mustTable(doc, op.tableId);
-      const snapshot: Op = { type: "setTableStructure", tableId: op.tableId, rows: block.rows };
+      const snapshot: Op = { type: "setTableStructure", tableId: op.tableId, rows: block.rows, change: { column: { index: op.colIndex, id: op.cells[0]?.id ?? "", back: false } } };
       if (block.colFractions) snapshot.colFractions = block.colFractions;
       // Span-aware: a merged cell covering the insertion point grows by one
       // column instead of having a new cell slotted into its middle.
@@ -1289,8 +1483,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
             cells.push({ ...cell, colSpan: span + 1 });
             inserted = true;
           } else if (!inserted && op.colIndex === col) {
-            const fresh = op.cells[ri];
-            if (fresh) cells.push(fresh);
+            cells.push(op.cells[ri] ?? missingCell(row, op.colIndex, op.cells));
             cells.push(cell);
             inserted = true;
           } else {
@@ -1299,10 +1492,9 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
           col += span;
         }
         if (!inserted) {
-          const fresh = op.cells[ri];
-          if (fresh) cells.push(fresh); // append at the right edge
+          cells.push(op.cells[ri] ?? missingCell(row, op.colIndex, op.cells)); // append at the right edge
         }
-        return { cells };
+        return { ...row, cells };
       });
       let fractions = op.fractions;
       if (!fractions) {
@@ -1328,6 +1520,10 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
         dirtyBlockIds: [], // restyling paragraphs happens via setRuns/setParaStyle ops
       };
     }
+
+    case "setStyle":
+    case "setDefaultStyle":
+      return { ...applyStyleOp(doc, op), mapPosition: identity, dirtyBlockIds: [] }; // as setStylesheet
 
     case "setTableStyleSheet": {
       const old = doc.tableStyles ?? {};
@@ -1368,6 +1564,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
           ? { ...s.columns, ...(s.columns.cols ? { cols: s.columns.cols.map((c) => ({ ...c })) } : {}) }
           : null,
         pageNumberStart: s.pageNumberStart ?? null,
+        pageNumberFormat: s.pageNumberFormat ?? null,
         headerDistancePx: s.headerDistancePx ?? null,
         footerDistancePx: s.footerDistancePx ?? null,
         pageColorHex: s.pageColorHex ?? null,
@@ -1385,6 +1582,8 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       else delete next.columns;
       if (op.geometry.pageNumberStart !== null) next.pageNumberStart = op.geometry.pageNumberStart;
       else delete next.pageNumberStart;
+      if (op.geometry.pageNumberFormat) next.pageNumberFormat = op.geometry.pageNumberFormat;
+      else if (op.geometry.pageNumberFormat === null) delete next.pageNumberFormat;
       if (op.geometry.headerDistancePx !== null) next.headerDistancePx = op.geometry.headerDistancePx;
       else delete next.headerDistancePx;
       if (op.geometry.footerDistancePx !== null) next.footerDistancePx = op.geometry.footerDistancePx;
@@ -1399,9 +1598,19 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       else delete next.lineNumbering;
       return {
         doc: { ...doc, section: next },
-        inverse: { type: "setSectionProps", geometry: old },
+        inverse: { type: "setSectionProps", geometry: old, changes: changesOf({ ...old }, { ...old, ...op.geometry }) },
         mapPosition: identity,
         dirtyBlockIds: [], // geometry change → full re-walk; line caches keyed by width
+      };
+    }
+
+    case "setWatermark": {
+      const { watermark, ...rest } = doc;
+      return {
+        doc: op.watermark ? { ...rest, watermark: op.watermark } : rest,
+        inverse: { type: "setWatermark", watermark: watermark ?? null },
+        mapPosition: identity,
+        dirtyBlockIds: [],
       };
     }
 
@@ -1469,6 +1678,32 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       };
     }
 
+    case "setSource": {
+      const old = own(doc.sources, op.tag) ?? null;
+      if (op.lost && old) return { doc, inverse: op, mapPosition: identity, dirtyBlockIds: [] };
+      const sources = op.source ? { ...doc.sources, [op.tag]: op.source } : { ...doc.sources };
+      if (!op.source) delete sources[op.tag];
+      const { sources: _, ...rest } = doc;
+      return {
+        doc: Object.keys(sources).length > 0 ? { ...rest, sources } : rest,
+        inverse: { type: "setSource", tag: op.tag, source: old },
+        mapPosition: identity,
+        dirtyBlockIds: [], // what citations show follows at layout
+      };
+    }
+
+    case "setCitationSettings": {
+      const next = { ...doc };
+      if (op.settings) next.citationSettings = op.settings;
+      else delete next.citationSettings;
+      return {
+        doc: next,
+        inverse: { type: "setCitationSettings", settings: doc.citationSettings ?? null },
+        mapPosition: identity,
+        dirtyBlockIds: [],
+      };
+    }
+
     case "setTocInstruction": {
       const old = doc.tocInstruction ?? null;
       const next = { ...doc };
@@ -1479,6 +1714,28 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
         inverse: { type: "setTocInstruction", instruction: old },
         mapPosition: identity,
         dirtyBlockIds: [], // entries are regenerated via insert/removeBlock ops in the same tx
+      };
+    }
+
+    case "setTocList": {
+      const { [op.tocId]: old, ...others } = doc.tocs ?? {};
+      const { tocs: _, ...rest } = doc;
+      const tocs = op.instruction !== null ? { ...others, [op.tocId]: { instruction: op.instruction } } : others;
+      return {
+        doc: Object.keys(tocs).length > 0 ? { ...rest, tocs } : rest,
+        inverse: { ...op, instruction: old?.instruction ?? null },
+        mapPosition: identity,
+        dirtyBlockIds: [],
+      };
+    }
+
+    case "setWordGoal": {
+      const { wordGoal: old, ...rest } = doc;
+      return {
+        doc: op.words === null ? rest : { ...rest, wordGoal: op.words },
+        inverse: { type: "setWordGoal", words: old ?? null },
+        mapPosition: identity,
+        dirtyBlockIds: [],
       };
     }
 
@@ -1532,10 +1789,13 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
 
     case "removeTableColumn": {
       const { where, bi, block } = mustTable(doc, op.tableId);
-      const snapshot: Op = { type: "setTableStructure", tableId: op.tableId, rows: block.rows };
+      // As with rows: two people can each delete one of the last two.
+      if (gridColumnCount(block) === 1) throw new Error("removeTableColumn: a table needs a column");
+      const snapshot: Extract<Op, { type: "setTableStructure" }> = { type: "setTableStructure", tableId: op.tableId, rows: block.rows };
       if (block.colFractions) snapshot.colFractions = block.colFractions;
       const oldFractions = effectiveFractions(block);
       const removedIds = new Set<string>();
+      let gone = "";
       // Span-aware: a merged cell covering the removed column shrinks; an
       // unmerged cell at that column is dropped.
       const rows = block.rows.map((row) => {
@@ -1550,6 +1810,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
               else delete shrunk.colSpan;
               cells.push(shrunk);
             } else {
+              gone ||= cell.id;
               for (const p of cell.blocks) removedIds.add(p.id);
             }
           } else {
@@ -1557,8 +1818,9 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
           }
           col += span;
         }
-        return { cells };
+        return { ...row, cells };
       });
+      snapshot.change = { column: { index: op.colIndex, id: gone, back: true } };
       const rest = oldFractions.filter((_, i) => i !== op.colIndex);
       const sum = rest.reduce((s, f) => s + f, 0) || 1;
       const fractions = rest.map((f) => f / sum);

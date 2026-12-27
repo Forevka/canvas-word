@@ -241,6 +241,20 @@ public sealed class WordDocumentEditor
         return this;
     }
 
+    /// <summary>Put text behind the text of every page, by default as Word's "DRAFT".</summary>
+    public WordDocumentEditor SetWatermark(string text, Builder.WatermarkOptions? opts = null)
+    {
+        _editor.InvokeMethod("setWatermark", (opts ?? new Builder.WatermarkOptions()).ToJs(_engine, NonNull(text)));
+        return this;
+    }
+
+    /// <summary>Take the watermark away.</summary>
+    public WordDocumentEditor ClearWatermark()
+    {
+        _editor.InvokeMethod("setWatermark", new object?[] { null }!);
+        return this;
+    }
+
     /// <summary>Undo the most recent edit. Returns false when there's nothing to undo.</summary>
     public bool Undo() => Convert.ToBoolean(_editor.InvokeMethod("undo"));
 
@@ -274,6 +288,8 @@ public sealed record SdtPropsPatch
     public bool? Checked { get; init; }
     /// <summary>Whether the content is the gray placeholder.</summary>
     public bool? Placeholder { get; init; }
+    /// <summary>Whether the control goes away once its content is edited (w:temporary).</summary>
+    public bool? Temporary { get; init; }
     /// <summary>Date display format (date controls).</summary>
     public string? DateFormat { get; init; }
     /// <summary>w:lock="sdtContentLocked" — contents cannot be edited.</summary>
@@ -288,6 +304,7 @@ public sealed record SdtPropsPatch
         if (Alias is { } a) o.alias = a;
         if (Checked is { } c) o.@checked = c;
         if (Placeholder is { } p) o.placeholder = p;
+        if (Temporary is { } tm) o.temporary = tm;
         if (DateFormat is { } d) o.dateFormat = d;
         if (LockContent is { } lc) o.lockContent = lc;
         if (LockControl is { } lk) o.lockControl = lk;

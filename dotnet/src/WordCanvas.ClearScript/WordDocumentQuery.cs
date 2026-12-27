@@ -49,7 +49,11 @@ public sealed record PageInfo(
     double MarginRight,
     double MarginBottom,
     double MarginLeft,
-    IReadOnlyList<string> BlockIds);
+    IReadOnlyList<string> BlockIds)
+{
+    /// <summary>The number as it is printed, in the section's format: "3", "iii", "C".</summary>
+    public string Label { get; init; } = "";
+}
 
 /// <summary>A content control (OOXML w:sdt) flattened with its place in the nesting
 /// tree and the text it encloses — the primary templating surface. Controls nest
@@ -340,7 +344,10 @@ public sealed partial class WordDocument
         Convert.ToDouble(p.GetProperty("marginRight")),
         Convert.ToDouble(p.GetProperty("marginBottom")),
         Convert.ToDouble(p.GetProperty("marginLeft")),
-        ReadStrings(p.GetProperty("blockIds")));
+        ReadStrings(p.GetProperty("blockIds")))
+    {
+        Label = Str(p.GetProperty("label")) ?? "",
+    };
 
     private static SdtInfo ReadSdt(ScriptObject s) => new(
         s.GetProperty("id")?.ToString() ?? "",

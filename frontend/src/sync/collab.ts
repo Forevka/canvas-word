@@ -3,17 +3,17 @@
 // content-addressed images between clients. Reuses @cw/shared serialization and the
 // session media store.
 
-import { collectMediaIds, forEachReviewImage, serializeDocument, type Change, type Document, type ImageBlock, type Op, type ReviewLayer, type UserInfo } from "@cw/shared";
+import { collectMediaIds, forEachReviewImage, partMarks, PROTOCOL_VERSION, serializeDocument, soundDocument, soundReview, type Change, type Document, type ImageBlock, type Op, type ReviewLayer, type UserInfo } from "@cw/shared";
 import { mediaStore, mediaUrl, rehydrateDocMedia } from "../media/store";
 import type { Backend } from "./backend";
+import { uuid } from "../app/uuid";
+import type { Large } from "./SyncClient";
 
 /** Max media transfers in flight at once. They share one HTTP/2 connection and each
  *  costs a roughly fixed server round-trip independent of payload size, so a small
  *  pool collapses N serial round-trips into a few parallel waves. */
 const MEDIA_CONCURRENCY = 6;
-/** Catching up must fail rather than hang, so that it is tried again. */
-const REQUEST_TIMEOUT_MS = 30_000;
-/** The same for one image, which can be large and the line slow. */
+/** For one image, or a document that is sent: they can be large, and the line slow. */
 const MEDIA_TIMEOUT_MS = 120_000;
 
 /** Run `work` over `items`, a few at a time. */
@@ -68,31 +68,41 @@ export async function publishDocument(
   backend: Backend,
   doc: Document,
   user?: UserInfo,
-): Promise<{ docId: string; version: number }> {
-  const chosen = backend.usesTokens ? crypto.randomUUID() : undefined;
+): Promise<{ docId: string; version: number; cursor?: string }> {
+  const chosen = backend.usesTokens ? uuid() : undefined;
   const body = await gzipText(JSON.stringify({ snapshot: serializeDocument(doc), docId: chosen, createdBy: user?.id, user }));
   const res = await backend.request(
     chosen ?? "",
     "/docs",
-    { method: "POST", headers: { "content-type": "application/json", "content-encoding": "gzip" }, body },
+    { method: "POST", headers: { "content-type": "application/json", "content-encoding": "gzip" }, body, signal: AbortSignal.timeout(MEDIA_TIMEOUT_MS) },
     { create: true },
   );
-  const created = (await res.json()) as { docId: string; version: number };
+  const created = (await res.json()) as { docId: string; version: number; cursor?: string };
   await uploadMedia(backend, created.docId, collectMediaIds(doc));
   return created;
 }
 
 export type DocumentRole = "read" | "comment" | "write";
 
+/** What the server keeps from this user, whatever their role. */
+export interface DocumentRights {
+  /** Earlier versions, and who edited when. */
+  history: boolean;
+  comments: boolean;
+}
+/** The server mentions only what is missing, and an older one nothing. */
+export const rightsIn = (msg: Partial<DocumentRights>): DocumentRights => ({ history: msg.history !== false, comments: msg.comments !== false });
+
 /** Load the server's current document (snapshot + replayed log) and fetch any
  *  media this client doesn't already have, so images render for a joiner. */
 export async function loadCollabDocument(
   backend: Backend,
   docId: string,
-): Promise<{ doc: Document; version: number; role: DocumentRole }> {
-  const res = await backend.request(docId, `/docs/${encodeURIComponent(docId)}/document`);
+): Promise<{ doc: Document; version: number; role: DocumentRole; rights: DocumentRights; cursor?: string | undefined }> {
+  const res = await backend.request(docId, `/docs/${encodeURIComponent(docId)}/document`, {}, { loads: "document" });
   // `role` is absent on servers that predate permissions.
-  const payload = (await res.json()) as { doc: Document; version: number; role?: DocumentRole };
+  const payload = (await res.json()) as { doc: Document; version: number; role?: DocumentRole; cursor?: string } & Partial<DocumentRights>;
+  payload.doc = soundDocument(payload.doc);
   // Changes stored by older clients can carry another session's blob: URL.
   walkImages(payload.doc, (img) => {
     if (img.src.startsWith("blob:")) img.src = "";
@@ -102,20 +112,35 @@ export async function loadCollabDocument(
     await downloadMedia(backend, docId, missing);
     rehydrateDocMedia(payload.doc); // fill the blanks we just fetched
   }
-  return { doc: payload.doc, version: payload.version, role: payload.role ?? "write" };
+  return { doc: partMarks(payload.doc), version: payload.version, role: payload.role ?? "write", rights: rightsIn(payload), cursor: payload.cursor };
 }
 
-/** The changes committed since `version`, in order. */
-export async function fetchChanges(backend: Backend, docId: string, version: number): Promise<Change[]> {
-  const res = await backend.request(docId, `/docs/${encodeURIComponent(docId)}/changes?since=${version}`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+/** The changes committed since `version`, in order. `cursor` came with the document, and
+ *  shows a server that keeps the history to itself that we had it at that version. */
+export async function fetchChanges(backend: Backend, docId: string, version: number, cursor?: string): Promise<Change[]> {
+  const query = `since=${version}&protocol=${PROTOCOL_VERSION}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
+  const res = await backend.request(docId, `/docs/${encodeURIComponent(docId)}/changes?${query}`);
   return ((await res.json()) as { changes: Change[] }).changes;
+}
+
+/** Send an edit or a comment that is too large for a socket. */
+export async function postLarge(backend: Backend, docId: string, what: Large): Promise<Change | undefined> {
+  const [path, body] = "change" in what ? ["changes", what.change] : ["review/ops", what.review];
+  const res = await backend.request(docId, `/docs/${encodeURIComponent(docId)}/${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "content-encoding": "gzip" },
+    body: await gzipText(JSON.stringify(body)),
+    signal: AbortSignal.timeout(MEDIA_TIMEOUT_MS),
+  });
+  return "change" in what ? ((await res.json()) as Change) : undefined;
 }
 
 /** The document's review overlay (track changes + comments), anchored to the
  *  server's document at `version`. */
 export async function loadCollabReview(backend: Backend, docId: string): Promise<{ layer: ReviewLayer; version: number }> {
-  const res = await backend.request(docId, `/docs/${encodeURIComponent(docId)}/review`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  const res = await backend.request(docId, `/docs/${encodeURIComponent(docId)}/review`);
   const loaded = (await res.json()) as { layer: ReviewLayer; version: number };
+  loaded.layer = soundReview(loaded.layer);
   // Rejecting a deletion brings its images back, so they are needed too.
   const missing = new Set<string>();
   const fill = (img: ImageBlock): void => {

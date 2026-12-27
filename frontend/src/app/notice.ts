@@ -12,6 +12,27 @@ const COLORS: Record<NoticeKind, { bar: string; icon: string }> = {
 
 let host: HTMLDivElement | undefined;
 
+/** What closes the messages that no editor in particular has shown. */
+const ofNobody = new Set<() => void>();
+let gone = 0;
+/** How many editors were destroyed so far: what one of them asked for needs no message any more. */
+export const editorsGone = (): number => gone;
+
+/** `showNotice` for one editor: its messages go when it does, and it shows no more after that.
+ *  Only what somebody wrote and is nowhere else stays, or comes even then. */
+export function noticesOf(editor: AbortSignal): typeof showNotice {
+  const open = new Set<() => void>();
+  editor.addEventListener("abort", () => {
+    gone++;
+    for (const close of [...open, ...ofNobody]) close();
+  }, { once: true });
+  const unsaved = new Set<() => void>();
+  return (...args) => {
+    if (typeof args[3] === "string") return show(unsaved, ...args);
+    return editor.aborted ? () => {} : show(open, ...args);
+  };
+}
+
 function ensureHost(): HTMLDivElement {
   if (host && host.isConnected) return host;
   host = document.createElement("div");
@@ -31,8 +52,15 @@ function ensureHost(): HTMLDivElement {
 }
 
 /** Show a toast that auto-dismisses after `timeoutMs` (0 = sticky until clicked).
+ *  `keep` is something of the user's that is nowhere else now: it is shown, with buttons
+ *  to copy it and to close the toast, which a click elsewhere doesn't do then. The first
+ *  of the two calls `onSettled`. Or it is what can be done about it, by the labels of the buttons.
  *  Returns a dismiss function. */
-export function showNotice(message: string, kind: NoticeKind = "warning", timeoutMs = 8000): () => void {
+export function showNotice(message: string, kind?: NoticeKind, timeoutMs?: number, keep?: string | Record<string, () => void>, onSettled?: () => void): () => void {
+  return show(ofNobody, message, kind, timeoutMs, keep, onSettled);
+}
+
+function show(open: Set<() => void>, message: string, kind: NoticeKind = "warning", timeoutMs = 8000, keep?: string | Record<string, () => void>, onSettled?: () => void): () => void {
   const c = COLORS[kind];
   const card = document.createElement("div");
   Object.assign(card.style, {
@@ -47,10 +75,10 @@ export function showNotice(message: string, kind: NoticeKind = "warning", timeou
     color: "#e7ebf0",
     font: "13px/1.45 -apple-system, Segoe UI, Roboto, sans-serif",
     boxShadow: "0 6px 24px rgba(0,0,0,0.28)",
-    cursor: "pointer",
+    cursor: keep === undefined ? "pointer" : "auto",
   } satisfies Partial<CSSStyleDeclaration>);
   card.setAttribute("role", "status");
-  card.title = "Dismiss";
+  if (keep === undefined) card.title = "Dismiss";
 
   const icon = document.createElement("span");
   icon.textContent = c.icon;
@@ -65,17 +93,60 @@ export function showNotice(message: string, kind: NoticeKind = "warning", timeou
   card.append(icon, text);
   ensureHost().appendChild(card);
 
-  let removed = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const dismiss = (): void => {
-    if (removed) return;
-    removed = true;
+    if (!open.delete(dismiss)) return;
+    clearTimeout(timer);
     card.remove();
     if (host && host.childElementCount === 0) {
       host.remove();
       host = undefined;
     }
   };
-  card.addEventListener("click", dismiss);
-  if (timeoutMs > 0) setTimeout(dismiss, timeoutMs);
+  open.add(dismiss);
+  if (keep === undefined) card.addEventListener("click", dismiss);
+  else if (typeof keep === "string") text.append(...keptText(keep, () => (onSettled?.(), dismiss()), onSettled));
+  else {
+    const row = document.createElement("div");
+    row.style.marginTop = "8px";
+    row.append(...Object.entries(keep).map(([label, run]) => button(label, run)));
+    text.append(row);
+  }
+  if (timeoutMs > 0) timer = setTimeout(dismiss, timeoutMs);
   return dismiss;
+}
+
+const button = (label: string, onClick: () => void): HTMLButtonElement => {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = label;
+  b.style.cssText = "font:inherit;color:inherit;background:transparent;border:1px solid #6b7486;border-radius:4px;padding:3px 10px;margin-right:8px;cursor:pointer;";
+  b.addEventListener("click", onClick);
+  return b;
+};
+
+function keptText(kept: string, close: () => void, onCopied?: () => void): HTMLElement[] {
+  const quote = document.createElement("div");
+  quote.textContent = kept;
+  Object.assign(quote.style, {
+    margin: "8px 0",
+    padding: "6px 8px",
+    maxHeight: "30vh",
+    overflow: "auto",
+    whiteSpace: "pre-wrap",
+    overflowWrap: "anywhere",
+    userSelect: "text",
+    background: "rgba(255,255,255,0.08)",
+    borderRadius: "4px",
+  } satisfies Partial<CSSStyleDeclaration>);
+  const copy = button("Copy text", () => {
+    // Not every page may use the clipboard; selected, the text is one key away.
+    const select = (): void => getSelection()?.selectAllChildren(quote);
+    if (!navigator.clipboard) return select();
+    navigator.clipboard.writeText(kept).then(() => {
+      copy.textContent = "Copied";
+      onCopied?.();
+    }, select);
+  });
+  return [quote, copy, button("Close", close)];
 }

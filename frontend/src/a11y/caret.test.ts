@@ -6,7 +6,7 @@ const para = (id: string, text: string, style: object = {}): Paragraph => ({ kin
 const docOf = (...blocks: Block[]): Document => ({ blocks, section: {}, stylesheet: { styles: [{ id: "Heading2", name: "Heading 2" }] } }) as unknown as Document;
 /** The caret at a place; lines break where told. */
 const at = (doc: Document, blockId: string, offset: number, over: Partial<CaretPlace> = {}): CaretPlace => ({
-  doc, selection: { anchor: { blockId, offset }, focus: { blockId, offset } }, line: { start: 0, end: 100 }, page: 1, ...over,
+  doc, selection: { anchor: { blockId, offset }, focus: { blockId, offset } }, line: { start: 0, end: 100 }, page: "1", ...over,
 });
 
 describe("moving", () => {
@@ -43,7 +43,7 @@ describe("moving", () => {
     expect(say(["a", 0], ["h", 0])).toBe("heading 2, Costs");
     expect(say(["a", 0], ["l", 0], { marker: "3." })).toBe("3., milk");
     expect(say(["a", 0], ["l", 0], { marker: "•" })).toBe("bullet, milk");
-    expect(describeCaretMove(at(doc, "a", 0), at(doc, "h", 0, { page: 2 }))).toBe("page 2, heading 2, Costs");
+    expect(describeCaretMove(at(doc, "a", 0), at(doc, "h", 0, { page: "2" }))).toBe("page 2, heading 2, Costs");
   });
   it("says nothing when nothing moved, or while selecting", () => {
     expect(say(["a", 3], ["a", 3])).toBeNull();

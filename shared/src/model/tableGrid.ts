@@ -6,6 +6,7 @@
 // while remembering each cell's array indices so callers can rebuild the rows.
 
 import type { TableBlock, TableCell, TableRow } from "./document";
+import { CUT_AS_IN_WORD } from "./carried";
 import { gridColumnCount } from "./ops";
 
 /** One grid coordinate's occupant. Several adjacent slots can reference the same
@@ -25,6 +26,8 @@ export interface GridSlot {
 export interface TableGrid {
   rows: number;
   cols: number;
+  /** The rows it was made from, for what they have besides cells. */
+  source: readonly TableRow[];
   /** slots[gridRow][gridCol] — undefined only for a malformed (ragged) table. */
   slots: (GridSlot | undefined)[][];
 }
@@ -46,7 +49,8 @@ export function buildTableGrid(t: TableBlock): TableGrid {
       while (col < cols && slots[ri]![col] !== undefined) col++;
       if (col >= cols) break; // ragged overflow — drop the rest
       const colSpan = Math.max(1, cell.colSpan ?? 1);
-      const rowSpan = Math.max(1, cell.rowSpan ?? 1);
+      // Rows it reached into may have been deleted.
+      const rowSpan = Math.min(rows - ri, Math.max(1, cell.rowSpan ?? 1));
       const slot: GridSlot = { cell, ri, ci, originRow: ri, originCol: col, rowSpan, colSpan };
       for (let r = 0; r < rowSpan && ri + r < rows; r++) {
         for (let c = 0; c < colSpan && col + c < cols; c++) {
@@ -56,7 +60,7 @@ export function buildTableGrid(t: TableBlock): TableGrid {
       col += colSpan;
     }
   }
-  return { rows, cols, slots };
+  return { rows, cols, source: t.rows, slots };
 }
 
 /** A rectangular block of grid coordinates (inclusive on both ends). */
@@ -143,7 +147,7 @@ export function mergeRows(grid: TableGrid, rect: GridRect, merged: TableCell): T
         cells.push(s.cell);
       }
     }
-    out.push({ cells });
+    out.push({ ...grid.source[r]!, cells });
   }
   return out;
 }
@@ -170,7 +174,7 @@ export function unmergeRows(
         cells.push(s.cell);
       }
     }
-    out.push({ cells });
+    out.push({ ...grid.source[r]!, cells });
   }
   return out;
 }
@@ -187,8 +191,30 @@ export function rebuildRows(grid: TableGrid, mapCell: (cell: TableCell, slot: Gr
       if (!s || s.originRow !== r || s.originCol !== c) continue;
       cells.push(mapCell(s.cell, s));
     }
-    out.push({ cells });
+    out.push({ ...grid.source[r]!, cells });
   }
+  return out;
+}
+
+/** The height that vertical text gives its row, or its rows together, if they have none: 2 cm. */
+const VERTICAL_ROW_PX = 75.6;
+
+/** Whether a cell that begins in row `r` has vertical text that its rows make room for. Rows that
+ *  were read from a Word file don't, nor do those of an exact height. */
+export const makesRoom = (rows: readonly TableRow[], r: number, { textDirection = "lrTb", rowSpan = 1 }: TableCell): boolean =>
+  textDirection !== "lrTb" && textDirection !== "lrTbV" && rows.slice(r, r + rowSpan).every(({ props }) => props?.height?.rule !== "exact" && props?.carried?.[CUT_AS_IN_WORD] === undefined);
+
+/** The least height of each row that has vertical text and doesn't say how high it is, on the page
+ *  and in a .docx: Word would give it that of a line. */
+export function verticalRowHeights(rows: readonly TableRow[]): (number | undefined)[] {
+  const out = rows.map((): number | undefined => undefined);
+  rows.forEach((row, r) => {
+    for (const cell of row.cells) {
+      const own = rows.slice(r, r + (cell.rowSpan ?? 1));
+      if (!makesRoom(rows, r, cell) || own.some(({ props }) => props?.height)) continue;
+      own.forEach((_, i) => (out[r + i] = Math.max(out[r + i] ?? 0, VERTICAL_ROW_PX / own.length)));
+    }
+  });
   return out;
 }
 

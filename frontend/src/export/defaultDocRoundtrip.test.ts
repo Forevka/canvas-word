@@ -58,10 +58,11 @@ async function resolveImages(doc: Document): Promise<Record<string, Uint8Array>>
 
 // Image `src` (fresh blob:/synthetic URL per import) and any mediaId are volatile
 // by construction; blank them before the deep compare so only real content drift
-// registers.
-function normalize(v: unknown): unknown {
+// registers. So is the page in a reference: each save writes the one it is on then.
+function normalize(doc: Document): unknown {
   return JSON.parse(
-    JSON.stringify(v, (key, val) => {
+    JSON.stringify(doc, (key, val) => {
+      if (val?.style?.fieldId && doc.fields?.[val.style.fieldId]?.spec?.type === "PAGEREF") return { ...val, text: "<page>" };
       if ((key === "src" || key === "mediaId") && typeof val === "string") return `<${key}>`;
       return val;
     }),
@@ -157,20 +158,21 @@ describe("default showcase doc: export → open → export fidelity", () => {
     const doc0 = sampleDoc();
     const doc1 = runImport((await runExport(doc0, "docx", await resolveImages(doc0))).bytes).doc;
     expect(fingerprint(doc1)).toEqual({
-      paras: 339,
-      runs: 506, // two more than once: a highlight in a colour Word has no name for stays, as shading
-      tables: 11,
-      cells: 203,
-      images: 5,
-      chars: 25279,
-      sectionBreaks: 2,
-      equations: 5,
+      paras: 359,
+      runs: 570, // two more than once: a highlight in a colour Word has no name for stays, as shading; 22 since Hebrew
+      // and Arabic without w:rtl are divided where the direction changes, and marked
+      tables: 12,
+      cells: 206,
+      images: 7,
+      chars: 28032,
+      sectionBreaks: 4,
+      equations: 6,
       shapes: 34,
       footnotes: 1,
       endnotes: 1,
-      fields: 10,
+      fields: 21,
       sdts: 13,
-      bookmarks: 16,
+      bookmarks: 24,
     });
   }, 60_000);
 });

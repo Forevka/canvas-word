@@ -7,12 +7,14 @@
 
 import {
   emptyMathRow,
+  isEmptyMathRow,
   type MathMatrix,
   type MathNode,
   type MathRow,
   type MathVariant,
 } from "@cw/shared";
 import { type TNode } from "txml/txml";
+import { isMark, MOST_CELLS } from "./marks";
 import { childByLocal, childEls, local, mathOn, mathVal } from "./xmlNode";
 
 /** Convert an `m:oMath` / `m:oMathPara` element to an equation root row. */
@@ -23,12 +25,18 @@ export function ommlToMathml(oMath: TNode): MathRow {
 
 const OP_RE = /^[^\p{L}\p{N}\s]+$/u;
 
+/** What Word keeps in one run when it is typed in one go ("2a+b="): numbers, words, spaces, signs. */
+const TOKENS = /\p{N}+(?:[.,]\p{N}+)*|(?:\p{L}\p{M}*)+|\s+|:=|[^\p{L}\p{N}\s]\p{M}*/gu;
+
 /** Property elements (`*Pr`) carry formatting, never content — skip in rows. */
 const isProp = (n: TNode): boolean => local(n.tagName).endsWith("Pr");
 
+/** What Word marks a place with (a bookmark, the end of a comment, a spelling mistake) isn't a part of the formula. */
+const isPlaceMark = (n: TNode): boolean => n.tagName.startsWith("w:") && n.children.length === 0;
+
 /** Map content children to nodes, dropping property elements; result is a row. */
 function rowLike(els: TNode[]): MathRow {
-  return { type: "row", children: els.filter((e) => !isProp(e)).map(nodeFrom) };
+  return { type: "row", children: els.filter((e) => !isProp(e) && !isPlaceMark(e) && local(e.tagName) !== "del" && local(e.tagName) !== "moveFrom").flatMap((e) => (local(e.tagName) === "r" ? runNodes(e) : nodeFrom(e))) };
 }
 
 /** A wrapper operand (`m:e`/`m:num`/`m:sub`/…) -> its content as a node. */
@@ -43,11 +51,18 @@ function soleChild(n: MathNode): MathNode | undefined {
   return n.type === "row" && n.children.length === 1 ? n.children[0] : undefined;
 }
 
+/** The limit of an `m:limLow` or `m:limUpp`. A bar or brace in one is from a file saved by an earlier version. */
+function limitOf(n: TNode): MathNode {
+  const lim = slot(n, "lim");
+  const sole = soleChild(lim);
+  return isMark(sole) ? { ...sole, stretchy: true } : lim;
+}
+
 /** Interleave separator glyphs between delimiter (`m:d`) operands. `sep` is the
- *  `m:sepChr` value: `undefined` defaults to `,`; an empty string means no
+ *  `m:sepChr` value: `undefined` is Word's `|`; an empty string means no
  *  separator; multiple chars cycle (as MathML `mfenced` separators do). */
 function interleaveSeparators(operands: MathNode[], sep: string | undefined): MathNode[] {
-  const chars = sep ?? ",";
+  const chars = sep ?? "|";
   if (chars.length === 0) return operands;
   const out: MathNode[] = [];
   operands.forEach((operand, i) => {
@@ -104,14 +119,21 @@ function variantFrom(sty: string | undefined, scr: string | undefined): MathVari
   }
 }
 
-function runNode(r: TNode): MathNode {
+function runNodes(r: TNode): MathNode[] {
   const t = runText(r);
   const rPr = childByLocal(r, "rPr");
+  if (rPr && mathOn(rPr, "nor")) return [{ type: "text", text: t }];
   const sty = rPr ? mathVal(rPr, "sty") : undefined;
   const scr = rPr ? mathVal(rPr, "scr") : undefined;
+  // Letters are a name only where they stand upright ("sin"); else each is a variable.
+  const name = sty === "p" && (!scr || scr === "roman");
+  return (t.match(TOKENS) ?? [t]).flatMap((part) => (!name && /^\p{L}/u.test(part) ? part.match(/\p{L}\p{M}*/gu)! : [part])).map((part) => tokenNode(part, sty, scr));
+}
+
+function tokenNode(t: string, sty: string | undefined, scr: string | undefined): MathNode {
   // A whitespace-only run is intentional spacing (we have no other mspace
-  // representation in OMML) — recover it as a `space` node, ~0.25em per space.
-  if (t.length > 0 && /^\s+$/.test(t)) return { type: "space", widthEm: t.length * 0.25 };
+  // representation in OMML) — recover it as a `space` node, 0.22em per space, as wide as Word has it.
+  if (t.length > 0 && /^\s+$/.test(t)) return { type: "space", widthEm: t.length * 0.22 };
   if (/^[0-9]+([.,][0-9]+)?$/.test(t)) {
     // Numbers are upright/plain by default; keep only a non-plain alphanumeric
     // style (blackboard/monospace/bold/…) so ordinary digits stay variant-free.
@@ -142,16 +164,17 @@ function nodeFrom(n: TNode): MathNode {
     case "fName":
       return rowLike(childEls(n));
     case "r":
-      return runNode(n);
+      return { type: "row", children: runNodes(n) };
     case "f": {
       const fPr = childByLocal(n, "fPr");
       const type = fPr ? mathVal(fPr, "type") : undefined;
+      if (type === "lin") return { type: "row", children: [slot(n, "num"), { type: "op", text: "/" }, slot(n, "den")] };
       return {
         type: "frac",
         num: slot(n, "num"),
         den: slot(n, "den"),
         ...(type === "skw" ? { bevelled: true } : {}),
-        ...(type === "noBar" || type === "lin" ? { thickness: "0" as const } : {}),
+        ...(type === "noBar" ? { thickness: "0" as const } : {}),
       };
     }
     case "sSup":
@@ -161,8 +184,8 @@ function nodeFrom(n: TNode): MathNode {
     case "sSubSup":
       return { type: "script", base: slot(n, "e"), sub: slot(n, "sub"), sup: slot(n, "sup") };
     case "sPre": {
-      // Pre-scripts: best-effort approximation as post-scripts on the base.
-      return { type: "script", base: slot(n, "e"), sub: slot(n, "sub"), sup: slot(n, "sup") };
+      const [sub, sup] = [slot(n, "sub"), slot(n, "sup")];
+      return { type: "row", children: [{ type: "script", base: emptyMathRow(), ...(isEmptyMathRow(sub) ? {} : { sub }), ...(isEmptyMathRow(sup) ? {} : { sup }) }, slot(n, "e")] };
     }
     case "rad": {
       const radPr = childByLocal(n, "radPr");
@@ -184,7 +207,7 @@ function nodeFrom(n: TNode): MathNode {
         .filter((c) => local(c.tagName) === "e")
         .map((e) => rowLike(childEls(e)));
       // A multi-operand delimiter (e.g. the tuple `(a,b)`) carries its separator
-      // in `m:sepChr` (default `,`). The layout/LaTeX paths don't read
+      // in `m:sepChr` (default `|`). The layout/LaTeX paths don't read
       // `fenced.separators`, so materialize the separators as real `op` nodes
       // between operands instead of storing them in that unused field.
       const child: MathNode =
@@ -203,6 +226,8 @@ function nodeFrom(n: TNode): MathNode {
       const op = (naryPr ? mathVal(naryPr, "chr") : undefined) ?? "∫";
       const subHidden = naryPr ? mathOn(naryPr, "subHide") : false;
       const supHidden = naryPr ? mathOn(naryPr, "supHide") : false;
+      const place = naryPr && mathVal(naryPr, "limLoc");
+      const usual = /[∫-∳⨋-⨜]/.test(op) ? "subSup" : "undOvr";
       const subEl = childByLocal(n, "sub");
       const supEl = childByLocal(n, "sup");
       // An integral with no bounds has empty (or absent) m:sub/m:sup — omit them
@@ -215,23 +240,24 @@ function nodeFrom(n: TNode): MathNode {
         ...(sub ? { sub } : {}),
         ...(sup ? { sup } : {}),
         body: slot(n, "e"),
+        ...(place && place !== usual ? { around: place === "undOvr" } : {}),
       };
     }
     case "limLow": {
       // Combined under+over (munderover) exports as nested limUpp/limLow; collapse
       // the inner partner back into a single limit so it round-trips.
       const base = slot(n, "e");
-      const under = slot(n, "lim");
+      const under = limitOf(n);
       const inner = soleChild(base);
-      if (inner && inner.type === "limit" && inner.over && !inner.under && !inner.accent)
+      if (inner && inner.type === "limit" && inner.over && !inner.under && !inner.accent && !isMark(inner.over))
         return { type: "limit", base: inner.base, under, over: inner.over };
       return { type: "limit", base, under };
     }
     case "limUpp": {
       const base = slot(n, "e");
-      const over = slot(n, "lim");
+      const over = limitOf(n);
       const inner = soleChild(base);
-      if (inner && inner.type === "limit" && inner.under && !inner.over && !inner.accent)
+      if (inner && inner.type === "limit" && inner.under && !inner.over && !inner.accent && !isMark(inner.under))
         return { type: "limit", base: inner.base, under: inner.under, over };
       return { type: "limit", base, over };
     }
@@ -242,11 +268,9 @@ function nodeFrom(n: TNode): MathNode {
     }
     case "bar": {
       const barPr = childByLocal(n, "barPr");
-      const pos = barPr ? mathVal(barPr, "pos") : "top";
-      const bar: MathNode = { type: "op", text: pos === "bot" ? "_" : "‾", stretchy: true };
-      return pos === "bot"
-        ? { type: "limit", base: slot(n, "e"), under: bar }
-        : { type: "limit", base: slot(n, "e"), over: bar };
+      const over = barPr !== undefined && mathVal(barPr, "pos") === "top"; // Word leaves it out for one below
+      const bar: MathNode = { type: "op", text: over ? "‾" : "_", stretchy: true };
+      return { type: "limit", base: slot(n, "e"), ...(over ? { over: bar } : { under: bar }) };
     }
     case "groupChr": {
       const gPr = childByLocal(n, "groupChrPr");
@@ -258,25 +282,52 @@ function nodeFrom(n: TNode): MathNode {
         : { type: "limit", base: slot(n, "e"), under: g };
     }
     case "func":
-      return { type: "row", children: [slot(n, "fName"), slot(n, "e")] };
-    case "phant":
-      // Invisible-spacing wrapper — recover the phantom so its dimensions
-      // survive re-export (inverse of toOmml's `m:phant`).
-      return { type: "phantom", child: slot(n, "e") };
+      return { type: "row", children: [slot(n, "fName"), { type: "op", text: "\u2061" }, slot(n, "e")] };
+    case "phant": {
+      // Invisible only if it says so: Word also has them to take away the height or width of what shows.
+      const phantPr = childByLocal(n, "phantPr");
+      const hidden = phantPr !== undefined && childByLocal(phantPr, "show") !== undefined && !mathOn(phantPr, "show");
+      return hidden ? { type: "phantom", child: slot(n, "e") } : slot(n, "e");
+    }
     case "box":
     case "borderBox":
       return slot(n, "e");
     case "eqArr": {
-      const rows = childEls(n)
-        .filter((c) => local(c.tagName) === "e")
-        .map((e): MathNode[] => [rowLike(childEls(e))]);
-      return { type: "matrix", rows };
+      const rows = childEls(n).filter((c) => local(c.tagName) === "e").map((e) => equationCells(childEls(e)));
+      const numbered = rows.some((r) => r.number);
+      const columns = rows.reduce((most, r) => Math.max(most, r.cells.length), 0);
+      if (rows.length * columns > MOST_CELLS) return { type: "matrix", rows: rows.map(({ cells, number }) => (number ? [...cells, number] : cells)) };
+      return {
+        type: "matrix",
+        rows: rows.map(({ cells, number }) => [...cells, ...(numbered ? [...Array.from({ length: columns - cells.length }, emptyMathRow), number ?? emptyMathRow()] : [])]),
+        ...(columns > 1 || numbered ? { colAlign: [...Array.from({ length: columns }, (_, i) => (columns === 1 ? "center" as const : i % 2 ? "left" as const : "right" as const)), ...(numbered ? ["right" as const] : [])] } : {}),
+        equations: numbered ? "numbered" : "aligned",
+      };
     }
     case "m":
       return matrixFrom(n);
     default:
       return childEls(n).length ? rowLike(childEls(n)) : { type: "unknown" };
   }
+}
+
+/** One equation of an `m:eqArr`, whose text has `&` where it is aligned, and its number after `#`. */
+function equationCells(els: TNode[]): { cells: MathRow[]; number?: MathRow } {
+  const cells: TNode[][] = [[]];
+  let number: TNode[] | undefined;
+  for (const e of els) {
+    const text = local(e.tagName) === "r" ? runText(e) : "";
+    if (!/[&#]/.test(text)) {
+      (number ?? cells.at(-1)!).push(e);
+      continue;
+    }
+    for (const part of text.split(/([&#])/)) {
+      if (part === "#" && !number) number = [];
+      else if (part === "&" && !number) cells.push([]);
+      else if (part) (number ?? cells.at(-1)!).push({ ...e, children: [...e.children.filter((c) => typeof c !== "string" && local(c.tagName) !== "t"), { tagName: "m:t", attributes: {}, children: [part] }] });
+    }
+  }
+  return { cells: cells.map(rowLike), ...(number ? { number: rowLike(number) } : {}) };
 }
 
 function matrixFrom(n: TNode): MathMatrix {

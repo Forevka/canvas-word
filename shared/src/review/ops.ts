@@ -128,7 +128,8 @@ export function applyReviewOp(layer: ReviewLayer, op: ReviewOp): ReviewApplyResu
         ? t.comments.map((c) => (c.id === op.c.id ? op.c : c))
         : [...t.comments, op.c];
       return {
-        layer: replaceThread(layer, op.threadId, (th) => ({ ...th, comments })),
+        // A new answer to a resolved comment opens it again, or nobody would see it.
+        layer: replaceThread(layer, op.threadId, (th) => ({ ...th, status: exists ? th.status : "open", comments })),
         inverse: { type: "removeComment", threadId: op.threadId, commentId: op.c.id },
       };
     }
@@ -174,9 +175,100 @@ export function applyReviewOp(layer: ReviewLayer, op: ReviewOp): ReviewApplyResu
   }
 }
 
-/** Apply a run of review ops, returning the final layer (inverses discarded). */
+/** A list whose items are found by id, and changed in place. Nothing keeps a thread from
+ *  coming with two comments of one id, so there can be several. */
+class ById<T extends { id: string }> {
+  private readonly items: (T | undefined)[];
+  private readonly at = new Map<string, number[]>();
+
+  constructor(items: readonly T[]) {
+    this.items = [...items];
+    items.forEach((x, i) => {
+      const same = this.at.get(x.id);
+      if (same) same.push(i);
+      else this.at.set(x.id, [i]);
+    });
+  }
+
+  /** The first, which is also the one that `put` replaces. */
+  get(id: string): T | undefined {
+    const [i] = this.at.get(id) ?? [];
+    return i === undefined ? undefined : this.items[i];
+  }
+
+  put(x: T): void {
+    const [i] = this.at.get(x.id) ?? [];
+    if (i !== undefined) this.items[i] = x;
+    else this.at.set(x.id, [this.items.push(x) - 1]);
+  }
+
+  /** Change all of them. False if there is none. */
+  change(id: string, fn: (x: T) => T): boolean {
+    const all = this.at.get(id) ?? [];
+    for (const i of all) this.items[i] = fn(this.items[i]!);
+    return all.length > 0;
+  }
+
+  delete(id: string): void {
+    for (const i of this.at.get(id) ?? []) this.items[i] = undefined;
+    this.at.delete(id);
+  }
+
+  list(): T[] {
+    return this.items.filter((x) => x !== undefined);
+  }
+}
+
+/** Apply a run of review ops, returning the final layer (inverses discarded). It is what
+ *  applyReviewOp gives one by one, but that copies the list for every op: half a minute
+ *  for a log of 50,000. */
 export function applyReviewOps(layer: ReviewLayer, ops: readonly ReviewOp[]): ReviewLayer {
-  let l = layer;
-  for (const op of ops) l = applyReviewOp(l, op).layer;
-  return l;
+  if (ops.length === 0) return layer;
+  const suggestions = new ById(layer.suggestions);
+  const threads = new ById(layer.threads);
+  const comments = new Map<string, ById<Comment>>(); // of the threads that ops look into
+  for (const op of ops) {
+    switch (op.type) {
+      case "addSuggestion":
+        suggestions.put(op.s);
+        break;
+      case "removeSuggestion":
+        suggestions.delete(op.id);
+        break;
+      case "growSuggestion": {
+        const s = suggestions.get(op.id);
+        if (s) suggestions.put({ ...s, anchor: { ...s.anchor, end: op.end } });
+        break;
+      }
+      case "addThread":
+        threads.put(op.t);
+        comments.delete(op.t.id);
+        break;
+      case "removeThread":
+        threads.delete(op.id);
+        comments.delete(op.id);
+        break;
+      default: {
+        const t = threads.get(op.threadId);
+        if (!t) break;
+        if (op.type === "setThreadStatus") {
+          threads.put({ ...t, status: op.status });
+          break;
+        }
+        const own = comments.get(t.id) ?? new ById(t.comments);
+        comments.set(t.id, own);
+        if (op.type === "removeComment") own.delete(op.commentId);
+        else if (op.type === "editComment") own.change(op.commentId, (c) => ({ ...c, body: op.body }));
+        else if (!own.change(op.c.id, () => op.c)) {
+          own.put(op.c);
+          threads.put({ ...t, status: "open" });
+        }
+      }
+    }
+  }
+  const whole = (t: CommentThread): CommentThread => {
+    const own = comments.get(t.id);
+    return own ? { ...t, comments: own.list() } : t;
+  };
+  return { ...layer, suggestions: suggestions.list(), threads: threads.list().map(whole) };
 }

@@ -31,14 +31,14 @@ const NUMBERING = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 </w:numbering>`;
 
 /** document.xml + numbering.xml wired through rels. */
-function docxWithNumbering(body: string): Uint8Array {
+function docxWithNumbering(body: string, numbering = NUMBERING): Uint8Array {
   return makeDocx({
     "[Content_Types].xml": CONTENT_TYPES_XML,
     "word/document.xml": documentXml(body),
     "word/_rels/document.xml.rels": relsXml([
       { id: "rN", type: REL_TYPES.numbering, target: "numbering.xml" },
     ]),
-    "word/numbering.xml": NUMBERING,
+    "word/numbering.xml": numbering,
   });
 }
 
@@ -54,6 +54,16 @@ describe("lists — numbering.xml", () => {
     const def = r.doc.lists?.["10"];
     expect(def).toBeDefined();
     expect(def!.levels[0]).toMatchObject({ format: "decimal", text: "%1.", start: 1 });
+  });
+
+  it("has no level beyond the ninth, whatever the file says", () => {
+    const level = (ilvl: string): string => `<w:lvl w:ilvl="${ilvl}"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>`;
+    const numbering = NUMBERING.replace("</w:abstractNum>", `${level("1000000000")}${level("-1")}${level("1.5")}</w:abstractNum>`);
+    const start = performance.now();
+    const r = runImport(docxWithNumbering(listItem("10", 0, "first") + listItem("10", 1000000000, "deep"), numbering));
+    expect(r.doc.lists!["10"]!.levels).toHaveLength(9);
+    expect(r.doc.blocks).toHaveLength(2);
+    expect(performance.now() - start).toBeLessThan(2000);
   });
 
   it("keeps every defined list definition (authored lists survive before use)", () => {
@@ -97,32 +107,16 @@ describe("lists — numbering.xml", () => {
     expect(para(r.doc.blocks[0]).style.list).toBeUndefined();
   });
 
-  it("numbers a list item only once when it contains soft breaks", () => {
-    // Word: a Shift+Enter inside a list item is the SAME item — one number, the
-    // wrapped line carries no marker. We split on w:br, so only the first
-    // segment may keep list membership.
+  it("numbers a list item with line breaks once", () => {
     const body =
       `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="10"/></w:numPr></w:pPr>` +
-      `<w:r><w:t>line one</w:t><w:br/><w:t>line two</w:t></w:r></w:p>` +
+      `<w:r><w:t>line one</w:t><w:br/><w:t>line two</w:t><w:br/></w:r></w:p>` +
       listItem("10", 0, "next item");
-    const r = runImport(docxWithNumbering(body));
-    const ps = r.doc.blocks.map(para);
-    expect(ps[0]!.style.list).toEqual({ listId: "10", level: 0 }); // numbered
-    expect(ps[1]!.style.list).toBeUndefined(); // continuation — no marker
-    expect(ps[2]!.style.list).toEqual({ listId: "10", level: 0 }); // next item numbered
-    // Continuation aligns under the item text (level indent restored).
-    expect(ps[1]!.style.indentLeftPx).toBe(r.doc.lists!["10"]!.levels[0]!.indentLeftPx);
-  });
-
-  it("does not number the empty paragraph left by a trailing soft break", () => {
-    const body =
-      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="10"/></w:numPr></w:pPr>` +
-      `<w:r><w:t>item</w:t><w:br/></w:r></w:p>`;
-    const r = runImport(docxWithNumbering(body));
-    const ps = r.doc.blocks.map(para);
-    expect(ps[0]!.style.list).toEqual({ listId: "10", level: 0 });
-    expect(ps[1]!.runs.map((x) => x.text).join("")).toBe("");
-    expect(ps[1]!.style.list).toBeUndefined(); // empty trailing line not numbered
+    const ps = runImport(docxWithNumbering(body)).doc.blocks.map(para);
+    expect(ps.map((p) => [p.runs.map((x) => x.text).join(""), p.style.list])).toEqual([
+      ["line one\vline two\v", { listId: "10", level: 0 }],
+      ["next item", { listId: "10", level: 0 }],
+    ]);
   });
 
   it("warns when a list reference has no definition", () => {

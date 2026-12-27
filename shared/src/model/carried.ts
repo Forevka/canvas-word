@@ -5,6 +5,10 @@
 /** Property elements by their name: `{ "w:docGrid": '<w:docGrid w:linePitch="360"/>' }`. */
 export type Carried = Record<string, string>;
 
+/** In `carried` of a table row from a Word file: vertical text in it is cut where Word cuts it. In
+ *  other rows it stays readable (the layout makes them higher). */
+export const CUT_AS_IN_WORD = "w:trHeight";
+
 /** A file in the .docx besides those that the exporter writes itself. */
 export interface CarriedPart {
   /** Where it was, such as "word/charts/chart1.xml". */
@@ -35,3 +39,7 @@ export interface CarriedObject {
 }
 /** `CustomBlock.customType` of those. */
 export const CARRIED_OBJECT = "docx:object";
+
+/** In `carried` of a run: a link that isn't underlined in its file. It is drawn as one here, and
+ *  saved as it was. */
+export const PLAIN_LINK = "w:hyperlink";

@@ -53,6 +53,13 @@ export function writePart(root: XmlEl): string {
   return out.join("");
 }
 
+/** The name of the bookmark for a mark. That of anything but added and deleted text is told apart
+ *  (`Number` reads both the same): only those are borders between two choices of a form field. */
+export const markName = (prefix: string, n: number, kind: string): string => `${prefix}${n}${kind === "ins" || kind === "del" ? "" : ".0"}`;
+export const isReviewMark = (name: string | undefined): boolean => /^_cwrev\d*_/.test(name ?? "");
+/** Whether text was added or deleted there. */
+export const isTextMark = (name: string | undefined): boolean => /^_cwrev\d*_\d+$/.test(name ?? "");
+
 /** A start for the names of our bookmarks that none in the document has. */
 export function freePrefix(taken: (prefix: string) => boolean): string {
   let prefix = "_cwrev_";

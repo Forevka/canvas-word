@@ -40,6 +40,8 @@ export interface DeliveryRecord {
   attempts: number;
   lastError: string | null;
   createdAt: number;
+  /** When it is tried again; null if it isn't. */
+  retryAt: number | null;
 }
 
 export interface ActivityEntry {

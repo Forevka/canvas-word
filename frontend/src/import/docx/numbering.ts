@@ -4,7 +4,7 @@
 // marker rPr → CharStyle); the model renders markers paint-only.
 
 import type { Carried } from "@cw/shared";
-import { carry, CARRY } from "./carry";
+import { carry, CARRY, levelIndent } from "./carry";
 import { decodeRunProps } from "./props";
 import type { IRListDefinition, IRListLevel } from "./types";
 import { attr, el, els, numAttr, parseXml, rootEl, val, type XmlNode } from "./xml";
@@ -54,6 +54,7 @@ function parseLevels(abstractNum: XmlNode): IRListLevel[] {
   const levels: IRListLevel[] = [];
   for (const lvl of els(abstractNum, "w:lvl")) {
     const ilvl = numAttr(lvl, "w:ilvl") ?? levels.length;
+    if (!Number.isInteger(ilvl) || ilvl < 0 || ilvl > 8) continue; // no list has more, and a file can say anything
     levels[ilvl] = parseLevel(lvl, ilvl);
   }
   return levels;
@@ -67,19 +68,13 @@ function parseLevel(lvl: XmlNode, ilvl: number): IRListLevel {
     format: val(lvl, "w:numFmt") ?? "decimal",
     lvlText: lvlTextEl ? (attr(lvlTextEl, "w:val") ?? "") : `%${ilvl + 1}.`,
     start: numAttr(el(lvl, "w:start"), "w:val") ?? 1,
+    indent: levelIndent(el(lvl, "w:pPr"), ilvl),
   };
-
-  const pPr = el(lvl, "w:pPr");
-  const ind = pPr && el(pPr, "w:ind");
-  if (ind) {
-    const left = numAttr(ind, "w:left") ?? numAttr(ind, "w:start");
-    if (left !== undefined) level.indentLeftTwips = left;
-    const hanging = numAttr(ind, "w:hanging");
-    if (hanging !== undefined) level.hangingTwips = hanging;
-  }
   const rPr = el(lvl, "w:rPr");
   if (rPr) level.markerRunProps = decodeRunProps(rPr);
-  const carried = carry(lvl, CARRY.lvl);
-  if (carried) level.carried = carried;
+  const { "w:pPr": place = "<w:pPr/>", ...carried } = carry(lvl, CARRY.lvl) ?? {};
+  // What the model can say itself needn't be kept.
+  if (!/^<w:pPr><w:ind w:left="\d+" w:hanging="\d+"\/><\/w:pPr>$/.test(place)) carried["w:pPr"] = place;
+  if (Object.keys(carried).length > 0) level.carried = carried;
   return level;
 }

@@ -45,9 +45,9 @@ exported PDF is identical across environments (no system fonts anywhere). It als
 loads the bundled faces for pdfkit to embed.
 
 The editor renders the **same bundled fonts** (`charStyleToFont` maps families to
-clones, `shared/editorFonts.ts` loads them as `FontFace`s), and **`fontMetrics`
-computes line heights from baked per-font ratios** rather than the live
-canvas/fontkit context, so the editor, the browser export, and the Node export all
+clones, `shared/editorFonts.ts` loads them as `FontFace`s), and **line heights
+come from the baked numbers of the font that the document names**
+(`naturalHeights.ts`) rather than the live canvas/fontkit context, so the editor, the browser export, and the Node export all
 paginate identically. See `FONTS.md` ("Pagination parity") for the why and how.
 
 ### pdfkit JPEG colorspace fix
@@ -96,8 +96,9 @@ pipeline above (no extra bundle, no `installMeasureHost()` dance).
 the original without them, `"accept"` the text with all of them, and `"keep"` writes them
 and the comments as Word's own. The toolbar's DOCX button keeps them in what it
 downloads; what `onSave` gets is up to `saveTracked`. A few can't be written:
-in paragraphs with content controls, in generated tables of contents, and in headers, footers
-and notes. The export's `warnings` say so, which `onSave` receives. A PDF shows the original:
+in generated tables of contents, headers, footers, notes and text boxes, nor changes in paragraphs
+with content controls other than form fields. Such changes are saved as accepted. The export's `warnings`
+say so, which `onSave` receives. A PDF shows the original:
 
 - **`exportDocx()` / `exportPdf()`** on the instance (and its `EditorHandle`) each
   resolve to a `Blob`. Wire your own button and `POST` the result anywhere. These
@@ -110,6 +111,25 @@ and notes. The export's `warnings` say so, which `onSave` receives. A PDF shows 
     await fetch("/api/documents", { method: "POST", body: blob });
   };
   ```
+
+- **`exportText("html" | "md" | "txt")`** (also File ▸ Export ▸ More) resolves to a `Blob` with the text as it is without
+  suggestions. All three have the numbers of lists and put footnotes and endnotes at the end; none has headers, footers or
+  page breaks. The web page is one file: CSS, pictures as `data:` addresses and equations as MathML are in it, and it asks
+  for nothing. Markdown is CommonMark with tables, `[^1]` notes and `$…$`; underline, sub- and superscript are HTML tags in
+  it, merged cells become empty ones, and of a picture only its description is written, because Markdown can only point at
+  files. Plain text has tabs between cells and a byte order mark. Text boxes are written where they are anchored, and other
+  shapes, charts and custom blocks are left out. The download from the menu doesn't go to `onSave`.
+
+- **`print()`** (also File ▸ Print and Ctrl+P, in read-only mode too) makes the PDF and opens the browser's
+  print dialog on it, in a hidden frame. Firefox and Safari don't allow that, so there the PDF opens in a new
+  tab: call `print()` straight from a click, or the browser blocks the tab. A Content-Security-Policy needs
+  `frame-src blob:` for the frame; without it the tab is used. `view.print: false` removes the button and the
+  shortcut.
+
+- **Outdated contents.** If a heading or caption has changed since the table of contents or a list of captions was
+  updated, the editor's own PDF and Print buttons ask first: "Update" or "Leave as it is". Somebody who can only read gets
+  a note instead. It asks once for each state. In a list that came with a .docx only what has changed since counts, because
+  such a list may differ from the headings on purpose. `exportPdf()` and `print()` don't ask.
 
 - **`onSave`** constructor option. When set, the toolbar's **Export (PDF / DOCX)**
   buttons hand the produced file to your callback (`SaveEvent`: `blob`, raw
@@ -132,7 +152,16 @@ available for fully custom flows.
 
 To **hide the built-in buttons** entirely (an embedder driving export from its own
 UI), set `view.exportPdf: false` and/or `view.exportDocx: false` — the Export group
-disappears when both are off, while `exportDocx()` / `exportPdf()` keep working.
+disappears when both are off, while `exportDocx()` / `exportPdf()` / `exportText()` keep
+working. `view.exportText` shows or hides "More" on its own.
+
+### What a PDF says about itself
+
+The title, author, subject and keywords are those of the Word file the document came from (`docProps/core.xml`). Without a
+title there, it is the first paragraph with the Title style, or else the first heading, and viewers show it in place of
+the file's name. The language is the one most of the text is in. Headings are the outline, links and the entries of a table
+of contents can be clicked, and text is written in reading order, so it can be selected and copied. The PDF has no
+structure tags (it is not PDF/UA).
 
 ## Bundling
 
@@ -148,14 +177,20 @@ Node-only dependency, so the browser worker never touches `fs`.
 - **CJK & complex scripts**: only Latin fonts are bundled, so CJK renders as tofu
   in the PDF (same east-asian-fonts gap as the importer; real reports are Latin).
 - **Pagination parity**: editor, browser export, and Node export paginate
-  identically — they share `charStyleToFont` + baked `fontMetrics` over the same
+  identically — they share `charStyleToFont` + baked line heights over the same
   bundled fonts (see `FONTS.md`). Not byte-identical: the browser and Node PDF
   *bytes* still differ slightly (pdfkit timestamp + zlib implementation), but the
   layout/page count is the same.
 - **Symbol/decorative fonts** (e.g. Symbol, Wingdings) fall back → `font-substituted`.
-- **Per-section bands on mid-document section breaks** aren't emitted (the
-  document section's bands are used) — mirrors the importer's `section-bands-flattened`.
-- **Column breaks** export best-effort for Word; not part of the round-trip oracle.
+- **Characters that a font lacks** come from its stand-ins, in the order of `standInsFor` in `fonts/clones.ts`. The canvas gets
+  the same list, so lines break alike. What no font has is drawn as □ → `character-missing`, whose `detail` lists the characters.
+- **Pictures in a PDF** are PNGs and JPEGs. In the browser, others that it can show (GIF, WebP, AVIF, BMP) are made into
+  those first, a moving one as its first picture. Node has nothing that reads them. A picture that can't be drawn is a box
+  → `image-format-unsupported`; one whose bytes aren't there → `image-unresolved`. The editor says so before the file is saved or printed.
+- **Letter spacing of joined letters** (Arabic) and of letters with marks: the letters are not moved apart; the text is
+  stretched to the width that the spacing gives it.
+- **Watermarks** are written as Word's own, into every header (one is added where there is none), so "Remove Watermark"
+  in Word finds them. A header that says the same as the previous section's is left out, which Word reads as linked to it.
 - **Browser PDF runtime** is verified end-to-end via Playwright (loads the editor,
   exports, checks page count & image colorspaces); the Node path is fully
   test-covered. DOCX is pure-JS and identical in both.

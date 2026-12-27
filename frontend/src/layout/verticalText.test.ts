@@ -1,14 +1,15 @@
 // Vertical cell text (issue #100, OOXML w:textDirection tbRl/btLr). A rotated cell
 // lays its text out in a swapped frame: the column auto-sizes NARROW (a stack of
-// line heights) while the row grows TALL (the wrapped text length), and the cell
+// line heights), the text is broken to the height of its row, and the cell
 // carries a `rotation` descriptor the paint/geometry layers use. These tests cover
 // the sizing and the caret/hit-test mapping through that rotation.
 import "./test-canvas-setup";
 
 import { describe, it, expect } from "vitest";
 import type { CharStyle, Document, Paragraph, ParaStyle, SectionProps, TableBlock, TableCell } from "@cw/shared";
+import { CUT_AS_IN_WORD } from "@cw/shared";
 import { createLayoutEngine } from "./engine";
-import { caretRect, hitTest, selectionRects } from "./geometry";
+import { caretRect, hitTest, positionOnAdjacentLine, selectionRects } from "./geometry";
 import type { PlacedTable, PlacedTableCell } from "./layoutTree";
 
 const CHAR: CharStyle = {
@@ -45,8 +46,9 @@ const layoutTable = (t: TableBlock): PlacedTable => {
 const HEADER = "Standings";
 
 describe("engine — vertical cell text sizing (w:textDirection)", () => {
-  it("auto-sizes a tbRl header column NARROW and its row TALL vs. horizontal", () => {
+  it("auto-sizes a tbRl header column NARROW, and leaves the row of a Word file no higher than a line", () => {
     const vertical = table([[cell(HEADER, { textDirection: "tbRl" }), cell("alpha")]], "autofitContents");
+    vertical.rows[0]!.props = { carried: { [CUT_AS_IN_WORD]: "" } };
     const horizontal = table([[cell(HEADER), cell("alpha")]], "autofitContents");
 
     const vt = layoutTable(vertical);
@@ -58,12 +60,50 @@ describe("engine — vertical cell text sizing (w:textDirection)", () => {
     // than the same word laid out horizontally.
     expect(vHeaderCol).toBeLessThan(hHeaderCol);
 
-    const vRow = vt.rows[0]!.height;
-    const hRow = ht.rows[0]!.height;
-    // ...and the row grows tall: the rotated text length now drives the row height.
-    expect(vRow).toBeGreaterThan(hRow);
-    // The vertical header is taller than it is wide (the whole point of rotation).
-    expect(vRow).toBeGreaterThan(vHeaderCol);
+    expect(vt.rows[0]!.height).toBe(ht.rows[0]!.height);
+  });
+
+  it("gives rows without a height 2 cm for vertical text, together if the cell is merged", () => {
+    expect(layoutTable(table([[cell("Hi", { textDirection: "btLr" }), cell("alpha")], [cell("b"), cell("c")]])).rows[0]!.height).toBeCloseTo(75.6 + 2 / 3); // with the line above it
+    const merged = layoutTable(table([[cell("Hi", { textDirection: "btLr", rowSpan: 2 }), cell("alpha")], [cell("beta")]]));
+    expect(merged.rows.map((r) => Math.round(r.height))).toEqual([38, 38]);
+  });
+
+  it("makes a column as wide as the lines of a text that is too long for one", () => {
+    const c = layoutTable(table([[cell("word ".repeat(60).trim(), { textDirection: "btLr" }), cell("alpha")]], "autofitContents")).rows[0]!.cells[0]!;
+    const { lines } = c.blocks[0]!;
+    expect(lines.length).toBeGreaterThan(1);
+    expect(lines.at(-1)!.y + lines.at(-1)!.height).toBeLessThanOrEqual(c.contentClip!.width + 0.5);
+  });
+
+  // What was stored before the text was broken to its row has no such mark: nothing of it is cut.
+  it.each([["tbRl", undefined], ["btLr", undefined], ["btLr", { value: 20, rule: "atLeast" }]] as const)("keeps all of the text readable in other documents (%s, height %o)", (dir, height) => {
+    for (const text of [HEADER, "A longer label that takes several lines", "Two words"]) {
+      for (const columns of [[0.1, 0.9], [0.04, 0.96]]) {
+        const label = cell(text, { textDirection: dir, vAlign: "center" });
+        label.blocks.push(para("and more"));
+        const t = table([[label, cell("alpha")]], "fixed");
+        t.colFractions = columns;
+        if (height) t.rows[0]!.props = { height };
+        const placed = layoutTable(t).rows[0]!.cells[0]!;
+        const lines = placed.blocks.flatMap((b) => b.lines.map((l) => ({ bottom: b.y + l.y + l.height, right: Math.max(...l.fragments.map((f) => f.x + f.width)), text: l.fragments.map((f) => f.text).join("") })));
+        expect(lines.every((l) => l.right <= placed.height)).toBe(true);
+        for (const word of `${text} and more`.split(" ")) expect(lines.some((l) => l.text.split(" ").includes(word))).toBe(true);
+        if (columns[0] === 0.1) expect(Math.max(...lines.map((l) => l.bottom))).toBeLessThanOrEqual(placed.width);
+      }
+    }
+  });
+
+  it("doesn't make a row higher in which the text can be read, or one of a set height", () => {
+    const row = (height: number, rule: "atLeast" | "exact"): number => {
+      const t = table([[cell("Two words", { textDirection: "btLr" }), cell("alpha")]]);
+      t.rows[0]!.props = { height: { value: height, rule } };
+      return layoutTable(t).rows[0]!.height;
+    };
+    const plain = table([[cell("alpha"), cell("alpha")]]);
+    plain.rows[0]!.props = { height: { value: 75.6, rule: "atLeast" } };
+    expect(row(75.6, "atLeast")).toBe(layoutTable(plain).rows[0]!.height);
+    expect(row(20, "exact")).toBeLessThan(25);
   });
 
   it("records a +90° (CW) rotation for tbRl and −90° (CCW) for btLr", () => {
@@ -109,6 +149,7 @@ describe("engine — vertical cell text sizing (w:textDirection)", () => {
 describe("geometry — caret/hit-test inside a rotated cell", () => {
   const build = (dir: "tbRl" | "btLr") => {
     const t = table([[cell(HEADER, { textDirection: dir }), cell("alpha")]], "autofitContents");
+    t.rows[0]!.props = { height: { value: 120, rule: "atLeast" } };
     const tree = createLayoutEngine().layout(doc([t]));
     let placed: PlacedTableCell | undefined;
     for (const pg of tree.pages) for (const pb of pg.blocks) if (pb.table) placed = pb.table.rows[0]!.cells[0]!;
@@ -176,5 +217,26 @@ describe("geometry — caret/hit-test inside a rotated cell", () => {
     const later = caretRect(tree, { blockId: paraId, offset: HEADER.length })!;
     // tbRl maps the text-advance axis to page-y, so a later offset sits lower.
     expect(later.y).toBeGreaterThan(first.y);
+  });
+
+  it.each(["tbRl", "btLr"] as const)("goes to the same place in the next line with the arrow keys, and out of the cell (%s)", (dir) => {
+    const label = cell("aaaa bbbb cccc dddd", { textDirection: dir });
+    const t = table([[cell("before")], [label], [cell("after")]]);
+    t.rows[1]!.props = { height: { value: 80, rule: "exact" } };
+    const tree = createLayoutEngine().layout(doc([t]));
+    const [before, turned, after] = tree.pages[0]!.blocks[0]!.table!.rows.map((r) => r.cells[0]!.blocks[0]!);
+    const [first, second] = turned!.lines;
+    const starts = [first, second].map((l) => l!.fragments[0]!.startOffset);
+    const at = (offset: number) => ({ blockId: turned!.blockId, offset });
+    for (const along of [0, 2]) {
+      const down = positionOnAdjacentLine(tree, at(along), "down", undefined)!;
+      expect(down.position).toEqual(at(starts[1]! + along));
+      expect(positionOnAdjacentLine(tree, down.position, "up", down.goalX)!.position).toEqual(at(along));
+    }
+    expect(positionOnAdjacentLine(tree, { blockId: before!.blockId, offset: 3 }, "down", undefined)!.position).toEqual(at(0));
+    let out = positionOnAdjacentLine(tree, at(2), "down", undefined)!;
+    while (out.position.blockId === turned!.blockId) out = positionOnAdjacentLine(tree, out.position, "down", out.goalX)!;
+    expect(out.position.blockId).toBe(after!.blockId);
+    expect(positionOnAdjacentLine(tree, { blockId: after!.blockId, offset: 3 }, "up", undefined)!.position.blockId).toBe(turned!.blockId);
   });
 });

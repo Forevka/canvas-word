@@ -97,6 +97,8 @@ export interface Suggestion {
   id: string;                 // client-minted, globally unique (freshId)
   kind: SuggestionKind;
   anchor: ReviewAnchor;       // covers text PRESENT in the doc (see the invariant)
+  parts?: ReviewAnchor[];     // where its text is, if there is other text between (§5.1)
+  exact?: boolean;            // insert, delete: grows only by text that says it is part of it (§5.1)
   author: UserInfo;           // attribution; embedder owns identity (same as Change.userId)
   createdAt: number;          // wall-clock ms; display/sort only
 
@@ -122,6 +124,7 @@ export interface Comment {
 export interface CommentThread {
   id: string;
   anchor: ReviewAnchor;       // highlighted span; start===end ⇒ point comment
+  lost?: LostPlaces;          // where its ends were in text that is gone (§5.1)
   status: "open" | "resolved";
   comments: Comment[];        // ordered; comments[0] is the root
 }
@@ -200,6 +203,49 @@ zero-length deletion suggestions (their text got removed by a real edit), and
 relocate comment anchors whose block was removed to the neighbor position
 `mapPosition` returned (bookmarks collapse this way on `removeBlock`, ops.ts:543).
 
+**A comment returns to its words with the text.** A position alone doesn't know them any more: when its
+text is deleted, both ends come together, and with its paragraph it goes to the neighbour. So a
+`MapPosition` also says which op it is of and what reverses that (`edit`), and `mapPlace`
+(`review/places.ts`) notes in `lost` where an end was: in which paragraph, how far into it or into
+what was deleted, and checksums of up to eight characters around, no text. The note is used up when
+the same text is put back: by an `insertRuns` with `back`, which only undoing a deletion makes, or by
+any op that brings the paragraph. If somebody changed the text on one side of the place meanwhile, the
+other side is enough. It doesn't matter who undoes or refuses the deletion, or what was
+typed meanwhile. Everybody goes through the same log, so clients, the stored layer and those who
+come later get the same. Bookmarks do the same, with `lost` in their range.
+
+- An op that was on its way while others deleted its text on the server before the last checkpoint is
+  moved without the text around being known; then the length of what was deleted has to be the same.
+- When two people delete overlapping text at the same moment and only one undoes it, a comment
+  can be on a part of the words that came back.
+- An older editor shows such a comment at a point until it loads the document again.
+
+**Text typed right behind a suggestion, or within it, is no part of it.** Moved like a bookmark, a
+suggestion would take it in: delete "30 days", type "60 days" behind it, and accepting the deletion
+took both. So `mapSuggestion` leaves the end where it is, and text within divides the suggestion:
+`anchor` still goes from its start to its end, `parts` says which stretches are its own. Always read
+them with `rangesOf(s)`, not `s.anchor`.
+
+An insertion does grow as its author types on. That can't be told from the position, and must come
+out the same for everybody in whatever order things arrive, so the op says it: `suggestion` on an
+`insertText` or `insertRuns` is the id of the insertion that the text is part of. `intercept` sets it,
+and `unsuggested` does for text that its author puts in the middle of it without suggesting.
+
+- Editors before protocol 2 don't set `suggestion`, and expect their insertions to grow. Records
+  that a new editor made have `exact`; one without it still takes in text whose op says nothing, if it is an
+  insertion. A deletion never does.
+- A range never goes over several paragraphs: dividing one gives each half its own, also for a
+  format, so that nothing moved or put in between becomes part of it. Older versions stored one
+  range over all of them; `byParagraph` divides it when the review is loaded.
+- An older editor moves `anchor` and leaves `parts` as they are. When the two don't fit each other,
+  `rangesOf` goes by the anchor.
+- Suggestions stored before have grown already. `untangled` takes out of them what somebody suggested
+  there later. Text that was typed there without suggesting can't be told apart any more.
+- Changes of formatting and comments keep growing, which takes no text away.
+
+Undoing an edit that took text from a suggestion puts the text back, and the suggestion as it was
+(`cutBy`), unless somebody else has decided on it meanwhile.
+
 ### 5.2 Suggestion mode — a transaction transformer
 A pure function wraps `commit`. Mode **off** → identity; mode **on** → rewrites the
 transaction so destructive edits become overlay records:
@@ -217,29 +263,102 @@ export function intercept(
 Per-op rewrite rules:
 
 - **insertText / insertRuns** → applied unchanged; emit `addSuggestion{insert}`
-  over the inserted range (or `growSuggestion` if the caret abuts the author's own
-  open insert run → contiguous typing is one record).
+  over the inserted range, or none if it is within or right behind the author's own insertion,
+  which it then names (`suggestion`, §5.1) → contiguous typing is one record.
 - **deleteRange** → **not** applied as a destructive delete. Partition the range:
   - sub-ranges inside *this author's own pending insertion* → really deleted
     (`deleteRange` kept in `core`) and that insertion record trimmed (you can
     hard-delete what was never original);
   - sub-ranges of original / others' text → **no core op**; emit
-    `addSuggestion{delete}` over them. Caret moves to range start; text stays.
-- **setParaStyle / char-style (setRuns over a range)** → applied; emit
-  `addSuggestion{format, patch, inverse}`.
+    `addSuggestion{delete}` over them. Caret moves to range start; text stays. With Delete
+    the caret goes behind it (`selectionIfKept`). Going on with a key makes the record longer
+    instead of adding one for each letter.
+- **char-style (setRuns over a range)** → applied; emit
+  `addSuggestion{format, patch, inverse}` for each stretch that changed in the same way, so
+  that mixed text gets the look of each word back. They have one `groupId`.
+- **setRuns that only changes case** → the words that change are deleted and written anew in
+  front of that, as two suggestions.
+- **setSectionProps, and a setParaStyle that changes `sectionBreak`, `pageBreakBefore` or
+  `columnBreakBefore`** → applied; emit `addSuggestion{structural}` with that part of the op
+  and its inverse (`shared/src/review/pageLayout.ts`). See "Page layout" below.
+- **The rest of setParaStyle** (style, alignment, indents, spacing, lists, borders) → the same,
+  with a record of its own. None for a paragraph that the author has suggested as well.
+- **Everything else** (formatting of tables, objects) → applied and not
+  recorded. If nothing of a transaction was recorded, `intercept` returns `untracked`, and
+  the editor says so once each time suggesting is switched on.
 - **splitParagraph / mergeParagraphs / insertBlock / removeBlock /
   insert·removeTableRow / insert·removeTableColumn** → applied unchanged (doc
   stays live) and emit `addSuggestion{structural, structural:{op, inverse,
   blockId}}`. The exact inverse is harvested from `applyOp` at intercept time.
-  Accept drops the record; reject re-applies the stored inverse. The record hangs
-  on `blockId` (the created/merged/removed block, or the host table) and is GC'd
-  when that block no longer exists. Paint marks it with a block-level change-bar
-  (no text range to highlight).
+  Accept drops the record; reject re-applies the stored inverse, at the place where
+  its subject is now. For a column, the inverse holds the whole table as it was: reject
+  takes only the column from it (`lineTakenBack`). So it is for a row where a merged cell is in the
+  way: that is a `setTableStructure` whose `change` names the row (PROTOCOL.md). Merging and
+  dividing cells isn't recorded. A deleted row has the ids of the cells above and below it
+  (`beside`), so it comes back between them, each cell in its column. The record hangs
+  on `blockId` (the created or merged block, the host table, or what is next to a removed
+  block, with `was` for the side; `ends` has the paragraphs that got its end since, by being
+  divided or joined, so that rejecting puts a break or a paragraph back there). It stays when that block goes, since rejecting another
+  suggestion can bring the block back; until then `shownSuggestions` leaves it out. Paint marks
+  it with a block-level change-bar (no text range to highlight). A removed block isn't in the
+  document, but the page shows it (§5.3); a removed column only has a short line in the margin. `suggestionCards`
+  (`review/describe.ts`) gives the Review pane its text from the inverse, a name for each card, and their order. Suggestions
+  in the text of a removed block, row or column stay in the layer with their anchors, hidden
+  (`shownSuggestions`), and are there again once rejecting or undoing brings the text back. Where one
+  also covers text on the page, accept and reject settle that part and leave the rest. Settling ends
+  with numbering the notes again, if others are left than before (`renumberedNotes`).
+
+**Moved pages.** Moving a page is one suggestion in the pane, "Page layout" as well. Rejecting it
+moves the blocks back with the text they have by then. Where an older editor made the suggestion,
+a move is known by the same block going and coming in one step. In general, once structural
+changes are undone, a text record only deletes what is still its own text (`settle`).
+
+**Known limits when several people work on a table or page at once.** Text typed into a row or
+column at the moment somebody deletes it doesn't come back when that deletion is rejected. When
+somebody divides a paragraph on a page whose move was only suggested, rejecting the move leaves
+the second half at the new place.
+
+**Known limits of moves.** One rejected move goes back to its place, and so do several, all at once or
+from the newest to the oldest. Where they are about the same paragraphs, rejecting them in another
+order can leave a paragraph elsewhere: its neighbours then are at their old places, and no longer next
+to each other. No text is lost. When a section at the end of the document was moved away, accepting
+that in Word leaves an empty paragraph, as Word can't do without the last one.
+
+**Page layout.** Enter at the end of a section divides the paragraph and moves the break to
+the second half, so only all of it together makes sense: `settledWith` accepts and rejects
+the structural records of such a group as one, and the Review pane shows them as one, "Page
+layout". Rejecting takes back, property by property, what the suggestion changed and nobody
+has changed since; a colleague's new margins stay. A break is where the end of its paragraph is
+now. Rejecting one also takes what it had set out of the later ones (`withoutRejected`), or
+rejecting those would bring it back. An editor of an earlier version applies the stored
+inverses, newest first, which gives the same as long as nobody changed the section meanwhile.
+
+Rejecting everything gives the document as it was, and so does rejecting one after the other,
+the newest first. In another order, single suggestions that build on each other can leave a
+paragraph divided elsewhere or a break behind; so can typing between two joins of the
+same paragraph that is then deleted. `pageLayout.test.ts` holds the first to random edits.
+
+**One deletion is one suggestion.** Deleting from one paragraph to another makes a record for each
+piece of text, each paragraph and each join. `settledWith` accepts and rejects them as one, and the
+Review pane shows one card: put back one at a time, the paragraphs could come in another order.
+What was typed instead stays a suggestion of its own. Records stored without a `groupId` go
+together by author and time. Those read from a .docx don't, since Word's times are too coarse,
+so there each paragraph has its card.
+
+**Formatting.** What one step did to the look of a paragraph and of its text, as making it a
+heading does, is one change: `settledWith` accepts and rejects the records of a group in one
+paragraph together, and the pane shows them as one, "Formatting". As with page layout,
+rejecting leaves what somebody has changed since.
+
+**Struck text** is still in the document, but for keys and Find it is gone (`struckIn`): while
+suggesting, Delete and Backspace pass over it, and in every mode Find and Replace don't find
+it. For the keys, `EditorState.review` is set while suggesting. Commands that would otherwise change text or notes
+in a way that can't be suggested (deleting a note, pasting over cells) look at that too.
 
 **Multi-op transactions (paste, cross-paragraph delete)** are decomposed: each op
 routes through the SAME per-op logic against a *running* doc + review, and all
-records from one transaction share a `groupId` so the whole action
-accepts/rejects as a unit (cases in §8). Coordinate drift is handled as the commit
+records from one transaction share a `groupId`, by which `settledWith` knows what belongs
+together (cases in §8). Coordinate drift is handled as the commit
 pipeline does: ops apply in sequence, and each already-emitted record's anchor
 rebases forward through the later ops' position-mappers. A record is never rebased
 through the op that created it — its anchor is already in that op's
@@ -263,11 +382,29 @@ paint.setReviewDecorations(decorate(review, tree, scope()));
 - **insertion** → colored underline on covered fragments (author color);
 - **deletion** → colored strikethrough on covered fragments;
 - **comment** → highlight band under the span + a margin gutter pin;
-- **change bar** → a vertical rule in the margin for any line a suggestion touches.
+- **change bar** → a vertical rule in the margin for any line a suggestion touches;
+- **new table or table row** → a bar beside it, its text underlined, and an underlined "¶" in its empty cells.
 
 These are **paint-only** and metric-neutral (underline/strike/highlight don't
 change line breaking), so a suggestion triggers repaint, not relayout — like
 search highlights. Measurement, pagination, export are untouched.
+
+**Deleted paragraphs, tables, pictures and rows** are not in the document any more, and are shown
+struck through where they were, so that nothing moves when they are deleted (`review/deletedView.ts`):
+- What comes where is worked out by rejecting the deletions in a copy (`withDeleted`), in small
+  groups of blocks that depend on each other. A group is only worked out again when its blocks or
+  records change, so typing doesn't pay for it.
+- The engine lays out the document with copies of the deleted blocks in it (`LayoutOptions.arrange`), and paragraphs
+  that were joined divided again. Then the copies go from `page.blocks` to `page.struck`, and the rest gets
+  the ids, offsets and row numbers of the document. So the caret, selection, Find, copying and
+  counting never meet a deleted block. Only the painter, `decorate` and `struckAt` (clicking one selects its
+  suggestion) read `page.struck`.
+- `getLayoutTree()` is what is on the screen. `getDocumentPages()` is the layout without deleted blocks, for page
+  numbers in a table of contents, in exports and in Organize pages.
+- A deleted list item has the number it had before the suggestions, struck through, as in Word, and those
+  after it are numbered as if it were gone. A deleted column isn't shown. Nor are deleted blocks in headers,
+  footers, notes and text boxes, and paragraphs that were joined there aren't shown divided.
+- Records of other people's changes come one by one, and are drawn together (`review/together.ts`).
 
 ### 5.4 Sync — a second, independent channel
 Core ops sync via `SyncClient` (Jupiter/ShareDB). ReviewOps ride a parallel
@@ -401,6 +538,18 @@ pattern. `view` reuses the existing readonly chrome-hiding path.
   - *Export* (`exportReview.ts`): put structural deletions back, since a Word file still has them;
     put bookmarks where the suggestions and comments are; write that; turn the bookmarks into
     `w:ins`, `w:del`, `w:rPrChange` and comments.
+    What was moved has the same id at both places, so the copy at the new place gets other ids, and its
+    own footnotes, before the old one is put back. It is a `w:moveFrom` and `w:moveTo` only while both
+    have the same text: refusing a move in Word keeps what was done to the text at the new place.
+    There are no bookmarks at a picture, text box or equation, so a paragraph stands in front of it to
+    hold one, in both directions. What Word can't track is written as accepted, with a warning: it must
+    never come back into the document without a mark.
+    Of paragraphs that become one, Word keeps the format of the last, and the editor that of the first.
+    So the last gets the format it should have, and the old one as `w:pPrChange`. Nor can Word remove
+    the end of the last paragraph: when that came or went, the end of the one before is marked instead.
+    A changed link is written as text that was deleted and added. Never track only the field around it:
+    Word removes the text with it when that is refused.
+    All of this was tried in Word itself; `word.ts` knows about text only.
   - What Word would give for accept-all and reject-all is worked out from the XML alone in
     `word.ts`, and the tests hold both sides to it.
 
@@ -412,10 +561,11 @@ pattern. `view` reuses the existing readonly chrome-hiding path.
   table row/column add/remove (§5.2). A `structural` record carries the applied
   `op` + its exact `inverse` (from `applyOp` at intercept time) + the `blockId` it
   hangs on; accept drops the record, reject re-applies the inverse. It is
-  block-keyed (its degenerate point anchor still rides `mapPosition`) and GC'd by
-  block existence (`gcStructuralReviewLayer`), not by anchor collapse.
+  block-keyed (its degenerate point anchor still rides `mapPosition`) and isn't GC'd: where
+  its block is gone it isn't shown (`shownSuggestions`, §5.2).
   `acceptAll`/`rejectAll` resolve structural records newest-first (reverse
-  application order — a paste's split then insert unwinds correctly) before the
+  application order — a paste's split then insert unwinds correctly; of those with one
+  time, as older versions stored them, the later in the list first: `newestFirst`) before the
   positionally-folded text records, against a running doc so structural and text
   rejects compose.
 - **Tracked paste & cross-paragraph delete** — decomposed per-op, bundled under
@@ -463,6 +613,8 @@ ed.addComment(body: string): string;               // anchors to current selecti
 ed.replyToComment(threadId, body): void;
 ed.resolveThread(threadId, resolved = true): void;
 ed.exportDocx({ tracked?: "reject" | "accept" | "keep" }): Promise<Blob>; // §7; default "reject"
+ed.compareWith(other: Document | ArrayBuffer | File): Promise<CompareResult>; // §10
+//   → { changes: CompareChange[], exportDocx(): Promise<Blob>, close(): void }
 
 // events (added to WordCanvasEventMap)
 ed.on("suggestionAdded",  ({ suggestion }) => …);
@@ -474,3 +626,28 @@ ed.on("modeChanged",      ({ mode }) => …);         // edit | suggest | view
 
 All of it is additive: existing constructor options, events, and the core
 document model are unchanged.
+
+---
+
+## 10. Comparing two documents
+
+Review ▸ Compare, "Compare with now" on an old version, and `ed.compareWith(other)` show what is
+different between two documents. That has no part in the review layer: the result is a document of
+its own, shown read-only over the editor, and nothing in it can be accepted.
+
+- `compareDocuments(before, after)` (`shared/src/compare`) gives one document that has everything of
+  both, a list of `changes` as a person would count them, and `marks` that say what in the document
+  came or went. The model is Word's: text is there or not, and so is the end of each paragraph. Drop
+  what came and the first version is left; drop what went and it is the second. The tests hold it
+  to that with random edits.
+- Paragraphs, rows and notes are paired first, by equal text and then by how many words they share
+  (`align.ts`); then words within a pair (`text.ts`). A paragraph of three words or more that is
+  gone in one place and new in another was moved. Fields whose result changes by itself, such as
+  page numbers and dates, are compared by what they show, not by the number of the day.
+- `frontend/src/compare` runs that in a worker, draws the marks (`draw.ts`), and lists the changes.
+- For Word, `review/ooxml/compared.ts` hands the marks to the same bookmark trick as in §7, in
+  headers, footers and notes as well, with `w:moveFrom`/`w:moveTo` and `w:pPrChange`.
+- What Word has no tracked change for is listed, and left as in the newer version in the file: how a
+  table or a picture looks, page setup, a new table of contents. A table whose number of columns
+  changed counts as one that went and one that came, and so does one with merged cells and other
+  rows. Text in shapes is not compared word by word.

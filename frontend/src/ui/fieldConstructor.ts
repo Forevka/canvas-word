@@ -4,7 +4,9 @@
 // the FieldSpec into ops (insertFieldCmd / editFieldCmd). Pure presentation.
 
 import type { CharStyle, FieldSpec, IfOp, PageNumFmt, Run } from "@cw/shared";
-import { evaluateIf, formatFieldDate } from "@cw/shared";
+import { evaluateIf, formatFieldDate, mergeFieldLabel } from "@cw/shared";
+import { isReference } from "../features";
+import { dateExample, dateForms, ownLocale } from "./dateForms";
 import { createDialogShell } from "./dialogShell";
 import type { SurfaceManager } from "./surfaceManager";
 
@@ -12,7 +14,7 @@ export interface FieldConstructorOptions {
   /** The owning editor's surface manager. */
   surfaces: SurfaceManager;
   /** Pre-fill for editing an existing field; omit to insert a new one. */
-  initial?: FieldSpec;
+  initial?: ConstructedSpec;
   /** Bookmark names in the document — the targets a REF/PAGEREF can point at. When
    *  empty, the cross-reference types are offered but explain that none exist yet. */
   bookmarks?: string[];
@@ -20,6 +22,10 @@ export interface FieldConstructorOptions {
   baseStyle: CharStyle;
   /** "now" for the DATE/TIME preview. */
   now?: Date;
+  /** The first heading of each level (index 0: Heading 1), for the preview of a chapter's name. */
+  headings?: readonly (string | undefined)[];
+  /** Whether to offer cross-references. Default true. */
+  references?: boolean;
   onApply: (spec: FieldSpec) => void;
   /** Paint the result preview into `host` in the document's real font (via a child
    *  document) instead of plain text. Reuses `host` across refreshes. */
@@ -32,18 +38,21 @@ export interface FieldConstructorHandle {
   close(): void;
 }
 
-type FieldType = FieldSpec["type"];
+/** Captions and what refers to them have dialogs of their own (referenceDialogs.ts). */
+export type ConstructedSpec = Exclude<FieldSpec, { type: "SEQ" | "NOTEREF" }>;
+type FieldType = ConstructedSpec["type"];
 
 const TYPES: { value: FieldType; label: string }[] = [
-  { value: "PAGE", label: "Page number (PAGE)" },
-  { value: "NUMPAGES", label: "Total pages (NUMPAGES)" },
-  { value: "DATE", label: "Date (DATE)" },
-  { value: "TIME", label: "Time (TIME)" },
-  { value: "IF", label: "Conditional (IF)" },
-  { value: "REF", label: "Cross-reference — text (REF)" },
-  { value: "PAGEREF", label: "Cross-reference — page (PAGEREF)" },
+  { value: "PAGE", label: "Page number" },
+  { value: "NUMPAGES", label: "Number of pages" },
+  { value: "STYLEREF", label: "Chapter name" },
+  { value: "DATE", label: "Today's date" },
+  { value: "TIME", label: "Time now" },
+  { value: "IF", label: "Text that depends on a condition" },
+  { value: "REF", label: "Cross-reference: the text" },
+  { value: "PAGEREF", label: "Cross-reference: the page" },
 ];
-const NUM_FMTS: { value: PageNumFmt; label: string }[] = [
+export const NUM_FMTS: { value: PageNumFmt; label: string }[] = [
   { value: "arabic", label: "1, 2, 3" },
   { value: "roman", label: "i, ii, iii" },
   { value: "Roman", label: "I, II, III" },
@@ -51,7 +60,6 @@ const NUM_FMTS: { value: PageNumFmt; label: string }[] = [
   { value: "Alpha", label: "A, B, C" },
 ];
 const IF_OPS: IfOp[] = ["=", "<>", "<", ">", "<=", ">="];
-const DATE_PRESETS = ["M/d/yyyy", "MMMM d, yyyy", "dddd, MMMM d, yyyy", "yyyy-MM-dd"];
 const TIME_PRESETS = ["h:mm AM/PM", "HH:mm", "h:mm:ss AM/PM"];
 
 const CSS = `
@@ -82,7 +90,9 @@ const CSS = `
 .cw-fc-btn.primary{border-color:#1a73e8;background:#1a73e8;color:#fff;}
 .cw-fc-btn.primary:hover{background:#1864cc;}
 .cw-fc-btn:disabled{opacity:.5;cursor:not-allowed;}
-.cw-fc-btn.primary:disabled:hover{background:#1a73e8;}`;
+.cw-fc-btn.primary:disabled:hover{background:#1a73e8;}
+@media (max-width:560px){.cw-fc-body{flex-direction:column;overflow:auto;}.cw-fc-left{overflow:visible;}
+  .cw-fc-right{flex:none;border-left:0;border-top:1px solid #e6e8eb;}}`;
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
@@ -122,7 +132,7 @@ export function showFieldConstructor(opts: FieldConstructorOptions): FieldConstr
 
   // Type picker
   const typeSel = el("select");
-  for (const t of TYPES) typeSel.append(option(t.value, t.label));
+  for (const t of TYPES) if (opts.references !== false || !isReference(t.value)) typeSel.append(option(t.value, t.label));
   typeSel.value = opts.initial?.type ?? "PAGE";
   left.append(labelled("Field type", typeSel));
 
@@ -135,36 +145,64 @@ export function showFieldConstructor(opts: FieldConstructorOptions): FieldConstr
   right.append(prevTitle, prev, note);
 
   // --- per-type form builders. Each returns a readSpec() closure. -------------
-  let readSpec: () => FieldSpec = () => ({ type: "PAGE", numFmt: "arabic" });
+  let readSpec: () => ConstructedSpec = () => ({ type: "PAGE" });
 
-  const numFmtForm = (type: "PAGE" | "NUMPAGES"): (() => FieldSpec) => {
+  const numFmtForm = (type: "PAGE" | "NUMPAGES"): (() => ConstructedSpec) => {
     const sel = el("select");
+    if (type === "PAGE") sel.append(option("", "As set in Page layout"));
     for (const f of NUM_FMTS) sel.append(option(f.value, f.label));
     const init = opts.initial;
-    sel.value = (init && (init.type === "PAGE" || init.type === "NUMPAGES") && init.numFmt) || "arabic";
+    sel.value = (init && (init.type === "PAGE" || init.type === "NUMPAGES") && init.numFmt) || (type === "PAGE" ? "" : "arabic");
     sel.addEventListener("change", refresh);
     formHost.append(labelled("Number format", sel));
-    return () => ({ type, numFmt: sel.value as PageNumFmt });
+    const ofSection = type === "NUMPAGES" && init?.type === "NUMPAGES" && init.ofSection ? { ofSection: true as const } : {};
+    return () => ({ type, ...(sel.value ? { numFmt: sel.value as PageNumFmt } : {}), ...ofSection });
   };
 
-  const dateForm = (type: "DATE" | "TIME"): (() => FieldSpec) => {
+  const chapterForm = (): (() => ConstructedSpec) => {
+    const init = opts.initial?.type === "STYLEREF" ? opts.initial : undefined;
+    const level = el("select");
+    if (init?.style) level.append(option("0", init.style));
+    for (let i = 1; i <= 9; i++) level.append(option(String(i), `Heading ${i}`));
+    level.value = String(init?.level ?? 1);
+    const show = el("select");
+    show.append(option("", "Its name"), option("number", "Its number"));
+    // What a Word file asks for stays, unless another is chosen.
+    if (init?.show === "fullNumber" || init?.show === "relativeNumber") show.append(option(init.show, "Its full number"));
+    if (init?.show === "position") show.append(option(init.show, "Above or below"));
+    show.value = init?.show ?? "";
+    const which = el("select");
+    which.append(option("", "The first on the page"), option("last", "The last on the page"));
+    which.value = init?.last ? "last" : "";
+    for (const s of [level, show, which]) s.addEventListener("change", refresh);
+    formHost.append(labelled("Chapters start with", level), labelled("Show", show), labelled("If a page has several", which));
+    return () => ({
+      type: "STYLEREF", level: Number(level.value),
+      ...(level.value === "0" ? { style: init!.style! } : {}),
+      ...(show.value ? { show: show.value as NonNullable<Extract<FieldSpec, { type: "STYLEREF" }>["show"]> } : {}),
+      ...(which.value ? { last: true as const } : {}),
+    });
+  };
+
+  const dateForm = (type: "DATE" | "TIME"): (() => ConstructedSpec) => {
     const input = el("input");
     input.type = "text";
     const init = opts.initial;
-    input.value = (init && (init.type === "DATE" || init.type === "TIME") && init.format) || (type === "DATE" ? "M/d/yyyy" : "h:mm AM/PM");
+    const dates = dateForms(ownLocale());
+    input.value = (init && (init.type === "DATE" || init.type === "TIME") && init.format) || (type === "DATE" ? dates[0]! : "h:mm AM/PM");
     input.addEventListener("input", refresh);
     const presets = el("div", "cw-fc-presets");
-    for (const p of type === "DATE" ? DATE_PRESETS : TIME_PRESETS) {
-      const chip = el("button", "cw-fc-chip", p);
+    for (const p of type === "DATE" ? dates : TIME_PRESETS) {
+      const chip = el("button", "cw-fc-chip", dateExample(p, ownLocale(), now));
       chip.type = "button";
       chip.addEventListener("click", () => { input.value = p; refresh(); });
       presets.append(chip);
     }
-    formHost.append(labelled("Format (Word \\@ picture)", input), presets);
+    formHost.append(labelled(type === "DATE" ? "Written as (d day, MMMM month, yyyy year)" : "Written as (HH or h hour, mm minute)", input), presets);
     return () => ({ type, format: input.value });
   };
 
-  const ifForm = (): (() => FieldSpec) => {
+  const ifForm = (): (() => ConstructedSpec) => {
     const a = el("input"); a.type = "text"; a.placeholder = "e.g. 1";
     const opSel = el("select");
     for (const o of IF_OPS) opSel.append(option(o, o));
@@ -188,7 +226,7 @@ export function showFieldConstructor(opts: FieldConstructorOptions): FieldConstr
     });
   };
 
-  const refForm = (type: "REF" | "PAGEREF"): (() => FieldSpec) => {
+  const refForm = (type: "REF" | "PAGEREF"): (() => ConstructedSpec) => {
     const bookmarks = opts.bookmarks ?? [];
     const sel = el("select");
     for (const b of bookmarks) sel.append(option(b, b));
@@ -219,6 +257,7 @@ export function showFieldConstructor(opts: FieldConstructorOptions): FieldConstr
     const type = typeSel.value as FieldType;
     readSpec =
       type === "PAGE" || type === "NUMPAGES" ? numFmtForm(type)
+      : type === "STYLEREF" ? chapterForm()
       : type === "DATE" || type === "TIME" ? dateForm(type)
       : type === "REF" || type === "PAGEREF" ? refForm(type)
       : ifForm();
@@ -227,19 +266,25 @@ export function showFieldConstructor(opts: FieldConstructorOptions): FieldConstr
 
   // The field result as styled runs. PAGE/NUMPAGES use sample values (the dialog
   // has no pagination context); DATE/TIME/IF are materialized from the spec.
-  const resultRuns = (spec: FieldSpec): Run[] => {
+  const resultRuns = (spec: ConstructedSpec): Run[] => {
     switch (spec.type) {
       case "PAGE":
         return [{ text: "1", style: { ...opts.baseStyle } }];
       case "NUMPAGES":
         return [{ text: "12", style: { ...opts.baseStyle } }];
+      case "STYLEREF":
+        return [{ text: spec.show ? "1" : opts.headings?.[spec.level - 1] || "Name of the chapter", style: { ...opts.baseStyle } }];
       case "DATE":
       case "TIME":
-        return [{ text: formatFieldDate(now, spec.format) || "(empty format)", style: { ...opts.baseStyle } }];
+        return [{ text: formatFieldDate(now, spec.format, ownLocale()) || "(empty format)", style: { ...opts.baseStyle } }];
       case "REF":
         return [{ text: spec.bookmark || "(no bookmark)", style: { ...opts.baseStyle } }];
       case "PAGEREF":
         return [{ text: spec.bookmark ? "1" : "(no bookmark)", style: { ...opts.baseStyle } }];
+      case "CITATION":
+        return [];
+      case "MERGEFIELD":
+        return [{ text: mergeFieldLabel(spec.name), style: { ...opts.baseStyle } }];
       default: {
         const runs = evaluateIf(spec);
         return runs.length ? runs : [{ text: "(empty)", style: { ...opts.baseStyle } }];
@@ -254,12 +299,15 @@ export function showFieldConstructor(opts: FieldConstructorOptions): FieldConstr
     if (opts.renderResult) opts.renderResult(prev, runs);
     else prev.textContent = runs.map((r) => r.text).join("") || "(empty)";
     note.textContent =
-      spec.type === "PAGE" ? "Live — resolves to the current page per page (i, I, a, A per format)."
-      : spec.type === "NUMPAGES" ? "Live — resolves to the document's total page count."
-      : spec.type === "DATE" || spec.type === "TIME" ? "Materialized now; refresh with Update Field."
-      : spec.type === "REF" ? "Shows the bookmarked text; refresh with Update Field."
-      : spec.type === "PAGEREF" ? "Shows the bookmark's page number; refresh with Update Field."
-      : "Materialized from the comparison; refresh with Update Field.";
+      spec.type === "PAGE" ? "Each page shows its own number."
+      : spec.type === "NUMPAGES" ? "Always the number of pages the document has."
+      : spec.type === "STYLEREF" ? (spec.level > 0 && opts.headings && !opts.headings[spec.level - 1]
+        ? `No text has the style Heading ${spec.level} yet. The name is there once some has.`
+        : "In a header or footer, each page shows its own chapter.")
+      : spec.type === "DATE" || spec.type === "TIME" ? "Put in as it is now. Right-click it and choose Update Field to bring it up to date."
+      : spec.type === "REF" ? "Shows the bookmarked text. Update Field brings it up to date."
+      : spec.type === "PAGEREF" ? "Shows the page of the bookmark. Update Field brings it up to date."
+      : "Worked out now. Update Field works it out again.";
     // A cross-reference with no target bookmark can't be inserted.
     const noTarget = (spec.type === "REF" || spec.type === "PAGEREF") && spec.bookmark === "";
     apply.disabled = noTarget;

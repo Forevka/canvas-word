@@ -11,6 +11,7 @@ import type {
   Document,
   FieldDef,
   ImageBlock,
+  ParaBorders,
   Paragraph,
   ParaStyle,
   SectionProps,
@@ -21,8 +22,9 @@ import type {
 import { createLayoutEngine, effectiveSection, resolveSections } from "./engine";
 import { parseMathml } from "../mathml/parse";
 import { gridColumnCount, effectiveFractions, defaultListDefinition } from "@cw/shared";
-import { hitTestObject, hitTestSelectableObject, spaceMarkXs } from "./geometry";
+import { caretRect, hitTestObject, hitTestSelectableObject, spaceMarkXs } from "./geometry";
 import type { PlacedBlock } from "./layoutTree";
+import { charStyleToFont, measureTextWidth } from "./metrics";
 
 // --- builders -------------------------------------------------------------
 
@@ -70,6 +72,7 @@ const cell = (text: string, extra: Partial<TableCell> = {}): TableCell => ({
 
 const table = (rows: TableCell[][], colFractions?: number[]): TableBlock => ({
   kind: "table",
+  defaultBorders: {},
   id: fresh(),
   revision: 0,
   rows: rows.map((cells) => ({ cells })),
@@ -226,8 +229,8 @@ describe("engine — contextual spacing", () => {
     const a = para("a", opts), b = para("b", opts);
     const tree = layout(doc([a, b]));
     const gap = placedOf(tree, b.id)!.pb.y - placedOf(tree, a.id)!.pb.y;
-    // No flag: a.after (20) + b.before (20) on top of the line advance.
-    expect(gap).toBe(lineAdvance() + 40);
+    // No flag: the larger of a.after (20) and b.before (20) on top of the line advance.
+    expect(gap).toBe(lineAdvance() + 20);
   });
 
   it("does not collapse against a paragraph of a different style", () => {
@@ -235,8 +238,8 @@ describe("engine — contextual spacing", () => {
     const b = para("b", { spaceBeforePx: 20, contextualSpacing: true, namedStyle: "Body" });
     const tree = layout(doc([a, b]));
     const gap = placedOf(tree, b.id)!.pb.y - placedOf(tree, a.id)!.pb.y;
-    // Different namedStyle → suppression doesn't apply; both spacings remain.
-    expect(gap).toBe(lineAdvance() + 40);
+    // Different namedStyle → suppression doesn't apply; the space between them remains.
+    expect(gap).toBe(lineAdvance() + 20);
   });
 });
 
@@ -305,7 +308,7 @@ describe("engine — vertical cell merge", () => {
 // --- adjacent-atomic gap --------------------------------------------------
 
 describe("engine — block flow gaps", () => {
-  it("stacks two adjacent tables flush but gaps a table from following text", () => {
+  it("puts no space of its own between tables, or a table and text, as in Word", () => {
     const t1 = table([[cell("a")]]);
     const t2 = table([[cell("b")]]);
     const p = para("after");
@@ -315,8 +318,7 @@ describe("engine — block flow gaps", () => {
     const pp = placedOf(tree, p.id)!.pb;
     // adjacent tables: no gap (t2 starts exactly where t1 ends)
     expect(pt2.y).toBeCloseTo(pt1.y + pt1.height, 1);
-    // table → paragraph: a breathing gap exists
-    expect(pp.y).toBeGreaterThan(pt2.y + pt2.height + 1);
+    expect(pp.y).toBeCloseTo(pt2.y + pt2.height, 1);
   });
 });
 
@@ -756,12 +758,14 @@ describe("engine — columns", () => {
     expect(placedOf(tree, paras.at(-1)!.id)!.pb.x).toBeCloseTo(336, 0); // col 2 at 96 + 200 + 40
   });
 
-  it("emits column separator x positions when sep is set", () => {
-    const tree = layout(doc([para("x")], { columns: { count: 2, gapPx: 24, sep: true } }));
-    const seps = tree.pages[0]!.columnSeparatorsX;
-    expect(seps).toHaveLength(1);
+  it("a line between columns is as long as the longest, and there is none beside an empty column", () => {
+    const rules = (count: number, ...paras: Paragraph[]) => layout(doc(paras, { columns: { count, gapPx: 24, sep: true } })).pages[0]!.columnRules;
+    const next: Paragraph = { ...para("y"), style: { ...PARA, columnBreakBefore: true } };
+    expect(rules(2, para("x"))).toBeUndefined();
+    const line = layout(doc([para("x")])).pages[0]!.blocks[0]!.lines[0]!.height;
     // equal columns: width = (624 - 24)/2 = 300; gap midpoint = 96 + 300 + 12 = 408.
-    expect(seps![0]).toBeCloseTo(408, 0);
+    expect(rules(2, para("x"), para("x"), next)).toEqual([{ x: 408, top: 96, bottom: 96 + 2 * line }]);
+    expect(rules(3, para("x"), next)).toHaveLength(1);
   });
 });
 
@@ -832,11 +836,11 @@ describe("engine — endnotes", () => {
       revision: 0,
       runs: [
         { text: "body text", style: { ...CHAR } },
-        { text: "1", style: { ...CHAR, endnoteRef: "en1", verticalAlign: "super" } },
+        { text: "1", style: { ...CHAR, endnoteRef: "en_a", verticalAlign: "super" } },
       ],
       style: { ...PARA },
     };
-    const d: Document = { ...doc([refPara]), endnotes: { en1: [note] } };
+    const d: Document = { ...doc([refPara]), endnotes: { en_a: [note] } };
     const tree = layout(d);
     // The note body is placed somewhere…
     const placedNote = placedOf(tree, note.id)!;
@@ -848,8 +852,41 @@ describe("engine — endnotes", () => {
     // …and at or after the page the reference landed on (document-end placement).
     const refPage = placedOf(tree, refPara.id)!.page;
     expect(placedNote.page).toBeGreaterThanOrEqual(refPage);
-    // The note carries its number marker (paint-only), hung in the indent.
-    expect(placedNote.pb.marker?.text).toBe("1.");
+    // The note carries its number, raised, right in front of its text and a space (paint-only).
+    const { marker, x, lines } = placedNote.pb;
+    expect(marker).toMatchObject({ text: "1", x, style: { verticalAlign: "super", fontSizePx: CHAR.fontSizePx } });
+    expect(lines[0]!.fragments[0]!.x).toBeCloseTo(measureTextWidth("1", charStyleToFont(marker!.style)) + measureTextWidth(" ", charStyleToFont(CHAR)));
+  });
+
+  it("only the first line of a note makes room for the number, and one from right to left on its right", () => {
+    const text = "word ".repeat(200).trim();
+    for (const style of [{}, { direction: "rtl" as const }, { indentLeftPx: 20, indentFirstLinePx: 10 }, { align: "center" as const }]) {
+      const note = para(text, style);
+      const d: Document = { ...doc([para("text")]), endnotes: { en_a: [note] } };
+      (d.blocks[0] as Paragraph).runs.push({ text: "12", style: { ...CHAR, endnoteRef: "en_a", verticalAlign: "super" } });
+      const { pb } = placedOf(layout(d), note.id)!;
+      const width = measureTextWidth("12", charStyleToFont(pb.marker!.style));
+      const ends = pb.lines.map((l) => [Math.min(...l.fragments.map((f) => f.x)), Math.max(...l.fragments.map((f) => f.x + f.width))] as const);
+      const gap = measureTextWidth(" ", charStyleToFont(CHAR));
+      const at = pb.marker!.x - pb.x;
+      if (style.direction) {
+        expect(at).toBeCloseTo(ends[0]![1] + gap);
+        expect(at + width).toBeCloseTo(ends[1]![1], 0);
+      } else {
+        expect(at + width + gap).toBeCloseTo(ends[0]![0]);
+        if (style.align !== "center") expect(ends[1]![0]).toBe(0);
+        expect(at).toBeGreaterThanOrEqual(style.indentFirstLinePx ?? 0);
+      }
+    }
+  });
+
+  it("an empty note has its caret after the number", () => {
+    const note = para("");
+    const d: Document = { ...doc([para("text")]), footnotes: { fn_a: [note] } };
+    (d.blocks[0] as Paragraph).runs.push({ text: "1", style: { ...CHAR, footnoteRef: "fn_a", verticalAlign: "super" } });
+    const { pb } = placedOf(layout(d), note.id)!;
+    expect(pb.marker!.x).toBe(pb.x);
+    expect(pb.lines[0]!.trail?.[0]?.x ?? 0).toBeGreaterThan(8);
   });
 
   it("collects an endnote referenced from inside a table cell", () => {
@@ -863,14 +900,14 @@ describe("engine — endnotes", () => {
           revision: 0,
           runs: [
             { text: "cell text", style: { ...CHAR } },
-            { text: "1", style: { ...CHAR, endnoteRef: "en1", verticalAlign: "super" } },
+            { text: "1", style: { ...CHAR, endnoteRef: "en_a", verticalAlign: "super" } },
           ],
           style: { ...PARA },
         },
       ],
     };
     const t = table([[refCell, cell("other")]]);
-    const d: Document = { ...doc([t]), endnotes: { en1: [note] } };
+    const d: Document = { ...doc([t]), endnotes: { en_a: [note] } };
     const tree = layout(d);
     const placedNote = placedOf(tree, note.id)!;
     expect(placedNote).not.toBeNull();
@@ -891,6 +928,25 @@ describe("engine — TOC page numbers", () => {
     const toc = placedOf(tree, entry.id)!.pb.toc;
     expect(toc).toBeDefined();
     expect(toc!.numText).toBe("2"); // displayed number of the target's page
+  });
+
+  it("gives the number a line of its own where the entry leaves no room for it", () => {
+    // 78 characters fill a line, and the number of the page takes one.
+    const placed = (chars: number, pages = 1) => {
+      const target = para("HEADING", { pageBreakBefore: true });
+      const entry = para("e".repeat(chars), { tocEntry: { targetId: target.id, level: 1 } });
+      const engine = createLayoutEngine();
+      const d = doc([entry, para("below"), ...Array.from({ length: pages - 1 }, () => para("x", { pageBreakBefore: true })), target]);
+      const tree = engine.layout(d);
+      const { pb } = placedOf(tree, entry.id)!;
+      // The caret stays behind the text.
+      expect(caretRect(tree, { blockId: entry.id, offset: chars })).toMatchObject({ x: pb.x + 8 * chars, y: pb.y });
+      return { lines: pb.lines.length, on: pb.toc!.lineIndex, end: pb.lines.at(-1)!.emptyOffset, text: pb.toc!.numText };
+    };
+    expect(placed(77)).toMatchObject({ lines: 1, on: 0, text: "2" });
+    expect(placed(78)).toMatchObject({ lines: 2, on: 1, end: 78, text: "2" });
+    expect(placed(77, 9)).toMatchObject({ lines: 2, on: 1, text: "10" });
+    expect(placed(76, 9)).toMatchObject({ lines: 1, on: 0, text: "10" });
   });
 });
 
@@ -969,28 +1025,70 @@ describe("engine — paragraph borders & shading", () => {
     expect(pb.paraDecor!.width).toBeCloseTo(624, 0);
     // height equals the single line's height (lineHeight 1 → 16px char → 16px line).
     expect(pb.paraDecor!.height).toBeCloseTo(pb.lines[0]!.height, 5);
-    // A bordered paragraph carries the border-to-text padding so the rule sits
-    // outside the glyphs (issue #98).
-    expect(pb.paraDecor!.pad).toBe(4);
+    // The lines and the room up to the text (issue #98), as much as Word leaves: 1 pt above
+    // and below, 4 pt at the sides, where everything reaches 1.5 pt further.
+    const { pad } = pb.paraDecor!;
+    expect(pad!.top).toBeCloseTo(1 + 4 / 3, 5);
+    expect(pad!.bottom).toBeCloseTo(1 + 4 / 3, 5);
+    expect(pad!.left).toBeCloseTo(1 + 16 / 3 + 2, 5);
+    expect(pad!.right).toBeCloseTo(1 + 16 / 3 + 2, 5);
   });
 
-  it("uses no padding for a shading-only paragraph (fill stays at the text edge)", () => {
+  it("fills a shading-only paragraph to just past its text, as Word does", () => {
     const p = para("shaded only", { shading: "#eef4ff" });
     const pb = placedOf(layout(doc([p])), p.id)!.pb;
     expect(pb.paraDecor!.shading).toBe("#eef4ff");
     expect(pb.paraDecor!.borders).toBeUndefined();
-    expect(pb.paraDecor!.pad).toBe(0);
+    expect(pb.paraDecor!.pad).toEqual({ top: 0, right: 2, bottom: 0, left: 2 });
+  });
+
+  it("takes room only where there is a line, as much as the border says", () => {
+    const line = (border: Partial<ParaBorders>): number[] => {
+      const [boxed, after] = [para("ruled", { borders: border }), para("after")];
+      const tree = layout(doc([para("first"), boxed, after]));
+      const pb = placedOf(tree, boxed.id)!.pb;
+      const { height } = pb.paraDecor!;
+      return [pb.y - 96 - height, placedOf(tree, after.id)!.pb.y - pb.y - height].map((v) => Math.round(v * 100) / 100);
+    };
+    expect(line({ bottom: { ...blue, spacePx: 0 } })).toEqual([0, 1]);
+    expect(line({ bottom: { ...blue, spacePx: 8 } })).toEqual([0, 9]);
+    expect(line({ top: { ...blue, widthPx: 4, spacePx: 8 } })).toEqual([12, 0]);
+    expect(line({ left: blue, right: blue })).toEqual([0, 0]);
+  });
+
+  it("starts the box where the first line or the number starts", () => {
+    const lists: Document["lists"] = { l: { id: "l", levels: [{ format: "decimal", text: "%1.", indentLeftPx: 48, hangingPx: 24, start: 1 }] } };
+    const left = (style: Partial<ParaStyle>): number => {
+      const p = para("ruled", { borders: { bottom: blue }, ...style });
+      const { pb } = placedOf(layout({ ...doc([p]), lists }), p.id)!;
+      return pb.x - pb.paraDecor!.pad!.left - 96;
+    };
+    expect(left({})).toBe(-2);
+    expect(left({ indentLeftPx: 96, indentFirstLinePx: -48 })).toBe(46);
+    expect(left({ indentLeftPx: 40, indentFirstLinePx: 48 })).toBe(38);
+    expect(left({ list: { listId: "l", level: 0 } })).toBe(22);
+  });
+
+  it("makes room for the lines in a cell and in a header too", () => {
+    const ruled = (): Paragraph => para("ruled", { borders: { bottom: { ...blue, spacePx: 7 } } });
+    const height = (p: Paragraph): number => {
+      const t = table([[{ id: fresh(), blocks: [p, para("after")] }]]);
+      return placedOf(layout(doc([t])), t.id)!.pb.table!.rows[0]!.height;
+    };
+    expect(height(ruled()) - height(para("plain"))).toBe(8);
+    const header = layout(doc([para("body")], { header: [ruled(), para("after")] })).pages[0]!.header!;
+    expect(header[1]!.y - header[0]!.y - header[0]!.paraDecor!.height).toBeCloseTo(8, 6);
   });
 
   it("reserves the border-to-text padding in the block gap so the box clears the next block", () => {
     const top = para("first");
-    const boxed = para("boxed", { borders: { left: { color: "#000", widthPx: 1 } } });
+    const boxed = para("boxed", { borders: { bottom: { color: "#000", widthPx: 1 } } });
     const after = para("after");
     const tree = layout(doc([top, boxed, after]));
     const boxedPb = placedOf(tree, boxed.id)!.pb;
     const afterPb = placedOf(tree, after.id)!.pb;
     // The box bottom sits `pad` below the text; the follower clears that.
-    expect(afterPb.y).toBeGreaterThanOrEqual(boxedPb.y + boxedPb.paraDecor!.height + boxedPb.paraDecor!.pad! - 0.01);
+    expect(afterPb.y).toBeGreaterThanOrEqual(boxedPb.y + boxedPb.paraDecor!.height + boxedPb.paraDecor!.pad!.bottom - 0.01);
   });
 
   it("narrows the box by left + right indents", () => {
@@ -1017,21 +1115,21 @@ describe("engine — paragraph borders & shading", () => {
 
   it("reserves the border box around a float-adjacent bordered paragraph", () => {
     const img: ImageBlock = { ...image(200, 100), wrap: "square", align: "left" };
-    const boxed = para("boxed beside the float", { borders: { left: { color: "#000", widthPx: 1 } } });
+    const boxed = para("boxed beside the float", { borders: { bottom: { color: "#000", widthPx: 1 } } });
     const after = para("after");
     const tree = layout(doc([img, boxed, after]));
     const boxedPb = placedOf(tree, boxed.id)!.pb;
     const afterPb = placedOf(tree, after.id)!.pb;
-    expect(boxedPb.paraDecor!.pad).toBe(4);
+    expect(boxedPb.paraDecor!.pad!.bottom).toBeCloseTo(1 + 4 / 3, 5);
     // The follower clears the box (text bottom + the reserved padding), so the
     // float-path placement reserves the box just like the normal path.
-    expect(afterPb.y).toBeGreaterThanOrEqual(boxedPb.y + boxedPb.paraDecor!.height + boxedPb.paraDecor!.pad! - 0.01);
+    expect(afterPb.y).toBeGreaterThanOrEqual(boxedPb.y + boxedPb.paraDecor!.height + boxedPb.paraDecor!.pad!.bottom - 0.01);
   });
 
   it("decorates a bordered/shaded paragraph inside a table cell", () => {
     const boxed = para("cell box", { borders: { left: blue }, shading: "#eef4ff" });
     const t: TableBlock = {
-      kind: "table", id: fresh(), revision: 0,
+      kind: "table", id: fresh(), revision: 0, defaultBorders: {},
       rows: [{ cells: [{ id: fresh(), blocks: [boxed] }] }],
     };
     const tree = layout(doc([t]));
@@ -1427,6 +1525,15 @@ describe("engine — formatting marks", () => {
     expect(last.lineBreak).toBeFalsy();
   });
 
+  it("makes an empty line as high as the line break that ends it", () => {
+    const run = (text: string, fontSizePx: number) => ({ text, style: { ...CHAR, fontSizePx } });
+    const heights = (runs: Paragraph["runs"]): number[] => linesOf({ ...para(""), runs }).map((l) => Math.round(l.height));
+    const [big, small] = [heights([run("x", 40)])[0], heights([run("x", 10)])[0]];
+    expect(heights([run("Title", 40), run("\v\vtext", 10)])).toEqual([big, small, small]);
+    expect(heights([run("text", 10), run("\v\vTitle", 40)])).toEqual([small, big, big]);
+    expect(heights([run("Title", 40), run("\v", 10)])).toEqual([big, small]);
+  });
+
   it("emits a tab arrow in the gap a tab opened, ending at the positioned piece", () => {
     const p = para("Left\tRight", { tabStops: [{ posPx: 300, align: "right", leader: "dot" }] });
     const line = placedOf(layout(doc([p])), p.id)!.pb.lines[0]!;
@@ -1517,10 +1624,13 @@ describe("engine — autofit tables", () => {
     expect(placed.width).toBeCloseTo(312, 0); // 624 * 0.5
   });
 
-  it("clamps a preferred width wider than the content box back to the content box", () => {
-    const t: TableBlock = { ...table([[cell("a"), cell("b")]]), preferredWidth: { type: "px", value: 5000 } };
-    const placed = placedOf(layout(doc([t])), t.id)!.pb.table!;
-    expect(placed.width).toBeCloseTo(624, 0);
+  it("lets a table be wider than the content box, up to Word's 22 inches", () => {
+    const widthOf = (value: number): number => {
+      const t: TableBlock = { ...table([[cell("a"), cell("b")]]), preferredWidth: { type: "px", value } };
+      return placedOf(layout(doc([t])), t.id)!.pb.table!.width;
+    };
+    expect(widthOf(800)).toBeCloseTo(800, 0);
+    expect(widthOf(5000)).toBeCloseTo(2112, 0);
   });
 
   it("center-aligns a narrow table by offsetting its x within the content band", () => {

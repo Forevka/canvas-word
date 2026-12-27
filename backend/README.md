@@ -62,12 +62,14 @@ plugins in the `configure` option; hooks added there also run for the server's r
 |---|---|
 | `authorize` | Who may open which document, in which role and namespace |
 | `restrict` | Nothing: it sees every valid credential, API keys included, and can lessen or refuse it |
+| `mayDeliver` | Nothing: it is asked before every call of a webhook, with the namespace, and answers `false` to [hold it back](#webhooks) |
 | `recheckMs` | A minute: an open connection's credential goes through `authorize` and `restrict` again, so that revoking it reaches whoever is connected. 0 turns it off, for tokens that work only once |
+| `minProtocol` | 1: editors of every version may connect. Raise it when all of yours are updated ([DEPLOY.md](../docs/DEPLOY.md#closing-tabs-with-an-old-editor)) |
 | `rooms` | How instances find each other: `new RedisRooms(url)` to run more than one |
 | `onEvent` | Nothing: it tells you about sessions, documents, exports and images |
 | `onError` | Nothing: it tells you what failed on the server's side, for error tracking |
 | `fetch` | How webhooks and fonts are fetched. Pass `publicFetch` if strangers choose the URLs |
-| `admin`, `linkSecret`, `publicUrl`, `cors`, `docs`, `trustProxy`, `sessionEndMs` | The settings of the same meaning in env.example |
+| `admin`, `linkSecret`, `publicUrl`, `cors`, `docs`, `trustProxy`, `sessionEndMs`, `suggestionQuietMs` | The settings of the same meaning in env.example |
 
 The store decides where documents are kept. `new PgChangeStore(pool, { media: new S3MediaStorage({ … }) })`
 keeps images in object storage. `MemoryChangeStore` forgets everything when the process
@@ -87,6 +89,98 @@ curl -X POST http://localhost:8787/docs -H "X-API-Key: cwk_…" -H "content-type
 ```
 
 Then open it in the editor with that `docId`. `POST /upload` makes one from a Word file.
+
+`POST /docs/:id/copy` makes one from another: text, styles, settings, headers, sources, fonts and
+images, but no history. Everything in the body is optional:
+
+```json
+{ "docId": "…", "title": "Offer for Bob", "version": 12, "tracked": "accept", "comments": false, "createdBy": "u1" }
+```
+
+`tracked` says what becomes of suggestions: `keep` (default), `accept` or `reject`. Comments stay
+behind unless you ask for them. The images stay when the original is deleted. In your own code,
+`copyDocument(store, id, options)` does the same.
+
+## Ask about documents
+
+| | | Needs |
+|---|---|---|
+| `GET /docs/:id/text` | `{ docId, version, text, words, truncated }`, for a search index. A line for each paragraph and table row, tabs between cells, notes at the end; no hidden text, headers or footers. Counts what is suggested as accepted, or with `?tracked=reject` as rejected. `?max=` limits the characters | `read` |
+| `GET /docs/:id/info` | Title, creator, size in bytes (snapshots, changes, images), versions, last change and who made it, open connections | an API key |
+| `POST /docs/info` | The same for up to 200 documents: `{ "ids": ["…"] }` gives `{ "documents": […] }`, without those that don't exist | an API key |
+
+The text of a document that hasn't changed comes from memory, so asking again is cheap. An answer of 422 means that
+this version of the document has no text to give, because it takes over 20 seconds to work out or is too long: leave it
+until its version changes. 503 means that the server is busy, or that it failed once and isn't sure why: try again in a
+minute.
+
+## Webhooks
+
+Add one in the dashboard or with `POST /admin/webhooks` (`{ "url", "secret", "events" }`). It gets the
+events it lists, or all of them, those of later versions included, with `["*"]`. Without `events` it
+gets `document.session_ended` only. `PATCH /admin/webhooks/:id` changes them.
+
+| Event | When |
+|---|---|
+| `document.session_ended` | The last person left. With download links |
+| `comment.created` | A new thread. Not for a copy of one, pasted with its text |
+| `comment.replied` | A reply. It also opens a resolved thread again, without `comment.reopened` |
+| `comment.resolved`, `comment.reopened` | |
+| `comment.mention` | A new comment mentions somebody. Sent besides `comment.created` or `comment.replied` |
+| `suggestion.created` | Somebody made suggestions, and has stopped |
+| `suggestion.resolved` | Somebody accepted or rejected suggestions, and has stopped |
+
+An event about a comment says whom to tell:
+
+```json
+{
+  "id": "5f0c…", "event": "comment.replied", "docId": "7c0e…", "title": "Offer", "createdBy": "u1",
+  "threadId": "t1", "commentId": "c2",
+  "by": { "id": "u2", "name": "Bob" },
+  "text": "Is this still right?", "quote": "due in May",
+  "participants": ["u1"], "mentions": [],
+  "ts": 1790000000000
+}
+```
+
+- `participants` are the ids of those who had written in the thread before, `by` possibly among them.
+  `mentions` are the ids of those the new comment mentions. The client names them, so check that they may open the document.
+- `quote` is the passage the thread is about. It ends after 500 characters and `text` after 2000, with "…". When a thread is resolved or
+  reopened, `text` and `commentId` are those of its first comment.
+- `id` and `name` in `by` are empty if nobody is known: a request with an API key that names no author.
+- `comment.mention` has the same fields, but `mentions` has whole people (`id`, `firstName`, `lastName`),
+  and there are `author` and `body`, the text in full.
+
+Suggestions are counted, not listed: `{ id, event, docId, title, createdBy, by, count, authors, ts }`.
+`authors` are the ids of those whose suggestions they are. The event comes when the person in `by` has
+left the document alone for two minutes (`SUGGESTION_QUIET_MS`), or when the session ends. What they
+took back in the meantime isn't counted. It doesn't say whether suggestions were accepted or rejected.
+
+Verify a request with its `X-CW-Signature` header: `sha256=` and the HMAC-SHA256 of the body with your
+secret, in hex. However many servers you run, each event comes from one of them.
+
+Answer with a 2xx within 15 seconds. **If you are away**, it is tried again: after 1 s, 5 s, 25 s, 2 min and
+10 min, so six times within about 13 minutes.
+
+- That goes for no connection, no answer in time, 408, 429 and 5xx. Anything else is final. A `Retry-After`
+  can make a pause longer, up to 10 minutes. `WEBHOOK_MAX_ATTEMPTS`, `WEBHOOK_BACKOFF_BASE_MS` and
+  `WEBHOOK_BACKOFF_MAX_MS` change the number and the pauses, each five times as long as the one before.
+- **An event can arrive twice**, when your answer got lost. Its `id` and body are the same each time, so remember the `id`.
+- **An event can arrive before an earlier one** that is being tried again. Go by its `ts`, or fetch what is true now.
+- What waits is in the database, not in memory. It survives a restart of this server, and another instance takes
+  over what one left behind. Each instance tries again at most 5 at a time for one webhook, 20 for one namespace
+  and 100 in all. Namespaces take turns, so one whose receivers don't answer doesn't hold up the others. After a
+  day they are given up.
+- A webhook that you delete or switch off isn't called any more, nor for an event it no longer lists, nor about a
+  document that was deleted or put in the trash meanwhile.
+- **To hold back what a suspended customer would get**, pass `mayDeliver: (namespace) => boolean` to `createApp`; it can
+  be async. It is asked before every call: the first, later ones, tests, and those sent again by hand. `restrict`
+  only sees requests to the server, not these. After `false` the event is dropped: the log says "not sent: webhooks are
+  held back here", nothing sends it later by itself, but `resend` can while its contents are kept. If `mayDeliver` throws,
+  takes over 15 seconds or answers with anything but `true` and `false`, `onError` hears of it, and the event waits a minute without that counting as a try, for a
+  day at most. It is called often, so answer from memory.
+- `GET /admin/webhooks/:id/deliveries` and the dashboard show each delivery with the number of tries, how the last
+  one went, and when the next is (`retryAt`). `POST /admin/deliveries/:id/resend` sends one again at once.
 
 ## Namespaces
 

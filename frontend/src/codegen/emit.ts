@@ -31,7 +31,7 @@ import type {
   TableBlock,
   TableCell,
 } from "@cw/shared";
-import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, resolveStyle } from "@cw/shared";
+import { citationItems, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, isBibliography, madeWithoutLines, resolveStyle, soundDocument, WORD_COMPAT } from "@cw/shared";
 import { lit } from "./lit";
 
 /** A model field the emitted code could not reproduce through the fluent API.
@@ -130,7 +130,7 @@ class LineWriter {
 
 /** Character fields we route through dedicated builder plumbing (registries) or
  *  cannot express — everything else is a plain patch field passed to .text(). */
-const RUN_REGISTRY_FIELDS = ["footnoteRef", "endnoteRef", "fieldId", "sdtPath"] as const;
+const RUN_REGISTRY_FIELDS = ["footnoteRef", "endnoteRef", "noteMark", "fieldId", "sdtPath"] as const;
 
 /** Build the `.text()` patch for a run: its CharStyle delta against `baseChar`,
  *  minus registry-backed markers (reported separately). Returns the patch plus
@@ -238,6 +238,7 @@ class Emitter {
     if (section.headerDistancePx !== undefined) setup.headerDistancePx = section.headerDistancePx;
     if (section.footerDistancePx !== undefined) setup.footerDistancePx = section.footerDistancePx;
     if (section.pageNumberStart !== undefined) setup.pageNumberStart = section.pageNumberStart;
+    if (section.pageNumberFormat !== undefined) setup.pageNumberFormat = section.pageNumberFormat;
     if (section.breakType !== undefined) setup.breakType = section.breakType;
     // NB: the body section's `lineNumbering` is emitted LAST (see emit()), not here —
     // set early it would leak onto every earlier \sectionBreak section, which
@@ -253,6 +254,16 @@ class Emitter {
     const w = this.writer;
     const d = this.doc;
     if (d.defaultTabStopPx !== undefined) w.line(`b.defaultTabStop(${lit(d.defaultTabStopPx)});`);
+    if (d.sources && Object.keys(d.sources).length > 0) w.line(`b.sources(${lit(Object.values(d.sources), "  ")});`);
+    if (d.citationSettings) w.line(`b.citationStyle(${lit(d.citationSettings.style)});`);
+    if (d.watermark?.kind === "text") {
+      const { kind, ...mark } = d.watermark;
+      w.line(`b.watermark(${lit({ ...mark, diagonal: !!mark.diagonal, semitransparent: !!mark.semitransparent }, "  ")});`);
+    } else if (d.watermark) {
+      const { kind, mediaId, ...mark } = d.watermark;
+      w.line(`b.watermark(${lit({ ...mark, washout: !!mark.washout }, "  ")});`);
+    }
+    if (d.wordGoal !== undefined) w.line(`b.wordGoal(${lit(d.wordGoal)});`);
     for (const [id, def] of Object.entries(d.lists ?? {})) {
       w.line(`b.listDefinition(${lit(id)}, ${lit({ levels: def.levels }, "  ")});`);
     }
@@ -272,13 +283,15 @@ class Emitter {
       w.line(`}${optArg});`);
     }
     // Registries with no fluent reconstruction path in v1 — reported, not dropped.
-    for (const id of Object.keys(d.fields ?? {})) this.report("fields", id, undefined, "inline/region field; reconstruct via .field()/.customField() (not yet automated)");
+    for (const id of Object.keys(d.fields ?? {})) if (!citationItems(d, id)) this.report("fields", id, undefined, "inline/region field; reconstruct via .field()/.customField() (not yet automated)");
     for (const id of Object.keys(d.sdts ?? {})) this.report("sdts", id, undefined, "content control; reconstruct via .contentControl()/.contentControlRange() (not yet automated)");
     for (const id of Object.keys(d.footnotes ?? {})) this.report("footnotes", id, undefined, "footnote body; reconstruct via .footnote() (not yet automated)");
     for (const id of Object.keys(d.endnotes ?? {})) this.report("endnotes", id, undefined, "endnote body; reconstruct via .endnote() (not yet automated)");
     for (const name of Object.keys(d.bookmarks ?? {})) this.report("bookmarks", name, undefined, "bookmark range; reconstruct via .bookmark()/.bookmarkRange() (not yet automated)");
     if (d.tocInstruction !== undefined) this.report("document", "tocInstruction", d.tocInstruction, "table of contents; reconstruct via .tableOfContents() (not yet automated)");
-    if (d.compatSettings !== undefined) this.report("document", "compatSettings", d.compatSettings, "settings.xml compatibility triples; no builder method");
+    for (const [id, toc] of Object.entries(d.tocs ?? {})) this.report("document", `tocs.${id}`, toc.instruction, "list of captions; reconstruct via .listOfCaptions() (not yet automated)");
+    if (d.compatSettings !== undefined && JSON.stringify(d.compatSettings) !== JSON.stringify(WORD_COMPAT)) this.report("document", "compatSettings", d.compatSettings, "settings.xml compatibility triples; no builder method");
+    if (d.sumParagraphSpacing) this.report("document", "sumParagraphSpacing", true, "settings.xml compatibility setting; no builder method");
     if (d.docId !== undefined) this.report("document", "docId", d.docId, "persistent w15:docId; no builder method");
   }
 
@@ -299,7 +312,9 @@ class Emitter {
         this.emitEquation(varName, block, path);
         break;
       case "custom":
-        this.report(path, "custom", (block as { customType?: string }).customType, "custom block; no builder method");
+        // The heading over it is a paragraph like any other.
+        if (isBibliography(block)) this.writer.line(`${varName}.bibliography(${lit({ ...(block.data as { all?: boolean }), heading: false })});`);
+        else this.report(path, "custom", (block as { customType?: string }).customType, "custom block; no builder method");
         break;
     }
   }
@@ -325,6 +340,13 @@ class Emitter {
     for (let i = 0; i < para.runs.length; i++) {
       const run = para.runs[i]!;
       const { patch, dropped } = runPatch(run, base.char);
+      const cited = run.text === "" ? undefined : citationItems(this.doc, run.style.fieldId);
+      if (cited) {
+        // All of its runs together are one citation.
+        if (para.runs[i - 1]?.style.fieldId === run.style.fieldId) continue;
+        chain.push(`citation(${lit(cited, "  ")}${isEmptyRecord(patch) ? "" : `, ${lit({ style: patch }, "  ")}`})`);
+        continue;
+      }
       for (const f of dropped) this.report(`${path}.runs[${i}]`, f, (run.style as unknown as Record<string, unknown>)[f], "registry-backed inline marker; not yet automated");
       chain.push(isEmptyRecord(patch) ? `text(${lit(run.text)})` : `text(${lit(run.text)}, ${lit(patch, "  ")})`);
     }
@@ -438,6 +460,7 @@ class Emitter {
     if (p.marginPx !== undefined) opts.margins = p.marginPx;
     if (p.columns !== undefined) opts.columns = p.columns === null ? null : { count: p.columns.count, gapPx: p.columns.gapPx };
     if (p.pageNumberStart !== undefined) opts.pageNumberStart = p.pageNumberStart;
+    if (p.pageNumberFormat !== undefined) opts.pageNumberFormat = p.pageNumberFormat;
     if (p.lineNumbering !== undefined) opts.lineNumbering = p.lineNumbering;
     // Band stories on a section break need callbacks — reported for v1.
     for (const band of ["header", "footer", "headerFirst", "footerFirst", "headerEven", "footerEven"] as const) {
@@ -479,6 +502,8 @@ class Emitter {
     if (table.colFractions !== undefined) opts.colFractions = table.colFractions;
     if (table.widthMode !== undefined && table.widthMode !== "fixed") opts.widthMode = table.widthMode;
     if (table.defaultBorders !== undefined) opts.borders = table.defaultBorders;
+    // A table from a Word file that has no lines: the builder draws a grid where nothing is said.
+    else if (table.styleId === undefined && !madeWithoutLines(table) && table.rows.some((r) => r.cells.some((c) => c.borders === undefined))) opts.borders = {};
     if (table.defaultShading !== undefined) opts.shading = table.defaultShading;
     if (table.defaultCellMargin !== undefined) opts.cellMargin = table.defaultCellMargin;
     if (table.indentPx !== undefined && table.indentPx !== 0) opts.indent = table.indentPx;
@@ -551,7 +576,7 @@ function summarize(v: unknown): unknown {
 
 /** Generate DocumentBuilder TypeScript that reconstructs `doc`. */
 export function emitBuilderCode(doc: Document, opts: CodegenOptions = {}): CodegenResult {
-  const e = new Emitter(doc);
+  const e = new Emitter(soundDocument(doc));
   e.emit(opts);
   return { code: e.writer.toString() + "\n", uncovered: e.uncovered };
 }

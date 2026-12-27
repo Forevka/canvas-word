@@ -16,7 +16,7 @@ import {
   type UserInfo,
 } from "@cw/shared";
 import type { Transaction } from "../editor/state";
-import { intercept } from "./intercept";
+import { intercept, unsuggested } from "./intercept";
 
 const section = (): SectionProps => ({ pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } });
 const CHAR: CharStyle = { fontFamily: "Georgia", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000" };
@@ -45,23 +45,23 @@ describe("intercept — insertions", () => {
     const doc = docOf(para("p", "hello"));
     const t = tr([{ type: "insertText", at: { blockId: "p", offset: 5 }, text: "XYZ" }], "p", 8);
     const r = intercept(t, emptyReview("d"), doc, alice, 100);
-    expect(r.core.ops).toEqual(t.ops); // text still really inserted
     expect(r.reviewOps).toHaveLength(1);
     const op = r.reviewOps[0]!;
     expect(op.type).toBe("addSuggestion");
     if (op.type === "addSuggestion") {
+      expect(r.core.ops).toEqual([{ ...t.ops[0]!, suggestion: op.s.id }]); // text still really inserted
       expect(op.s.kind).toBe("insert");
       expect(op.s.anchor).toEqual({ start: { blockId: "p", offset: 5 }, end: { blockId: "p", offset: 8 } });
       expect(op.s.author.id).toBe("u-alice");
     }
   });
 
-  it("typing at the end of the author's own insertion adds NO new record (rebase grows it)", () => {
+  it("typing at the end of the author's own insertion adds NO new record (the op names it, and it grows)", () => {
     const doc = docOf(para("p", "helloXYZ"));
     const layer = withSuggestions(insertRecord("s1", "p", 5, 8)); // 'XYZ' already an insert record
     const t = tr([{ type: "insertText", at: { blockId: "p", offset: 8 }, text: "Q" }], "p", 9);
     const r = intercept(t, layer, doc, alice, 100);
-    expect(r.core.ops).toEqual(t.ops);
+    expect(r.core.ops).toEqual([{ ...t.ops[0]!, suggestion: "s1" }]);
     expect(r.reviewOps).toHaveLength(0);
   });
 
@@ -71,6 +71,22 @@ describe("intercept — insertions", () => {
     const t = tr([{ type: "insertText", at: { blockId: "p", offset: 6 }, text: "Q" }], "p", 7);
     const r = intercept(t, layer, doc, alice, 100);
     expect(r.reviewOps).toHaveLength(1); // not Alice's insert → new record
+  });
+});
+
+describe("text that isn't suggested", () => {
+  const type = (offset: number): Op => ({ type: "insertText", at: { blockId: "p", offset }, text: "Q" });
+  const part = (s: Suggestion, offset: number): string | undefined => (unsuggested(type(offset), withSuggestions(s), "u-alice") as { suggestion?: string }).suggestion;
+  const now = (s: Suggestion): Suggestion => ({ ...s, exact: true });
+
+  it("is part of one's own insertion only within it", () => {
+    expect([5, 6, 8].map((at) => part(now(insertRecord("s", "p", 5, 8)), at))).toEqual([undefined, "s", undefined]);
+    expect([5, 6, 8].map((at) => part(now(insertRecord("s", "p", 5, 8, bob)), at))).toEqual([undefined, undefined, undefined]);
+  });
+
+  it("says that it is no part of an insertion made by an older editor, which would take it in", () => {
+    expect([5, 6, 8, 9].map((at) => part(insertRecord("s", "p", 5, 8, bob), at))).toEqual([undefined, "", "", undefined]);
+    expect([6, 8].map((at) => part(insertRecord("s", "p", 5, 8), at))).toEqual(["s", ""]);
   });
 });
 
@@ -143,7 +159,7 @@ describe("intercept — structural suggestions", () => {
     }
   });
 
-  it("removeBlock keeps the text in core (no destructive op dropped) and tracks it", () => {
+  it("removeBlock is done in core, and tracked on the block next to it", () => {
     const doc = docOf(para("p", "keep"), para("q", "gone"));
     const t = tr([{ type: "removeBlock", blockId: "q" }], "p", 0);
     const r = intercept(t, emptyReview("d"), doc, alice, 100);
@@ -152,7 +168,8 @@ describe("intercept — structural suggestions", () => {
     const op = r.reviewOps[0]!;
     if (op.type === "addSuggestion") {
       expect(op.s.kind).toBe("structural");
-      expect(op.s.structural?.blockId).toBe("q");
+      expect(op.s.structural?.blockId).toBe("p");
+      expect(op.s.structural?.was).toBe("after");
       expect(op.s.structural?.inverse.type).toBe("insertBlock");
     }
   });

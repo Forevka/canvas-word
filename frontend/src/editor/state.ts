@@ -1,7 +1,7 @@
 // Layer 5: editor core. One-way data flow:
 // input -> command -> transaction -> applyOp* -> new EditorState -> layout -> paint (rAF).
 
-import type { CharStyle, Document } from "@cw/shared";
+import { bakeReview, type CharStyle, type Document, type ReviewLayer, type ReviewOp } from "@cw/shared";
 import type { DocSelection } from "@cw/shared";
 import type { Op } from "@cw/shared";
 
@@ -26,7 +26,17 @@ export interface EditorState {
   /** Style toggled at a collapsed caret — applied to the NEXT typed text and
    *  dropped when the caret moves (Word behavior). */
   pendingStyle?: Partial<CharStyle> | null;
+  /** Others write in the document too, and it can have sources that aren't in `doc`. */
+  shared?: boolean;
+  /** While suggesting: then text that is deleted stays, struck through. */
+  review?: ReviewLayer;
+  /** What is suggested in the document, whoever writes and in whatever mode. */
+  suggested?: ReviewLayer;
 }
+
+/** The document as it will read once all suggestions are accepted. A table of contents and the
+ *  like are made from this one, as in Word. */
+export const agreedDocument = ({ doc, suggested }: EditorState): Document => (suggested && suggested.suggestions.length > 0 ? bakeReview(doc, suggested, "accept") : doc);
 
 export type TransactionOrigin =
   | "typing" // coalesces into one undo step
@@ -39,9 +49,17 @@ export type TransactionOrigin =
 export interface Transaction {
   ops: Op[];
   selectionAfter: DocSelection | null;
+  /** The same if the text it deletes stays, because that is only suggested. */
+  selectionIfKept?: DocSelection;
   origin: TransactionOrigin;
+  /** Comments and suggestions that come with it, placed in the document as it is then. */
+  reviewOps?: ReviewOp[];
 }
 
 /** Commands are pure (state) -> Transaction | null. Keymap entries and toolbar
  *  buttons share this single code path, so editing is testable headless. */
-export type Command = (state: EditorState) => Transaction | null;
+export interface Command {
+  (state: EditorState): Transaction | null;
+  /** What it puts in, if a header or footer can't have that: "A page break". */
+  textOnly?: string;
+}

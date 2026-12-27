@@ -54,7 +54,7 @@ export const BIG: Record<string, string> = {
 };
 
 // Function names — multi-letter identifiers, rendered upright.
-const FUNCS = new Set([
+export const FUNCS = new Set([
   "sin", "cos", "tan", "cot", "sec", "csc", "sinh", "cosh", "tanh", "coth",
   "arcsin", "arccos", "arctan", "log", "ln", "lg", "exp", "lim", "limsup",
   "liminf", "max", "min", "sup", "inf", "det", "gcd", "deg", "dim", "ker",
@@ -213,6 +213,9 @@ function tokenize(src: string): Tok[] {
   return out;
 }
 
+const isFunction = (n: MathNode): boolean =>
+  n.type === "script" ? isFunction(n.base) : n.type === "ident" && n.variant === "normal" && (n.text === "lim" || FUNCS.has(n.text));
+
 // ── Parser ───────────────────────────────────────────────────────────────────
 
 class Parser {
@@ -239,14 +242,19 @@ class Parser {
       const node = this.parseAtom();
       if (node) out.push(node);
     }
-    return out;
+    // \sin x: what stands between the two says that the one is a function of the other.
+    return out.flatMap((n, i) => (isFunction(n) && out[i + 1] && out[i + 1]!.type !== "op" ? [n, { type: "op" as const, text: "\u2061" }] : [n]));
   }
 
   private applyScript(out: MathNode[], kind: "^" | "_"): void {
     this.next(); // consume ^ or _
     const arg = this.parseAtom() ?? emptyMathRow();
     const base = out.pop() ?? emptyMathRow();
-    if (base.type === "script" || base.type === "nary") {
+    const [side, brace] = kind === "^" ? (["over", "⏞"] as const) : (["under", "⏟"] as const);
+    const mark = base.type === "limit" ? base[side] : undefined;
+    if (mark?.type === "op" && mark.text === brace) {
+      out.push({ type: "limit", base, [side]: arg }); // the words of a brace stand at the brace
+    } else if (base.type === "script" || base.type === "nary") {
       // x^a_b style, or \sum_a^b — fill the missing bound slot in place. For an
       // n-ary, this is what gives \sum/\int real OMML limits instead of scripts.
       if (kind === "^") base.sup = arg;
@@ -400,6 +408,12 @@ class Parser {
         const under = this.arg();
         return { type: "limit", base: this.arg(), under };
       }
+      case "underline":
+        return { type: "limit", base: this.arg(), under: { type: "op", text: "_", stretchy: true } };
+      case "overbrace":
+        return { type: "limit", base: this.arg(), over: { type: "op", text: "⏞", stretchy: true } };
+      case "underbrace":
+        return { type: "limit", base: this.arg(), under: { type: "op", text: "⏟", stretchy: true } };
       case "phantom":
         // Only full \phantom maps cleanly: the model has no horizontal/vertical
         // axis, so \hphantom / \vphantom are left to fall through (they would

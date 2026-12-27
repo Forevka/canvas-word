@@ -3,17 +3,31 @@
 // so the editor factory no longer owns this DOM + lifecycle. Pure presentation:
 // the host injects live selection/doc/layout/mode getters and the addComment sink.
 
-import type { CharStyle, Document, DocSelection, Fragment, UserInfo } from "@cw/shared";
-import { blockById, colorForId, isCollapsed, styleAtRuns } from "@cw/shared";
-import { attachMentionAutocomplete } from "../review/mentions";
+import type { CharStyle, DocPosition, Document, DocSelection, Fragment, UserInfo } from "@cw/shared";
+import { blockById, colorForId, isCollapsed, mapReviewAnchor, styleAtRuns } from "@cw/shared";
+import { attachMentionAutocomplete, type MentionAutocomplete } from "../review/mentions";
 import { selectionRects, type CaretRect, type GeoScope } from "../layout/geometry";
 import type { LayoutTree } from "../layout/layoutTree";
 import type { CellSelection, EditMode } from "./state";
+
+/** A comment that isn't sent yet. */
+export interface CommentDraft {
+  text: string;
+  mentions?: UserInfo[] | undefined;
+  /** The text it is about. */
+  range: { start: DocPosition; end: DocPosition };
+  /** Why it is a draft again, if it was sent before. */
+  why?: string | undefined;
+  /** The user has sent it again, or has done away with it. */
+  onSettled?: (() => void) | undefined;
+}
 
 export interface CommentControllerDeps {
   container: HTMLElement;
   caretToContainer: (caret: CaretRect) => { left: number; top: number } | null;
   getSelection: () => DocSelection | null;
+  /** The selection in document order. */
+  selectedRange: () => CommentDraft["range"] | null;
   getCellSelection: () => CellSelection | null | undefined;
   getTree: () => LayoutTree;
   getDoc: () => Document;
@@ -23,15 +37,21 @@ export interface CommentControllerDeps {
   scope: () => GeoScope | undefined;
   reviewAuthor: () => UserInfo;
   mentionableUsers: () => UserInfo[];
-  addComment: (body: Fragment, mentions?: UserInfo[]) => string | null;
+  addComment: (body: Fragment, mentions: UserInfo[], range: CommentDraft["range"]) => string | null;
   focusProxy: () => void;
 }
 
 export interface CommentController {
-  /** Expand the full composer at the current selection (chip click, or API). */
+  /** Expand the full composer at the current selection (chip click, or API). One that is
+   *  open with something in it is only focused. */
   openComposer(): void;
-  /** Tear down the open composer, if any. */
-  closeComposer(): void;
+  /** Open the composer with this in it, without taking the focus. False if it can't be
+   *  shown: another one is being written, or the text it is about is gone. */
+  openDraft(draft: CommentDraft): boolean;
+  /** Close the composer, if one is open, and hand over what was written in it. */
+  takeDraft(): CommentDraft | null;
+  /** The document changed: move along with the text the open composer is about. */
+  mapDraft(mapPosition: (p: DocPosition) => DocPosition): void;
   /** Remove the floating chip, if shown. */
   hideChip(): void;
   /** Show/hide the chip as the selection/mode changes (suggest mode only). */
@@ -40,16 +60,25 @@ export interface CommentController {
 
 export function createCommentController(deps: CommentControllerDeps): CommentController {
   const {
-    container, caretToContainer, getSelection, getCellSelection, getTree, getDoc, getMode, commentOnly,
+    container, caretToContainer, getSelection, selectedRange, getCellSelection, getTree, getDoc, getMode, commentOnly,
     scope, reviewAuthor, mentionableUsers, addComment, focusProxy,
   } = deps;
 
   let bubble: HTMLDivElement | null = null;
+  let draft: { from: CommentDraft; range: CommentDraft["range"]; ta: HTMLTextAreaElement; mentions: MentionAutocomplete } | null = null;
   let chip: HTMLButtonElement | null = null;
 
-  const closeComposer = (): void => {
+  const closeComposer = (settled = true): void => {
+    draft?.mentions.destroy();
+    if (settled) draft?.from.onSettled?.();
     bubble?.remove();
-    bubble = null;
+    bubble = draft = null;
+  };
+  const takeDraft = (): CommentDraft | null => {
+    const text = draft?.ta.value.trim();
+    const taken = draft && text ? { ...draft.from, text, mentions: draft.mentions.getMentions(), range: draft.range } : null;
+    closeComposer(!taken);
+    return taken;
   };
   const hideChip = (): void => {
     chip?.remove();
@@ -58,9 +87,9 @@ export function createCommentController(deps: CommentControllerDeps): CommentCon
 
   /** Container-relative anchor (top-right of the selection's first line) for the
    *  comment chip + composer, or null if there's no usable ranged selection. */
-  const anchorAt = (): { left: number; top: number; lineH: number } | null => {
-    const selection = getSelection();
-    if (!selection || isCollapsed(selection) || getCellSelection()) return null;
+  const anchorAt = (range?: CommentDraft["range"]): { left: number; top: number; lineH: number } | null => {
+    const selection = range ? { anchor: range.start, focus: range.end } : getSelection();
+    if (!selection || isCollapsed(selection) || (!range && getCellSelection())) return null;
     const rects = selectionRects(getTree(), selection, scope());
     if (rects.length === 0) return null;
     const r = rects[0]!;
@@ -68,23 +97,32 @@ export function createCommentController(deps: CommentControllerDeps): CommentCon
     return at ? { left: at.left, top: at.top, lineH: r.height } : null;
   };
 
-  const styleForComment = (): CharStyle => {
-    const selection = getSelection();
-    const block = selection ? blockById(getDoc(), selection.focus.blockId) : undefined;
+  const styleForComment = ({ end }: CommentDraft["range"]): CharStyle => {
+    const block = blockById(getDoc(), end.blockId);
     return (
-      (block && selection && styleAtRuns(block.runs, selection.focus.offset)) ?? {
+      (block && styleAtRuns(block.runs, end.offset)) ?? {
         fontFamily: "Georgia, serif", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#202124",
       }
     );
   };
 
   const openComposer = (): void => {
-    if (getMode() === "view" && !commentOnly()) return;
-    const anchor = anchorAt();
-    if (!anchor) return;
+    if (draft?.ta.value.trim()) return draft.ta.focus();
+    const range = selectedRange();
+    if (!range || !anchorAt()) return;
+    show({ text: "", range });
+    const ta = draft?.ta;
+    setTimeout(() => ta?.focus(), 0);
+  };
+  const openDraft = (d: CommentDraft): boolean => !draft?.ta.value.trim() && show(d);
+
+  const show = (d: CommentDraft): boolean => {
+    if (getMode() === "view" && !commentOnly()) return false;
+    const anchor = anchorAt(d.range);
+    if (!anchor) return false;
     hideChip();
     closeComposer();
-    const style = styleForComment();
+    const style = styleForComment(d.range);
 
     const el = document.createElement("div");
     el.className = "cw-comment-bubble";
@@ -102,8 +140,9 @@ export function createCommentController(deps: CommentControllerDeps): CommentCon
     av.textContent = (who.firstName[0] ?? "?") + (who.lastName[0] ?? "");
     const ta = document.createElement("textarea");
     ta.placeholder = "Add a comment…  (@ to mention)";
+    ta.value = d.text;
     row.append(av, ta);
-    const mentions = attachMentionAutocomplete(ta, mentionableUsers);
+    const mentions = attachMentionAutocomplete(ta, mentionableUsers, d.mentions);
 
     const actions = document.createElement("div");
     actions.className = "cw-bubble-actions";
@@ -113,30 +152,44 @@ export function createCommentController(deps: CommentControllerDeps): CommentCon
     const submit = document.createElement("button");
     submit.className = "cw-btn cw-btn-primary cw-btn-sm";
     submit.textContent = "Comment";
-    submit.disabled = true;
+    submit.disabled = !d.text;
     actions.append(cancel, submit);
-    el.append(row, actions);
+    el.append(row);
+    if (d.why) {
+      const why = document.createElement("div");
+      why.className = "cw-draft-why";
+      why.setAttribute("role", "alert");
+      why.textContent = d.why;
+      el.append(why);
+    }
+    el.append(actions);
     container.appendChild(el);
     bubble = el;
-    setTimeout(() => ta.focus(), 0);
+    draft = { from: d, range: d.range, ta, mentions };
 
     ta.addEventListener("input", () => {
       submit.disabled = ta.value.trim().length === 0;
     });
     const send = (): void => {
-      const text = ta.value.trim();
-      if (!text) return;
-      addComment([{ text, style }], mentions.getMentions());
-      mentions.destroy();
-      closeComposer();
+      const written = takeDraft();
+      if (!written) return;
+      addComment([{ text: written.text, style }], written.mentions ?? [], written.range);
+      written.onSettled?.();
       focusProxy();
     };
     ta.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") { e.preventDefault(); mentions.destroy(); closeComposer(); focusProxy(); }
+      // The text has the focus again after these, and must not take the same key as its own.
+      if (e.key === "Escape" || e.key === "Enter") e.stopPropagation();
+      if (e.key === "Escape") { e.preventDefault(); closeComposer(); focusProxy(); }
       else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); }
     });
-    cancel.addEventListener("click", () => { mentions.destroy(); closeComposer(); focusProxy(); });
+    cancel.addEventListener("click", () => { closeComposer(); focusProxy(); });
     submit.addEventListener("click", send);
+    return true;
+  };
+
+  const mapDraft = (mapPosition: (p: DocPosition) => DocPosition): void => {
+    if (draft) draft.range = mapReviewAnchor(draft.range, mapPosition);
   };
 
   const updateAffordance = (): void => {
@@ -161,5 +214,5 @@ export function createCommentController(deps: CommentControllerDeps): CommentCon
     chip.style.top = `${anchor.top - 4}px`;
   };
 
-  return { openComposer, closeComposer, hideChip, updateAffordance };
+  return { openComposer, openDraft, takeDraft, mapDraft, hideChip, updateAffordance };
 }

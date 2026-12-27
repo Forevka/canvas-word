@@ -11,7 +11,11 @@
 //     by us; only the ORDER of fragments on the line does.
 
 import { computeSegmentLevels } from "@chenglou/pretext/bidi";
-import type { ParaStyle } from "@cw/shared";
+import type { Paragraph, ParaStyle } from "@cw/shared";
+
+/** Letters that stay joined (Arabic, Syriac, N'Ko). The browser puts no letter spacing between them,
+ *  so spaced text in them is stretched to the width that it was laid out with. */
+export const JOINED_SCRIPT = /[\u0600-\u08ff\ufb50-\ufdff\ufe70-\ufefc]/;
 
 /** The bidi base embedding level for a paragraph: 1 (RTL) for `direction:"rtl"`,
  *  else 0 (LTR). Word's w:bidi forces the base regardless of content. */
@@ -93,4 +97,33 @@ export function effectiveAlign(
   if (align === "left") return "right";
   if (align === "right") return "left";
   return align;
+}
+
+/** Per-code-unit bidi embedding levels over the WHOLE paragraph text (global
+ *  offsets — fragments carry the same), or null when the paragraph is purely its
+ *  base direction and needs no reordering (the LTR fast path AND a pure-Latin RTL
+ *  paragraph, which only needs right-alignment, handled by effectiveAlign). */
+export function paragraphLevels(p: Paragraph): Int8Array | null {
+  const base = baseLevelFor(p.style.direction);
+  let text = "";
+  const forced: [number, number][] = [];
+  for (const r of p.runs) {
+    const start = text.length;
+    text += r.text;
+    if (r.style.rtl) forced.push([start, text.length]);
+  }
+  if (base === 0 && forced.length === 0 && !hasRtlChars(text)) return null;
+  let levels = levelsFor(text, base);
+  if (levels === null) {
+    // No strong-RTL characters resolved (e.g. an RTL paragraph of Latin text):
+    // alignment alone makes it right-aligned, so only an explicit run `rtl` flag
+    // forces any reordering.
+    if (forced.length === 0) return null;
+    levels = new Int8Array(text.length); // base-LTR fill; forced ranges go RTL below
+  }
+  // A level above 0 is inside text from the right already: numbers there are still read from the left.
+  for (const [a, b] of forced) {
+    for (let i = a; i < b; i++) if (levels[i] === 0) levels[i] = 1;
+  }
+  return levels;
 }

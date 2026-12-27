@@ -50,9 +50,9 @@ only at render/measure/embed time:
 - **`frontend/src/layout/metrics.ts` → `charStyleToFont`** maps the family to its clone, so every
   canvas font string the engine builds uses the clone. The one place editor measurement & painting
   pick up the clone.
-- **`frontend/src/layout/metrics.ts` → `fontMetrics`** returns line-height ascent/descent from baked
-  per-clone ratios (`CLONE_METRICS` in `frontend/src/fonts/clones.ts`), **not** from the
-  canvas/fontkit context. This makes pagination identical across editor and exporters (see below).
+- **`frontend/src/fonts/naturalHeights.ts`** says how high a line of the named font is (see below).
+  `fontMetrics` in `layout/metrics.ts`, with the per-clone ratios of `CLONE_METRICS`, is only used for
+  the letters of equations and watermarks.
 - **`frontend/src/export/shared/editorFonts.ts` → `loadEditorFonts`** loads the clone TTFs as
   `FontFace`s (under their clone names) on the main thread **before the first layout** (`main.ts`).
 - **`frontend/src/export/shared/measureHost.ts` + `fontkitContext.ts`** measure with fontkit over
@@ -76,16 +76,17 @@ runs on Node with no DOM). The two halves stay in lock-step so a document pagina
 
 - **Widths / line breaking** — canvas and fontkit, over the *same* clone files, agree to sub-pixel
   (`"The quick brown fox"` measures 134.63 in both), so line breaks match with no extra work.
-- **Line heights** — these used to diverge: canvas `fontBoundingBox` and fontkit's font tables report
-  slightly different ascent/descent for the same font, which over a long document tipped pagination by
-  a page (a trailing empty paragraph spilling onto a new page). Fixed by computing `fontMetrics` from
-  **baked per-clone ratios** (`CLONE_METRICS`) instead of either context's native values — so editor
-  and both exporters use the same line-height function on every platform. The ratios were measured from
-  the browser's own canvas values at the 16px body size (an exact multiple), so the editor's appearance
-  is unchanged.
+- **Line heights** — come from one table, `frontend/src/fonts/naturalHeights.ts`, and never from the
+  canvas or from fontkit, which report slightly different numbers for the same font. It says how high
+  **Word** makes a line of the font that the document **names**: Verdana is drawn with Arimo here, but
+  its lines are as high as Verdana's. The engine (`textExtent`, `lineBoxOf` in `layout/engine.ts`)
+  applies the line spacing to that as Word does. A font that isn't in the table is as high as Calibri,
+  which Word takes for most fonts it doesn't have. To add one: usWinAscent + what hhea's lineGap leaves
+  over, and usWinDescent, over unitsPerEm (the typo numbers if the font has USE_TYPO_METRICS); East
+  Asian fonts are 1.3 times as high. `lineHeight.test.ts` holds the numbers measured in Word.
 
 Verified on the 8.9 MB sample report: **editor = browser export = Node export = 80 pages.** If you
-change `CLONE_METRICS` or `charStyleToFont`, re-verify this parity (lay the same doc out in the editor
+change `naturalHeights.ts` or `charStyleToFont`, re-verify this parity (lay the same doc out in the editor
 and via `runExport`, compare page counts) — they must stay equal. See `EXPORT.md`.
 
 ## Custom fonts (embedder-supplied, at runtime)
@@ -99,7 +100,7 @@ new WordCanvas({
     fonts: [{
       family: "Inter",                     // model + toolbar + render name
       faces: { regular: "https://…/Inter-Regular.ttf", bold: "https://…/Inter-Bold.ttf" },
-      sizing: { ascent: 0.95, descent: 0.24 },   // REQUIRED — same role as CLONE_METRICS
+      sizing: { ascent: 0.95, descent: 0.24 },   // REQUIRED — how high its lines are, see naturalHeights.ts
     }],
   },
 })
@@ -109,8 +110,8 @@ How it threads through (mirrors the clone path, so parity holds):
 
 - **`frontend/src/fonts/customRegistry.ts`** is a global, additive overlay. The `clones.ts` resolvers
   consult it: `cloneFamilyFor` returns a custom family **as itself** (`substituted: false`, no Arimo
-  fallback — it shadows a built-in of the same name), and `metricsFor` returns the caller's `sizing`
-  instead of `CLONE_METRICS`. So a custom family renders/measures/embeds as itself with its supplied
+  fallback — it shadows a built-in of the same name), and `naturalHeight` and `metricsFor` return the
+  caller's `sizing` instead of their own numbers. So a custom family renders/measures/embeds as itself with its supplied
   vertical metrics — the knob that keeps editor and both exporters paginating identically. **`sizing`
   is required for exactly this reason.**
 - **Editor:** `editorFonts.ts` loads each face as a `FontFace` under the custom family name (missing
@@ -151,3 +152,5 @@ Constraints (documented behavior, not bugs):
    read from there.
 3. Run the export tests (`npx vitest run src/export/`, from `frontend/`) — the measure-host test asserts
    fontkit widths match pdfkit's embedded-font widths.
+4. Run `frontend/scripts/build-symbol-font.py` if one of the stand-ins changed (`standInsFor` in
+   `clones.ts`). It makes `DejaVuSymbols`, which has the symbols that the others lack.

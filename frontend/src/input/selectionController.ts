@@ -8,9 +8,9 @@
 //   (a layout query, not a model one), Up/Down preserve goalX, shift extends,
 //   Ctrl+A selects all, Ctrl+C copies plain text (HTML flavor lands in milestone 5).
 
-import type { Document, ImageBlock, Paragraph } from "@cw/shared";
+import type { CharStyle, Document, ImageBlock, Paragraph } from "@cw/shared";
 import type { DocPosition, DocSelection } from "@cw/shared";
-import { isCollapsed } from "@cw/shared";
+import { containerBlocks, containerOf, isCollapsed } from "@cw/shared";
 import {
   words,
   blockById,
@@ -22,7 +22,6 @@ import {
   nextWordEnd,
   type BandName,
 } from "@cw/shared";
-import { findTableById } from "../editor/commands";
 import { keyMatches } from "../commands";
 import type { LayoutTree } from "../layout/layoutTree";
 import {
@@ -38,6 +37,7 @@ import {
   lineEdges,
   linkAt,
   objectRect,
+  storyTree,
   positionOnAdjacentLine,
   visualCaretStep,
   type ColumnBoundaryHit,
@@ -47,7 +47,8 @@ import {
 } from "../layout/geometry";
 import type { ColumnGuide, RowGuide, PagePoint } from "../paint/renderer";
 import type { CellSelection } from "../editor/state";
-import { extractFragment, fragmentToHtml, fragmentToPlainText, tableRectToClipboard } from "./clipboard";
+import { inField } from "./keymap";
+import { putOn, type Copied } from "./ownClipboard";
 
 /** Unit nudge direction (x, y in document px, y-down) per arrow key — the E2
  *  object-nudge multiplies these by 1px (or 10px with Shift). */
@@ -64,8 +65,8 @@ export interface SelectionControllerDeps {
   getDoc(): Document;
   getSelection(): DocSelection | null;
   setSelection(sel: DocSelection | null): void;
-  /** The active rectangular table-cell selection, if any (for copy/cut). */
-  getCellSelection(): CellSelection | null;
+  /** What copying the selection puts on the clipboard, or null if nothing is selected. */
+  getClipboard(cut: boolean): Copied | null;
   /** Set (or clear) the rectangular table-cell selection during a cross-cell drag. */
   setCellSelection(sel: CellSelection | null): void;
   clientToPage(clientX: number, clientY: number): PagePoint | null;
@@ -77,16 +78,22 @@ export interface SelectionControllerDeps {
   focusProxy(): void;
   /** Delete the current selection (Ctrl+X after the copy half). */
   onDeleteSelection(): void;
+  /** After it was put on the clipboard. */
+  onCopied(copied: Copied): void;
   /** Story-edit scope (header/footer mode). Null = editing the body. */
   getStory(): BandScope | null;
   /** Enter (band+page) or exit (null) story mode; triggers relayout + dimming. */
   setStory(scope: BandScope | null): void;
+  /** Whether a header or footer can be begun where a page has none. */
+  canAddBand(): boolean;
   /** An interactive embedder decoration is at this client point (its source-spec
    *  index), or null. Drives the hover cursor. */
   decorationAt(clientX: number, clientY: number): number | null;
   /** Fire the click handler of an interactive decoration at this client point.
    *  Returns true when one handled it (the click is then consumed). */
   onDecorationClick(clientX: number, clientY: number): boolean;
+  /** A click on something that a suggestion deleted; false if there is nothing like that. */
+  onStruckClick(at: PagePoint): boolean;
   /** Select an image object (null clears). */
   selectObject(blockId: string | null): void;
   /** Add/remove a drawing shape to/from the F5 multi-select (Shift/Ctrl-click); a
@@ -115,8 +122,12 @@ export interface SelectionControllerDeps {
   /** Reposition an anchored image during a drag. `transient` = live preview
    *  (outside undo); false = the committed drop (one undoable step). */
   applyObjectMove(blockId: string, offsetXPx: number, offsetYPx: number, transient: boolean): void;
-  /** Tab/Shift+Tab cell navigation; returns true when consumed. */
-  onTab(backward: boolean): boolean;
+  /** Tab and Shift+Tab in the text; Ctrl+Tab always puts in a tab. False leaves the document. */
+  onTab(backward: boolean, character: boolean): boolean;
+  /** Scroll to the caret if it can't be seen: a key moves the view along, a click doesn't. */
+  followCaret(): void;
+  /** Page Up / Page Down, with Shift selecting. */
+  movePage(dir: 1 | -1, extend: boolean): void;
   /** Say something to a screen reader. */
   say(message: string): void;
   /** Put the keyboard focus on the toolbar, if there is one (Alt+F10). */
@@ -130,7 +141,7 @@ export interface SelectionControllerDeps {
   /** Single click landed on a content control. Return true to CONSUME the
    *  press (checkbox toggle); false lets the caret place normally (dropdown /
    *  date popups open beside the caret). */
-  onSdtPress(pos: DocPosition): boolean;
+  onSdtPress(pos: DocPosition, at: { pageIndex: number; x: number; y: number }): boolean;
 
   // ---- shape text box editing (issue #219) ------------------------------
   /** The drawing shape whose text box body is being caret-edited, or null. */
@@ -206,7 +217,7 @@ export function advanceVisibleStop(
 
 export function createSelectionController(deps: SelectionControllerDeps): SelectionController {
   const { container } = deps;
-  container.tabIndex = 0;
+  container.tabIndex = -1; // Tab goes to the text in it, which says what it is
   container.style.outline = "none";
   container.style.cursor = "text";
 
@@ -324,7 +335,9 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
   /** The top-level anchored (out-of-flow, draggable) image OR shape with this id, if
    *  any — both carry the same anchor offset shape, so a drag repositions either. */
   const movableObject = (blockId: string): { anchor: NonNullable<ImageBlock["anchor"]> } | null => {
-    const b = deps.getDoc().blocks.find((x) => x.id === blockId);
+    const [doc, story] = [deps.getDoc(), deps.getStory()];
+    const at = story && containerOf(doc, blockId);
+    const b = at ? containerBlocks(doc, at.where)[at.index] : doc.blocks.find((x) => x.id === blockId);
     return (b?.kind === "image" || b?.kind === "shape") && b.anchor ? { anchor: b.anchor } : null;
   };
 
@@ -334,8 +347,11 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     return hitTest(deps.getTree(), pt.pageIndex, pt.x, pt.y, scope());
   };
 
-  /** Which margin band (if any) a page-local point falls in. */
-  const bandAtPoint = (pt: PagePoint): BandName | null => {
+  /** The pages, to look for pictures, shapes and tables on. */
+  const objects = (): LayoutTree => storyTree(deps.getTree(), deps.getStory());
+
+  /** Which margin band (if any) a page-local point falls in; with `orNew` also where there is none yet. */
+  const bandAtPoint = (pt: PagePoint, orNew = false): BandName | null => {
     const tree = deps.getTree();
     const pg = tree.pages[pt.pageIndex];
     if (!pg) return null;
@@ -343,8 +359,8 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     // band doesn't (and vice versa) — the tree records what rendered there.
     // Tall bands push the content box, so the clickable band regions are
     // everything OUTSIDE the body's real content box.
-    if (pt.y < pg.contentTopPx) return pg.headerSource ? "header" : null;
-    if (pt.y > pg.contentBottomPx) return pg.footerSource ? "footer" : null;
+    if (pt.y < pg.contentTopPx) return orNew || (pg.headerSource && pg.header?.length) ? "header" : null;
+    if (pt.y > pg.contentBottomPx) return orNew || (pg.footerSource && pg.footer?.length) ? "footer" : null;
     return null;
   };
 
@@ -384,7 +400,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     // Ctrl+click on a hyperlink opens it; on a TOC entry it jumps to the
     // heading (Word).
     if (ev.ctrlKey || ev.metaKey) {
-      const href = linkAt(deps.getTree(), pt.pageIndex, pt.x, pt.y, scope());
+      const href = linkAt(deps.getTree(), pt.pageIndex, pt.x, pt.y, scope(), linkOf);
       if (href) {
         ev.preventDefault();
         if (href.startsWith("#")) {
@@ -409,11 +425,17 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
       }
     }
 
-    const band = bandAtPoint(pt);
-    const story = deps.getStory();
+    let band = bandAtPoint(pt);
+    let story = deps.getStory();
+    if (story && band === story.band && pt.pageIndex !== story.pageIndex) {
+      // Same story on a different page: re-pin the scope there.
+      story = { band: story.band, pageIndex: pt.pageIndex };
+      deps.setStory(story);
+      story = deps.getStory();
+    }
 
     // ---- object layer: body images, incl. ones bleeding into the margins ----
-    if (!story) {
+    if (!story || band === story.band) {
       // A resize handle runs its own pointer-capture loop; the synthetic mousedown
       // it also emits must not re-run selection/caret logic here.
       if ((ev.target as HTMLElement | null)?.classList?.contains("cw-obj-handle")) return;
@@ -436,18 +458,18 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
       // there — it should deselect, like Word). A background/floating image that
       // overlaps the header/footer margin still selects, since that's inside the
       // page. A double-click in a band falls through to enter the band story.
-      if (pt.inside && !stayInBox && !(band && ev.detail >= 2)) {
-        // Column/row grips live only in the body content area, never the margins.
+      if (pt.inside && !stayInBox && (story || !(band && ev.detail >= 2))) {
+        // Column/row grips live only in the body content area or in the open band.
         // Columns are tested FIRST so a cell-corner pixel prefers the column grip.
-        if (!band) {
-          const colHit = hitTestColumnBoundary(deps.getTree(), pt.pageIndex, pt.x, pt.y);
+        if (!band || story) {
+          const colHit = hitTestColumnBoundary(objects(), pt.pageIndex, pt.x, pt.y);
           if (colHit) {
             ev.preventDefault();
             deps.setColumnGuide(null); // the live border itself shows the drag now
             deps.startColumnDrag(colHit, ev);
             return;
           }
-          const rowHit = hitTestRowBoundary(deps.getTree(), pt.pageIndex, pt.x, pt.y);
+          const rowHit = hitTestRowBoundary(objects(), pt.pageIndex, pt.x, pt.y);
           if (rowHit) {
             ev.preventDefault();
             deps.setRowGuide(null); // the live row reflow itself shows the drag now
@@ -455,7 +477,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
             return;
           }
         }
-        const objHit = hitTestSelectableObject(deps.getTree(), pt.pageIndex, pt.x, pt.y, scope());
+        const objHit = hitTestSelectableObject(objects(), pt.pageIndex, pt.x, pt.y, scope());
         if (objHit) {
           ev.preventDefault();
           // Shift/Ctrl-click toggles a shape in the F5 multi-select (for grouping),
@@ -488,7 +510,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
             const baseY = mv.anchor.offsetYPx;
             // Back out the anchor's reference origin from the placed rect so a
             // snapped offset lands the object on the page-relative grid lines.
-            const placed = objectRect(deps.getTree(), objHit.blockId);
+            const placed = objectRect(objects(), objHit.blockId);
             const origin = placed ? { ox: placed.x - baseX, oy: placed.y - baseY } : { ox: 0, oy: 0 };
             objectDrag = {
               blockId: objHit.blockId,
@@ -511,13 +533,16 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
       // an active text box, keep the caret there — don't clear the object, there is
       // none, and don't disturb the editing session.)
       if (!stayInBox) deps.selectObject(null);
+      if (pt.inside && !stayInBox && !band && !ev.shiftKey && deps.onStruckClick(pt)) {
+        ev.preventDefault();
+        return;
+      }
     }
+    // A double-click where the page has no header or footer begins one.
+    if (!band && ev.detail >= 2 && pt.inside && !deps.getActiveShapeText() && deps.canAddBand()) band = bandAtPoint(pt, true);
     if (story) {
       if (band === story.band) {
-        // Same story, possibly a different page — re-pin the scope there.
-        if (pt.pageIndex !== story.pageIndex) {
-          deps.setStory({ band: story.band, pageIndex: pt.pageIndex });
-        }
+        // Goes on in it.
       } else if (ev.detail >= 2) {
         deps.setStory(null); // double-click outside the band exits to the body
         if (band) return; // ...unless it hit the OTHER band; require a fresh click
@@ -527,6 +552,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     } else if (band) {
       if (ev.detail < 2) return; // single click in a band does nothing (Word)
       deps.setStory({ band, pageIndex: pt.pageIndex });
+      if (!deps.getStory()) return; // it can't be opened, which was said
     }
 
     const pos = posFromEvent(ev);
@@ -545,7 +571,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     }
     // Content controls intercept single clicks (checkbox toggles consume the
     // press; dropdown/date open beside the normally-placed caret).
-    if (ev.detail === 1 && deps.onSdtPress(pos)) {
+    if (ev.detail === 1 && deps.onSdtPress(pos, pt)) {
       ev.preventDefault();
       return;
     }
@@ -683,10 +709,16 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     if (touchCount === 0) touchTap = null;
   };
 
+  /** Where a run leads: its hyperlink, or what it refers to. */
+  const linkOf = (style: CharStyle): string | undefined => {
+    const spec = style.fieldId !== undefined ? deps.getDoc().fields?.[style.fieldId]?.spec : undefined;
+    return style.link ?? (spec && "bookmark" in spec && deps.getDoc().bookmarks?.[spec.bookmark] ? `#${spec.bookmark}` : undefined);
+  };
+
   /** Is the point over a TOC-entry paragraph (Ctrl-clickable to its heading)? */
   const isTocEntryAt = (pt: { pageIndex: number; x: number; y: number }): boolean => {
     const pos = hitTest(deps.getTree(), pt.pageIndex, pt.x, pt.y, scope());
-    return !!(pos && blockById(deps.getDoc(), pos.blockId)?.style.tocEntry);
+    return !!(pos && blockById(deps.getDoc(), pos.blockId)?.style.tocEntry?.targetId);
   };
 
   // Pointer left the editor: drop any column/row-resize guide so it doesn't linger.
@@ -726,12 +758,11 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
       return;
     }
     const pt = deps.clientToPage(ev.clientX, ev.clientY);
-    const inBody = !!pt && !deps.getStory();
-    const colHit = inBody ? hitTestColumnBoundary(deps.getTree(), pt!.pageIndex, pt!.x, pt!.y) : null;
+    const colHit = pt ? hitTestColumnBoundary(objects(), pt.pageIndex, pt.x, pt.y) : null;
     // Columns win at a cell corner (tested first), so only probe rows clear of one.
-    const rowHit = inBody && !colHit ? hitTestRowBoundary(deps.getTree(), pt!.pageIndex, pt!.x, pt!.y) : null;
+    const rowHit = pt && !colHit ? hitTestRowBoundary(objects(), pt.pageIndex, pt.x, pt.y) : null;
     const hit = colHit || rowHit;
-    const href = !hit && pt ? linkAt(deps.getTree(), pt.pageIndex, pt.x, pt.y, scope()) : null;
+    const href = !hit && pt ? linkAt(deps.getTree(), pt.pageIndex, pt.x, pt.y, scope(), linkOf) : null;
     // A TOC entry is Ctrl-clickable (jumps to its heading via tocEntry.targetId)
     // even with no run link — match the cursor to that click affordance, so
     // regenerated/link-free entries still read as clickable.
@@ -746,8 +777,8 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     // Over an image, swap the I-beam for an object cursor: a move cursor on a
     // draggable anchored image, an arrow on an in-flow one.
     let objCursor: string | null = null;
-    if (!hit && !href && !overTocEntry && pt?.inside && !deps.getStory()) {
-      const oh = hitTestSelectableObject(deps.getTree(), pt.pageIndex, pt.x, pt.y, scope());
+    if (!hit && !href && !overTocEntry && pt?.inside) {
+      const oh = hitTestSelectableObject(objects(), pt.pageIndex, pt.x, pt.y, scope());
       if (oh) objCursor = movableObject(oh.blockId) ? "move" : "default";
     }
     container.style.cursor = colHit
@@ -757,7 +788,8 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
         : href || overTocEntry
           ? "pointer"
           : objCursor ?? "text";
-    if ((container.title || "") !== (href ?? "")) container.title = href ?? "";
+    const title = href?.startsWith("#_") ? "Ctrl+click to go there" : href ?? "";
+    if ((container.title || "") !== title) container.title = title;
   };
 
   // ---- keyboard ------------------------------------------------------------
@@ -768,13 +800,14 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
   container.addEventListener("pointerdown", stay, true);
   container.addEventListener("focusout", stay);
   const onKeyDown = (ev: KeyboardEvent): void => {
+    if (inField(ev)) return;
     const sel = deps.getSelection();
     const tree = deps.getTree();
     const ctrl = ev.ctrlKey || ev.metaKey;
     const sc = scope();
 
-    // In a table Tab goes from cell to cell, so there has to be another way out of the
-    // editor by keyboard (WCAG 2.1.2): Escape, then Tab.
+    // Tab belongs to the text, so there has to be another way out of the editor by keyboard
+    // (WCAG 2.1.2): Escape, then Tab.
     const leaving = mayLeave;
     if (ev.key !== "Shift") mayLeave = false;
     if (ev.key === "F10" && ev.altKey && deps.focusToolbar) {
@@ -796,6 +829,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
       }
       if (deps.getStory()) {
         deps.setStory(null); // exit story mode, restoring the body selection
+        deps.followCaret();
         ev.preventDefault();
         return;
       }
@@ -820,21 +854,26 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     // keyboard mirror of the double-click-to-edit gesture (#219).
     if (ev.key === "Enter" && !ctrl && !ev.shiftKey && deps.hasSelectedObject()) {
       if (deps.enterSelectedShapeText()) {
+        deps.followCaret();
         ev.preventDefault();
         return;
       }
     }
     // Once in the object layer, Tab / Shift+Tab walk to the next / previous object
     // (so a keyboard user can move between drawings, then nudge/rotate/delete them —
-    // E3). Plain Tab elsewhere keeps its cell-navigation / default behaviour.
+    // E3).
     if (ev.key === "Tab" && !ctrl && deps.hasSelectedObject()) {
       if (deps.cycleObjectFocus(ev.shiftKey)) {
         ev.preventDefault();
         return;
       }
     }
-    if (ev.key === "Tab" && !ctrl && !leaving) {
-      if (deps.onTab(ev.shiftKey)) {
+    // Not from a button over the page, such as those of a comment. A dialog around the editor is the host's.
+    const near = (ev.target as Element | null)?.closest?.("button, a, [role=dialog], [role=menu], [role=listbox]");
+    const over = !!near && near !== container && container.contains(near);
+    if (ev.key === "Tab" && !ev.altKey && !ev.metaKey && !(ctrl && ev.shiftKey) && !leaving && !over) {
+      if (deps.onTab(ev.shiftKey, ctrl)) {
+        deps.followCaret();
         ev.preventDefault();
         return;
       }
@@ -843,7 +882,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     // its character rather than select the document.
     if (ctrl && !ev.altKey && keyMatches("a", ev)) { // hybrid match so Ctrl+A works on non-Latin layouts
       const edges = documentEdges(tree, sc); // scoped: selects the band story
-      if (edges) deps.setSelection({ anchor: edges.start, focus: edges.end });
+      if (edges) deps.setSelection({ anchor: edges.start, focus: edges.end, all: true });
       ev.preventDefault();
       return;
     }
@@ -883,77 +922,62 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
           target = moveHorizontalVisual(sel.focus, dir, ctrl);
         }
         applyMove(target, ev.shiftKey);
-        ev.preventDefault();
-        return;
+        break;
       }
       case "ArrowUp":
       case "ArrowDown": {
-        const goalX = sel.goalX ?? caretRect(tree, sel.focus, sc)?.x ?? 0;
         const next = positionOnAdjacentLine(
           tree,
           sel.focus,
           ev.key === "ArrowUp" ? "up" : "down",
-          goalX,
+          sel.goalX,
           sc,
         );
-        if (next) applyMove(next, ev.shiftKey, goalX);
-        ev.preventDefault();
-        return;
+        if (next) applyMove(next.position, ev.shiftKey, next.goalX);
+        break;
       }
       case "Home":
       case "End": {
         if (ctrl) {
           const edges = documentEdges(tree, sc);
           if (edges) applyMove(ev.key === "Home" ? edges.start : edges.end, ev.shiftKey);
+          if (ev.key === "Home" && !sc) container.scrollTop = 0; // with the margin above the text
         } else {
           const edges = lineEdges(tree, sel.focus, sc);
           if (edges) applyMove(ev.key === "Home" ? edges.home : edges.end, ev.shiftKey);
         }
+        break;
+      }
+      case "PageUp":
+      case "PageDown":
+        if (ctrl || ev.altKey) return; // the browser's
+        deps.movePage(ev.key === "PageUp" ? -1 : 1, ev.shiftKey);
         ev.preventDefault();
         return;
-      }
+      default:
+        return;
     }
+    deps.followCaret();
+    ev.preventDefault();
   };
 
   // ---- copy / cut (text/html + text/plain flavors) -------------------------
 
-  const writeSelectionToClipboard = (ev: ClipboardEvent): boolean => {
-    // A rectangular cell selection serializes the whole grid rectangle as an
-    // HTML table + tab-separated text, ahead of any (stale) text selection.
-    const cell = deps.getCellSelection();
-    if (cell) {
-      const found = findTableById(deps.getDoc(), cell.tableId);
-      if (found) {
-        const { html, text } = tableRectToClipboard(found.table, {
-          r0: cell.anchor.row,
-          c0: cell.anchor.col,
-          r1: cell.focus.row,
-          c1: cell.focus.col,
-        });
-        ev.clipboardData?.setData("text/html", html);
-        ev.clipboardData?.setData("text/plain", text);
-        ev.preventDefault();
-        return true;
-      }
-    }
-    const sel = deps.getSelection();
-    if (!sel || isCollapsed(sel)) return false;
-    const tree = deps.getTree();
-    const cmp = comparePositions(tree, sel.anchor, sel.focus, scope());
-    const [from, to] = cmp <= 0 ? [sel.anchor, sel.focus] : [sel.focus, sel.anchor];
-    const fragment = extractFragment(paragraphs(), from, to);
-    ev.clipboardData?.setData("text/html", fragmentToHtml(fragment));
-    ev.clipboardData?.setData("text/plain", fragmentToPlainText(fragment));
+  const writeSelectionToClipboard = (ev: ClipboardEvent, cut = false): boolean => {
+    const copied = deps.getClipboard(cut);
+    if (!copied) return false;
+    putOn(ev.clipboardData, copied);
     ev.preventDefault();
+    deps.onCopied(copied);
     return true;
   };
 
   const onCopy = (ev: ClipboardEvent): void => {
-    writeSelectionToClipboard(ev);
+    if (!inField(ev)) writeSelectionToClipboard(ev);
   };
 
   const onCut = (ev: ClipboardEvent): void => {
-    if (writeSelectionToClipboard(ev)) deps.onDeleteSelection();
+    if (!inField(ev) && writeSelectionToClipboard(ev, true)) deps.onDeleteSelection();
   };
 
   container.addEventListener("mousedown", onMouseDown);

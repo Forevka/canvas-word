@@ -10,14 +10,17 @@
 // The caret is a DOM overlay div inside the page placeholder — blinking via CSS
 // animation, so it never triggers a canvas repaint.
 
-import type { LayoutTree, LineBox, Page, PlacedBlock, PlacedShape, PlacedTableCell } from "../layout/layoutTree";
+import { isFloating } from "../layout/layoutTree";
+import type { LayoutTree, LineBox, Page, PlacedBlock, PlacedShape, PlacedTableCell, PlacedWatermark } from "../layout/layoutTree";
 import type { CaretRect, Rect } from "../layout/geometry";
-import { spaceMarkXs } from "../layout/geometry";
+import { spaceMarkXs, strikesOf } from "../layout/geometry";
 import { BADGE_DOT_RADIUS, BADGE_HEIGHT, EMPTY_DECORATIONS, type ResolvedDecorations } from "../decorations";
-import { getBlockType } from "../blockRegistry";
-import type { CellBorder, CharStyle } from "@cw/shared";
+import { boxFor, getBlockType } from "../blockRegistry";
+import { oldPicture } from "../media/oldPictures";
+import type { CellBorder, CharStyle, SectionBreakType } from "@cw/shared";
 import { DEFAULT_CHAR_STYLE } from "@cw/shared";
 import { charStyleToFont } from "../layout/metrics";
+import { JOINED_SCRIPT } from "../layout/bidi";
 import { paintMathBoxCanvas, paintMathBoxCanvasRaw } from "./paintMath";
 import { MATH_FONT_FAMILY } from "../fonts/clones";
 import { setActiveFontRegistry, type CustomFontRegistry } from "../fonts/customRegistry";
@@ -32,6 +35,9 @@ import {
   leaderWidth,
   normalizeLinkBlue,
   runPaint,
+  drawnSize,
+  MARK_PX,
+  markOffset,
   strikeOffset,
   TOC_LEADER_DASH,
   TOC_LEADER_GAP_PX,
@@ -41,15 +47,19 @@ import {
   underlineWavePoints,
   runVerticalShift,
   widthScale,
+  innerSpacingPx,
   doubleStrikeOffsets,
   bulletShapeFor,
   paraDecorBox,
   resolveShapePaint,
+  justifiedWidth,
+  fillInColors,
 } from "./paintStyle";
 import type { RunPaint, BulletShape } from "./paintStyle";
 import type { UnderlineStyle } from "@cw/shared";
 import { DEFAULT_THEME, type ResolvedTheme } from "../config";
 import { ZOOM_MAX, ZOOM_MIN } from "../uiConstants";
+import { bringIntoView } from "./intoView";
 
 /** Paint a default-bullet marker as a vector shape (disc / ring / square), the
  *  canvas counterpart of the PDF painter's drawBulletShape — both consume the same
@@ -271,6 +281,8 @@ export interface PagePoint {
  *  comment highlight, margin change-bar). x/y/width/height are page-local. */
 export interface ReviewDecoBox extends Rect {
   color: string;
+  /** The end of a paragraph without text, shown as "¶". */
+  end?: boolean;
 }
 
 /** A comment marker drawn in the right margin; threadId drives hit-testing. */
@@ -293,6 +305,9 @@ export interface ReviewDecorations {
   changeBars: ReviewDecoBox[];
   pins: ReviewPin[];
 }
+
+/** Behind «Name» in a letter. */
+const MERGE_FIELD_SHADE = "rgba(66, 133, 244, 0.16)";
 
 const EMPTY_REVIEW_DECOS: ReviewDecorations = { comments: [], inserts: [], deletes: [], changeBars: [], pins: [] };
 
@@ -351,9 +366,11 @@ export interface PaintScheduler {
   caretToContainer(caret: CaretRect): { left: number; top: number } | null;
   /** Page placeholder element — host for DOM overlays (object selection frame). */
   getPageElement(pageIndex: number): HTMLElement | null;
-  /** Scroll the container to reveal the caret. "nearest" (default) scrolls the
-   *  minimum amount; "center" vertically centers the target in the viewport. */
+  /** Scroll the container, and the page around it, to reveal the caret. "nearest" (default)
+   *  scrolls only if it can't be seen; "center" vertically centers the target in the container. */
   ensureVisible(caret: CaretRect, align?: "nearest" | "center"): void;
+  /** Where a caret is in the window, or null if its page isn't there. */
+  caretInWindow(caret: CaretRect): { left: number; right: number; top: number; bottom: number } | null;
   /** Presentational zoom (1 = 100%). Scales pages, canvases, caret — NOT the
    *  layout (document coords are unchanged), so no relayout. Clamped to [.25, 5]. */
   setZoom(zoom: number): void;
@@ -373,6 +390,8 @@ export interface PaintScheduler {
    *  arrows). Pure overlay over existing geometry — repaint, never relayout. */
   setShowFormattingMarks(show: boolean): void;
   getShowFormattingMarks(): boolean;
+  /** Paint all pages anew, also those whose layout is the same: a font has arrived. */
+  repaint(): void;
   destroy(): void;
 }
 
@@ -383,6 +402,13 @@ export interface PaintScheduler {
 // glyphs, above cell fills).
 const SELECTION_DIFF_COLOR = "rgb(64, 64, 64)";
 const SELECTION_DIFF_ALPHA = 0.5;
+
+const SECTION_BREAK_LABEL: Record<SectionBreakType, string> = {
+  nextPage: "Section break (next page)",
+  continuous: "Section break (continuous)",
+  evenPage: "Section break (even page)",
+  oddPage: "Section break (odd page)",
+};
 
 // Content-control / field adornment chrome shared geometry. The two adornment
 // blocks differ in colour + rect treatment (SDT strokes a frame, fields fill +
@@ -817,33 +843,28 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     // 1a. page borders (w:pgBorders) — behind content, inset per offsetFrom.
     if (page.pageBorders) paintPageBorders(ctx, page);
 
+    if (page.watermark) paintWatermark(ctx, page.watermark);
+
+    // Word has headers and footers under the text of the page. While one is edited, its text is
+    // over the selection.
+    const bands = [...(page.header ?? []), ...(page.footer ?? [])];
+    ctx.textBaseline = "alphabetic";
+    if (bandEditMode) for (const b of bands) if (isFloating(b)) paintBlock(ctx, b, page.index);
+    for (const b of bands) paintCellFills(ctx, b, page.index);
+    for (const b of bands) paintParaFills(ctx, b, page.index);
+    if (!bandEditMode) for (const b of bands) paintBlock(ctx, b, page.index);
+
     // 1b. table cell background fills — the bottom layer, hoisted out of the
     // block painter so the highlight layers below sit ON TOP of them. Otherwise
     // an opaque cell fill (e.g. a blue header) paints over and buries the
     // selection/search highlights drawn before the blocks.
     for (const block of page.blocks) paintCellFills(ctx, block, page.index);
-    if (page.header) for (const b of page.header) paintCellFills(ctx, b, page.index);
-    if (page.footer) for (const b of page.footer) paintCellFills(ctx, b, page.index);
+    for (const block of page.struck ?? []) paintCellFills(ctx, block, page.index);
     // Paragraph shading (w:shd) — same bottom layer as cell fills.
     for (const block of page.blocks) paintParaFills(ctx, block, page.index);
-    if (page.header) for (const b of page.header) paintParaFills(ctx, b, page.index);
-    if (page.footer) for (const b of page.footer) paintParaFills(ctx, b, page.index);
+    for (const block of page.struck ?? []) paintParaFills(ctx, block, page.index);
 
-    // 2a. search-match highlights (over fills, under text)
-    ctx.fillStyle = theme.searchHighlight;
-    for (const r of searchRects) {
-      if (r.pageIndex === page.index) ctx.fillRect(r.x, r.y, r.width, r.height);
-    }
-    // 2b. selection highlights (over fills, under text) — adaptive "difference"
-    // blend so the band stays visible on shaded cells, not just the white page.
-    ctx.save();
-    ctx.globalCompositeOperation = "difference";
-    ctx.globalAlpha = SELECTION_DIFF_ALPHA;
-    ctx.fillStyle = SELECTION_DIFF_COLOR;
-    for (const r of selectionRects) {
-      if (r.pageIndex === page.index) ctx.fillRect(r.x, r.y, r.width, r.height);
-    }
-    ctx.restore();
+    paintHighlights(ctx, (r) => r.pageIndex === page.index);
 
     // 2c. comment highlight bands (under text, author-tinted)
     ctx.globalAlpha = 0.16;
@@ -956,18 +977,16 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     // 3. blocks: text fragments (one fillText each), images, table grids
     ctx.textBaseline = "alphabetic";
     for (const block of page.blocks) paintBlock(ctx, block, page.index);
+    for (const block of page.struck ?? []) paintStruck(ctx, block, page.index);
 
     // 3a. column separator rules (w:cols/@w:sep) — thin vertical lines in gaps.
-    if (page.columnSeparatorsX) {
+    for (const rule of page.columnRules ?? []) {
       ctx.strokeStyle = theme.columnSeparator;
       ctx.lineWidth = 1;
-      for (const x of page.columnSeparatorsX) {
-        const sx = Math.round(x) + 0.5;
-        ctx.beginPath();
-        ctx.moveTo(sx, page.contentTopPx);
-        ctx.lineTo(sx, page.contentBottomPx);
-        ctx.stroke();
-      }
+      ctx.beginPath();
+      ctx.moveTo(Math.round(rule.x) + 0.5, rule.top);
+      ctx.lineTo(Math.round(rule.x) + 0.5, rule.bottom);
+      ctx.stroke();
     }
 
     // 3b. footnote / endnote separator rule (1/3 content width, Word style)
@@ -992,22 +1011,25 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       }
     }
 
-    // 4. margin-band stories (headers/footers) — pre-laid-out rich blocks,
-    //    painted through the same block painter, outside the selectable tree.
-    if (page.header) for (const b of page.header) paintBlock(ctx, b, page.index);
-    if (page.footer) for (const b of page.footer) paintBlock(ctx, b, page.index);
+    // 4. the text of the header and the footer while one is edited.
+    if (bandEditMode) for (const b of bands) if (!isFloating(b)) paintBlock(ctx, b, page.index);
 
     // 4b. review track-changes overlays (over text): insertion underlines,
     //     deletion strikes, margin change-bars + comment pins.
     for (const r of reviewDecos.inserts) {
       if (r.pageIndex !== page.index) continue;
       ctx.fillStyle = r.color;
-      ctx.fillRect(r.x, r.y + r.height - 2, r.width, 1.6); // underline at the baseline
+      const width = r.end ? r.height * 0.45 : r.width;
+      if (r.end) {
+        ctx.font = `${Math.round(r.height * 0.7)}px sans-serif`;
+        ctx.fillText("¶", r.x + 1, r.y + r.height * 0.78);
+      }
+      ctx.fillRect(r.x, r.y + r.height - (r.leading ?? 0) - 2, width, 1.6); // right under the text
     }
     for (const r of reviewDecos.deletes) {
       if (r.pageIndex !== page.index) continue;
       ctx.fillStyle = r.color;
-      ctx.fillRect(r.x, r.y + r.height / 2 - 0.8, r.width, 1.6); // strike through the middle
+      ctx.fillRect(r.x, r.y, r.width, r.height); // see strikeRects
     }
     for (const r of reviewDecos.changeBars) {
       if (r.pageIndex !== page.index) continue;
@@ -1032,7 +1054,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       ctx.lineWidth = 1.1;
       ctx.beginPath();
       for (const r of misspelled) {
-        const y = r.y + r.height - 1;
+        const y = r.y + r.height - (r.leading ?? 0) - 1;
         ctx.moveTo(r.x, y);
         for (let x = 2, up = true; x <= r.width; x += 2, up = !up) ctx.lineTo(r.x + x, up ? y - 2 : y);
       }
@@ -1045,7 +1067,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       if (r.pageIndex !== page.index) continue;
       const t = r.thickness ?? 1.6;
       ctx.fillStyle = r.color;
-      ctx.fillRect(r.x, r.y + r.height - t, r.width, t);
+      ctx.fillRect(r.x, r.y + r.height - (r.leading ?? 0) - t, r.width, t);
     }
     for (const r of decorations.boxes) {
       if (r.pageIndex !== page.index) continue;
@@ -1213,6 +1235,19 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     schedule();
   }
 
+  /** Pictures that the browser can't show, and what they are. */
+  const unshown = new Map<string, string>();
+  async function sayWhatItIs(src: string): Promise<void> {
+    try {
+      const old = oldPicture(new Uint8Array(await (await fetch(src)).arrayBuffer()));
+      if (!old) return;
+      unshown.set(src, old.label);
+      repaintAllLive();
+    } catch {
+      // It isn't there at all: its place stays grey.
+    }
+  }
+
   function getImage(src: string): HTMLImageElement {
     let img = imageCache.get(src);
     if (!img) {
@@ -1220,10 +1255,31 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       // A late bitmap (slow network, or a background-tab load where rAF was
       // throttled) must clear its gray placeholder once it decodes.
       img.addEventListener("load", repaintAllLive);
+      img.addEventListener("error", () => void sayWhatItIs(src));
       img.src = src;
       imageCache.set(src, img);
     }
     return img;
+  }
+
+  function paintWatermark(ctx: CanvasRenderingContext2D, w: PlacedWatermark): void {
+    ctx.save();
+    ctx.globalAlpha = w.opacity;
+    ctx.translate(w.x, w.y);
+    ctx.rotate((w.angle * Math.PI) / 180);
+    if (w.text) {
+      const { text, style, width, ascent, descent } = w.text;
+      ctx.scale(w.width / width, w.height / (ascent + descent));
+      ctx.font = charStyleToFont(style);
+      ctx.fillStyle = style.color;
+      ctx.textBaseline = "alphabetic";
+      ctx.textAlign = "left";
+      ctx.fillText(text, -width / 2, (ascent - descent) / 2);
+    } else if (w.src) {
+      const img = getImage(w.src);
+      if (img.complete && img.naturalWidth > 0) ctx.drawImage(img, -w.width / 2, -w.height / 2, w.width, w.height);
+    }
+    ctx.restore();
   }
 
   // Paint only the table cell background fills for a block tree (recursing into
@@ -1322,6 +1378,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       ctx.rect(x, y, shape.width, shape.height);
       ctx.clip();
       ctx.beginPath(); // clear the clip rect from the current path
+      // Those of the page are under the shape's fill.
+      if (!(shape.fill && "none" in shape.fill)) paintHighlights(ctx, (r) => r.pageIndex === pageIndex && r.x >= x && r.y >= y && r.x + r.width <= x + shape.width && r.y + r.height <= y + shape.height);
       ctx.save();
       ctx.translate(x + text.offsetX, y + text.offsetY);
       for (const cb of text.blocks) paintBlock(ctx, cb, pageIndex);
@@ -1332,6 +1390,19 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       if (text.overflow) paintShapeTextOverflow(ctx, x, y, shape.width, shape.height);
       ctx.restore();
     }
+  }
+
+  /** 2a and 2b: what search found, and the selection, over fills and under text. The selection
+   *  is an adaptive "difference" blend, so that it stays visible on shaded cells too. */
+  function paintHighlights(ctx: CanvasRenderingContext2D, isHere: (r: Rect) => boolean): void {
+    ctx.fillStyle = theme.searchHighlight;
+    for (const r of searchRects) if (isHere(r)) ctx.fillRect(r.x, r.y, r.width, r.height);
+    ctx.save();
+    ctx.globalCompositeOperation = "difference";
+    ctx.globalAlpha = SELECTION_DIFF_ALPHA;
+    ctx.fillStyle = SELECTION_DIFF_COLOR;
+    for (const r of selectionRects) if (isHere(r)) ctx.fillRect(r.x, r.y, r.width, r.height);
+    ctx.restore();
   }
 
   /** A small "more text below" indicator for a clipped shape text box (F3): a
@@ -1392,6 +1463,10 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         } else {
           ctx.drawImage(img, block.x, block.y, block.image.width, block.image.height);
         }
+      } else if (unshown.has(block.image.src)) {
+        const { src, width, height } = block.image;
+        const { image: _picture, ...place } = block;
+        paintBlock(ctx, { ...place, custom: boxFor(unshown.get(src)!, width, height) }, pageIndex);
       } else {
         ctx.fillStyle = theme.imagePlaceholder;
         ctx.fillRect(block.x, block.y, block.image.width, block.image.height);
@@ -1504,10 +1579,10 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         paintBulletShape(ctx, shape, block.marker.style.color);
       } else {
         setFont(charStyleToFont(block.marker.style));
-        ctx.fillStyle = block.marker.style.color;
         (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = "0px";
-        ctx.fillText(block.marker.text, block.marker.x, markerBaseline);
+        fillInColors(ctx, block.marker.text, block.marker.x, markerBaseline + runVerticalShift(block.marker.style), block.marker.style.color); // the number of a note is raised
       }
+      if (block.marker.struck) strikeMarker(ctx, block, block.marker.struck);
     }
     // TOC decoration — paint-only page number + dot leader on its line.
     if (block.toc) {
@@ -1553,6 +1628,10 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
           ctx.restore();
         }
       }
+      let spacing = 0;
+      const letterSpacing = (px: number): void => {
+        if (px !== spacing) (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = `${(spacing = px)}px`;
+      };
       for (const frag of line.fragments) {
         const s = frag.style;
         const x = block.x + frag.x;
@@ -1562,10 +1641,14 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         if (s.highlightColor) {
           ctx.fillStyle = s.highlightColor;
           ctx.fillRect(x, block.y + line.y, frag.width, line.height);
+        } else if (s.fieldId && tree?.mergeFields?.has(s.fieldId)) {
+          ctx.fillStyle = MERGE_FIELD_SHADE;
+          ctx.fillRect(x, block.y + line.y, frag.width, line.height);
         }
         if (frag.equation) {
           ctx.direction = "ltr";
           ctx.textAlign = "left";
+          letterSpacing(0);
           // Honor the run's color/decorations: a hyperlinked or underlined/struck
           // inline equation paints in the link color with the rule(s) drawn over
           // its box (highlight was already filled above, with the other frags).
@@ -1584,8 +1667,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         // paragraph text like Word (handled by runPaint's link normalization).
         const rp = runPaintFor(s);
         ctx.fillStyle = rp.color;
-        (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing =
-          `${frag.wordSpacingPx ?? 0}px`;
+        const wordSpacing = (frag.wordSpacingPx ?? 0) / widthScale(s); // inside the scaling below
+        (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = `${wordSpacing}px`;
         // RTL fragment: anchor at its RIGHT edge with an RTL base so the canvas
         // shapes/orders the glyphs correctly (matters for Arabic joining and for
         // neutrals at the run edges). LTR uses the default left anchor.
@@ -1596,7 +1679,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         // advance, so stretch the glyphs horizontally about the fragment's left
         // edge to fill it. RTL anchors at the NATURAL right edge so the post-scale
         // right edge lands at x + frag.width.
-        const wScale = widthScale(s);
+        letterSpacing(innerSpacingPx(s));
+        const wScale = spacing && JOINED_SCRIPT.test(frag.text) ? frag.width / (justifiedWidth(ctx, frag.hang ? frag.text.slice(0, -frag.hang) : frag.text, wordSpacing) || frag.width) : widthScale(s);
         const anchorX = rtl ? x + frag.width / wScale : x;
         if (wScale !== 1) {
           ctx.save();
@@ -1604,7 +1688,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
           ctx.scale(wScale, 1);
           ctx.translate(-x, 0);
         }
-        ctx.fillText(frag.text, anchorX, baselineY + vShift);
+        fillInColors(ctx, frag.text, anchorX, baselineY + vShift, rp.color, rtl, wordSpacing);
         if (wScale !== 1) ctx.restore();
 
         const th = decorationThickness(s.fontSizePx);
@@ -1613,16 +1697,17 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         }
         if (rp.strike) {
           ctx.fillStyle = rp.color;
-          ctx.fillRect(x, baselineY + vShift + strikeOffset(s.fontSizePx), frag.width, th);
+          ctx.fillRect(x, baselineY + vShift + strikeOffset(drawnSize(s)), frag.width, th);
         }
         // Double strikethrough (w:dstrike): two rules straddling the single-strike line.
         if (s.doubleStrikethrough) {
           ctx.fillStyle = rp.color;
-          for (const off of doubleStrikeOffsets(s.fontSizePx)) {
+          for (const off of doubleStrikeOffsets(drawnSize(s))) {
             ctx.fillRect(x, baselineY + vShift + off, frag.width, th);
           }
         }
       }
+      letterSpacing(0);
       // Reset the text-direction state RTL fragments may have left, so markers,
       // the next block, and overlays draw with the default left anchor.
       ctx.direction = "ltr";
@@ -1632,12 +1717,13 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         curFont = null; // formatting marks set their own ctx.font
       }
     }
+    if (block.joined) paintStruckEnd(ctx, block, block.joined.color);
     // Paragraph border box (w:pBdr) — drawn over the (already-filled) shading and
     // text, like a cell's edges. `between` is not drawn for a standalone paragraph.
     if (block.paraDecor?.borders) {
       const d = block.paraDecor;
       const b = d.borders!;
-      // Box expanded outward by the border-to-text padding (paraDecorBox), so the
+      // The box includes the lines and the room up to the text (paraDecorBox), so the
       // rules sit outside the glyphs — identical to the PDF painter.
       const box = paraDecorBox(block.x, block.y, d);
       const x = box.x;
@@ -1650,6 +1736,96 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       strokeCellEdge(ctx, b.right, xR, yT, xR, yB, -1, 0);
       ctx.setLineDash([]);
     }
+  }
+
+  /** The end of a section: a double dotted rule from the text to the edge of its column with
+   *  the kind of break in the middle, cut off where the column ends. */
+  function paintSectionBreak(ctx: CanvasRenderingContext2D, end: NonNullable<PlacedBlock["sectionBreak"]>, from: number, y: number): void {
+    const label = SECTION_BREAK_LABEL[end.type];
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(from, y - 10, Math.max(0, end.right - from), 20);
+    ctx.clip();
+    ctx.font = "11px sans-serif";
+    const w = ctx.measureText(label).width + 12;
+    const x = Math.max(from, (from + end.right - w) / 2);
+    ctx.lineWidth = 1;
+    ctx.setLineDash([1, 2]);
+    for (const [a, b] of [[from, x], [x + w, end.right]] as const) {
+      if (b - a < 4) continue;
+      for (const dy of [-1.5, 1.5]) {
+        ctx.beginPath();
+        ctx.moveTo(a, Math.round(y) + dy);
+        ctx.lineTo(b, Math.round(y) + dy);
+        ctx.stroke();
+      }
+    }
+    ctx.fillText(label, x + 6, y + 4);
+    ctx.restore();
+  }
+
+  /** The end of a paragraph that is deleted: a struck "¶". */
+  function paintStruckEnd(ctx: CanvasRenderingContext2D, block: PlacedBlock, color: string): void {
+    const line = block.lines[block.lines.length - 1];
+    if (!line) return;
+    const last = line.fragments[line.fragments.length - 1];
+    const x = block.x + (last ? last.x + last.width : 0) + 1;
+    ctx.fillStyle = color;
+    ctx.font = `${Math.round(line.ascent * 0.95)}px sans-serif`;
+    ctx.fillText("¶", x, block.y + line.y + line.ascent);
+    ctx.fillRect(x, block.y + line.y + line.ascent + markOffset(line.ascent), line.ascent * 0.6, MARK_PX);
+  }
+
+  /** Something that a suggestion deleted. */
+  function paintStruck(ctx: CanvasRenderingContext2D, block: PlacedBlock, pageIndex: number): void {
+    paintBlock(ctx, block, pageIndex);
+    if (block.struck) strikeOut(ctx, block, block.struck.color);
+  }
+
+  /** A line through the number or bullet of a list item. */
+  function strikeMarker(ctx: CanvasRenderingContext2D, { marker, lines, y }: PlacedBlock, color: string): void {
+    const line = lines[0];
+    if (!marker || !line) return;
+    ctx.save();
+    ctx.font = charStyleToFont(marker.style);
+    ctx.fillStyle = color;
+    ctx.fillRect(marker.x, y + line.y + line.ascent + markOffset(marker.style.fontSizePx), ctx.measureText(marker.text).width, MARK_PX);
+    ctx.restore();
+  }
+
+  function strikeOut(ctx: CanvasRenderingContext2D, block: PlacedBlock, color: string): void {
+    for (const row of block.table?.rows ?? []) for (const { blocks, rotation: rot } of row.cells) {
+      ctx.save();
+      if (rot) {
+        ctx.translate(rot.originX, rot.originY);
+        ctx.rotate(rot.angle);
+      }
+      for (const b of blocks) strikeOut(ctx, b, color);
+      ctx.restore();
+    }
+    const object = block.image ?? block.shape ?? block.equation ?? block.custom;
+    if (object) {
+      const { x, y } = block;
+      const [right, bottom] = [x + object.width, y + object.height];
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(x, y, object.width, object.height);
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(right, bottom);
+      ctx.moveTo(right, y);
+      ctx.lineTo(x, bottom);
+      ctx.stroke();
+    }
+    strikeMarker(ctx, block, color);
+    let any = false;
+    for (const line of block.lines) {
+      if (line.fragments.length === 0) continue;
+      any = true;
+      ctx.fillStyle = color;
+      for (const s of strikesOf(line)) ctx.fillRect(block.x + s.x, block.y + line.y + s.y, s.right - s.x, MARK_PX);
+    }
+    if (!any) paintStruckEnd(ctx, block, color);
   }
 
   /** Non-printing marks for one line, drawn on top of its text: a center dot per
@@ -1676,6 +1852,14 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         ctx.fill();
       }
     }
+    // And of the spaces behind the text, for as long as they have room.
+    line.trail?.slice(1).forEach(({ x }, i) => {
+      const before = line.trail![i]!.x;
+      if (Math.abs(x - before) < 1 || line.tabArrows?.some((a) => Math.min(x, before) < a.x2 && Math.max(x, before) > a.x1)) return;
+      ctx.beginPath();
+      ctx.arc(block.x + (before + x) / 2, midY, Math.max(0.6, Math.min(1.4, line.ascent / 16)), 0, Math.PI * 2);
+      ctx.fill();
+    });
 
     // Tab arrows — a "→" spanning the gap the tab opened, on the baseline.
     if (line.tabArrows) {
@@ -1691,10 +1875,11 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     // Paragraph end (¶) or manual line break (↵), just past the last glyph.
     if (line.paragraphEnd || line.lineBreak) {
       const lastFrag = line.fragments[line.fragments.length - 1];
-      const endX = lastFrag ? block.x + lastFrag.x + lastFrag.width : block.x;
+      const endX = block.x + (line.trail?.at(-1)!.x ?? (lastFrag ? lastFrag.x + lastFrag.width : 0));
       const glyphSize = Math.round(line.ascent * 0.95);
       ctx.font = `${glyphSize}px sans-serif`;
       ctx.fillText(line.paragraphEnd ? "¶" : "↵", endX + 1, baselineY);
+      if (block.sectionBreak && line.paragraphEnd) paintSectionBreak(ctx, block.sectionBreak, endX + 1 + glyphSize, midY);
     }
   }
 
@@ -1973,24 +2158,14 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     },
 
     ensureVisible(caret: CaretRect, align: "nearest" | "center" = "nearest"): void {
-      const ph = placeholders[caret.pageIndex];
-      if (!ph) return;
-      const phRect = ph.getBoundingClientRect();
-      const cRect = container.getBoundingClientRect();
-      const caretTop = phRect.top - cRect.top + caret.y * zoom; // viewport-relative
-      const caretHeight = caret.height * zoom;
-      const caretBottom = caretTop + caretHeight;
-      if (align === "center") {
-        // Place the target's middle at the viewport's middle (clamped by the
-        // container's own scroll range, so the ends don't overscroll).
-        container.scrollTop += caretTop + caretHeight / 2 - cRect.height / 2;
-        return;
-      }
-      const margin = 32;
-      if (caretTop < margin) container.scrollTop += caretTop - margin;
-      else if (caretBottom > cRect.height - margin) {
-        container.scrollTop += caretBottom - (cRect.height - margin);
-      }
+      if (placeholders[caret.pageIndex]) bringIntoView(container, () => this.caretInWindow(caret)!, align);
+    },
+
+    caretInWindow(caret: CaretRect): { left: number; right: number; top: number; bottom: number } | null {
+      const page = placeholders[caret.pageIndex]?.getBoundingClientRect();
+      if (!page) return null;
+      const [left, top] = [page.left + caret.x * zoom, page.top + caret.y * zoom];
+      return { left, right: left, top, bottom: top + caret.height * zoom };
     },
 
     setZoom(next: number): void {
@@ -2055,6 +2230,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       return showFormattingMarks;
     },
 
+    repaint: repaintAllLive,
+
     destroy(): void {
       observer.disconnect();
       viewObserver.disconnect();
@@ -2065,13 +2242,13 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
   };
 }
 
-/** Paint a placed cell's borders. No `borders` field → the legacy uniform light
- *  grid (keeps native/unstyled tables visibly gridded). Otherwise draw exactly
- *  the edges present; an omitted edge means no line on that side. */
+/** Paint a placed cell's borders: exactly the edges present, an omitted edge means no line
+ *  on that side. A cell that says nothing has no lines; the screen alone shows where it is,
+ *  dotted, so that nobody takes that for a line (as Word's "View gridlines"). */
 function paintCellBorders(ctx: CanvasRenderingContext2D, cell: PlacedTableCell, gridColor: string): void {
   const { x, y, width: w, height: h } = cell;
   if (cell.borders === undefined) {
-    ctx.setLineDash([]);
+    ctx.setLineDash([2, 3]);
     ctx.strokeStyle = gridColor;
     ctx.lineWidth = 1;
     ctx.strokeRect(x + 0.5, y + 0.5, w, h);

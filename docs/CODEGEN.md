@@ -83,9 +83,9 @@ backlog for **growing the builder to cover the frequently-used patches** — the
 first such gap, per-paragraph list membership, was closed this way by adding
 `ParagraphBuilder.listItem(listId, level)`.
 
-Currently reported (reconstruction not yet automated): inline/region **fields**,
+Currently reported (reconstruction not yet automated): inline/region **fields** (except citations),
 **content controls** (SDT), **footnotes/endnotes**, **bookmarks**, the **TOC**
-field, **block equations** (AST→MathML serializer not wired), **custom blocks**,
+field, **block equations** (AST→MathML serializer not wired), **custom blocks** (except the list of sources),
 Word identity metadata (`paraId`/`textId`/`docId`), page `pageColorHex`/
 `pageBorders`, and a few advanced table/section properties. Each surfaces in
 `uncovered` with a note on what would close it.

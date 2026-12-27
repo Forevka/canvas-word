@@ -13,11 +13,12 @@ export type { AdminCredentials } from "./admin/auth";
 
 export {
   DEFAULT_NAMESPACE, DocumentExistsError, PgChangeStore,
-  type ActivityEntry, type ApiTokenRecord, type ChangeStore, type CreateDocumentOptions, type DeliveryRecord,
-  type DocumentActivity, type DocumentRef, type DocumentSummary, type ListDocumentsQuery, type MediaRecord,
-  type NamespaceUsage, type PgStoreOptions, type StoredDelivery, type UserSummary, type VersionRecord, type WebhookRecord,
+  type ActivityEntry, type ApiTokenRecord, type ChangeStore, type CreateDocumentOptions, type ClaimedDelivery, type DeliveryOutcome, type DeliveryRecord,
+  type DocumentActivity, type DocumentBrief, type DocumentInfo, type DocumentRef, type DocumentSummary, type ListDocumentsQuery, type MediaRecord,
+  type NamespaceUsage, type NewDelivery, type PgStoreOptions, type RetryClaim, type ReviewBatch, type StoredDelivery, type UserSummary, type VersionRecord, type WebhookRecord,
 } from "./store/ChangeStore";
 export { MemoryChangeStore } from "./store/memoryStore";
+export { copyDocument, type CopyOptions } from "./store/copyDocument";
 export { loadDocument, loadWithReview } from "./store/history";
 
 export { S3MediaStorage, type MediaStorage, type S3Options } from "./media/MediaStorage";
@@ -28,5 +29,5 @@ export { isPublicAddress, publicFetch } from "./http/publicFetch";
 export { exportDoc, type ExportFormat } from "./export/serverExport";
 export { parseAndStore } from "./import/serverImport";
 export { FileRefusedError } from "./isolate/pool";
-export { WebhookDispatcher } from "./webhooks/dispatcher";
+export { WebhookDispatcher, type MayDeliver, type WebhookDispatcherOptions } from "./webhooks/dispatcher";
 export { PROTOCOL_VERSION, serializeDocument, WEBHOOK_EVENT, WS_CLOSE, type Document, type SerializedDocument, type UserInfo } from "@cw/shared";

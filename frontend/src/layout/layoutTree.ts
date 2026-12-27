@@ -1,7 +1,7 @@
 // Layer 2 output: the LayoutTree — absolutely-positioned geometry the paint and
 // input layers consume. Coordinates are CSS px, page-relative.
 
-import type { BandContainer, CellBorders, CharStyle, PageBorders, ParaBorders, ShapeFill, ShapePath, ShapePreset, ShapeStroke, TabLeader } from "@cw/shared";
+import type { BandContainer, CellBorders, CharStyle, PageBorders, ParaBorders, SectionBreakType, ShapeFill, ShapePath, ShapePreset, ShapeStroke, TabLeader } from "@cw/shared";
 import type { MathBox } from "./math/mathBox";
 
 /** A same-styled slice of text placed on a line. One ctx.fillText call each.
@@ -18,6 +18,8 @@ export interface InlineFragment {
   /** Justification: extra px per U+0020 (painted via ctx.wordSpacing, measured
    *  identically in geometry). Absent on non-justified lines. */
   wordSpacingPx?: number;
+  /** How many characters at its end are spaces beyond the end of the line: `width` is without them. Only in reordered lines. */
+  hang?: number;
   /** Present only when pretext collapsed whitespace inside this fragment, making
    *  rendered text shorter than its model range. offsetMap[localIndex] = model
    *  offset delta from startOffset (length text.length + 1). Absent = identity. */
@@ -37,10 +39,19 @@ export interface LineBox {
   y: number; // top, relative to the placed block
   height: number;
   ascent: number;
+  /** How much of `height` a line spacing above single adds below the text. At the end of a
+   *  page it needn't fit any more, as in Word. */
+  leading?: number;
   fragments: InlineFragment[];
   /** Caret offset a fragment-less line represents (empty paragraph: 0; empty
    *  soft-break segment: the segment's start offset). Geometry indexes it. */
   emptyOffset?: number;
+  /** Only holds the page number of an entry of a table of contents, and no caret. */
+  numberOnly?: true;
+  /** Where the caret stands at the line's end when spaces or a tab follow its text, which are
+   *  no fragments: before the first of them, and after each (x is block-relative). As in Word
+   *  they reach into the margin, for half an inch. On an empty line, where its text will begin. */
+  trail?: { offset: number; x: number }[];
   /** Tab leaders (dot/dash/underscore fills) to paint in the gap a tab opened.
    *  x is block-relative (alignment already applied); paint draws on the baseline. */
   leaders?: { x1: number; x2: number; kind: TabLeader; color: string; fontSizePx: number }[];
@@ -166,6 +177,9 @@ export interface PlacedTableCell {
    *  translate(originX, originY) then rotate(angle). angle = +π/2 (tbRl, 90° CW) or
    *  −π/2 (btLr, 90° CCW). Absent = horizontal text (the common case). */
   rotation?: { angle: number; originX: number; originY: number };
+  /** The heights (as w:trHeight has them) of the rows that it covers, where its vertical text makes
+   *  them higher than Word would. Dividing the table may stretch those on later pages. */
+  rowRoom?: number[];
 }
 
 export interface PlacedTableRow {
@@ -188,6 +202,13 @@ export interface PlacedTable {
    *  Column boundary hit-testing mirrors the boundary x about the grid so the
    *  grips line up with the visible separators. */
   bidiVisual?: boolean;
+  /** These are the header rows once more, above what goes on here. */
+  repeated?: true;
+}
+
+export interface Struck {
+  id: string;
+  color: string;
 }
 
 export interface PlacedBlock {
@@ -198,8 +219,9 @@ export interface PlacedBlock {
   firstLineIndex: number;
   lines: LineBox[];
   /** List marker ("•", "3.", "b)") — paint-only, drawn in the hanging indent on
-   *  the first line. Never measured: markers cannot change line breaking. */
-  marker?: { text: string; style: CharStyle; x: number };
+   *  the first line. Never measured: markers cannot change line breaking. Or the
+   *  number of a foot- or endnote, which the text of its first line makes room for. */
+  marker?: { text: string; style: CharStyle; x: number; /** The colour to strike it through in. */ struck?: string };
   /** TOC entry decoration: the target's page number right-aligned at numX with
    *  a dot leader, on line `lineIndex` of this chunk. Paint-only — resolved in
    *  an engine post-pass from the final page map, so it is never stale.
@@ -212,13 +234,50 @@ export interface PlacedBlock {
   equation?: PlacedEquation;
   custom?: PlacedCustom;
   shape?: PlacedShape;
+  /** The lines are of a list of sources, which is one object of the document: they are
+   *  painted, but hold no caret. The size is that of this piece of it. */
+  derived?: { x: number; width: number; height: number };
   /** Paragraph shading fill + border box (OOXML w:shd / w:pBdr), painted behind
    *  the text. `width`/`height` are the box extent for THIS placed chunk (a
    *  paragraph split across pages decorates each chunk); `x`/`y` come from the
-   *  block. `pad` is the border-to-text padding the painters expand the box
-   *  outward by (0/absent when there's no border). Absent = no paragraph
+   *  block. `pad` is how far the box reaches out of the text on each side, with the
+   *  lines and the room between them and the text. Absent = no paragraph
    *  background or border. */
-  paraDecor?: { shading?: string; borders?: ParaBorders; width: number; height: number; pad?: number };
+  paraDecor?: { shading?: string; borders?: ParaBorders; width: number; height: number; pad?: { top: number; right: number; bottom: number; left: number } };
+  /** The paragraph ends a section: how the next one begins, and the x where its column ends.
+   *  Shown with the formatting marks. */
+  sectionBreak?: { type: SectionBreakType; right: number };
+  /** In `Page.struck`: the suggestion that did it, and its author's colour. */
+  struck?: Struck;
+  /** The last piece of a paragraph that a suggestion joined with the next. */
+  joined?: Struck;
+}
+
+/** Whether a picture or shape stands in front of or behind the text, taking no room in it. */
+export const isFloating = (b: PlacedBlock): boolean => !!(b.image?.behind || b.image?.front || b.shape?.behind || b.shape?.front);
+
+/** A stretch of a page that one section fills: its columns side by side, from `top` to
+ *  `bottom`. */
+export interface PageRegion {
+  /** Position of the section in the document (`resolveSections`). */
+  sectionIndex: number;
+  top: number;
+  bottom: number;
+  columns: { x: number; width: number }[];
+}
+
+/** A watermark on a page: a box around its middle (`x`, `y`), turned by `angle` degrees. */
+export interface PlacedWatermark {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  angle: number;
+  opacity: number;
+  /** A picture that fills the box. */
+  src?: string;
+  /** A text, as measured in its style; it is stretched to the box. */
+  text?: { text: string; style: CharStyle; width: number; ascent: number; descent: number };
 }
 
 export interface Page {
@@ -227,7 +286,14 @@ export interface Page {
    *  in the footer and what "recalculate TOC" reads. Differs from `index` when a
    *  section restarts numbering. */
   number: number;
+  /** The number as it is printed, in the section's format: "3", "iii", "C". */
+  label: string;
+  /** How many pages its section has, if that isn't all. */
+  sectionPages?: number;
   blocks: PlacedBlock[];
+  /** What suggestions have deleted, struck through where it was. It isn't in the document, so
+   *  it is only painted. */
+  struck?: PlacedBlock[];
   /** Per-page dimensions — sections can change page size/margins mid-document,
    *  so paint and hit-testing must read THESE, not the tree-level defaults. */
   widthPx: number;
@@ -241,11 +307,14 @@ export interface Page {
   pageColorHex?: string;
   /** w:pgBorders page border box; absent = no border. */
   pageBorders?: PageBorders;
-  /** X positions (page coords) of column separator lines; absent = none. */
-  columnSeparatorsX?: number[];
+  watermark?: PlacedWatermark;
+  /** The page's parts, top to bottom. Present when it has columns or more than one section. */
+  regions?: PageRegion[];
+  /** Separator lines, each as tall as its columns; absent = none. */
+  columnRules?: { x: number; top: number; bottom: number }[];
   /** Footnote separator rule (present only on pages carrying notes). */
   footnoteRuleY?: number;
-  /** Endnote separator rule (present only on the page where endnotes begin). */
+  /** Endnote separator rule (present only on pages with endnotes). */
   endnoteRuleY?: number;
   /** Margin line numbers (w:lnNumType) — paint-only labels already positioned in
    *  page coords (`x` is the pre-measured left edge; `baseline` the text baseline).
@@ -268,4 +337,6 @@ export interface LayoutTree {
   pageWidthPx: number;
   pageHeightPx: number;
   marginPx: { top: number; right: number; bottom: number; left: number };
+  /** The fields that are different for each recipient of a letter: shaded on screen. */
+  mergeFields?: ReadonlySet<string>;
 }

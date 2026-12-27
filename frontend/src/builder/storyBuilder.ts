@@ -4,7 +4,7 @@
 // (or a ParagraphBuilder that delegates back), so chains never need a seal step.
 
 import type { Block, CharStyle, EquationBlock, Paragraph, ParaStyle, SdtProps, ShapeBlock, ShapeFill, ShapePath, ShapePreset, ShapeStroke } from "@cw/shared";
-import { DEFAULT_BULLET_LIST_ID, DEFAULT_NUMBER_LIST_ID, defaultListDefinition, textOfRuns } from "@cw/shared";
+import { captionNumberSpec, captionTextAfterNumber, DEFAULT_BULLET_LIST_ID, DEFAULT_NUMBER_LIST_ID, defaultListDefinition, numberedEquation, textOfRuns, withCaptionStyle } from "@cw/shared";
 import type { BuilderContext, ShapeGroupChildInput } from "./blockFactory";
 import { equationFromLatex, equationFromMathml } from "./mathInput";
 import { bytesToDataUrl } from "./media";
@@ -96,6 +96,24 @@ export interface EquationOptions {
   align?: EquationBlock["align"];
   /** Uniform size multiplier (drag-to-resize), default 1. Clamped to [0.25, 4]. */
   scale?: number;
+  /** Put "(1)" at the right margin, counted through the document (default false). */
+  numbered?: boolean;
+  /** With `numbered`: a name for the number, for .crossReference(name) to show. */
+  bookmark?: string;
+}
+
+export interface CaptionOptions {
+  /** The caption stands above what comes next, as is usual for tables, and stays on its
+   *  page. Default: it belongs to what came before. */
+  above?: boolean;
+  /** Put the number of the last heading of this level (1–9) before the caption's:
+   *  "Figure 2-1". The headings must be numbered, see .numberHeadings(). */
+  chapterLevel?: number;
+  /** A name for the label and number, for .crossReference(name) to show: "Figure 1". */
+  bookmark?: string;
+  /** The text after the number is a placeholder: one click selects it, without the number, and
+   *  typing replaces it. */
+  placeholder?: boolean;
 }
 
 export class StoryBuilder {
@@ -225,13 +243,51 @@ export class StoryBuilder {
   /** A display (block) equation from a LaTeX source (e.g. `\frac{a}{b}`) — its own
    *  centered line. Uses the same LaTeX→math parser as the visual editor. */
   equation(latex: string, opts: EquationOptions = {}): this {
-    this.push(this.ctx.equation(equationFromLatex(latex, true), opts.align, opts.scale));
-    return this;
+    return this.pushEquation(this.ctx.equation(equationFromLatex(latex, true), opts.align, opts.scale), opts);
   }
 
   /** A display (block) equation from a presentation-MathML string. */
   equationMathml(mathml: string, opts: EquationOptions = {}): this {
-    this.push(this.ctx.equation(equationFromMathml(mathml, true), opts.align, opts.scale));
+    return this.pushEquation(this.ctx.equation(equationFromMathml(mathml, true), opts.align, opts.scale), opts);
+  }
+
+  private pushEquation(equation: EquationBlock, opts: EquationOptions): this {
+    if (!opts.numbered) {
+      this.push(equation);
+      return this;
+    }
+    const number = this.ctx.paragraph([], { spaceBeforePx: 0, spaceAfterPx: 0 });
+    new ParagraphBuilder(this, this.ctx, number).text("(").field(captionNumberSpec("Equation")).text(")");
+    this.nameNumber(opts.bookmark, number);
+    this.push(numberedEquation(equation, number, () => this.ctx.ids.next()));
+    return this;
+  }
+
+  /** Bookmark all of a paragraph as it is now. */
+  private nameNumber(name: string | undefined, p: Paragraph): void {
+    if (name === undefined) return;
+    (this.ctx.doc.bookmarks ??= {})[name] = { start: { blockId: p.id, offset: 0 }, end: { blockId: p.id, offset: textOfRuns(p.runs).length } };
+  }
+
+  /** A caption: "Figure 1: A bridge", in the style "Caption". It is numbered with the
+   *  others that have its label, wherever they are in the document. */
+  caption(label: string, text = "", opts: CaptionOptions = {}): this {
+    const sheet = this.ctx.stylesheet();
+    const { style } = withCaptionStyle(sheet);
+    if (!sheet.styles.includes(style)) sheet.styles.push(style);
+    const object = opts.above ? undefined : this.blocks[this.blocks.length - 1];
+    const p = this.paragraph(`${label.trim()} `).withStyle(style.id);
+    const block = this.blocks[this.blocks.length - 1] as Paragraph;
+    if (opts.chapterLevel !== undefined) p.field({ type: "STYLEREF", level: opts.chapterLevel, number: true }).text("-");
+    p.field(captionNumberSpec(label, opts.chapterLevel));
+    this.nameNumber(opts.bookmark, block);
+    const after = captionTextAfterNumber(text);
+    if (after && opts.placeholder && text.trim()) {
+      const prompt = text.trim();
+      p.text(after.slice(0, after.length - prompt.length)).contentControl({ type: "richText", placeholder: true, temporary: true }, prompt, { color: "#767676" });
+    } else if (after) p.text(after);
+    if (opts.above) p.keepWithNext();
+    if (object?.kind === "image" || object?.kind === "shape" || object?.kind === "equation") p.align(object.align ?? (object.kind === "equation" ? "center" : "left"));
     return this;
   }
 

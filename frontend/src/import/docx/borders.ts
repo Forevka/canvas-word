@@ -9,8 +9,8 @@
 // "First definition wins" (incl. an explicit w:val="nil" → no line), so the
 // cascade picks the most-specific source that DEFINES the edge, even to suppress.
 
-import type { CellBorder, CellBorders, ParaBorders, TableBorders } from "@cw/shared";
-import type { IRBorders, IRParaBorders, IRRawBorder } from "./types";
+import { paraBorderSpacePx, type CellBorder, type CellBorders, type ParaBorders, type TableBorders } from "@cw/shared";
+import type { IRBorders, IRCellMargin, IRParaBorders, IRRawBorder } from "./types";
 import { round2 } from "./units";
 import { attr, el, numAttr, type XmlNode } from "./xml";
 
@@ -73,6 +73,8 @@ export function mergeBorders(base: IRBorders | undefined, over: IRBorders | unde
 
 export interface BorderSources {
   cell?: IRBorders | undefined;
+  /** Of the table style's conditions, the more specific later. They are over the table's own lines. */
+  conds?: readonly { cond: string; borders: IRBorders }[] | undefined;
   table?: IRBorders | undefined;
   style?: IRBorders | undefined;
 }
@@ -86,10 +88,24 @@ export interface CellPosition {
 
 /** Collapse the cascade for one cell into concrete per-edge borders. */
 export function resolveCellBorders(src: BorderSources, pos: CellPosition): CellBorders {
-  const pick = (named: keyof IRBorders, inside: keyof IRBorders, outer: boolean): IRRawBorder | undefined =>
+  const pick = (named: keyof IRBorders, inside: keyof IRBorders, outer: boolean): IRRawBorder | undefined => {
     // Cell edges are named directly; the table/style layers use the named edge
     // on the boundary and the inside edge between cells.
-    src.cell?.[named] ?? src.table?.[outer ? named : inside] ?? src.style?.[outer ? named : inside];
+    const beneath = src.table?.[outer ? named : inside] ?? src.style?.[outer ? named : inside];
+    const own = src.cell?.[named];
+    // "none" of no width, in a cell, says nothing about the table's lines, only about the conditions'.
+    if (own) return own.val === "none" && !own.sizeEighthPt ? beneath : own;
+    for (let i = (src.conds?.length ?? 0) - 1; i >= 0; i--) {
+      const { cond, borders } = src.conds![i]!;
+      // A condition is for a row, a column or a corner cell: between its cells are its inside lines.
+      const row = cond === "firstRow" || cond === "lastRow" || cond.endsWith("Horz");
+      const column = cond === "firstCol" || cond === "lastCol" || cond.endsWith("Vert");
+      const across = named === "left" || named === "right";
+      const said = borders[(row && across) || (column && !across) ? (outer ? named : inside) : named];
+      if (said) return said;
+    }
+    return beneath;
+  };
 
   const out: CellBorders = {};
   const top = toCellBorder(pick("top", "insideH", pos.top));
@@ -137,11 +153,13 @@ export function tableBordersFromIR(b: IRBorders | undefined): TableBorders | und
 export function paraBordersFromIR(b: IRParaBorders | undefined): ParaBorders | undefined {
   if (!b) return undefined;
   const out: ParaBorders = {};
-  const t = toCellBorder(b.top); if (t) out.top = t;
-  const r = toCellBorder(b.right); if (r) out.right = r;
-  const bot = toCellBorder(b.bottom); if (bot) out.bottom = bot;
-  const l = toCellBorder(b.left); if (l) out.left = l;
-  const bw = toCellBorder(b.between); if (bw) out.between = bw;
+  for (const edge of ["top", "right", "bottom", "left", "between"] as const) {
+    const border = toCellBorder(b[edge]);
+    if (!border) continue;
+    const spacePx = round2(((b[edge]!.spacePt ?? 0) * 96) / 72);
+    if (spacePx !== round2(paraBorderSpacePx(edge, border))) border.spacePx = spacePx;
+    out[edge] = border;
+  }
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
@@ -153,9 +171,10 @@ export function runBorderFromIR(raw: IRRawBorder | undefined): CellBorder | unde
 
 function toCellBorder(raw: IRRawBorder | undefined): CellBorder | undefined {
   if (!raw || raw.val === "nil" || raw.val === "none") return undefined;
-  // w:sz is eighths of a point: px = sz/8 pt × 96/72 = sz/6. Hairlines clamp up
-  // so a 2-eighths (0.25pt) rule stays visible at 96dpi.
-  const widthPx = round2(Math.max(0.5, (raw.sizeEighthPt ?? 4) / 6));
+  // w:sz is eighths of a point: px = sz/8 pt × 96/72 = sz/6. Rows and paragraphs are higher
+  // by exactly that in Word: with 0 not at all, though a hairline is drawn. The painters see
+  // to it that a thin line stays visible.
+  const widthPx = round2((raw.sizeEighthPt ?? 4) / 6);
   const color = !raw.color || raw.color === "auto" ? "#000000" : `#${raw.color.toLowerCase()}`;
   const border: CellBorder = { color, widthPx };
   const style = mapBorderStyle(raw.val);
@@ -168,4 +187,16 @@ function mapBorderStyle(val: string): NonNullable<CellBorder["style"]> {
   if (/dash/i.test(val)) return "dashed";
   if (/dot/i.test(val)) return "dotted";
   return "single"; // single, thick, wave, 3D variants → a plain line
+}
+
+/** w:tcMar / w:tblCellMar → per-side twips. Each side is a <w:top w:w=".."/> etc.
+ *  Returns undefined when no side is present so the cascade can fall through. */
+export function decodeCellMargin(node: XmlNode | undefined): IRCellMargin | undefined {
+  if (!node) return undefined;
+  const m: IRCellMargin = {};
+  for (const [side, ...names] of [["top", "w:top"], ["right", "w:right", "w:end"], ["bottom", "w:bottom"], ["left", "w:left", "w:start"]] as const) {
+    const width = names.map((name) => numAttr(el(node, name), "w:w")).find((w) => w !== undefined);
+    if (width !== undefined) m[side] = width;
+  }
+  return Object.keys(m).length > 0 ? m : undefined;
 }

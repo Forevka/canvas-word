@@ -8,11 +8,11 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
-import { MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, WS_CLOSE, WS_MSG, type Change, type ReviewOpEnvelope, type UserInfo } from "@cw/shared";
-import { allows, type Credential, type Principal, type Role } from "../auth/access";
-import { authoriseReviewOp } from "../auth/authorship";
-import { WS_HEARTBEAT_MS } from "../config";
+import { PROTOCOL_VERSION, WS_CLOSE, WS_MSG, type Change, type ReviewOpEnvelope, type UserInfo } from "@cw/shared";
+import { allows, lacks, type Credential, type Principal, type Role } from "../auth/access";
+import { WS_HEARTBEAT_MS, WS_MAX_PAYLOAD } from "../config";
 import type { AppContext } from "../context";
+import { RefusedError } from "../store/refused";
 
 interface Inbound {
   type?: string;
@@ -28,8 +28,12 @@ interface Inbound {
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 /** How long a connection may stay unauthenticated. */
 const HELLO_TIMEOUT_MS = 10_000;
+/** How many tabs are remembered that sent more than a message may have. */
+const REMEMBERED = 1_000;
 
-export function registerWsRoutes(app: FastifyInstance, { store: rootStore, access, bcast, documents, dispatcher, emit, report, recheckMs }: AppContext): void {
+export function registerWsRoutes(app: FastifyInstance, { store: rootStore, access, bcast, documents, emit, report, recheckMs, minProtocol }: AppContext): void {
+  /** Tabs with an editor from before 0.14 that would send the same again for ever. */
+  const tooLarge = new Set<string>();
   app.get("/ws", { websocket: true, schema: { hide: true } }, (socket: WebSocket, req: FastifyRequest) => {
     const docId = (req.query as { doc?: string }).doc;
     if (!docId) return socket.close(1008, "missing ?doc");
@@ -40,6 +44,7 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
     let held: string | null = null;
     const sessionId = randomUUID();
     let changes = 0;
+    let olderSite: string | undefined;
     let tellRole: (role: Role) => void = () => undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const reply = (msg: object): void => {
@@ -61,7 +66,7 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
           return socket.close(WS_CLOSE.NotFound, "document not found");
         }
         if (socket.readyState !== socket.OPEN) return;
-        await bcast.join(p.namespace, docId, socket);
+        await bcast.join(p.namespace, docId, socket, p.comments);
         // Deleted while we were joining: too late to be told by the room.
         if (!(await rootStore.scoped(p.namespace).hasDocument(docId))) return socket.close(WS_CLOSE.NotFound, "document not found");
         if (socket.readyState !== socket.OPEN) return;
@@ -77,11 +82,20 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
       }
       const was = (me as Principal | null)?.role;
       me = p;
-      if (was !== undefined && was !== p.role) tellRole(p.role);
+      bcast.setComments(socket, p.comments !== false); // before they are told
+      if (was !== undefined && was !== p.role) {
+        tellRole(p.role);
+        await remember(p, p.user);
+      }
       clearTimeout(timer);
       if (p.expiresAt !== undefined) closeIn(p.expiresAt - Date.now(), "token expired");
       const head = await rootStore.scoped(p.namespace).getHead(docId);
-      reply({ type: WS_MSG.Ready, protocol: PROTOCOL_VERSION, role: p.role, head, ...(p.expiresAt !== undefined ? { expiresAt: p.expiresAt } : {}) });
+      reply({ type: WS_MSG.Ready, protocol: PROTOCOL_VERSION, role: p.role, head, maxMessage: WS_MAX_PAYLOAD, ...lacks(p), ...(p.expiresAt !== undefined ? { expiresAt: p.expiresAt } : {}) });
+    };
+    /** The names behind the ids in the history. Whoever can only read or comment doesn't get
+     *  into it, and with public links there can be any number of them. */
+    const remember = async (p: Principal, user: UserInfo | undefined): Promise<void> => {
+      if (user && allows(p, "write")) await rootStore.scoped(p.namespace).upsertUser(user);
     };
     const credential = (token: string | null): Credential => ({ token, docId, headers: req.headers, method: req.method, url: req.url, route: "/ws" });
     /** Whether what let it in still does. A revoked key would otherwise keep working for as
@@ -100,7 +114,7 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
       const now = me as Principal | null;
       if (token !== held || !now) return; // renewed meanwhile
       if (!p) return socket.close(WS_CLOSE.Unauthorized, "no longer valid");
-      if (p.role !== now.role || p.docId !== now.docId || p.namespace !== now.namespace) await admit(p);
+      if (p.role !== now.role || p.history !== now.history || p.comments !== now.comments || p.docId !== now.docId || p.namespace !== now.namespace) await admit(p);
     };
     const authenticate = async (token: string | undefined): Promise<void> => {
       let p: Principal | null;
@@ -123,14 +137,14 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
 
     const handle = async (msg: Inbound): Promise<void> => {
       // Editors from before there was a version say nothing, and are version 1.
-      if (msg.type === WS_MSG.Hello && (msg.protocol ?? 1) < MIN_PROTOCOL_VERSION) {
-        return socket.close(WS_CLOSE.UpgradeRequired, "this editor is too old for the server");
+      if (msg.type === WS_MSG.Hello && (msg.protocol ?? 1) < minProtocol) {
+        // Shown to the user, in the middle of a sentence.
+        return socket.close(WS_CLOSE.UpgradeRequired, "this tab has an old version of the editor, and reloading the page gets the new one");
       }
       if (msg.type === WS_MSG.Hello && msg.siteId && !me) await authenticate(msg.token);
       else if (msg.type === WS_MSG.Auth) return authenticate(msg.token);
       const p = me as Principal | null; // assigned inside admit(), which TS can't see
       if (!p) return socket.close(WS_CLOSE.Unauthorized, "say hello first");
-      const store = rootStore.scoped(p.namespace);
 
       if (msg.type === WS_MSG.Submit && msg.change) {
         // Everyone in the room gets the stored change, the sender as its confirmation.
@@ -138,19 +152,13 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
         if (repeated) reply({ type: WS_MSG.Change, change });
         else changes++;
       } else if (msg.type === WS_MSG.Review && msg.review) {
-        if (!allows(p, "comment")) throw Object.assign(new Error("your role cannot comment"), { statusCode: 403 });
-        const review = await authoriseReviewOp(store, docId, p, msg.review);
-        const fresh = await store.appendReviewOp(docId, review);
-        if (review.id) reply({ type: WS_MSG.ReviewAck, reviewId: review.id });
-        if (!fresh) return; // a resend: the room and the webhooks have had it
-        bcast.publishReview(p.namespace, docId, review, socket);
-        // Notify third-party systems about any @-mentions in the op.
-        void dispatcher.onReviewOp(docId, p.namespace, review.op);
+        await documents.review(docId, p, msg.review, socket);
+        if (msg.review.id) reply({ type: WS_MSG.ReviewAck, reviewId: msg.review.id });
       } else if (msg.type === WS_MSG.Hello && msg.siteId) {
         const user = p.open ? msg.user : p.user;
-        if (user) await store.upsertUser(user);
+        await remember(p, user);
         // Not awaited: seeing each other must never hold up storing edits.
-        void bcast.hello(socket, msg.siteId, user);
+        void bcast.hello(socket, msg.siteId, user, msg.protocol ?? 1);
       } else if (msg.type === WS_MSG.Presence) {
         void bcast.presence(socket, msg.selection ?? null);
       }
@@ -163,7 +171,7 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
     const enqueue = (work: () => Promise<void>, about: { changeId?: string; reviewId?: string } = {}): void => {
       queue = queue.then(work).catch((e: unknown) => {
         const code = (e as { statusCode?: number }).statusCode ?? 500;
-        if (code >= 500) report(about.changeId ? "could not store an edit" : about.reviewId ? "could not store a comment" : "could not handle a message", e);
+        if (code >= 500 || (e instanceof RefusedError && e.cause)) report(about.changeId ? "could not store an edit" : about.reviewId ? "could not store a comment" : "could not handle a message", e);
         // The cause of an internal failure is ours to know, not the client's.
         const message = code < 500 && e instanceof Error ? e.message : "internal error";
         reply({ type: WS_MSG.Error, code, message, ...about });
@@ -179,12 +187,26 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
         return;
       }
       if (!msg || typeof msg !== "object") return;
+      // At once: what is too large comes right behind it, and ends the connection.
+      if (msg.type === WS_MSG.Hello && (msg.protocol ?? 1) === 1 && typeof msg.siteId === "string") {
+        if (tooLarge.delete(msg.siteId)) {
+          return socket.close(WS_CLOSE.UpgradeRequired, "your last change is too large to be saved, and this tab has an old version of the editor");
+        }
+        olderSite = msg.siteId;
+      }
       enqueue(async () => {
         if (socket.readyState === socket.OPEN) await handle(msg);
       }, {
         ...(msg.type === WS_MSG.Submit && msg.change?.id ? { changeId: msg.change.id } : {}),
         ...(msg.type === WS_MSG.Review && msg.review?.id ? { reviewId: msg.review.id } : {}),
       });
+    });
+
+    // Newer editors know the limit from `ready`, and send what is larger another way.
+    socket.on("error", (e: Error & { code?: string }) => {
+      if (e.code !== "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH" || !olderSite) return;
+      tooLarge.add(olderSite);
+      if (tooLarge.size > REMEMBERED) tooLarge.delete(tooLarge.values().next().value!);
     });
 
     // A connection can die without a word (a laptop lid, a dropped NAT entry). Its

@@ -1,5 +1,5 @@
 // TOC context toolbar: appears at the caret inside a Table-of-Contents entry, with a
-// one-click "Update table of contents". Collapsed-caret only.
+// "Update contents". Collapsed-caret only.
 
 import { createFloatingBar, injectCtxBarCss, type ContextToolbar } from "./contextToolbar";
 import type { AnchorRect } from "./floatingBarPosition";
@@ -7,10 +7,11 @@ import type { AnchorRect } from "./floatingBarPosition";
 export interface TocContextToolbarDeps {
   /** True when the caret is inside a TOC entry. */
   inToc(): boolean;
+  /** True when it is an entry of a list of captions instead. */
+  inCaptionList(): boolean;
   /** True when a non-empty range is selected (defers to the format bar then). */
   hasRangeSelection(): boolean;
   anchorRect(): AnchorRect | null;
-  /** Recompute the TOC (returns the number of entries updated). */
   update(): void;
 }
 
@@ -21,8 +22,7 @@ export function createTocContextToolbar(deps: TocContextToolbarDeps): ContextToo
 
   const b = document.createElement("button");
   b.type = "button";
-  b.textContent = "Update table of contents";
-  b.title = "Refresh entries and page numbers";
+  b.textContent = "Update contents";
   b.addEventListener("click", () => deps.update());
   fb.el.appendChild(b);
 
@@ -31,6 +31,7 @@ export function createTocContextToolbar(deps: TocContextToolbarDeps): ContextToo
     priority: 22,
     resolve: (): AnchorRect | null => {
       if (deps.hasRangeSelection() || !deps.inToc()) return null;
+      b.textContent = deps.inCaptionList() ? "Update list" : "Update contents";
       return deps.anchorRect();
     },
     show: (anchor, viewport) => fb.place(anchor, viewport),

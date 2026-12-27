@@ -3,7 +3,7 @@
 // each w:* element into a patch field, so absent elements stay absent.
 
 import { carriedXml } from "./carry";
-import type { CellBorders, CharStyle, ParaStyle, TableCond, TableCondProps, TableStyle, TabStop } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, fontNames, paraBorderSpacePx, type CellBorders, type CharStyle, type ObjectSpacing, type ParaStyle, type TableCond, type TableCondProps, type TableStyle, type TabStop } from "@cw/shared";
 import { multiplierToLine, pxToHalfPoints, pxToTwips } from "../units";
 import { borderEdgeXml, HIGHLIGHT_NAME, hexColor as hex, JC, TAB_LEADER, TAB_VAL } from "./mappings";
 import { orderChildren, PPR_ORDER, RPR_ORDER, STYLE_ORDER, TBLPR_ORDER } from "./schemaOrder";
@@ -36,6 +36,7 @@ function runEffectsXml(s: Partial<CharStyle>): string[] {
   if (s.shadow !== undefined) out.push(el("w:shadow", { "w:val": s.shadow ? "1" : "0" }));
   if (s.emboss !== undefined) out.push(el("w:emboss", { "w:val": s.emboss ? "1" : "0" }));
   if (s.imprint !== undefined) out.push(el("w:imprint", { "w:val": s.imprint ? "1" : "0" }));
+  if (s.noProof !== undefined) out.push(el("w:noProof", { "w:val": s.noProof ? "1" : "0" }));
   if (s.snapToGrid !== undefined) out.push(el("w:snapToGrid", { "w:val": s.snapToGrid ? "1" : "0" }));
   // w:lang (issue #168) — emit whichever proofing-language attrs are set. Shared by
   // concrete runs and style/docDefaults rPr patches, so a run's/style's language
@@ -81,12 +82,29 @@ function rFontsXml(fontFamily: string | undefined, complexScript?: string, eastA
   return el("w:rFonts", attrs);
 }
 
+/** A reference may be for some of the text only (w:cstheme alone is common): the fonts of the rest
+ *  are named, or a document with the same theme and other styles would give them its own. */
+function withNames(reference: string, s: CharStyle): string {
+  const latin = firstFamily(s.fontFamily);
+  const names = { ascii: latin, hAnsi: latin, cs: firstFamily(s.fontFamilyComplexScript), eastAsia: firstFamily(s.fontFamilyEastAsia) };
+  const missing: Record<string, string> = {};
+  for (const [slot, name] of Object.entries(names)) {
+    const theme = slot === "cs" ? "cstheme" : `${slot}Theme`;
+    if (name && !reference.includes(` w:${slot}=`) && !reference.includes(` w:${theme}=`)) missing[`w:${slot}`] = name;
+  }
+  return reference.slice(0, -"/>".length) + el("w:rFonts", missing).slice("<w:rFonts".length);
+}
+
 export function runPropsXml(s: CharStyle): string {
   const children: string[] = [];
   // w:rStyle (character-style reference) must be the first child of w:rPr; the
   // concrete props below still override it on re-import (Word semantics).
   if (s.charStyleId) children.push(el("w:rStyle", { "w:val": s.charStyleId }));
-  const rFonts = rFontsXml(s.fontFamily, s.fontFamilyComplexScript, s.fontFamilyEastAsia);
+  // The file's reference to the theme's fonts, until somebody chooses another font.
+  // It is read and written anew, and has no content: anybody who can edit the document can set it.
+  const kept = s.carried?.["fonts"] === fontNames(s) ? carriedXml(s.carried, "themedRun")[0] : undefined;
+  const themed = kept?.endsWith("/>") && !kept.includes("</") ? kept : undefined;
+  const rFonts = themed ? withNames(themed, s) : rFontsXml(s.fontFamily, s.fontFamilyComplexScript, s.fontFamilyEastAsia);
   if (rFonts) children.push(rFonts);
   // Word formats Arabic and Hebrew by properties of their own.
   for (const tag of ["w:b", "w:bCs"]) children.push(el(tag, { "w:val": s.bold ? "1" : "0" }));
@@ -117,6 +135,7 @@ export function runPropsXml(s: CharStyle): string {
     children.push(el("w:highlight", { "w:val": "none" }), shdClearXml());
   }
   if (s.verticalAlign) children.push(el("w:vertAlign", { "w:val": s.verticalAlign === "super" ? "superscript" : "subscript" }));
+  else if (s.footnoteRef || s.endnoteRef || s.charStyleId) children.push(el("w:vertAlign", { "w:val": "baseline" })); // else it is read as raised
   children.push(...runEffectsXml(s));
   // Emit an explicit OFF (w:val="0") so an imported w:rtl="0" round-trips and can
   // still clear an inherited RTL run style; undefined stays absent.
@@ -124,6 +143,51 @@ export function runPropsXml(s: CharStyle): string {
   else if (s.rtl === false) children.push(el("w:rtl", { "w:val": "0" }));
   // Word enforces CT_RPr's xsd:sequence — sort to schema order (issue #180).
   return el("w:rPr", undefined, orderChildren(children, RPR_ORDER).join(""));
+}
+
+/** Whether automatic spacing counts for nothing in the document that is written, so that a space beside
+ *  it is no sign that somebody changed it. */
+let autoIgnored = false;
+export const setAutoIgnored = (on: boolean): void => {
+  autoIgnored = on;
+};
+/** As in the layout, a space that was changed since is no longer automatic. */
+const isAuto = (on: boolean, px: number | undefined): string => (on && (autoIgnored || px === undefined || px === AUTO_PARA_SPACING_PX) ? "1" : "0");
+
+/** w:spacing of a paragraph. */
+function spacingXml(style: ParaStyle | (ObjectSpacing & { lineHeight: number })): string {
+  // Fixed (exact/atLeast) spacing emits w:line in twips, but only with a height —
+  // a rule without lineHeightPx would serialize w:line="0"; fall back to the
+  // multiplier (240ths, lineRule="auto") instead.
+  const fixed = style.lineRule !== undefined && style.lineHeightPx !== undefined;
+  const attrs: Record<string, string | number> = {
+    "w:before": pxToTwips(style.spaceBeforePx),
+    "w:after": pxToTwips(style.spaceAfterPx),
+    "w:line": fixed ? pxToTwips(style.lineHeightPx!) : multiplierToLine(style.lineHeight),
+    "w:lineRule": fixed ? style.lineRule! : "auto",
+  };
+  // Auto-spacing (issue #160): re-emit the autospacing attributes; Word ignores the
+  // explicit before/after when these are on, but we emit both (as Word does). Off is said
+  // too, or the paragraph has it from its style.
+  if (style.spaceBeforeAuto !== undefined) attrs["w:beforeAutospacing"] = isAuto(style.spaceBeforeAuto, style.spaceBeforePx);
+  if (style.spaceAfterAuto !== undefined) attrs["w:afterAutospacing"] = isAuto(style.spaceAfterAuto, style.spaceAfterPx);
+  return el("w:spacing", attrs);
+}
+
+/** w:spacing of the paragraph that holds an object. It is always written, or Word would take
+ *  the spacing of its default style, which we don't show (#198). */
+export const objectSpacingXml = (spacing: ObjectSpacing | undefined): string =>
+  spacingXml({ spaceBeforePx: 0, spaceAfterPx: 0, ...spacing, lineHeight: spacing?.lineHeight ?? 1 });
+
+/** A paragraph that holds a w:drawing and nothing else. */
+export function objectParagraphXml(spacing: ObjectSpacing | undefined, align: "left" | "center" | "right", drawing: string): string {
+  // Word takes the height of the line from the run, or in old files from the paragraph's mark.
+  const font =
+    spacing?.fontFamily !== undefined && spacing.fontSizePx !== undefined
+      ? partialRPrXml({ fontFamily: spacing.fontFamily, fontSizePx: spacing.fontSizePx })
+      : "";
+  // w:spacing, w:jc, w:rPr is their order in CT_PPr.
+  return el("w:p", undefined, el("w:pPr", undefined, objectSpacingXml(spacing) + el("w:jc", { "w:val": align }) + font) + el("w:r", undefined, font + drawing));
 }
 
 // The spacing/indent/jc/tabs core shared by every full pPr: returned as a LIST of
@@ -139,21 +203,7 @@ export function paraCoreXml(style: ParaStyle): string[] {
   // RTL); undefined stays absent.
   if (style.direction === "rtl") c.push(el("w:bidi"));
   else if (style.direction === "ltr") c.push(el("w:bidi", { "w:val": "0" }));
-  // Fixed (exact/atLeast) spacing emits w:line in twips, but only with a height —
-  // a rule without lineHeightPx would serialize w:line="0"; fall back to the
-  // multiplier (240ths, lineRule="auto") instead.
-  const fixed = style.lineRule !== undefined && style.lineHeightPx !== undefined;
-  const spacingAttrs: Record<string, string | number> = {
-    "w:before": pxToTwips(style.spaceBeforePx),
-    "w:after": pxToTwips(style.spaceAfterPx),
-    "w:line": fixed ? pxToTwips(style.lineHeightPx!) : multiplierToLine(style.lineHeight),
-    "w:lineRule": fixed ? style.lineRule! : "auto",
-  };
-  // Auto-spacing (issue #160): re-emit the autospacing attributes; Word ignores the
-  // explicit before/after when these are on, but we emit both (as Word does).
-  if (style.spaceBeforeAuto) spacingAttrs["w:beforeAutospacing"] = "1";
-  if (style.spaceAfterAuto) spacingAttrs["w:afterAutospacing"] = "1";
-  c.push(el("w:spacing", spacingAttrs));
+  c.push(spacingXml(style));
   const ind: Record<string, number> = {};
   if (style.indentLeftPx) ind["w:left"] = pxToTwips(style.indentLeftPx);
   if (style.indentRightPx) ind["w:right"] = pxToTwips(style.indentRightPx);
@@ -183,12 +233,16 @@ function tabXml(t: TabStop): string {
   });
 }
 
-export function partialRPrXml(c: Partial<CharStyle>, more: string[] = []): string {
-  const out: string[] = [...more];
-  if (c.fontFamily || c.fontFamilyComplexScript || c.fontFamilyEastAsia) {
-    const rFonts = rFontsXml(c.fontFamily, c.fontFamilyComplexScript, c.fontFamilyEastAsia);
-    if (rFonts) out.push(rFonts);
-  }
+/** `kept`: the style's own w:rFonts, where the file names no font for its Latin text. */
+export function partialRPrXml(c: Partial<CharStyle>, kept: string[] = []): string {
+  const out: string[] = [];
+  const rFonts = rFontsXml(c.fontFamily, c.fontFamilyComplexScript, c.fontFamilyEastAsia);
+  // There may only be one.
+  if (rFonts && kept.length > 0) {
+    const own = rFonts.slice("<w:rFonts".length, -"/>".length);
+    const said = [...own.matchAll(/ (w:\w+)=/g)].flatMap(([, name]) => [name, name === "w:cs" ? "w:cstheme" : `${name}Theme`]);
+    out.push(...kept.map((x) => (x.startsWith("<w:rFonts") ? x.replace(/ (w:\w+)="[^"]*"/g, (at, name: string) => (said.includes(name) ? "" : at)).replace(/\s*\/>$/, () => `${own}/>`) : x)));
+  } else out.push(...kept, ...(rFonts ? [rFonts] : []));
   if (c.bold !== undefined) for (const tag of ["w:b", "w:bCs"]) out.push(el(tag, { "w:val": c.bold ? "1" : "0" }));
   if (c.italic !== undefined) for (const tag of ["w:i", "w:iCs"]) out.push(el(tag, { "w:val": c.italic ? "1" : "0" }));
   if (c.caps !== undefined) out.push(el("w:caps", { "w:val": c.caps ? "1" : "0" }));
@@ -201,10 +255,7 @@ export function partialRPrXml(c: Partial<CharStyle>, more: string[] = []): strin
     out.push(el("w:szCs", { "w:val": sz }));
   }
   if (c.underline !== undefined) out.push(el("w:u", underlineAttrs(c as Pick<CharStyle, "underline" | "underlineStyle" | "underlineColor">)));
-  if (c.highlightColor) {
-    const name = HIGHLIGHT_NAME[c.highlightColor.toLowerCase()];
-    out.push(name ? el("w:highlight", { "w:val": name }) : shdFillXml(c.highlightColor));
-  }
+  if (c.highlightColor) out.push(shdFillXml(c.highlightColor)); // w:highlight is only for runs
   if (c.verticalAlign) out.push(el("w:vertAlign", { "w:val": c.verticalAlign === "super" ? "superscript" : "subscript" }));
   out.push(...runEffectsXml(c));
   return out.length > 0 ? el("w:rPr", undefined, orderChildren(out, RPR_ORDER).join("")) : "";
@@ -214,25 +265,26 @@ export function partialRPrXml(c: Partial<CharStyle>, more: string[] = []): strin
 // empty" semantics — a paragraph with no borders omits w:pBdr). Shared by the
 // full pPr emitter (documentXml) and the style-patch emitter below.
 export function paraBordersXml(b: NonNullable<ParaStyle["borders"]>): string {
-  const inner =
-    borderEdgeXml("top", b.top) +
-    borderEdgeXml("left", b.left) +
-    borderEdgeXml("bottom", b.bottom) +
-    borderEdgeXml("right", b.right) +
-    borderEdgeXml("between", b.between);
+  const inner = (["top", "left", "bottom", "right", "between"] as const)
+    .map((edge) => borderEdgeXml(edge, b[edge], b[edge] && Math.round(paraBorderSpacePx(edge, b[edge]) * 0.75)))
+    .join("");
   return inner ? el("w:pBdr", undefined, inner) : "";
 }
 
-export function partialPPrXml(p: Partial<ParaStyle>): string {
+/** The list that a style numbers its paragraphs by, and the indent they have from it. */
+export interface StyleList { numId: number; level: number; indentPx: number }
+
+export function partialPPrXml(p: Partial<ParaStyle>, list?: StyleList): string {
   const out: string[] = [];
+  if (list) out.push(el("w:numPr", undefined, el("w:ilvl", { "w:val": list.level }) + el("w:numId", { "w:val": list.numId })));
   if (p.direction === "rtl") out.push(el("w:bidi"));
   else if (p.direction === "ltr") out.push(el("w:bidi", { "w:val": "0" }));
   if (p.align) out.push(el("w:jc", { "w:val": JC[p.align] ?? "left" }));
   const sp: Record<string, number | string> = {};
   if (p.spaceBeforePx !== undefined) sp["w:before"] = pxToTwips(p.spaceBeforePx);
   if (p.spaceAfterPx !== undefined) sp["w:after"] = pxToTwips(p.spaceAfterPx);
-  if (p.spaceBeforeAuto) sp["w:beforeAutospacing"] = "1"; // issue #160
-  if (p.spaceAfterAuto) sp["w:afterAutospacing"] = "1";
+  if (p.spaceBeforeAuto !== undefined) sp["w:beforeAutospacing"] = isAuto(p.spaceBeforeAuto, p.spaceBeforePx); // issue #160
+  if (p.spaceAfterAuto !== undefined) sp["w:afterAutospacing"] = isAuto(p.spaceAfterAuto, p.spaceAfterPx);
   if (p.lineRule !== undefined && p.lineHeightPx !== undefined) {
     sp["w:line"] = pxToTwips(p.lineHeightPx);
     sp["w:lineRule"] = p.lineRule;
@@ -242,17 +294,18 @@ export function partialPPrXml(p: Partial<ParaStyle>): string {
   }
   if (Object.keys(sp).length > 0) out.push(el("w:spacing", sp));
   const ind: Record<string, number> = {};
-  if (p.indentLeftPx !== undefined) ind["w:left"] = pxToTwips(p.indentLeftPx);
+  // In the model a list's indent comes on top of the style's; in Word the style's replaces it.
+  if (p.indentLeftPx !== undefined && (!list || p.indentLeftPx !== 0)) ind["w:left"] = pxToTwips(p.indentLeftPx + (list?.indentPx ?? 0));
   if (p.indentRightPx !== undefined) ind["w:right"] = pxToTwips(p.indentRightPx);
-  if (p.indentFirstLinePx !== undefined) {
+  if (p.indentFirstLinePx !== undefined && !(list && p.indentFirstLinePx === 0)) {
     if (p.indentFirstLinePx >= 0) ind["w:firstLine"] = pxToTwips(p.indentFirstLinePx);
     else ind["w:hanging"] = pxToTwips(-p.indentFirstLinePx);
   }
   if (Object.keys(ind).length > 0) out.push(el("w:ind", ind));
   if (p.contextualSpacing === true) out.push(el("w:contextualSpacing"));
   else if (p.contextualSpacing === false) out.push(el("w:contextualSpacing", { "w:val": "0" }));
-  if (p.keepWithNext) out.push(el("w:keepNext"));
-  if (p.keepLinesTogether) out.push(el("w:keepLines"));
+  if (p.keepWithNext !== undefined) out.push(el("w:keepNext", p.keepWithNext ? undefined : { "w:val": "0" }));
+  if (p.keepLinesTogether !== undefined) out.push(el("w:keepLines", p.keepLinesTogether ? undefined : { "w:val": "0" }));
   // Minor paragraph props (issue #62) — see documentXml.pPrXml. In a style patch
   // `false` is a real override, so emit each on/off element whenever it is DEFINED
   // (false → w:val="0") to keep the style contract lossless.
@@ -307,12 +360,12 @@ function tblStylePrXml(cond: TableCond, props: TableCondProps): string {
   if (props.borders) tc.push(condBordersXml("w:tcBorders", props.borders));
   if (props.shading) tc.push(shdFillXml(props.shading));
   const tcPr = tc.length > 0 ? el("w:tcPr", undefined, tc.join("")) : "";
-  return el("w:tblStylePr", { "w:type": cond }, partialRPrXml(props.char ?? {}) + partialPPrXml(props.para ?? {}) + tcPr);
+  return el("w:tblStylePr", { "w:type": cond }, partialPPrXml(props.para ?? {}) + partialRPrXml(props.char ?? {}) + tcPr);
 }
 
 /** One table style. Base (wholeTable) → rPr/pPr + tblPr(borders/shd/band sizes);
  *  each other condition → a w:tblStylePr. */
-export function tableStyleXml(style: TableStyle): string {
+export function tableStyleXml(style: TableStyle, isDefault = false): string {
   const base = style.conds.wholeTable ?? {};
   const tblPrKids: string[] = [];
   if (style.rowBandSize !== undefined) tblPrKids.push(el("w:tblStyleRowBandSize", { "w:val": style.rowBandSize }));
@@ -334,5 +387,5 @@ export function tableStyleXml(style: TableStyle): string {
     tblPr,
     ...conds,
   ].filter((x) => x !== "");
-  return el("w:style", { "w:type": "table", "w:styleId": style.id }, orderChildren(body, STYLE_ORDER).join(""));
+  return el("w:style", { "w:type": "table", "w:styleId": style.id, ...(isDefault ? { "w:default": "1" } : {}) }, orderChildren(body, STYLE_ORDER).join(""));
 }
