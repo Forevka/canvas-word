@@ -3,8 +3,8 @@
 // could be anything now. So they take nothing from what others wrote there. What they typed
 // themselves is kept, and is still theirs to correct.
 
-import type { Block, Document, TableBlock } from "./model/document";
-import { insertedBy, type Op } from "./model/ops";
+import type { Block, Document, Run, TableBlock } from "./model/document";
+import { insertedBy, sliceRuns, type Op } from "./model/ops";
 import { paragraphsOf, textOfRuns } from "./model/text";
 
 /** The paragraphs and tables of `after` that say something else than in `before`, or weren't there. */
@@ -28,16 +28,17 @@ interface Part {
   /** The paragraph it is in where nothing was taken away. */
   in: string;
   length: number;
-  /** They typed it. */
+  /** They typed it, or it is as it was. */
   own?: boolean;
-  /** They deleted it, but it stays. */
-  kept?: boolean;
+  /** Which deletion of theirs took it. What isn't their own is still there. */
+  deleted?: number;
   /** The restored paragraph isn't that long. */
   missing?: boolean;
 }
 
-const seen = (p: Part): number => (p.kept ? 0 : p.length);
-const lengthIn = (blockId: string, parts: readonly Part[]): number => parts.reduce((n, p) => n + (p.in === blockId && !p.missing ? p.length : 0), 0);
+const seen = (p: Part): number => (p.deleted ? 0 : p.length);
+const real = (p: Part): number => (p.missing || (p.own && p.deleted) ? 0 : p.length);
+const lengthIn = (blockId: string, parts: readonly Part[]): number => parts.reduce((n, p) => n + (p.in === blockId ? real(p) : 0), 0);
 
 /** The index of the part that begins at `offset`, dividing the one that it is in. */
 function cutAt(parts: Part[], offset: number): number {
@@ -66,26 +67,56 @@ export function sparing(ops: readonly Op[], restored: Document, replaced: readon
     [id, [{ in: id, length: textOfRuns(runs).length }, { in: id, length: Infinity, missing: true }]]));
   /** Paragraphs that these edits made. */
   const made = new Set<string>();
-  /** Blocks and tables that something was to go from. If it comes back, it is there already. */
+  /** Tables that something was to go from. If it comes back, it is there already. */
   const stayed = new Set<string>();
+  /** Paragraphs they removed: with which deletion, and whether it is really gone. */
+  const removed = new Map<string, { deletion: number; gone: boolean }>();
+  let deletions = 0;
   const out: Op[] = [];
 
   /** Take a stretch out, as far as it is their own. */
   const take = (parts: Part[], start: number, end: number): Op[] => {
     const [from, to] = [cutAt(parts, start), cutAt(parts, end)];
     const taken: Op[] = [];
-    const { in: id } = parts[0]!;
+    deletions++;
     for (let i = to - 1; i >= from; i--) {
       const part = parts[i]!;
-      if (part.kept) continue;
-      if (part.own) {
+      if (part.deleted) continue;
+      if (part.own && part.length > 0) {
         const { blockId, offset } = placeAt(parts, i + 1);
         taken.push({ type: "deleteRange", blockId, start: offset - part.length, end: offset });
-        parts.splice(i, 1);
-      } else parts[i] = { ...part, kept: true };
+      }
+      parts[i] = { ...part, deleted: deletions };
     }
-    if (parts.length === 0) parts.push({ in: id, length: 0 });
     return taken;
+  };
+
+  /** Bring back what a deletion took: their own, as it is in `runs`. The rest is there. */
+  const bringBack = (parts: Part[], deletion: number, runs: Run[]): Op[] => {
+    const brought: Op[] = [];
+    let from = 0;
+    for (const [i, part] of parts.entries()) {
+      if (part.deleted !== deletion) continue;
+      const { deleted: _, ...back } = part;
+      if (part.own && part.length > 0) {
+        const at = placeAt(parts, i);
+        brought.push({ type: "insertRuns", at, runs: sliceRuns(runs, from, from + part.length), back: true });
+        back.in = at.blockId;
+      }
+      parts[i] = back;
+      from += part.length;
+    }
+    return brought;
+  };
+
+  /** The deletion that took `length` letters from right behind `i`, the last if there are several. */
+  const deletionAt = (parts: readonly Part[], i: number, length: number): number | undefined => {
+    const lengths = new Map<number, number>();
+    for (const p of parts.slice(i)) {
+      if (!p.deleted) break;
+      lengths.set(p.deleted, (lengths.get(p.deleted) ?? 0) + p.length);
+    }
+    return [...lengths].filter(([, n]) => n === length).map(([deletion]) => deletion).sort((a, b) => b - a)[0];
   };
 
   for (const op of ops) {
@@ -94,6 +125,11 @@ export function sparing(ops: readonly Op[], restored: Document, replaced: readon
       const parts = followed.get(op.at.blockId);
       if (parts) {
         const i = cutAt(parts, op.at.offset);
+        const deletion = op.type === "insertRuns" && op.back && op.suggestion === undefined ? deletionAt(parts, i, typed.length) : undefined;
+        if (deletion && op.type === "insertRuns") {
+          out.push(...bringBack(parts, deletion, op.runs));
+          continue;
+        }
         const at = placeAt(parts, i);
         parts.splice(i, 0, { in: at.blockId, length: typed.length, own: true });
         out.push({ ...op, at });
@@ -151,13 +187,13 @@ export function sparing(ops: readonly Op[], restored: Document, replaced: readon
           if (second || !followed.has(firstBlockId)) out.push(op);
           break;
         }
-        const first = followed.get(firstBlockId) ?? [{ in: firstBlockId, length: second.offset }];
+        const first = followed.get(firstBlockId) ?? [{ in: firstBlockId, length: second.offset, own: true }];
         const start = first[0]!.in;
         let end = cutAt(first, second.offset);
-        while (first[end]?.kept) end++;
+        while (first[end]?.deleted) end++;
         first.splice(end);
         if (first.length === 0) first.push({ in: start, length: 0 });
-        const next = followed.get(second.blockId) ?? [{ in: second.blockId, length: second.length, ...(made.has(second.blockId) ? { own: true } : {}) }];
+        const next = followed.get(second.blockId) ?? [{ in: second.blockId, length: second.length, own: true }];
         followed.delete(second.blockId);
         if (made.has(second.blockId)) {
           // Their own division, taken back.
@@ -168,15 +204,34 @@ export function sparing(ops: readonly Op[], restored: Document, replaced: readon
         followed.set(firstBlockId, [...first, ...next]);
         break;
       }
-      case "removeBlock":
-        if (op.moved || !spared.has(op.blockId)) out.push(op);
-        else stayed.add(op.blockId);
+      case "removeBlock": {
+        const parts = op.moved ? undefined : followed.get(op.blockId);
+        if (!parts) {
+          if (op.moved || !spared.has(op.blockId)) out.push(op);
+          else stayed.add(op.blockId);
+          break;
+        }
+        out.push(...take(parts, 0, Infinity));
+        const gone = !spared.has(op.blockId) && lengthIn(op.blockId, parts) === 0;
+        removed.set(op.blockId, { deletion: deletions, gone });
+        if (gone) out.push(op);
         break;
-      case "insertBlock":
+      }
+      case "insertBlock": {
+        const was = op.moved ? undefined : removed.get(op.block.id);
+        const parts = followed.get(op.block.id);
+        if (was && parts && op.block.kind === "paragraph") {
+          removed.delete(op.block.id);
+          const { runs } = op.block;
+          if (was.gone) out.push({ ...op, block: { ...op.block, runs: runs.slice(0, 1).map((r) => ({ ...r, text: "" })) } });
+          out.push(...bringBack(parts, was.deletion, runs));
+          break;
+        }
         if (stayed.delete(op.block.id)) break;
         if (op.block.kind === "paragraph" && !op.moved) made.add(op.block.id);
         out.push(op);
         break;
+      }
       case "removeTableRow":
       case "removeTableColumn":
       case "setTableRow":

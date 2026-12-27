@@ -54,9 +54,30 @@ describe("edits from before a version was restored", () => {
   it("bring nothing twice that was taken away and brought back", () => {
     for (const op of [erase("a", 0, 5), { type: "removeBlock", blockId: "a" }, { type: "mergeParagraphs", firstBlockId: "a", second: { blockId: "b", offset: 31, length: 15, style: {} as never } }] as Op[]) {
       const { inverse } = tryApplyEdit(now, op)!;
-      const ids = paragraphsOf(afterRestore(now, then, [op, inverse])).map((p) => p.id);
-      expect(ids, op.type).toEqual(["a", "b"]);
+      const after = afterRestore(now, then, [op, inverse]);
+      expect(paragraphsOf(after).map((p) => p.id), op.type).toEqual(["a", "b"]);
+      expect(textOf(after), op.type).toBe(textOf(then));
     }
+  });
+
+  it("bring back what they had typed along with it", () => {
+    const typed = type("a", 4, "xyz");
+    for (const op of [erase("a", 2, 9), { type: "removeBlock", blockId: "a" }] as Op[]) {
+      const { inverse } = tryApplyEdit(applyOps(now, [typed]), op)!;
+      expect(textOf(afterRestore(now, then, [typed, op])), op.type).toBe(textOf(then));
+      expect(textOf(afterRestore(now, then, [typed, op, inverse])), op.type).toBe("The xyzNEW first paragraph. / The second one.");
+    }
+  });
+
+  it("take no paragraph away that has some of the restored text, though they divided it", () => {
+    const split: Op = { type: "splitParagraph", at: { blockId: "a", offset: 4 }, newBlockId: "n" };
+    const remove: Op = { type: "removeBlock", blockId: "n" };
+    expect(textOf(afterRestore(now, then, [split, type("n", 0, "Mine "), remove]))).toBe("The  / NEW first paragraph. / The second one.");
+    const atEnd: Op = { ...split, at: { blockId: "a", offset: 31 } };
+    const added = [atEnd, type("n", 0, "Mine")];
+    expect(textOf(afterRestore(now, then, [...added, remove]))).toBe(textOf(then));
+    const { inverse } = tryApplyEdit(applyOps(now, added), remove)!;
+    expect(textOf(afterRestore(now, then, [...added, remove, inverse]))).toBe("The NEW first paragraph. / Mine / The second one.");
   });
 
   it("never take a letter that isn't their own, and lose none that is, whatever they are", () => {
@@ -65,20 +86,23 @@ describe("edits from before a version was restored", () => {
     for (let round = 0; round < 3000; round++) {
       let mine = now;
       const ops: Op[] = [];
+      const undo: Op[] = [];
       for (let k = 0; k < 1 + int(6); k++) {
         const all = paragraphsOf(mine);
         const at = int(all.length);
         const { id: blockId, runs } = all[at]!;
         const { length } = textOfRuns(runs);
         const offset = int(length + 1);
-        const pick = int(5);
+        const pick = int(undo.length > 0 ? 6 : 5);
         const next = all[at + 1];
-        const op: Op = pick === 0 ? type(blockId, offset, "#".repeat(1 + int(3)))
+        const op: Op = pick === 5 ? undo.pop()! : pick === 0 ? type(blockId, offset, "#".repeat(1 + int(3)))
           : pick <= 2 ? erase(blockId, offset, Math.min(length, offset + int(8)))
           : pick === 3 || !next ? { type: "splitParagraph", at: { blockId, offset }, newBlockId: `n${round}-${k}` }
           : { type: "mergeParagraphs", firstBlockId: blockId, second: { blockId: next.id, offset: length, length: textOfRuns(next.runs).length, style: next.style } };
         ops.push(op);
-        mine = applyOps(mine, [op]);
+        const { doc: after, inverse } = tryApplyEdit(mine, op)!;
+        if (pick !== 5) undo.push(inverse);
+        mine = after;
       }
       const all = textOf(afterRestore(now, doc({ a: "The NEW first paragraph.", b: "Second." }), ops));
       expect(all.replace(/#| \/ /g, ""), JSON.stringify(ops)).toBe("The NEW first paragraph.Second.");
