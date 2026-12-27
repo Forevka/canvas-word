@@ -55,7 +55,7 @@ p.MsoListParagraphCxSpFirst {margin-bottom:0cm; margin-left:36.0pt; font-size:11
     expect(at(p, 2).para).toMatchObject({ align: "center", spaceBeforePx: 0 });
     expect(at(p, 2).para.spaceAfterPx).toBeCloseTo(10.67, 1);
     expect(at(p, 2).runs[0]!.style.fontSizePx).toBeCloseTo(14.67, 1);
-    expect(at(p, 2).runs[0]!.style.fontFamily).toBe('"Calibri", sans-serif');
+    expect(at(p, 2).runs[0]!.style.fontFamily).toBe("Calibri, sans-serif");
   });
 
   it("keeps empty paragraphs and tabs, and joins the lines of the source", () => {

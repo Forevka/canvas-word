@@ -5193,7 +5193,10 @@ if (toolbar) {
       const sec = insSection("Text", textSummary(f), expanded);
       if (!expanded) return;
       const fams = toolbarFonts(config.fonts).map((x) => ({ value: x.value, label: x.label }));
-      const famVal = fams.find((x) => x.value.toLowerCase() === (f.fontFamily ?? "").toLowerCase())?.value ?? f.fontFamily ?? fams[0]?.value ?? "";
+      let famVal = fams.find((x) => x.value.toLowerCase() === (f.fontFamily ?? "").toLowerCase())?.value;
+      // A font of the document that the list lacks is shown by its name.
+      if (famVal === undefined && f.fontFamily) fams.push({ value: (famVal = f.fontFamily), label: firstFamilyToken(f.fontFamily) });
+      famVal ??= fams[0]?.value ?? "";
       insRow(sec, "Font", insSelect(fams, famVal, (v) => editor.setCharStyle({ fontFamily: v })));
       insRow(sec, "Size (pt)", insNumber(toPt(f.fontSizePx ?? 16), 6, 72, (pt) => editor.setCharStyle({ fontSizePx: Math.min(96, Math.max(6, fromPt(pt))) })));
       insRow(sec, "Style", insToggles([

@@ -264,9 +264,10 @@ function readRule(sheet: Sheet, selector: string, body: string): void {
 }
 
 const fontOf = (value: string): string | null => {
-  const families = value.split(",").map((f) => f.trim()).filter(Boolean);
+  // Without the quotation marks of CSS: the model names a font as the font list does.
+  const families = value.split(",").map((f) => f.trim().replace(/^["']|["']$/g, "").trim()).filter(Boolean);
   // The fonts of a system's own interface have no name that means something elsewhere.
-  const at = families.findIndex((f) => !/^["']?(-|system-ui|ui-|BlinkMac|inherit|initial|unset|var\(|sans-serif|serif|monospace|cursive|fantasy)/i.test(f));
+  const at = families.findIndex((f) => !/^(-|system-ui|ui-|BlinkMac|inherit|initial|unset|var\(|sans-serif|serif|monospace|cursive|fantasy)/i.test(f));
   return at < 0 ? null : families.slice(at).join(", ");
 };
 
