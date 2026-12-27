@@ -4592,8 +4592,8 @@ if (toolbar) {
       // typing (which fires refreshOutline) doesn't reset the pane's scroll.
       const sig =
         collected.map((c) => `${c.id}|${c.level}|${c.text}`).join("\n") +
-        "" + [...collapsed].sort().join(",") +
-        "" + filterText.trim().toLowerCase();
+        "\u0001" + [...collapsed].sort().join(",") +
+        "\u0001" + filterText.trim().toLowerCase();
       if (sig !== lastSig) {
         lastSig = sig;
         render();
