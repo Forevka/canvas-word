@@ -35,6 +35,12 @@ describe("non-breaking spaces on a justified line", () => {
     expect(right.drawn).toEqual([["ab", 500], ["cd ef", 470]]);
   });
 
+  it("leaves text of both directions in one piece", () => {
+    const c = canvas();
+    fillJustified(c.ctx, "12 \u05d0\u00a0\u05d1", 0, 0, 7, false);
+    expect(c.drawn).toEqual([["12 \u05d0\u00a0\u05d1", 0]]);
+  });
+
   it("leaves a line that is not justified in one piece", () => {
     const c = canvas();
     fillJustified(c.ctx, TEXT, 0, 0, 0, false);
