@@ -143,6 +143,7 @@ import {
   sdtStackAtPosition,
   setAlignment,
   adjustIndentCmd,
+  tabIndent,
   steppedFontSize,
   stepFontSize as stepFontSizeCmd,
   toggleVerticalAlign,
@@ -2173,19 +2174,27 @@ export function createEditor(
     window.addEventListener("mouseup", onUp);
   };
 
-  // ---- Tab navigation between table cells ----------------------------------
+  // ---- Tab ------------------------------------------------------------------
 
-  const tabInTable = (backward: boolean): boolean => {
+  const onTab = (backward: boolean, character: boolean): boolean => {
     if (!selection) return false;
-    // Lists win: Tab at the START of a list paragraph changes its level.
-    if (isCollapsed(selection) && selection.focus.offset === 0) {
-      const blk = doc.blocks.find((b) => b.id === selection!.focus.blockId);
-      if (blk?.kind === "paragraph" && blk.style.list) {
-        dispatch(changeListLevel(backward ? -1 : 1));
-        return true;
-      }
-    }
-    const loc = locateParagraph(doc, selection.focus.blockId);
+    if (!character && tabInTable(backward)) return true;
+    if (mode === "view") return false;
+    const { anchor, focus } = selection;
+    // What asks for a text, or is chosen from a list, isn't filled in with a tab.
+    const field = isCollapsed(selection) && besideFormChoice(doc, focus) ? null : sdtAtCaret()?.props;
+    if (field && (field.placeholder || field.lockContent || field.type === "dropDown" || field.type === "checkbox")) return true;
+    if (selectedFormField({ doc, selection })) return true;
+    const block = blockById(doc, focus.blockId);
+    const atStart = isCollapsed(selection) && focus.offset === 0 && !!block && (backward || !!block.style.list || textOfRuns(block.runs).length > 0);
+    if (!character && (atStart || anchor.blockId !== focus.blockId)) dispatch(tabIndent(backward ? -1 : 1));
+    else if (!backward) dispatch(insertText("\t"));
+    return true;
+  };
+
+  /** From cell to cell. */
+  const tabInTable = (backward: boolean): boolean => {
+    const loc = selection && locateParagraph(doc, selection.focus.blockId);
     if (loc?.kind !== "cell") return false;
     const table = containerListOf(doc, loc.where)[loc.bi] as TableBlock;
     const flat: { ri: number; ci: number }[] = [];
@@ -3215,7 +3224,7 @@ export function createEditor(
       // the CLAMPED final position (ox/oy), matching what F2 actually committed.
       if (!transient && shp?.anchor) mirror.announce(describeShapeMoved(shp, ox, oy));
     },
-    onTab: tabInTable,
+    onTab,
     followCaret,
     movePage,
     say: (message) => mirror.announce(message),

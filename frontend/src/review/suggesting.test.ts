@@ -5,7 +5,7 @@ import {
   acceptSuggestion, applyOp, bakeReview, blankDocument, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, rejectSuggestion, shownSuggestions, textOfRuns,
   type Block, type CharStyle, type Document, type Paragraph, type TableBlock,
 } from "@cw/shared";
-import { adjustIndentCmd, applyHeading, changeCaseCmd, clearCharFormatting, deleteBackward, deleteForward, deleteNoteCmd, deleteTableRowCmd, insertText, setAlignment, setCharStyle, splitParagraph, toggleList } from "../editor/commands";
+import { adjustIndentCmd, tabIndent, applyHeading, changeCaseCmd, clearCharFormatting, deleteBackward, deleteForward, deleteNoteCmd, deleteTableRowCmd, insertText, setAlignment, setCharStyle, splitParagraph, toggleList } from "../editor/commands";
 import { insertPasted } from "../editor/paste";
 import type { Command } from "../editor/state";
 import { struckIn } from "./struck";
@@ -133,6 +133,7 @@ describe("the look of paragraphs", () => {
     ["a heading", applyHeading(2), 2],
     ["alignment", setAlignment("center"), 2],
     ["indents", adjustIndentCmd(24), 2],
+    ["the Tab key", tabIndent(1), 2],
     ["a list", toggleList("bullet"), 2],
   ])("%s goes back as a whole", (_name, command, count) => {
     const at = sel("a", 0, "b", 6);

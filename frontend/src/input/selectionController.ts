@@ -117,8 +117,8 @@ export interface SelectionControllerDeps {
   /** Reposition an anchored image during a drag. `transient` = live preview
    *  (outside undo); false = the committed drop (one undoable step). */
   applyObjectMove(blockId: string, offsetXPx: number, offsetYPx: number, transient: boolean): void;
-  /** Tab/Shift+Tab cell navigation; returns true when consumed. */
-  onTab(backward: boolean): boolean;
+  /** Tab and Shift+Tab in the text; Ctrl+Tab always puts in a tab. False leaves the document. */
+  onTab(backward: boolean, character: boolean): boolean;
   /** Scroll to the caret if it can't be seen: a key moves the view along, a click doesn't. */
   followCaret(): void;
   /** Page Up / Page Down, with Shift selecting. */
@@ -791,8 +791,8 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     const ctrl = ev.ctrlKey || ev.metaKey;
     const sc = scope();
 
-    // In a table Tab goes from cell to cell, so there has to be another way out of the
-    // editor by keyboard (WCAG 2.1.2): Escape, then Tab.
+    // Tab belongs to the text, so there has to be another way out of the editor by keyboard
+    // (WCAG 2.1.2): Escape, then Tab.
     const leaving = mayLeave;
     if (ev.key !== "Shift") mayLeave = false;
     if (ev.key === "F10" && ev.altKey && deps.focusToolbar) {
@@ -846,15 +846,17 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     }
     // Once in the object layer, Tab / Shift+Tab walk to the next / previous object
     // (so a keyboard user can move between drawings, then nudge/rotate/delete them —
-    // E3). Plain Tab elsewhere keeps its cell-navigation / default behaviour.
+    // E3).
     if (ev.key === "Tab" && !ctrl && deps.hasSelectedObject()) {
       if (deps.cycleObjectFocus(ev.shiftKey)) {
         ev.preventDefault();
         return;
       }
     }
-    if (ev.key === "Tab" && !ctrl && !leaving) {
-      if (deps.onTab(ev.shiftKey)) {
+    // Not from a button over the page, such as those of a comment.
+    const over = (ev.target as Element | null)?.closest?.("button, a, [role=dialog], [role=menu], [role=listbox]");
+    if (ev.key === "Tab" && !ev.altKey && !ev.metaKey && !(ctrl && ev.shiftKey) && !leaving && !over) {
+      if (deps.onTab(ev.shiftKey, ctrl)) {
         deps.followCaret();
         ev.preventDefault();
         return;

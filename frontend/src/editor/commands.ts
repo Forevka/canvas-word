@@ -828,16 +828,54 @@ export function changeListLevel(delta: 1 | -1): Command {
   return (state) => {
     const sel = state.selection;
     if (!sel) return null;
-    const paragraphs = selectedTopLevelParagraphs(state).filter((p) => p.style.list);
-    if (paragraphs.length === 0) return null;
-    const ops: Op[] = paragraphs.map((p) => ({
-      type: "setParaStyle",
-      blockId: p.id,
-      patch: {
-        list: { listId: p.style.list!.listId, level: Math.max(0, Math.min(8, p.style.list!.level + delta)) },
-      },
-    }));
-    return tr(ops, sel, "command");
+    const ops = selectedSegments(state).flatMap((s) => (s.block.style.list ? listLevelOps(state, s.block, delta) : []));
+    return ops.length ? tr(ops, sel, "command") : null;
+  };
+}
+
+/** A numbered heading becomes the heading of the new level, as in Word. */
+function listLevelOps(state: EditorState, p: Paragraph, delta: 1 | -1): Op[] {
+  const list = p.style.list!;
+  const level = Math.max(0, Math.min(8, list.level + delta));
+  if (level === list.level) return [];
+  const sheet = sheetOf(state);
+  const listOf = (styleId: string): ParaStyle["list"] => resolveStyle(sheet, styleId).para.list;
+  if (p.style.namedStyle !== undefined && listOf(p.style.namedStyle)?.listId === list.listId) {
+    const next = sheet.styles.find((s) => {
+      const own = styleType(s) === "paragraph" ? listOf(s.id) : undefined;
+      return own?.listId === list.listId && own.level === level;
+    });
+    if (next) {
+      const { char, para } = resolveStyle(sheet, next.id);
+      return restyleOps(p, char, para, next.id, sheet);
+    }
+  }
+  return [{ type: "setParaStyle", blockId: p.id, patch: { list: { listId: list.listId, level } } }];
+}
+
+const DEFAULT_TAB_STOP_PX = 48; // as in layout/engine.ts
+
+/** Tab and Shift+Tab at the start of a paragraph or with several selected, as in Word: a list
+ *  item changes its level, another paragraph its first line and then all of it. */
+export function tabIndent(direction: 1 | -1): Command {
+  return (state) => {
+    const covered = selectedSegments(state);
+    const several = covered.length > 1;
+    // Selected up to the start of a paragraph: that one isn't meant.
+    if (several && covered[covered.length - 1]!.end === 0) covered.pop();
+    const step = state.doc.defaultTabStopPx ?? DEFAULT_TAB_STOP_PX;
+    const sheet = sheetOf(state);
+    const ops = covered.flatMap(({ block }): Op[] => {
+      if (block.style.list) return listLevelOps(state, block, direction);
+      const { indentFirstLinePx: first = 0, indentLeftPx: left = 0, namedStyle } = block.style;
+      const byStyle = (namedStyle !== undefined && resolveStyle(sheet, namedStyle).para.indentLeftPx) || 0;
+      let patch: Partial<ParaStyle> | null = null;
+      if (direction > 0) patch = !several && first === 0 ? { indentFirstLinePx: step } : { indentLeftPx: left + step };
+      else if (left > 0 && (several || first <= 0 || left > byStyle)) patch = { indentLeftPx: Math.max(0, left - step) };
+      else if (first > 0) patch = { indentFirstLinePx: Math.max(0, first - step) };
+      return patch ? [{ type: "setParaStyle", blockId: block.id, patch }] : [];
+    });
+    return ops.length ? tr(ops, state.selection, "command") : null;
   };
 }
 

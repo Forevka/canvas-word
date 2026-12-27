@@ -517,7 +517,34 @@ try {
     await said("Escape");
     await said("Tab");
     assert(!(await inEditor()), "Escape, then Tab has to leave the document");
-    await focus("a");
+    // From an ordinary paragraph, where Tab belongs to the text as well.
+    const caretIn = async (offset) => {
+      await focus("a");
+      await said(["Control+End", "Home", ...Array(offset).fill("ArrowRight")]);
+      assert.deepEqual(await page.evaluate(() => a.getSelection().focus), { blockId: "p2", offset });
+    };
+    const last = () => page.evaluate(async () => {
+      const p = (await a.whenReady()).getDocument().blocks.find((b) => b.id === "p2");
+      return [p.runs.map((r) => r.text).join(""), p.style.indentFirstLinePx, p.style.indentLeftPx];
+    });
+    await caretIn(3);
+    await said("Tab");
+    await page.keyboard.type("very ");
+    assert.deepEqual((await last()).slice(0, 2), ["The\tvery  end", 0], "Tab puts in a tab, and what is typed next follows it");
+    await caretIn(0);
+    await said("Tab");
+    assert.equal((await last())[1], 48, "Tab at the start indents the first line");
+    await said("Shift+Tab");
+    assert.equal((await last())[1], 0, "and Shift+Tab takes that back");
+    assert(await inEditor(), "Tab in a paragraph stays in the document");
+    for (const key of ["Tab", "Shift+Tab"]) {
+      await caretIn(2);
+      const before = await last();
+      await said(["Escape", key]);
+      assert(!(await inEditor()), `Escape, then ${key} has to leave an ordinary paragraph`);
+      assert.deepEqual(await last(), before, "and changes nothing");
+    }
+    await caretIn(2);
     await said("Alt+F10");
     assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Home");
     await said(["ArrowRight", "ArrowDown", "ArrowRight"]);
