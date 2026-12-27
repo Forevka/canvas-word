@@ -3718,7 +3718,9 @@ function shiftPlaced(p: PlacedBlock, dy: number): PlacedBlock {
         cells: row.cells.map((cell) => ({
           ...cell,
           y: cell.y + dy,
-          blocks: cell.blocks.map((cb) => shiftPlaced(cb, dy)),
+          ...(cell.contentClip ? { contentClip: { ...cell.contentClip, y: cell.contentClip.y + dy } } : {}),
+          // The blocks of a turned cell stand by its origin.
+          ...(cell.rotation ? { rotation: { ...cell.rotation, originY: cell.rotation.originY + dy } } : { blocks: cell.blocks.map((cb) => shiftPlaced(cb, dy)) }),
         })),
       })),
     };
