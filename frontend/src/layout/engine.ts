@@ -3983,6 +3983,8 @@ function cutCell(cell: PlacedTableCell, limit: number): PlacedTableCell {
  *  its text body (lIns/rIns 91440 EMU, tIns/bIns 45720 EMU, ÷ 9525 EMU/px). */
 const SHAPE_TEXT_INSET_X = 9.6;
 const SHAPE_TEXT_INSET_Y = 4.8;
+/** Word's largest page, in px. */
+const MAX_INSET = 2112;
 
 /** The bottom of the last PAINTED content in a laid-out band (shape text sub-flow):
  *  the deepest line/object bottom, in the band's local frame. Unlike the band's
@@ -4032,27 +4034,32 @@ function placedShapeOf(sb: ShapeBlock, width = sb.widthPx, height = sb.heightPx)
   if (sb.rotation) shape.rotation = sb.rotation;
   // Text box body (editable for a top-level shape, read-only when cell-nested,
   // #235): lay the paragraphs out as a fixed-width sub-flow inside the box (minus
-  // the bodyPr insets), reusing the band/cell sub-flow layout, then vertically
-  // center them (wps:bodyPr anchor="ctr", which the export emits). Coords stay LOCAL
+  // its insets), reusing the band/cell sub-flow layout, then place them as its anchor
+  // says; without one they are centered, as the export says of such a box. Coords stay LOCAL
   // to the shape box; painters translate into place. When the text is taller than
   // the box it's hard-clipped — flag `overflow` so the canvas painter can show an
   // indicator (F3), since there's no shrink-to-fit / auto-grow.
   if (sb.text && sb.text.blocks.length > 0) {
-    const innerW = Math.max(1, width - 2 * SHAPE_TEXT_INSET_X);
+    const { insetsPx, anchor = "ctr" } = sb.text;
+    const inset = (v: number | undefined, usual: number): number => (v !== undefined && Number.isFinite(v) ? Math.max(-MAX_INSET, Math.min(MAX_INSET, v)) : usual);
+    const left = inset(insetsPx?.left, SHAPE_TEXT_INSET_X);
+    const top = inset(insetsPx?.top, SHAPE_TEXT_INSET_Y);
+    const bottom = inset(insetsPx?.bottom, SHAPE_TEXT_INSET_Y);
+    const innerW = Math.max(1, width - left - inset(insetsPx?.right, SHAPE_TEXT_INSET_X));
     const { placed, height: textH, anchors } = layoutBand(sb.text.blocks, innerW, 0, PROBE_PAGE, 1, new PrepareCache(), true);
     for (const [b, a] of anchors) {
       b.x += a.offsetXPx;
       b.y += a.offsetYPx;
     }
-    const avail = height - 2 * SHAPE_TEXT_INSET_Y;
-    const offsetY = SHAPE_TEXT_INSET_Y + Math.max(0, (avail - textH) / 2);
+    const spare = Math.max(0, height - top - bottom - textH);
+    const offsetY = top + (anchor === "ctr" ? spare / 2 : anchor === "b" ? spare : 0);
     // Overflow = the PAINTED text is clipped by the box (painters clip to the full box,
     // [0, height]). Measure the last painted line's bottom — not `textH`, which also
     // counts trailing paragraph spacing that paints nothing — so a box whose glyphs fit
     // (but whose text height, incl. that spacing, exceeds the box) shows no false
     // indicator. The epsilon absorbs float noise at the edge.
     const clipped = offsetY + bandContentBottom(placed) > height + 0.5;
-    shape.text = { blocks: placed, offsetX: SHAPE_TEXT_INSET_X, offsetY, ...(clipped ? { overflow: true } : {}) };
+    shape.text = { blocks: placed, offsetX: left, offsetY, ...(clipped ? { overflow: true } : {}) };
   }
   return shape;
 }

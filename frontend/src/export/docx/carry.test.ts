@@ -243,9 +243,12 @@ describe("a document that somebody has tampered with", () => {
     // A formula's part that only a host or somebody who writes to the server can have given.
     const formula = (omml: string) => ({ kind: "equation" as const, id: "e", revision: 0, align: "center" as const, equation: { root: { type: "row" as const, children: [{ type: "unknown" as const, omml }] }, display: true } });
     const math = async (omml: string) => (await save({ ...blankDocument(), blocks: [formula(omml), p] })).text("word/document.xml");
-    expect(await math(`<m:r>${field(" DDEAUTO cmd ")}</m:r>`)).not.toContain("instrText");
-    expect(await math('<w:altChunk r:id="rId1"/>')).not.toContain("altChunk");
-    expect(await math("<m:r><m:t>y</m:t></m:r>")).toContain("<m:r><m:t>y</m:t></m:r>");
+    for (const omml of [`<m:r>${field(" DDEAUTO cmd ")}</m:r>`, field(" &#68;&#68;EAUTO cmd "), field("<![CDATA[ DDEAUTO cmd ]]>"), field(" DD<!-- -->EAUTO cmd "), "<w:fldSimple w:instr=' DDEAUTO cmd '/>",
+      '<w:fldSimple w:instr = " DDEAUTO cmd "/>', `</m:oMath></m:oMathPara></w:p><w:p>${field(" DDEAUTO cmd ")}</w:p><w:p>`, '<w:altChunk r:id="rId1"/>']) {
+      const xml = await math(omml);
+      expect(xml, omml).not.toMatch(/EAUTO|instrText|fldSimple|altChunk/);
+      expect(xml, omml).toMatch(/<m:oMath><m:r>.*\?<\/m:t><\/m:r><\/m:oMath>/);
+    }
   });
 
   it("has no other document or web page that Word would read into it", async () => {
