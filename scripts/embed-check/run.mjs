@@ -415,7 +415,7 @@ try {
 
   await step("cutting hidden text says so only if it can't be pasted here either", async () => {
     await page.evaluate(() => void (window.b3 = new WordCanvas({ container: document.getElementById("b") })));
-    const open = async (inCells) => {
+    const open = async (inCells, byHand) => {
       await page.evaluate(async (inCells) => {
         const doc = (await b3.whenReady()).getDocument();
         const p = doc.blocks.find((b) => b.kind === "paragraph") ?? doc.blocks[0].rows[0].cells[0].blocks[0];
@@ -425,7 +425,7 @@ try {
         await b3.setDocument({ ...doc, blocks: [inCells ? { kind: "table", id: "t", revision: 0, rows: [{ cells }] } : text] });
       }, inCells);
       await focus("b");
-      await page.keyboard.press("Control+a");
+      for (const key of byHand ? ["Control+Home", "Control+Shift+End"] : ["Control+a"]) await page.keyboard.press(key);
     };
     const clip = (type) => page.evaluate((type) => {
       const clipboardData = new DataTransfer();
@@ -437,7 +437,11 @@ try {
     assert.equal(await clip("copy"), "Text here");
     assert.equal(await clip("cut"), "Text here");
     assert.equal(await text("b3"), "");
-    await open(true);
+    await open(true); // the whole table is copied, with what is hidden
+    assert.equal(await clip("cut"), "Text here\ttoo");
+    await page.waitForTimeout(300);
+    assert.equal(await told.count(), 0);
+    await open(true, true);
     assert.equal(await clip("copy"), "Text here\ttoo");
     assert.equal(await told.count(), 0);
     assert.equal(await clip("cut"), "Text here\ttoo");
