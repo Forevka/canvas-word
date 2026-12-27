@@ -59,6 +59,57 @@ describe("a footnote", () => {
     expect(textLines(tree).reduce((a, b) => a + b)).toBe(60);
   });
 
+  // Every line of each note, in order, inside its page and below its rule.
+  const expectWhole = (tree: LayoutTree, ids: string[], lines: number[]): void => {
+    const seen = ids.map(() => 0);
+    for (const page of tree.pages) {
+      for (const b of page.blocks) {
+        const i = ids.indexOf(b.blockId);
+        if (i < 0) continue;
+        expect(b.firstLineIndex).toBe(seen[i]);
+        seen[i]! += b.lines.length;
+        expect(b.y).toBeGreaterThan(page.footnoteRuleY!);
+        expect(page.footnoteRuleY).toBeGreaterThanOrEqual(page.contentTopPx);
+        const last = b.lines.at(-1)!;
+        expect(b.y + last.y + last.height - (last.leading ?? 0)).toBeLessThanOrEqual(page.contentBottomPx + 1);
+      }
+    }
+    expect(seen).toEqual(lines);
+  };
+
+  it("that is longer than a page begins below its number, whatever its line spacing and the height of the page", () => {
+    const { lineRule: _, lineHeightPx: __, ...single } = PARA;
+    for (const lineHeight of [1, 1.08, 1.15, 1.5, 2]) {
+      const n = [{ ...note(80)[0]!, style: { ...single, lineHeight } }];
+      for (let height = 1000; height < 1060; height += 4) {
+        const tree = layout([para("p", "x", {}, { footnoteRef: "n" }), para("q", "x")], { footnotes: { n }, section: { pageWidthPx: 816, pageHeightPx: height, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } } });
+        expectWhole(tree, ["note"], [80]);
+        expect(tree.pages[0]!.blocks.map((b) => b.blockId)).toEqual(expect.arrayContaining(["p", "note"]));
+      }
+    }
+  });
+
+  it("goes on, and those after it follow, if a line or a row has more than the page has room for", () => {
+    const footnotes = { a: [{ ...note(60)[0]!, id: "a" }], b: [{ ...note(50)[0]!, id: "b" }], c: [{ ...note(3)[0]!, id: "c" }] };
+    const number = (ref: string): Paragraph["runs"][number] => ({ text: "1", style: { ...CHAR, footnoteRef: ref } });
+    const line = (id: string, ...refs: string[]): Paragraph => ({ ...para(id, "x"), runs: [{ text: "x", style: CHAR }, ...refs.map(number)] });
+    const row: Block = { kind: "table", id: "t", revision: 0, colFractions: [0.5, 0.5], rows: [{ cells: [{ id: "c1", blocks: [line("p", "a")] }, { id: "c2", blocks: [line("q", "b", "c")] }] }] };
+    for (const blocks of [[line("p", "a", "b", "c")], [row], [...text(30, -1), row]]) {
+      const tree = layout([...blocks, para("end", "x")], { footnotes });
+      expectWhole(tree, ["a", "b", "c"], [60, 50, 3]);
+      expect(tree.pages.flatMap((p) => p.blocks).filter((b) => b.blockId === "end")).toHaveLength(1);
+    }
+  });
+
+  it("leaves room for a part of the next row", () => {
+    // Measured in Word: rows of 6 lines, the first with a note that takes the room of the last ones.
+    const rows = Array.from({ length: 12 }, (_, r) => ({ cells: [{ id: `c${r}`, blocks: Array.from({ length: 6 }, (_, i): Block => para(`r${r}-${i}`, "x", {}, r === 0 && i === 0 ? { footnoteRef: "n" } : {})) }] }));
+    const tree = layout([{ kind: "table", id: "t", revision: 0, colFractions: [1], rows }], { footnotes: { n: note(10) } });
+    const lines = tree.pages.map((p) => p.blocks.flatMap((b) => b.table?.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks)) ?? []).length);
+    expect(lines).toEqual([32, 40]);
+    expectWhole(tree, ["note"], [10]);
+  });
+
   it("makes the space after a paragraph and between its lines count at the end of the page", () => {
     const after = (n: number, style: Partial<ParaStyle>, noted: number): number => {
       const blocks = text(n + 5, noted);

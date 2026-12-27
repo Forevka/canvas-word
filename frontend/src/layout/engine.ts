@@ -1526,6 +1526,11 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache,
 // (≥2 lines reach the paragraph's final page), keep-with-next for headings.
 
 const ORPHAN_MIN = 2; // min lines kept on the starting page when breaking
+// A block over many pages whose later columns bring notes is laid out again for each such page, after some
+// times for all of them at once, and after many no more.
+const SINGLE_REDOS = 20;
+const MOST_REDOS = 100;
+const IDLE_PAGES = 100; // after so many pages without any content the layout stops adding more
 const WIDOW_MIN = 2; // min lines carried onto the paragraph's last page
 
 // ---------------------------------------------------------------------------
@@ -1863,8 +1868,15 @@ function layoutDocument(
   let ahead = 0;
   // The bottom that columns of equal height must keep to (see `balance`).
   let limitY = Infinity;
+  // The brake. If page after page is added and nothing gets on them, all that is left is placed where it
+  // is: whatever the measures in a document are, laying it out comes to an end.
+  let idle = 0;
+  let stopped = false;
+  /** Whether there is anything in it but the header of a table again, or the height of a row. */
+  const holds = (b: PlacedBlock): boolean =>
+    b.table ? !b.table.repeated && b.table.rows.some((r) => r.cells.some((c) => c.blocks.some(holds))) : true;
   /** The lowest y for text once `more` px of notes are added. */
-  const bottomWith = (more: number): number => Math.min(contentBottom + ROUNDING - Math.max(reserved + more, ahead), limitY);
+  const bottomWith = (more: number): number => stopped ? Infinity : Math.min(contentBottom + ROUNDING - Math.max(reserved + more, ahead), limitY);
   const bottomY = (): number => bottomWith(0);
   /** What must fit of a line, and of the space after it. In Word both may only reach past the end
    *  of a page that has no notes. */
@@ -1907,7 +1919,12 @@ function layoutDocument(
       return a < b ? [{ p, lines: lines.slice(a - start, b - start), first: a - start, over: a === start ? spaceOf(p).over : 0, under: b === end ? spaceOf(p).under : 0 }] : [];
     });
   };
-  const partHeight = (m: NoteMeasure, from: number, to: number): number => linesOfPart(m, from, to).reduce((h, x) => h + x.over + totalHeight(x.lines) + x.under, 0);
+  const partHeight = (m: NoteMeasure, from: number, to: number): number => {
+    const parts = linesOfPart(m, from, to);
+    const goesOn = to < m.paras.reduce((n, p) => n + p.lines.length, 0);
+    // The space under the last line on a page may be cut, see `endOfPart`.
+    return parts.reduce((h, x) => h + x.over + totalHeight(x.lines) + x.under, 0) - (goesOn ? (parts.at(-1)?.lines.at(-1)?.leading ?? 0) : 0);
+  };
   /** Up to which line a note goes that begins with `from` and has `room`. */
   const endOfPart = (m: NoteMeasure, from: number, room: number): number => {
     let end = 0;
@@ -1971,7 +1988,9 @@ function layoutDocument(
 
   /** Explicit page break / section start: always a fresh page, column 1. */
   const hardPage = (): void => {
-    if (tracked && !limit && !redo && overrun()) redo = true;
+    if (tracked && !limit && (!redo || again > SINGLE_REDOS) && overrun()) redo = true;
+    idle = pageNotes[page.index]!.length > 0 || page.blocks.some(holds) ? 0 : idle + 1;
+    if (idle >= IDLE_PAGES) stopped = true;
     const regions = pageRegions[page.index]!;
     if (regions.length > 1 && regions[regions.length - 1]!.from === page.blocks.length) {
       regions.pop(); // no room was left for it: the section begins on the new page
@@ -2065,6 +2084,7 @@ function layoutDocument(
   let pageMark: Mark | null = null; // before the block that started the current page
   let limit: { page: number; height: number } | null = null;
   let redo = false;
+  let again = 0; // how often it went back to `pageMark`
   let columnsEnd = 0; // the lowest text of the columns already filled on this page
   let textEnd = 0; // the lowest y a block ended at, its space after included
   let flowsUntil = 0; // the end of a keep-chain that is longer than a page: as in Word, it isn't kept together
@@ -2095,7 +2115,7 @@ function layoutDocument(
   /** Whether text in a column filled earlier stands where the page's notes have to go.
    *  Remembers the room they need, so that the next attempt leaves it free. */
   const overrun = (): boolean => {
-    if (columnsEnd <= contentBottom - reserved + 0.5 || reserved <= ahead) return false;
+    if (again > MOST_REDOS || columnsEnd <= contentBottom - reserved + 0.5 || reserved <= ahead) return false;
     reservedAhead.set(page.index, reserved);
     return true;
   };
@@ -2136,7 +2156,7 @@ function layoutDocument(
   const trackSection = (bi: number): void => {
     tracked = colCount > 1 && (hasNotes || goesOnBelow(secIdx));
     columnsEnd = textEnd = 0;
-    pageMark = tracked ? markAt(bi) : null;
+    [pageMark, again] = [tracked ? markAt(bi) : null, 0];
   };
 
   /** Start the next section below what is on the page, or on a new page. */
@@ -2257,10 +2277,31 @@ function layoutDocument(
     }
     return room !== undefined && notes.H > room + ROUNDING ? null : notes;
   };
+  /** The notes of text that ends at `bottom` and can't go to another page: what fits below it, and
+   *  the rest on the next pages. */
+  const notesFrom = (bottom: number, refs: [string, string][]): PageNotes => {
+    const notes = measureNotes(refs)!;
+    const parts = notes.parts;
+    let room = contentBottom + ROUNDING - reserved - bottom - (pageNotes[page.index]!.length > 0 ? 0 : separator.height);
+    if (stopped) return notes;
+    Object.assign(notes, { parts: [], H: 0 });
+    for (const part of parts) {
+      const m = noteMeasure(part.id, part.text)!;
+      const to = carried.length > 0 || notes.rest.length > 0 ? 0 : endOfPart(m, 0, room);
+      if (to < part.to) notes.rest.push({ ...part, from: to });
+      if (to === 0) continue;
+      const height = Math.min(partHeight(m, 0, to), room);
+      if (notes.parts.length === 0 && pageNotes[page.index]!.length === 0) notes.H = separator.height;
+      notes.parts.push({ ...part, to });
+      notes.H += height;
+      room -= height;
+    }
+    return notes;
+  };
 
   /** Reserve their room at this page's bottom and mark the notes placed. */
   const commitNotes = ({ parts, rest, H }: PageNotes): void => {
-    for (const part of parts) placedNotes.add(part.id);
+    for (const part of [...parts, ...rest]) placedNotes.add(part.id);
     pageNotes[page.index]!.push(...parts);
     carried = [...carried, ...rest];
     reserved += H;
@@ -2306,7 +2347,7 @@ function layoutDocument(
       }
       if (colHasContent()) return 0;
     }
-    commitNotes(measureNotes(refsInLines(lines, i, 1))!); // no room even on a page of its own
+    commitNotes(notesFrom(y + lines[i]!.height, refsInLines(lines, i, 1))); // no room even on a page of its own
     return 1;
   };
 
@@ -2885,27 +2926,38 @@ function layoutDocument(
       /** The next `n` rows, with `part` also what fits of the one after them, and their
        *  notes. Null when that is nothing, or no room is left for the notes. */
       const cutAt = (n: number, part: boolean, force = false, every = false): (Divided & { notes: PageNotes | null }) | null => {
-        let room = bottomY() - y - topUsed;
+        // The notes of the rows before it are on this page in any case.
+        const sure = n > 0 && hasNotes ? refsInRows(m.rows.slice(ri, ri + n)) : [];
+        let room = bottomWith(sure.length > 0 && carried.length === 0 ? measureNotes(sure)!.H : 0) - y - topUsed;
         for (;;) {
           const cut = divideRows(m.rows.slice(ri), ri, n, part ? room : null, { full: fullHeight, force, every, getLines });
           if (!cut) return null;
           const refs = hasNotes ? refsInRows(cut.head) : [];
           if (refs.length === 0) return { ...cut, notes: null };
           const height = tableHeight(cut.head);
-          const notes = notesBelow(y + topUsed + height, refs, refsInRows(cut.head.slice(-1))) ?? (force && height > room ? measureNotes(refs) : null);
+          const notes = notesBelow(y + topUsed + height, refs, refsInRows(cut.head.slice(-1))) ?? (force && height > room ? notesFrom(y + topUsed + height, refs) : null);
           if (notes) return { ...cut, notes };
           if (!part) return null;
-          room = height - 0.5; // one line less
+          room = Math.min(room, height) - 0.5; // one line less
         }
       };
+      /** The next row as it is, when nothing of it can be divided off. */
+      const wholeRow = (): NonNullable<ReturnType<typeof cutAt>> => {
+        const cut = divideRows(m.rows.slice(ri), ri, 1, null, { full: fullHeight, force: true, every: false, getLines })!;
+        const refs = hasNotes ? refsInRows(cut.head) : [];
+        return { ...cut, notes: refs.length > 0 ? notesFrom(y + topUsed + tableHeight(cut.head), refs) : null };
+      };
       let chunk: ReturnType<typeof cutAt> = null;
-      if (ri + fit < m.rows.length) {
-        const tall = tableHeight([all[ri + fit]!]) > fullHeight;
-        if (tall ? !(m.block.rows[ri + fit]!.props?.cantSplit && (fit > 0 || colHasContent())) : breaksWithin(m.block, ri + fit)) chunk = cutAt(fit, true, false, !tall);
-      }
-      if (!chunk) {
-        fit = whole(fit);
-        while (fit > 0 && !(chunk = cutAt(fit, false))) fit = whole(fit - 1);
+      /** The first `n` rows, and what fits of the one after them. */
+      const partly = (n: number): ReturnType<typeof cutAt> => {
+        if (ri + n >= m.rows.length) return null;
+        const tall = tableHeight([all[ri + n]!]) > fullHeight;
+        return (tall ? !(m.block.rows[ri + n]!.props?.cantSplit && (n > 0 || colHasContent())) : breaksWithin(m.block, ri + n)) ? cutAt(n, true, false, !tall) : null;
+      };
+      while (!(chunk = partly(fit))) {
+        const n = whole(fit);
+        if (n === 0 || (chunk = cutAt(n, false))) break;
+        fit = n - 1; // its notes leave less room
       }
       if (!chunk) {
         if (colHasContent()) {
@@ -2916,7 +2968,7 @@ function layoutDocument(
           bare = true;
           continue;
         }
-        chunk = cutAt(0, true) ?? cutAt(0, true, true)!;
+        chunk = cutAt(0, true) ?? cutAt(0, true, true) ?? wholeRow();
       }
       if (chunk.notes) commitNotes(chunk.notes);
       if (repeat) {
@@ -3122,6 +3174,7 @@ function layoutDocument(
     const crossing = di > sections[secIdx]!.endBlock;
     if (tracked && crossing) {
       if (overrun()) {
+        again++;
         backTo(pageMark!);
         bi = pageMark!.bi - 1;
         continue;
@@ -3149,9 +3202,13 @@ function layoutDocument(
     const before = markAt(bi);
     placeTracked(bi);
     if (redo) {
+      again++;
       backTo(pageMark!);
       bi = pageMark!.bi - 1;
-    } else if (pages.length !== before.pages) pageMark = before;
+    } else if (pages.length !== before.pages) {
+      if (pageMark?.bi !== bi) again = 0;
+      pageMark = before;
+    }
   }
   // Where the text ends, for the endnotes. Columns are followed by a new page.
   const textEnds = colCount === 1 && page.blocks.length > 0 ? Math.max(y, ...floats.map((f) => f.bottom)) : undefined;

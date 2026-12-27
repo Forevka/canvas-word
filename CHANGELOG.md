@@ -188,11 +188,14 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   the line spacing of the last line and the space after it have to fit, too. Endnotes begin right below the text and no longer at the bottom of the page or on
   one of their own, and go on over as many pages as they need. In the `.docx` a note's number looks like its text, with a space after it, and endnotes are counted 1, 2, 3 as
   here: Word showed i, ii, iii. An indent of the note's own stays, and with a tab after the number that stands where the line begins.
+  A note longer than a page, or several in one line that are, no longer lose their beginning above the page's edge. A space that a note begins with is kept in a `.docx`.
 - **Entries of a table of contents are as wide as in Word**: they ended half an inch before the page number and took more lines. If the last line
   leaves no room for the number, that stands on a line of its own.
 - **Table rows go on on the next page, as in Word**, if something of every cell fits on the first. Up to now only rows taller than a page
   did, and a table with merged cells moved whole to the next page. Rows with "Allow row to break across pages" off, an exact height, or text kept with the
   next stay whole, and a table's header no longer stands alone at the end of a page. A heading above a table stays with the first lines of its first row.
+- **Laying out a document comes to an end whatever sizes are in it.** A margin, a line or a height larger than the page could add pages until the memory was full, or
+  stop with an error. After 100 pages in a row without any content, all that is left goes on one.
 - **An empty paragraph that ends a section stays on the page before it when that is full**, as in Word. It made an empty page.
 - **The space between two paragraphs is the larger of the space after the first and the space before the second**, as in
   Word. Up to now it was both together, so pages can hold more than before. In a `.docx` with "Don't use HTML paragraph

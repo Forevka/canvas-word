@@ -368,10 +368,10 @@ vector PDF path.
 
 - Real IME tested via synthetic events only — needs a hands-on CJK keyboard pass.
 - A11y mirror is minimal (aria-label sync + live region).
-- Header rows repeat on continuation pages (`w:tblHeader`), except in a table
-  with a vertical merge. A rowSpan table taller than a page splits at a row
-  boundary, leaving the merged cell on the first page (one that fits whole moves
-  intact to the next page instead).
+- Header rows repeat on continuation pages (`w:tblHeader`), except when a merged
+  cell reaches from them into the rows below.
+- Footnotes in a section with columns are set across the page, and endnotes after
+  columns begin on a page of their own. Word sets both as wide as a column.
 - **Autofit table export is hint-based.** The writer emits
   `w:tblLayout="autofit"` and lets Word re-autofit from the `w:gridCol`
   snapshot rather than writing solved widths; a non-Word consumer may not
