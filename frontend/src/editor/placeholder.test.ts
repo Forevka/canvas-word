@@ -65,6 +65,29 @@ describe("a placeholder", () => {
     expect(rejected.sdts![id]!.placeholder).toBe(true);
   });
 
+  it("is not put back by a deletion that is only suggested", () => {
+    const doc = built();
+    const id = Object.keys(doc.sdts!)[0]!;
+    const filled = run(doc, setSdtContent(id, "Ann"), 3);
+    const at = { blockId: first(filled).id, offset: 3 };
+    const state = { doc: filled, selection: { anchor: at, focus: { ...at, offset: 6 } }, pendingStyle: null } as unknown as EditorState;
+    const none: ReviewLayer = { docId: "d", baseVersion: 0, suggestions: [], threads: [] };
+    const made = intercept(keepingFormField(deleteBackward(), true)(state)!, none, filled, { id: "u" } as UserInfo, 1);
+    const after = applyOps(filled, made.core.ops);
+    expect(textOfRuns(first(after).runs)).toBe("By Ann.");
+    expect(after.sdts![id]!.placeholder).toBe(false);
+  });
+
+  it("that is showing is not doubled by a suggested deletion", () => {
+    const doc = built();
+    const at = { blockId: first(doc).id, offset: 3 };
+    const state = { doc, selection: { anchor: at, focus: { ...at, offset: 14 } }, pendingStyle: null } as unknown as EditorState;
+    const none: ReviewLayer = { docId: "d", baseVersion: 0, suggestions: [], threads: [] };
+    const made = intercept(keepingFormField(deleteBackward(), true)(state)!, none, doc, { id: "u" } as UserInfo, 1);
+    expect(textOfRuns(first(applyOps(doc, made.core.ops)).runs)).toBe("By [Your name].");
+    expect(made.reviewOps).toHaveLength(1);
+  });
+
   it("in a caption is the words alone, without the number", () => {
     const caption = built().blocks[1] as Paragraph;
     expect(caption.runs.filter((r) => r.style.sdtPath).map((r) => r.text)).toEqual(["What is shown"]);

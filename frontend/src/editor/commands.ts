@@ -398,8 +398,9 @@ export function splitAtFormField(doc: EditorState["doc"], pos: DocPosition): Com
 
 /** As `command`, but a text field of a form that would lose all its text is empty then, as in
  *  Word, and isn't gone; and a filled control that had a placeholder shows it again. A
- *  placeholder that is showing is deleted like any text, and its control with it. */
-export function keepingFormField(command: Command): Command {
+ *  placeholder that is showing is deleted like any text, and its control with it. While
+ *  suggesting, what was typed over a placeholder is only deleted. */
+export function keepingFormField(command: Command, suggesting = false): Command {
   return (state) => {
     const done = command(state);
     const [op] = done?.ops.length === 1 ? done.ops : [];
@@ -409,7 +410,8 @@ export function keepingFormField(command: Command): Command {
     const props = id === undefined ? undefined : state.doc.sdts?.[id];
     if (!props || (props.type !== "plainText" && props.type !== "richText") || props.lockContent) return done;
     const form = isFormField(props);
-    if (form ? props.type !== "plainText" : props.placeholder || props.prompt === undefined) return done;
+    // Putting a prompt back while suggesting would not be a suggestion that can be rejected.
+    if (form ? props.type !== "plainText" : suggesting || props.placeholder || props.prompt === undefined) return done;
     const [all, more] = findSdtRanges(state.doc, id!);
     if (more || all?.start !== op.start || all.end !== op.end) return done;
     return setSdtContent(id!, form ? FORM_BLANK : props.prompt!, { placeholder: true })(state);
