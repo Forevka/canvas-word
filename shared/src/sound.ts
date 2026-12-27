@@ -302,7 +302,10 @@ const geometry = shape<ShapeBlock["geometry"]>(
   { preset: word, adjust: map(size), custom: shape<ShapePath>({ segments: list(segment) }, { segments: always([]) }) },
   { preset: always("rect") },
 );
-const shapeText = shape<NonNullable<ShapeBlock["text"]>>({ blocks: paragraphs }, { blocks: broken(always([])) });
+const shapeText = shape<NonNullable<ShapeBlock["text"]>>(
+  { blocks: paragraphs, insetsPx: shape<NonNullable<NonNullable<ShapeBlock["text"]>["insetsPx"]>>({ left: size, top: size, right: size, bottom: size }, {}), anchor: word },
+  { blocks: broken(always([])) },
+);
 const shapeBlock: Rule<ShapeBlock> = (v, found) => shapes(v, found);
 const group: Rule<ShapeGroup> = shape<ShapeGroup>(
   {

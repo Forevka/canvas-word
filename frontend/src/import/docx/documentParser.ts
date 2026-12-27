@@ -6,7 +6,7 @@
 // IR; mapToModel decides what the model can hold.
 
 import { carry, CARRY, carryContinued, carryExceptions, carryParagraph, carrySection, xmlOf } from "./carry";
-import type { CharStyle, FieldDef, FieldSpec, MathRow, ShapePath, ShapePathSegment } from "@cw/shared";
+import type { CharStyle, FieldDef, FieldSpec, MathRow, ShapePath, ShapePathSegment, ShapeTextBody } from "@cw/shared";
 import { evaluateIf, FORM_BLANK, isCustomFieldInstruction, isHostField, mergeFieldLabel, pageToken, parseFieldInstruction, parseFieldSpec, splitMergeFields, textOfRuns } from "@cw/shared";
 import { EMBEDDED_SKIPPED, ImportError, WarningSink } from "./types";
 import type {
@@ -1383,7 +1383,23 @@ interface WspCore {
   fill?: { color: string } | { none: true };
   stroke?: { color: string; widthPt: number; dash?: string } | { none: true };
   text?: IRBlock[];
+  body?: TextBodyProps;
 }
+
+type TextBodyProps = Pick<ShapeTextBody, "insetsPx" | "anchor">;
+const INSET_SIDES = ["left", "top", "right", "bottom"] as const;
+
+/** Margins and vertical place of a text box, from the four margins as EMU (undefined = the file
+ *  says nothing). A margin is at most as wide as Word's largest page. */
+function textBodyProps(emu: (number | undefined)[], anchor: ShapeTextBody["anchor"]): TextBodyProps {
+  const insetsPx: NonNullable<ShapeTextBody["insetsPx"]> = {};
+  INSET_SIDES.forEach((side, i) => {
+    const v = emu[i];
+    if (v !== undefined && Number.isFinite(v)) insetsPx[side] = Math.max(-20_116_800, Math.min(20_116_800, v)) / 9525;
+  });
+  return { ...(Object.keys(insetsPx).length > 0 ? { insetsPx } : {}), ...(anchor ? { anchor } : {}) };
+}
+
 function parseWspCore(wsp: XmlNode, ctx: ParseCtx): WspCore | undefined {
   const spPr = el(wsp, "wps:spPr");
   const prstGeom = spPr && el(spPr, "a:prstGeom");
@@ -1454,7 +1470,15 @@ function parseWspCore(wsp: XmlNode, ctx: ParseCtx): WspCore | undefined {
     const blocks = walkStory(children(txbxContent), ctx);
     ctx.blockSdtStack = savedBlockStack;
     ctx.trackFields = savedTrackFields;
-    if (blocks.length > 0) core.text = blocks;
+    if (blocks.length > 0) {
+      core.text = blocks;
+      const bodyPr = el(wsp, "wps:bodyPr");
+      const anchor = bodyPr && attr(bodyPr, "anchor");
+      core.body = textBodyProps(
+        ["lIns", "tIns", "rIns", "bIns"].map((name) => numAttr(bodyPr, name)),
+        anchor === "ctr" || anchor === "b" || anchor === "just" || anchor === "dist" ? anchor : "t",
+      );
+    }
   }
   return core;
 }
@@ -1853,7 +1877,17 @@ function parseVmlShape(pict: XmlNode, ctx: ParseCtx): Extract<IRInline, { kind: 
     const blocks = walkStory(children(txbxContent), ctx);
     ctx.blockSdtStack = savedBlockStack;
     ctx.trackFields = savedTrackFields;
-    if (blocks.length > 0) shape.text = blocks;
+    if (blocks.length > 0) {
+      shape.text = blocks;
+      // v:textbox@inset is "left,top,right,bottom"; an empty one is Word's own.
+      const textbox = findDeep(node, "v:textbox") ?? findDeep(pict, "v:textbox");
+      const inset = (textbox && attr(textbox, "inset"))?.split(",") ?? [];
+      const place = style["v-text-anchor"] ?? "";
+      shape.body = textBodyProps(
+        [0, 1, 2, 3].map((i) => vmlLengthToEmu(inset[i]?.trim() || undefined)),
+        place.startsWith("middle") ? "ctr" : place.startsWith("bottom") ? "b" : "t",
+      );
+    }
   } else if (attr(findDeep(node, "v:textpath") ?? node, "string")) ctx.warnings.add("wordart-text", "The text of WordArt can't be shown.");
   return shape;
 }

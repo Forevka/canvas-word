@@ -29,7 +29,7 @@ import type {
   TableCondOverrides,
   TableRow,
 } from "@cw/shared";
-import type { BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
+import type { BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec, ShapeTextBody } from "@cw/shared";
 import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, gridColumnCount, inRange, isAddinField, isBibliography, isForeignField, isFormField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, normSdtPath, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox, mathToPlainText } from "@cw/shared";
 import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
@@ -1576,6 +1576,18 @@ function custGeomXml(path: import("@cw/shared").ShapePath): string {
 const WPS_URI = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
 const WPG_URI = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
 
+const TEXT_ANCHORS = new Set(["t", "ctr", "b", "just", "dist"]);
+
+/** The margins and vertical place of a text box, as they came. A side the model doesn't say is left
+ *  to Word; a box made here stands in the middle. */
+function bodyPrAttrs(text: ShapeTextBody | undefined): Record<string, string | number> {
+  const attrs: Record<string, string | number> = { rot: 0 };
+  const sides = [["lIns", text?.insetsPx?.left], ["tIns", text?.insetsPx?.top], ["rIns", text?.insetsPx?.right], ["bIns", text?.insetsPx?.bottom]] as const;
+  for (const [name, px] of sides) if (typeof px === "number" && Number.isFinite(px)) attrs[name] = Math.max(-20_116_800, Math.min(20_116_800, pxToEmu(px)));
+  attrs.anchor = text?.anchor && TEXT_ANCHORS.has(text.anchor) ? text.anchor : "ctr";
+  return attrs;
+}
+
 /** One DrawingML preset shape as a `wps:wsp` with an explicit a:xfrm (a:off/a:ext in
  *  EMU): the shape geometry (a:prstGeom + a:avLst), fill (a:solidFill/a:noFill),
  *  outline (a:ln + a:prstDash) and an optional wps:txbx text body. Used for a
@@ -1648,7 +1660,7 @@ function wspXml(
       el("wps:cNvSpPr") +
       spPr +
       txbxXml +
-      el("wps:bodyPr", { rot: 0, anchor: "ctr" }),
+      el("wps:bodyPr", bodyPrAttrs(shape.text)),
   );
 }
 
