@@ -27,6 +27,7 @@ import { paragraphsOf, textOfRuns } from "./model/text";
 import type { DocPosition } from "./model/position";
 import { resolveSections } from "./model/sections";
 import { headingLevels, parseTocInstruction } from "./toc";
+import { tokensIn, type Token } from "./tokens";
 import { itemsOf } from "./citations/clean";
 import { deriveCitations, MIN_WORK, richRuns, WORK_PER_CHARACTER } from "./citations/derive";
 import { plain } from "./citations/text";
@@ -589,6 +590,23 @@ export function withPageNumbers(doc: Document, pageOf: (blockId: string) => stri
     paragraphs.set(p, asShown(p, ranges));
   }
   return withParagraphs(doc, paragraphs, all);
+}
+
+/** The document with what stands on the page for its tokens (tokens.ts), for copying and for text
+ *  files, and where that differs. `shown` answers undefined for one that is to stay as it is. */
+export function withTokensShown(doc: Document, shown: (p: Paragraph, token: Token) => string | undefined): { doc: Document; ranges: ReadonlyMap<string, ShownRange[]> } {
+  const paragraphs = new Map<Paragraph, Paragraph>();
+  const all = new Map<string, ShownRange[]>();
+  for (const p of paragraphsOf(doc)) {
+    const ranges = tokensIn(doc, p).flatMap((t): ShownRange[] => {
+      const text = shown(p, t);
+      return text === undefined ? [] : [{ start: t.start, end: t.end, text }];
+    });
+    if (ranges.length === 0) continue;
+    all.set(p.id, ranges);
+    paragraphs.set(p, asShown(p, ranges));
+  }
+  return { doc: all.size > 0 ? withParagraphs(doc, paragraphs, all) : doc, ranges: all };
 }
 
 /** The text of a paragraph of the model as it reads. */

@@ -43,6 +43,7 @@ export * from "./toc";
 export * from "./wordCount";
 export * from "./fields";
 export * from "./fieldEval";
+export * from "./tokens";
 export * from "./references";
 export * from "./display";
 export * from "./captions";

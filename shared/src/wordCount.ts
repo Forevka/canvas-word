@@ -6,6 +6,7 @@ import type { Stylesheet } from "./model/stylesheet";
 import { BAND_CONTAINERS } from "./model/document";
 import { isBibliography } from "./citations/derive";
 import { displayDocument } from "./display";
+import { TOKEN } from "./tokens";
 
 export interface TextCounts {
   words: number;
@@ -53,9 +54,9 @@ export function countText(text: string): TextCounts {
   return { words, chars, charsNoSpaces: chars - spaces, paragraphs: 1 };
 }
 
-/** What somebody reads of these runs: not what is hidden, a note's mark, or an equation. */
+/** What somebody reads of these runs: not what is hidden, a note's mark, or an equation. A page number is a digit. */
 const readable = (runs: Run[]): string =>
-  runs.map(({ text, style: s }) => (s.hidden || s.footnoteRef || s.endnoteRef || s.equation ? "" : text)).join("");
+  runs.map(({ text, style: s }) => (s.hidden || s.footnoteRef || s.endnoteRef || s.equation ? "" : s.fieldId !== undefined ? text.replace(TOKEN, "1") : text)).join("");
 
 export const countRuns = (runs: Run[]): TextCounts => countText(readable(runs));
 

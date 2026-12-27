@@ -44,6 +44,7 @@ import {
   type BandScope,
   type Rect,
 } from "./layout/geometry";
+import { tokensOn } from "./layout/tokens";
 import type { LayoutTree, Page, PlacedBlock } from "./layout/layoutTree";
 import { getPages } from "./layout/pages";
 import { computeTocEdits } from "./recalc/recalcToc";
@@ -3353,13 +3354,14 @@ export function createEditor(
   // serializes as an HTML table + tab-separated text; otherwise the text range.
   const clipboardPayload = (cut = false): Copied | null => {
     let copied: Flavors | null;
+    const show = tokensOn(tree, scope());
     if (cellSelection) {
       const { tableId, anchor: a, focus: f } = cellSelection;
-      copied = copyCells(doc, review, tableId, { r0: a.row, c0: a.col, r1: f.row, c1: f.col });
+      copied = copyCells(doc, review, tableId, { r0: a.row, c0: a.col, r1: f.row, c1: f.col }, show);
     } else {
       const o = orderedSelection();
       const pages = new Map(tree.pages.flatMap((p) => p.blocks.flatMap((b) => (b.toc ? [[b.blockId, b.toc.numText] as const] : []))));
-      copied = o && copyRange(doc, review, o[0], o[1], pages);
+      copied = o && copyRange(doc, review, o[0], o[1], pages, show);
     }
     if (!copied) return null;
     const own = ownPayload(cut);

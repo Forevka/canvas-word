@@ -271,6 +271,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   button. As in Word, at the start of a paragraph it indents the first line and then the whole paragraph, Shift+Tab
   takes that back, several selected paragraphs are indented together, and a numbered heading becomes one of the next level.
   Ctrl+Tab puts a tab into a cell, where the browser doesn't take it for itself. Escape and then Tab still leaves the document.
+- **A page number is one thing.** Backspace after one left "{page" in the text, typing over a double-clicked one gave "{pageX", and
+  copying gave "{page}". It goes, is selected and is passed by the arrow keys as a whole now, also the number of pages and
+  the date in headers and footers. What is copied, and a text, HTML or Markdown file, has the number that stands on the page.
+  Change case leaves it alone, it counts as one digit, and screen readers and suggestions call it "page number".
 - **A saved .docx lost the margins of its text boxes, and their text moved to the middle.** Both are written back as they came, also from
   older (VML) text boxes. The page here still draws every box with the usual margins and its text in the middle.
 - Text with character scaling is broken into lines at the width it is drawn with, no longer at its unscaled width. The

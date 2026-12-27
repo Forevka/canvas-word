@@ -30,6 +30,9 @@ import {
   typingStyleAt,
   textOfBlock,
   textOfRuns,
+  keepTokens,
+  TOKEN,
+  tokensIn,
   words,
 } from "@cw/shared";
 import type { DocFragment } from "../input/clipboard";
@@ -100,9 +103,12 @@ export function orderedRange(state: EditorState, sel: DocSelection): [DocPositio
  *  field) or written by another program (Zotero)? Then it is one piece for typing: what is typed into it would be lost. */
 const isOnePiece = (def: FieldDef | undefined): boolean => isDerivedField(def?.spec) || isMergeField(def) || (def?.kind === "builtin" && isForeignField(def));
 
-/** The field of that kind a place is inside of, or the number of a note. */
+/** The field of that kind a place is inside of, a page number, or the number of a note. */
 function wholeFieldAround(doc: EditorState["doc"], at: DocPosition): { start: number; end: number } | null {
-  const runs = blockById(doc, at.blockId)?.runs ?? [];
+  const p = blockById(doc, at.blockId);
+  const runs = p?.runs ?? [];
+  const token = p && tokensIn(doc, p).find((t) => t.start < at.offset && at.offset < t.end);
+  if (token) return token;
   const note = at.offset > 0 ? noteOf(styleOfCharAt(runs, at.offset)) : undefined;
   if (note !== undefined && note === noteOf(styleOfCharAt(runs, at.offset - 1))) {
     let [start, end] = [at.offset - 1, at.offset + 1];
@@ -465,8 +471,11 @@ export function insertFragment(fragment: DocFragment): Command {
 }
 
 /** The field of that kind that has the character before `offset`. */
-function wholeFieldEnding(doc: EditorState["doc"], blockId: string, offset: number): SdtRange | undefined {
-  const id = styleOfCharAt(blockById(doc, blockId)?.runs ?? [], offset - 1)?.fieldId;
+function wholeFieldEnding(doc: EditorState["doc"], blockId: string, offset: number): { start: number; end: number } | undefined {
+  const p = blockById(doc, blockId);
+  const token = p && tokensIn(doc, p).find((t) => t.start < offset && offset <= t.end);
+  if (token) return token;
+  const id = styleOfCharAt(p?.runs ?? [], offset - 1)?.fieldId;
   if (id === undefined || !isOnePiece(doc.fields?.[id])) return undefined;
   return findFieldRanges(doc, id).find((r) => r.blockId === blockId && r.start < offset && offset <= r.end);
 }
@@ -3768,7 +3777,10 @@ export function changeCaseCmd(mode: CaseMode): Command {
     const ops: Op[] = segments.map((s) => ({
       type: "setRuns",
       blockId: s.block.id,
-      runs: mapTextInRuns(s.block.runs, s.start, s.end, (t) => applyCase(t, mode)),
+      runs: mapTextInRuns(s.block.runs, s.start, s.end, (t) => {
+        const changed = applyCase(t, mode);
+        return changed.length === t.length ? keepTokens(t, changed) : changed;
+      }),
     }));
     return tr(ops, sel, "command");
   };
@@ -3788,7 +3800,7 @@ export function cycleCase(): Command {
     }
     if (!range) return null;
     const inRange = { ...state, selection: range };
-    const text = selectedSegments(inRange).map((s) => textOfRuns(s.block.runs).slice(s.start, s.end)).join(" ");
+    const text = selectedSegments(inRange).map((s) => textOfRuns(s.block.runs).slice(s.start, s.end)).join(" ").replace(TOKEN, "");
     const mode: CaseMode = text === text.toLowerCase() ? "title" : text === text.toUpperCase() ? "lower" : "upper";
     const change = changeCaseCmd(mode)(inRange);
     return change && { ...change, selectionAfter: sel };

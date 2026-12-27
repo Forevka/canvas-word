@@ -282,6 +282,8 @@ export interface Page {
   number: number;
   /** The number as it is printed, in the section's format: "3", "iii", "C". */
   label: string;
+  /** How many pages its section has, if that isn't all. */
+  sectionPages?: number;
   blocks: PlacedBlock[];
   /** What suggestions have deleted, struck through where it was. It isn't in the document, so
    *  it is only painted. */

@@ -40,6 +40,7 @@ import {
   type Paragraph,
   type Run,
   type Source,
+  tokensIn,
 } from "@cw/shared";
 import { splitBreakOps } from "./sectionOps";
 import { caret, findFieldRanges, orderedRange, tr } from "./commands";
@@ -78,10 +79,13 @@ export function citationAtPosition(doc: Document, pos: DocPosition): CitationAt 
   return near.find((c) => pos.offset < c.end) ?? near[0] ?? null;
 }
 
-/** A citation is one thing: the caret stands before it or after it, and a selection has all of
- *  it or none. `from` is where the caret was, so that the arrow keys step over it. */
+/** A citation or a page number is one thing: the caret stands before it or after it, and a selection
+ *  has all of it or none. `from` is where the caret was, so that the arrow keys step over it. */
 export function outsideCitations(doc: Document, sel: DocSelection, from: DocPosition | null): DocSelection {
-  const inside = (p: DocPosition): CitationAt | undefined => around(doc, p).find((c) => p.offset > c.start && p.offset < c.end);
+  const inside = (p: DocPosition): { start: number; end: number } | undefined => {
+    const block = blockById(doc, p.blockId);
+    return [...around(doc, p), ...(block ? tokensIn(doc, block) : [])].find((c) => p.offset > c.start && p.offset < c.end);
+  };
   const edge = (p: DocPosition): DocPosition => {
     const c = inside(p);
     if (!c) return p;
@@ -89,9 +93,15 @@ export function outsideCitations(doc: Document, sel: DocSelection, from: DocPosi
     const toEnd = was === c.start ? true : was === c.end ? false : p.offset - c.start > c.end - p.offset;
     return { blockId: p.blockId, offset: toEnd ? c.end : c.start };
   };
-  if (!doc.fields) return sel;
+  const sameBlock = sel.anchor.blockId === sel.focus.blockId;
+  const collapsed = sameBlock && sel.anchor.offset === sel.focus.offset;
+  const piece = sameBlock && !collapsed ? inside(sel.focus) : undefined;
+  if (piece && sel.anchor.offset > piece.start && sel.anchor.offset < piece.end) {
+    // A double-click on it.
+    const [start, end] = [piece.start, piece.end].map((offset) => ({ blockId: sel.focus.blockId, offset })) as [DocPosition, DocPosition];
+    return { ...sel, anchor: start, focus: end };
+  }
   const focus = edge(sel.focus);
-  const collapsed = sel.anchor.blockId === sel.focus.blockId && sel.anchor.offset === sel.focus.offset;
   const anchor = collapsed ? focus : edge(sel.anchor);
   return focus === sel.focus && anchor === sel.anchor ? sel : { ...sel, anchor, focus };
 }
