@@ -192,6 +192,7 @@ import {
   setTablePropsAtSelectionCmd,
   besideFormChoice,
   keepingFormField,
+  overPlaceholder,
   selectedFormField,
   splitAtFormField,
 } from "./editor/commands";
@@ -2553,7 +2554,7 @@ export function createEditor(
 
   const dispatch = (cmd: Command): void => {
     if (cmd.textOnly && onlyInText(cmd.textOnly)) return;
-    const trn = cmd(state());
+    const trn = overPlaceholder(cmd)(state());
     if (trn) commit(trn);
   };
 
@@ -3183,12 +3184,12 @@ export function createEditor(
     onInsertText: (text) => insertWithAutoCorrect(text),
     onDeleteBackward: (by) => {
       if (sdtBlocksEdit()) return;
-      dispatch(keepingFormField(deleteBackward(by)));
+      dispatch(keepingFormField(deleteBackward(by), mode === "suggest"));
       followCaret(); // it may stay where it is, as after Delete
     },
     onDeleteForward: (by) => {
       if (sdtBlocksEdit()) return;
-      dispatch(keepingFormField(deleteForward(by)));
+      dispatch(keepingFormField(deleteForward(by), mode === "suggest"));
       followCaret();
     },
     onSplitParagraph: () => {
@@ -3237,7 +3238,7 @@ export function createEditor(
     isSnapToGrid: () => paint.getSnapToGrid(),
     focusProxy: () => proxy.focus(),
     onDeleteSelection: () => {
-      dispatch(keepingFormField(deleteBackward()));
+      dispatch(keepingFormField(deleteBackward(), mode === "suggest"));
       followCaret();
     },
     getStory: () => activeStory,

@@ -49,6 +49,8 @@ export interface CharStyle {
   footnoteRef?: string | undefined;
   /** Endnote reference id: this run is the marker. */
   endnoteRef?: string | undefined;
+  /** The note has a mark of its own, which is this run's text, and isn't counted. In the text of a note, without a reference: this stands before the note's number. */
+  noteMark?: boolean | undefined;
   /** The field this run is the result of, a key of Document.fields. */
   fieldId?: string | undefined;
   /** Inline content-control ancestry, outer→inner (properties live in
@@ -744,6 +746,8 @@ export interface SdtProps {
   alias?: string;
   tag?: string;
   placeholder?: boolean;
+  /** What the placeholder said, to show again when what replaced it is deleted. */
+  prompt?: string;
   listItems?: { display: string; value: string }[];
   dateFormat?: string;
   checked?: boolean;

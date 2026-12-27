@@ -30,8 +30,12 @@ function textNear(runs: Run[], offset: number): CharStyle | undefined {
 
 /** The style of a mark in `runs` as text at `offset` has it. */
 export function besideMark(style: CharStyle, runs: Run[], offset: number): CharStyle {
-  if (!isMark(style)) return style;
-  const { footnoteRef, endnoteRef, equation: _, symbol, ...text } = style;
+  if (!isMark(style)) {
+    if (!style.noteMark) return style;
+    const { noteMark: _before, ...text } = style; // it stands before the number of a note
+    return text;
+  }
+  const { footnoteRef, endnoteRef, noteMark: _own, equation: _, symbol, ...text } = style;
   const near = textNear(runs, offset);
   if (symbol) text.fontFamily = near?.fontFamily ?? DEFAULT_CHAR_STYLE.fontFamily;
   if (footnoteRef || endnoteRef) {
@@ -68,6 +72,7 @@ function numberIn(text: string, expected?: Expected): [from: number, to: number]
  *  of the same note. */
 function piecesOf({ text, style }: Run, goesOn: boolean, expected?: Expected): { text: string; mark: boolean }[] {
   if (noteOf(style)) {
+    if (style.noteMark) return [{ text, mark: true }]; // of its own, and can be any text
     if (goesOn) return [{ text, mark: /^\d+$/.test(text) }];
     const [from, to] = numberIn(text, expected);
     return [{ text: text.slice(0, from), mark: false }, { text: text.slice(from, to), mark: true }, { text: text.slice(to), mark: false }];
@@ -114,6 +119,35 @@ export function partMarkRuns(runs: Run[], beside?: string, expected?: (note: str
     at += r.text.length;
   }
   return changed ? out : runs;
+}
+
+/** The document with one reference to each note: Word doesn't open a file with more. A number of
+ *  which one digit is bold is one run again, and what else refers to the note is text. No text
+ *  changes, so all offsets stay. */
+export function withOneReference(doc: Document): Document {
+  const seen = new Set<string>();
+  const once = (p: Paragraph): Paragraph => {
+    if (!p.runs.some((r) => noteOf(r.style))) return p;
+    const runs: Run[] = [];
+    let number: { note: string; at: number } | undefined; // the one that ends here
+    for (const r of p.runs) {
+      const note = noteOf(r.style);
+      if (r.text === "" || note === undefined || !seen.has(note)) {
+        if (r.text !== "") number = note === undefined || r.style.noteMark ? undefined : { note, at: runs.length };
+        if (r.text !== "" && note !== undefined) seen.add(note);
+        runs.push(r);
+      } else if (number?.note === note && !r.style.noteMark) {
+        runs[number.at] = { ...runs[number.at]!, text: runs[number.at]!.text + r.text };
+      } else {
+        const { footnoteRef: _f, endnoteRef: _e, noteMark: _m, ...style } = r.style;
+        number = undefined;
+        runs.push({ ...r, style });
+      }
+    }
+    return { ...p, runs };
+  };
+  const blocks = mapParagraphs(doc.blocks, once);
+  return blocks === doc.blocks ? doc : { ...doc, blocks };
 }
 
 /** `list` with each item through `fn`, or `list` itself if none changes. */

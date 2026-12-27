@@ -40,6 +40,11 @@ describe("paragraph auto-spacing (issue #160)", () => {
     expect(s.spaceAfterPx).toBe(0);
   });
 
+  it.each(["0", "false", "off", "none"])("is off with %s", (no) => {
+    const s = para(runImport(simpleDocx(AUTOSPACED.replace(/Autospacing="1"/g, `Autospacing="${no}"`))).doc.blocks[0]).style;
+    expect([s.spaceBeforePx, s.spaceAfterPx]).toEqual([0, 0]);
+  });
+
   it("re-emits the autospacing attributes on export", () => {
     const xml = exportedXml(runImport(simpleDocx(AUTOSPACED)).doc);
     expect(xml).toContain(`w:beforeAutospacing="1"`);

@@ -104,12 +104,15 @@ export function val(node: XmlNode, tagName: string): string | undefined {
   return child ? attr(child, "w:val") : undefined;
 }
 
+/** An attribute that says no. */
+export const isOff = (v: string): boolean => ["0", "false", "none", "off"].includes(v);
+
 /** OOXML on/off property: `<w:b/>` is on; w:val of 0/false/none/off is off. */
 export function onOff(node: XmlNode | undefined): boolean | undefined {
   if (!node) return undefined;
   const v = attr(node, "w:val");
   if (v === undefined) return true;
-  return !["0", "false", "none", "off"].includes(v);
+  return !isOff(v);
 }
 
 /** Numeric attribute (OOXML writes plain decimal integers). */
