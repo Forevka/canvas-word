@@ -130,6 +130,7 @@ describe("what stands before the number of a note", () => {
     ["see 1.", p(r("see "), NUMBER, r(". Text"))],
     ["a symbol", p('<w:r><w:sym w:font="Symbol" w:char="F0A7"/></w:r>', NUMBER, r("Text"))],
     ["nothing after it", p(r("("), NUMBER)],
+    ["in a control for text", p(control(r("(")), NUMBER, r(") Text"))],
     ["in the second paragraph", p() + p(r("("), NUMBER, r(") Text"))],
     ["nothing", p(NUMBER, r("Text"))],
   ])("stays there: %s", (_, note) => {

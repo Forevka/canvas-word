@@ -33,7 +33,7 @@ import type { TableStyle, BibliographyData, CarriedObject, CitationItem, Derived
 import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, gridColumnCount, holdsEmptySdt, inRange, isAddinField, isBibliography, isForeignField, isFormField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, normSdtPath, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox, mathToPlainText, resolveTableStyle, withTableLines } from "@cw/shared";
 import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
-import { BEHIND_THIS } from "./noteNumber";
+import { BEHIND_THIS, withoutPlaces } from "./noteNumber";
 import { HOLDS, indentXml, listPlace, LOOSE, PLAIN, xmlOf, LINES_READ } from "../../import/docx/carry";
 import { CITED_ONLY } from "../../import/docx/sources";
 import { round2, twipsToPx } from "../../import/docx/units";
@@ -280,7 +280,10 @@ function nestRunSdt(runs: Run[], depth: number, ctx: PartCtx): string {
       const seg: Run[] = [];
       while (i < runs.length && runs[i]!.style.sdtPath?.[depth] === id) seg.push(runs[i++]!);
       const empty = seg.length === 1 && path.length === depth + 1 && holdsEmptySdt(seg[0]!.text, seg[0]!.style);
-      out += controlXml(ctx.sdts[id], empty ? "" : nestRunSdt(seg, depth + 1, ctx), ctx);
+      const inner = empty ? "" : nestRunSdt(seg, depth + 1, ctx);
+      // The number of a note doesn't go into a control that holds only text.
+      const behind = holdsOnlyText(ctx.sdts[id]) && inner.includes(BEHIND_THIS);
+      out += controlXml(ctx.sdts[id], behind ? withoutPlaces(inner) : inner, ctx) + (behind ? BEHIND_THIS : "");
     }
   }
   return out;
