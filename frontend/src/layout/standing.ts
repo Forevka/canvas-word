@@ -7,7 +7,7 @@ export type Standing = NonNullable<ImageBlock["anchor"]> & {
   aligned?: { across: number; down: number; width: number; height: number };
 };
 
-const SHARE: Partial<Record<string, number>> = { left: 0, top: 0, center: 0.5, right: 1, bottom: 1 };
+const SHARE = new Map([["center", 0.5], ["right", 1], ["bottom", 1]]);
 const FROM_H = new Set(["page", "margin", "column", "leftMargin", "rightMargin", "character"]);
 const FROM_V = new Set(["page", "margin", "paragraph", "line", "topMargin", "bottomMargin"]);
 
@@ -16,7 +16,7 @@ function said(xml: string, tag: "H" | "V"): { from: string; share?: number; offs
   const [, from, what, value = ""] = new RegExp(`<wp:position${tag}\\b[^>]*?relativeFrom="(\\w+)"[^>]*>\\s*<wp:(align|posOffset)>\\s*([-\\w]+)`).exec(xml) ?? [];
   if (!from) return undefined;
   const known = tag === "H" ? (FROM_H.has(from) ? from : "column") : FROM_V.has(from) ? from : "paragraph";
-  if (what === "align") return { from: known, share: SHARE[value] ?? 0 };
+  if (what === "align") return { from: known, share: SHARE.get(value) ?? 0 };
   const offset = Number(value);
   return Number.isFinite(offset) ? { from: known, offset: offset / 9525 } : undefined;
 }

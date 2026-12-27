@@ -1504,10 +1504,10 @@ const BAND_SHARE = 0.4;
 function anchoredAt(a: Standing, s: SectionProps, page: Pick<Page, "heightPx" | "marginPx">, x: number, y: number): { x: number; y: number } {
   const { left, right } = s.marginPx;
   const { top, bottom } = page.marginPx;
-  const across: Record<string, [from: number, width: number]> = { page: [0, s.pageWidthPx], leftMargin: [0, left], rightMargin: [s.pageWidthPx - right, right], column: [x, s.pageWidthPx - left - right] };
-  const down: Record<string, [from: number, height: number]> = { page: [0, page.heightPx], topMargin: [0, top], bottomMargin: [page.heightPx - bottom, bottom], paragraph: [y, 0], line: [y, 0] };
-  const [fromX, width] = across[a.relFromH] ?? [left, s.pageWidthPx - left - right];
-  const [fromY, height] = down[a.relFromV] ?? [top, page.heightPx - top - bottom];
+  const across = new Map<string, [from: number, width: number]>([["page", [0, s.pageWidthPx]], ["leftMargin", [0, left]], ["rightMargin", [s.pageWidthPx - right, right]], ["column", [x, s.pageWidthPx - left - right]]]);
+  const down = new Map<string, [from: number, height: number]>([["page", [0, page.heightPx]], ["topMargin", [0, top]], ["bottomMargin", [page.heightPx - bottom, bottom]], ["paragraph", [y, 0]], ["line", [y, 0]]]);
+  const [fromX, width] = across.get(a.relFromH) ?? [left, s.pageWidthPx - left - right];
+  const [fromY, height] = down.get(a.relFromV) ?? [top, page.heightPx - top - bottom];
   const free = a.aligned && { x: (width - a.aligned.width) * a.aligned.across, y: height > 0 ? (height - a.aligned.height) * a.aligned.down : 0 };
   return { x: fromX + a.offsetXPx + (free?.x ?? 0), y: fromY + a.offsetYPx + (free?.y ?? 0) };
 }
