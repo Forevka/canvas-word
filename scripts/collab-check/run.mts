@@ -501,6 +501,8 @@ try {
   await step("a comment doesn't go to the text that was selected before a click on a picture", async () => {
     const bob = await open("bob", docId);
     await clickText(ada);
+    const pictures = (p: Page): Promise<number> => p.evaluate(async () => (await (window as any).editor.whenReady()).getDocument().blocks.filter((b: any) => b.kind === "image").length);
+    const before = await pictures(ada);
     await ada.keyboard.press("Control+Home");
     await ada.evaluate(async () => {
       const canvas = Object.assign(document.createElement("canvas"), { width: 200, height: 200 });
@@ -510,8 +512,7 @@ try {
       clipboardData.items.add(new File([png!], "a.png", { type: "image/png" }));
       document.activeElement!.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
     });
-    const hasPicture = (p: Page): Promise<boolean> => p.evaluate(async () => (await (window as any).editor.whenReady()).getDocument().blocks.some((b: any) => b.kind === "image"));
-    await until("the picture", () => hasPicture(bob));
+    await until("the picture", async () => (await pictures(bob)) === before + 1);
     const selected = (): Promise<boolean> => bob.evaluate(async () => (await (window as any).editor.getSelection()) !== null);
     const black = (): Promise<{ x: number; y: number } | null> => bob.evaluate(() => {
       const page = [...document.querySelectorAll<HTMLCanvasElement>("#editor .cw-app > div canvas")].find((c) => c.getBoundingClientRect().height > 500)!;
@@ -535,7 +536,7 @@ try {
     assert.equal(await bob.locator(".cw-comment-bubble textarea").count(), 0);
     await bob.context().close();
     await ada.keyboard.press("Control+z");
-    await until("no picture any more", async () => !(await hasPicture(ada)));
+    await until("the picture to be gone", async () => (await pictures(ada)) === before);
   });
 
   await step("an edit that is too large for the socket is sent another way", async () => {
