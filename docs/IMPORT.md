@@ -171,6 +171,7 @@ silent drop:
 | Page-number restart | `SectionProps.pageNumberStart` / `SectionPatch` | Faithful: `w:pgNumType/@w:start`, per section |
 | Page-number format | `SectionProps.pageNumberFormat` / `SectionPatch` | `w:pgNumType/@w:fmt` for roman numbers and letters, per section; a `PAGE` field with a format of its own keeps that. Other formats are carried and shown as 1, 2, 3 |
 | Pictures of kinds that browsers can't show (EMF, WMF, TIFF, JPEG XR) | — | An `ImageBlock` like any other, with the bytes as they were, which export writes back. The page and the PDF have a labelled box in its place |
+| Embedded objects of other programs (`w:object`: MathType, Excel, …) | — | A formula run whose `object` has its size, and the id of the entry in `Document.sdts` that holds the original, which export writes back. The page and the PDF have a labelled box (`embedded-kept`). Linked ones, and those beyond 2 MB in total, are only their picture (`embedded-skipped`) |
 | Charts, SmartArt | — | A labelled box of the same size (`CustomBlock` of type `docx:object`) with the original inside, which export writes back |
 | Properties, custom XML and settings the model doesn't know | `carried`, `Document.parts` | Kept as they were and written back; see 📦 in [OOXML_COVERAGE.md](./OOXML_COVERAGE.md) and [FIDELITY.md](./FIDELITY.md) |
 | Header/footer variants | `SectionProps.headerFirst/headerEven/footerFirst/footerEven` | Faithful: `first` gated by `w:titlePg`, `even` by settings `w:evenAndOddHeaders` |

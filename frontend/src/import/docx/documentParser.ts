@@ -872,9 +872,14 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
           if (image) out.push({ ...image, props });
           break;
         }
-        case "w:object":
-          ctx.warnings.add("objects-skipped", "Embedded OLE objects are not imported.");
+        case "w:object": {
+          flush();
+          const object = parseEmbedded(node, ctx);
+          const { positionHalfPoints: raiseHalfPoints, ...look } = props;
+          if (object) out.push({ kind: "mathInline", root: object.root, props: look, object: { ...object.object, ...(raiseHalfPoints ? { raiseHalfPoints } : {}) }, ...(field.resultFieldId ? { fieldId: field.resultFieldId } : {}) });
+          else ctx.warnings.add("objects-skipped", "Embedded OLE objects are not imported.");
           break;
+        }
         case "w:instrText":
           // Within an instruction Word writes what a field there said last like this too.
           if (field.depth > 0 && (field.separated || !field.suppressResult)) {
@@ -1141,15 +1146,50 @@ function symbolGlyph(charHex: string): string {
 
 const OBJECTS: Record<string, string> = { chart: "Chart", chartex: "Chart", diagram: "SmartArt" };
 
+/** An element as XML, with what was declared for the whole document and it needs. */
+function standalone(node: XmlNode, namespaces: Namespaces): string | undefined {
+  const found = xmlOf(node, new Set([...DRAWING_NS, ...namespaces.keys()]));
+  const needed = found ? [...namespaces].filter(([prefix]) => !DRAWING_NS.has(prefix) && new RegExp(`[<\\s]${prefix.replace(/[.-]/g, "\\$&")}:`).test(found)) : [];
+  return found?.replace(`<${node.tagName}`, `<${node.tagName}${needed.map(([prefix, uri]) => ` xmlns:${prefix}="${uri.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"`).join("")}`);
+}
+
+/** The program of an object by its ProgID, such as Equation.DSMT4. */
+const PROGRAMS: [RegExp, string][] = [
+  [/^Equation\.DSMT/i, "Formula (MathType)"], [/^Equation\b/i, "Formula (Equation Editor)"], [/^ChemDraw/i, "Formula (ChemDraw)"], [/^Excel\.Chart/i, "Chart (Excel)"],
+  [/^Excel/i, "Table (Excel)"], [/^Word/i, "Document (Word)"], [/^PowerPoint/i, "Slides (PowerPoint)"], [/^Visio/i, "Drawing (Visio)"], [/^PBrush/i, "Picture (Paint)"],
+  [/^Acro/i, "Document (PDF)"], [/^Package/i, "File"],
+];
+
+/** On an object that a tracked change took out (review/ooxml/importReview.ts). */
+export const WENT = "cwWent";
+/** An object of another program. */
+function parseEmbedded({ ...node }: XmlNode, ctx: ParseCtx): { root: MathRow; object: NonNullable<Extract<IRInline, { kind: "mathInline" }>["object"]> } | undefined {
+  const ole = findDeep(node, "o:OLEObject");
+  if (!ole) return undefined;
+  const { [WENT]: went, ...attributes } = node.attributes;
+  node.attributes = attributes;
+  const id = attr(ole, "ProgID") ?? "";
+  const label = PROGRAMS.find(([like]) => like.test(id))?.[1] ?? (id ? `Object (${id.split(".")[0]})` : "Object");
+  // A bookmark has its name once in a document, and an object can be copied.
+  const xml = standalone(node, ctx.namespaces)?.replace(/<w:bookmark(?:Start|End)\b[^>]*\/>/g, "");
+  if (!xml) return undefined;
+  // The outermost shape has its size, or the object itself in twips.
+  const shape = children(node).find((c) => /^v:(?:shape|group|rect)$/.test(c.tagName));
+  const size = (side: "width" | "height", twips: string): number => vmlLengthToEmu(vmlStyle(shape)[side]) ?? (numAttr(node, twips) ?? 0) * 635;
+  const relId = attr(findDeep(node, "v:imagedata") ?? node, "r:id");
+  const [widthEmu, heightEmu] = [size("width", "w:dxaOrig"), size("height", "w:dyaOrig")];
+  return {
+    root: { type: "row", children: [{ type: "text", text: label }] },
+    object: { xml, widthEmu, heightEmu, ...(relId && !went ? { picture: { kind: "image", relId, anchored: false, widthEmu, heightEmu } } : {}) },
+  };
+}
+
 /** A drawing that isn't understood but can be put back as it was. */
 function parseObject(drawing: XmlNode, container: XmlNode, namespaces: Namespaces): IRDrawing | undefined {
   const data = findDeep(container, "a:graphicData");
   const label = OBJECTS[(data && attr(data, "uri"))?.split("/").at(-1) ?? ""];
-  const found = label && xmlOf(drawing, new Set([...DRAWING_NS, ...namespaces.keys()]));
-  if (!found) return undefined;
-  // What was declared for the whole document has to go along.
-  const needed = [...namespaces].filter(([prefix]) => !DRAWING_NS.has(prefix) && new RegExp(`[<\\s]${prefix.replace(/[.-]/g, "\\$&")}:`).test(found));
-  const xml = found.replace("<w:drawing", `<w:drawing${needed.map(([prefix, uri]) => ` xmlns:${prefix}="${uri.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"`).join("")}`);
+  const xml = label && standalone(drawing, namespaces);
+  if (!xml) return undefined;
   const extent = el(container, "wp:extent");
   const alt = attr(el(container, "wp:docPr") ?? container, "descr");
   return { kind: "object", label: label!, xml, widthEmu: numAttr(extent, "cx") ?? 0, heightEmu: numAttr(extent, "cy") ?? 0, ...(alt ? { alt } : {}) };

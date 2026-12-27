@@ -616,7 +616,25 @@ export function createMapper(
         }
         case "mathInline": {
           // Inline equation → a single-U+FFFC run with CharStyle.equation.
-          runs.push(formula(inline.root, inline));
+          const run = formula(inline.root, inline);
+          if (inline.object) {
+            const { xml, widthEmu, heightEmu, raiseHalfPoints, picture } = inline.object;
+            const parts = media.partsFor(xml);
+            if (!parts) {
+              warnings.add("embedded-skipped", "An object of another program, such as a formula of MathType, could not be kept, because a part of it is missing or too large. Its picture is there instead.");
+              const image = picture?.kind === "image" ? mapImage(picture, media, style.align) : undefined;
+              if (image) pushBlock(image, inline, true);
+              break;
+            }
+            warnings.add("embedded-kept", "Objects of other programs, such as formulas of MathType, can't be shown or edited here. They stay in the document and are there again in Word.");
+            let n = Object.keys(sdts).length;
+            while (`object${n}` in sdts) n++;
+            sdts[`object${n}`] = { type: "richText", object: { xml, parts } };
+            run.style.equation!.object = {
+              objectRef: `object${n}`, widthPx: round2(emuToPx(widthEmu)), heightPx: round2(emuToPx(heightEmu)), ...(raiseHalfPoints ? { raisePx: round2(halfPointsToPx(raiseHalfPoints)) } : {}),
+            };
+          }
+          runs.push(run);
           trailingBreak = false;
           lineOpen = true;
           break;
@@ -1494,6 +1512,7 @@ export function mapSdts(ir: Record<string, IRSdtProps>): Record<string, SdtProps
     if (p.lockContent) props.lockContent = true;
     if (p.lockControl) props.lockControl = true;
     if (p.carried) props.carried = p.carried;
+    if (p.object) props.object = p.object;
     out[id] = props;
   }
   return out;

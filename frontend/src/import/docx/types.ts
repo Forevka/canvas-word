@@ -5,7 +5,7 @@
 // everything it understands (even what the model can't hold yet); mapToModel
 // decides what survives and emits an ImportWarning for every lossy decision.
 
-import type { Carried } from "@cw/shared";
+import type { Carried, SdtProps } from "@cw/shared";
 import type { Document, FieldDef, MathRow, PageNumFmt, ShapePath, ReviewLayer } from "@cw/shared";
 
 export type ImportPhase = "unzip" | "styles" | "parse" | "map";
@@ -216,6 +216,7 @@ export interface IRSdtProps {
   /** What the model doesn't know (see carry.ts). */
   carried?: Carried;
   type: "richText" | "plainText" | "checkbox" | "dropDown" | "comboBox" | "date";
+  object?: SdtProps["object"];
   alias?: string;
   tag?: string;
   /** w:showingPlcHdr — the content is currently the gray placeholder. */
@@ -237,7 +238,12 @@ export type IRInline =
    *  the MathML on CharStyle.equation. `props` carries run-like metadata the
    *  w:hyperlink backfill tags on (linkRelId/linkAnchor) so a linked equation
    *  keeps its hyperlink. */
-  | { kind: "mathInline"; root: MathRow; props?: IRRunProps; sdtPath?: string[]; fieldId?: string }
+  | {
+      kind: "mathInline"; root: MathRow; props?: IRRunProps; sdtPath?: string[]; fieldId?: string;
+      /** An object of another program (w:object); `root` says what it is. `picture`: what is left
+       *  of it if it can't be kept. */
+      object?: { xml: string; widthEmu: number; heightEmu: number; raiseHalfPoints?: number; picture?: IRInline };
+    }
   /** m:oMathPara, one root for each m:oMath: an EquationBlock where it has a line of its own,
    *  and inline where it hasn't (see `apart` in mapToModel). */
   | {

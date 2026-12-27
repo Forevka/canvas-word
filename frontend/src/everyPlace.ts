@@ -106,6 +106,7 @@ const tableStyle: Required<TableStyle> = {
 const control: Required<SdtProps> = {
   carried: { "w:id": '<w:id w:val="1"/>' }, type: "dropDown", alias: "Choice", tag: "choice", placeholder: false, listItems: [{ display: "One", value: "1" }], dateFormat: "yyyy", checked: true,
   checkedSymbol: { font: "MS Gothic", val: "2612" }, uncheckedSymbol: { font: "MS Gothic", val: "2610" }, lockContent: false, lockControl: false,
+  object: { xml: '<w:object r:id="rId1"/>', parts: { rId1: { path: "word/embeddings/oleObject1.bin", contentType: "application/octet-stream", relType: "oleObject", text: "", base64: "AA==", parts: {} } } },
 };
 const specs: { [T in NonNullable<FieldDef["spec"]>["type"]]: Required<Extract<NonNullable<FieldDef["spec"]>, { type: T }>> } = {
   PAGE: { type: "PAGE", numFmt: "arabic" }, NUMPAGES: { type: "NUMPAGES", numFmt: "arabic", ofSection: true }, DATE: { type: "DATE", format: "yyyy" }, TIME: { type: "TIME", format: "HH:mm" },
@@ -130,7 +131,7 @@ export const everyPlace = (): Document => {
       paragraph("contents", [run("1 Heading")], { tocEntry: { targetId: "heading", level: 1, tocId: "figures", number: "1" } }),
       paragraph("heading", [run("Heading")], { namedStyle: "Heading1" }),
       paragraph("special", [
-        run("note", { footnoteRef: "fn" }), run("end", { endnoteRef: "en" }), run("\uFFFC", { equation }), run("\uF0E0", { symbol: { font: "Wingdings", char: "F0E0" } }),
+        run("note", { footnoteRef: "fn" }), run("end", { endnoteRef: "en" }), run("\uFFFC", { equation }), run("\uFFFC", { equation: { ...equation, object: { objectRef: "control", widthPx: 30, heightPx: 20, raisePx: -5 } } }), run("\uF0E0", { symbol: { font: "Wingdings", char: "F0E0" } }),
         ...inText.map((type) => field(type, type)), field("page", "{page}"), field("pages", "{pages}"),
       ]),
       image, shapes, table, equations, custom, { ...custom, id: "own", customType: "chart", data: { any: 1 } },
