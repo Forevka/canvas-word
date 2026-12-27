@@ -13,8 +13,9 @@ const saved = async (font: string): Promise<string> => {
 };
 
 describe("the East Asian font of a run", () => {
-  it("is saved where it is the font of the Latin text too", async () => {
-    expect(await saved("MS PMincho")).toContain('w:eastAsia="MS PMincho"');
+  // Japanese files name them in Japanese: "MS PMincho" and "MS PGothic" in full-width letters.
+  it.each(["MS PMincho", "\uff2d\uff33 \uff30\u660e\u671d", "\uff2d\uff33 \uff30\u30b4\u30b7\u30c3\u30af", "Meiryo", "\ub9d1\uc740 \uace0\ub515"])("is saved where it is the font of the Latin text too: %s", async (font) => {
+    expect(await saved(font)).toContain(`w:eastAsia="${font}"`);
   });
 
   it("is left out for a Latin face, which says nothing about East Asian text", async () => {
