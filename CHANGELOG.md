@@ -263,6 +263,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - A cell that Word shows by itself, because no merged cell of its width is right above it, is no longer merged with the one above,
   which lost its text. The line below a merged cell is that of its last row, as in Word.
 - The rows of a table that have lines or padding of their own in a Word file are shown with them.
+- A table in a Word file that doesn't say how wide its columns are, or says it of fewer or more than it has, is as wide as in Word.
+  Its columns were all alike and filled the page. A row that leaves out more columns than there are no longer makes the others narrow.
 - Word files that don't say which paragraph style is the default, such as those of OnlyOffice, get the style named "Normal" for
   it, as in Word. Their text had the wrong font, line spacing and paragraph spacing.
 - **Sections, page setup and breaks can be suggested.** While suggesting, these were changed right away: rejecting an Enter at
