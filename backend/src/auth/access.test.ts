@@ -437,7 +437,8 @@ describe("comment authorship", () => {
   });
 
   it("takes nobody's word for who suggested something", async () => {
-    const post = (sub: string, op: ReviewOpEnvelope["op"]) => call("POST", `/docs/${docId}/review/ops`, token({ sub, role: "write" }), { dependsOnSeq: 0, op });
+    const head = (await store.getHead(docId))!; // a version was restored since the first
+    const post = async (sub: string, op: ReviewOpEnvelope["op"]) => expect((await call("POST", `/docs/${docId}/review/ops`, token({ sub, role: "write" }), { dependsOnSeq: head, op })).status).toBe(200);
     const by = async () => ((await store.getReviewOps(docId)).at(-1)!.op as Extract<ReviewOpEnvelope["op"], { type: "addSuggestion" }>).s.author.id;
     const at = { blockId: "b", offset: 0 };
     const suggestion = (id: string, more: object = {}): ReviewOpEnvelope["op"] => ({ type: "addSuggestion", s: { id, kind: "delete", anchor: { start: at, end: { ...at, offset: 2 } }, author: { id: "ada", firstName: "", lastName: "" }, createdAt: 1, ...more } as never });
