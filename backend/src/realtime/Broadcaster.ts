@@ -3,7 +3,7 @@
 // `Rooms`; transport-agnostic (works with any ws socket).
 import { randomUUID } from "node:crypto";
 import type { WebSocket } from "ws";
-import { WS_MSG, type Change, type ReviewOpEnvelope, type UserInfo } from "@cw/shared";
+import { isKnownTo, PROTOCOL_VERSION, WS_MSG, type Change, type ReviewOpEnvelope, type UserInfo } from "@cw/shared";
 import { logged, type Report } from "../report";
 import { MemoryRooms, type Member, type Rooms } from "./Rooms";
 
@@ -15,6 +15,10 @@ interface Conn {
   selection?: unknown;
   /** False: comments are not for them. */
   comments: boolean;
+  /** The version of the protocol that it speaks, once it has said so. */
+  protocol?: number;
+  /** It was sent something before, which an older editor doesn't know. */
+  misses?: boolean;
   /** Settles when it has entered the room, or failed to. */
   joined: Promise<void>;
   /** What arrived since the roster was asked for. It comes after the roster: an older one
@@ -50,6 +54,11 @@ const EVICT = "!evict";
 const isAboutComments = (payload: string): boolean => {
   const msg = JSON.parse(payload) as { type: string; review?: ReviewOpEnvelope };
   return msg.type === WS_MSG.Review && !/Suggestion$/.test(msg.review?.op.type ?? "");
+};
+
+const isKnownToAll = (payload: string): boolean => {
+  const msg = JSON.parse(payload) as { type: string; change?: Change };
+  return msg.type !== WS_MSG.Change || !msg.change || isKnownTo(1, msg.change);
 };
 
 export class Broadcaster {
@@ -152,9 +161,11 @@ export class Broadcaster {
   }
 
   /** A client identified itself: send it the current roster, announce it. */
-  async hello(ws: WebSocket, siteId: string, user?: UserInfo): Promise<void> {
+  async hello(ws: WebSocket, siteId: string, user?: UserInfo, protocol: number = PROTOCOL_VERSION): Promise<void> {
     const c = this.conns.get(ws);
     if (!c) return;
+    c.protocol = protocol;
+    if (c.misses && protocol === 1) return this.disconnect([ws], "resynchronising");
     c.siteId = siteId;
     c.user = user;
     c.held = [];
@@ -238,12 +249,21 @@ export class Broadcaster {
     const [what, payload] = [message.slice(0, cut), message.slice(cut + 1)];
     // Decided here rather than by the sender, which can be a server of an earlier version.
     let aboutComments: boolean | undefined;
+    let known: boolean | undefined;
     for (const ws of this.local.get(key) ?? []) {
       if (what === EVICT) ws.close(Number(payload), "document deleted");
       else {
         const c = this.conns.get(ws);
         if (c?.id === what || ws.readyState !== ws.OPEN) continue;
         if (c?.comments === false && (aboutComments ??= isAboutComments(payload))) continue;
+        // An older editor that couldn't carry it out fetches a version of it that it can.
+        if (c && (c.protocol ?? 1) === 1 && !(known ??= isKnownToAll(payload))) {
+          if (c.protocol === 1) {
+            this.disconnect([ws], "resynchronising");
+            continue;
+          }
+          c.misses = true;
+        }
         if (c?.held) c.held.push(payload);
         else ws.send(payload);
       }

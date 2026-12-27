@@ -8,9 +8,22 @@ export interface Badge {
   tip: string;
 }
 
-export function onlineBadge({ state, pending }: ConnectionStatus): Badge {
+/** Whether to offer a copy, as the server may not get the edits for a while, or ever. */
+export const offersCopy = ({ state, unsaved }: ConnectionStatus): boolean =>
+  state === "failed" || (unsaved ? unsaved === "long" : state === "offline");
+
+export function onlineBadge(status: ConnectionStatus): Badge {
+  const { state, pending, unsaved } = status;
   const unsent = `${pending} unsent change${pending === 1 ? "" : "s"}`;
   const kept = pending > 0 ? ` ${unsent} will be sent when the connection is back; keep this tab open.` : "";
+  if (unsaved) {
+    const copy = offersCopy(status) ? " Click or press Ctrl+S to download a copy." : "";
+    return {
+      cls: "dirty",
+      text: "Not saved. Trying again…",
+      tip: `The server can't save at the moment. ${unsent} will be saved as soon as it can; keep this tab open.${copy}`,
+    };
+  }
   switch (state) {
     case "online":
       return pending > 0

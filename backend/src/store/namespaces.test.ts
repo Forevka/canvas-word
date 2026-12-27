@@ -115,6 +115,20 @@ describe.each(stores)("%s", (_name, enabled, make) => {
     expect(await store.getReviewOps(docId)).toHaveLength(2);
   });
 
+  it.runIf(enabled)("doesn't store a review op if a version was restored that its sender doesn't know of", async () => {
+    const store = make();
+    const { docId } = await store.createDocument(snapshot());
+    const env = (id: string) => ({ id, op: { type: "removeSuggestion", id: "s" } as const, dependsOnSeq: 0 });
+    const change = (siteId: string, baseVersion: number) => ({ id: crypto.randomUUID(), docId, baseVersion, siteId, origin: "command" as const, ts: 1, ops: [] });
+    await store.appendChange(docId, change("somebody", 0));
+    expect(await store.appendReviewOp(docId, env("1"), 0, 0)).toBe(true);
+    const { serial } = (await store.getReviewOps(docId))[0]!;
+    await store.appendChange(docId, change("server", 1));
+    expect(await store.appendReviewOp(docId, env("2"), serial, 1)).toBeNull();
+    expect(await store.appendReviewOp(docId, env("1"), serial, 1)).toBe(false);
+    expect(await store.appendReviewOp(docId, env("2"), serial, 2)).toBe(true);
+  });
+
   it.runIf(enabled)("reads only the part of the history a version needs", async () => {
     const store = make();
     const { docId } = await store.createDocument(snapshot());

@@ -59,7 +59,11 @@ moment. `insertTableColumn` and `removeTableColumn` count the cells of each row,
 of an earlier row covers, and `insertTableRow` doesn't make a cell go on through the new row: that is
 how they were released. So where cells are merged, the editor and the `DocumentEditor` send a
 `setTableStructure` with the right rows instead (`lineOpFor` in `shared/src/transformTables.ts`).
-Column widths can depend on who was first when two people change columns at once.
+Column widths can depend on who was first when two people change columns at once. If the last two
+columns are deleted at the same time, one of them stays: the server leaves the later operation out.
+
+Undoing the formatting of some words puts back how they were, also what somebody else has set on the
+same words since: a `setRuns` carries whole styles, not single properties.
 
 An editor up to 0.13 doesn't know `change`, so while a tab with it is open, what is typed in a table
 can get lost when somebody else changes that table at the same moment. Setting
@@ -82,13 +86,28 @@ Comments and suggestions are a separate layer with its own list of operations. E
 which version its positions refer to (`dependsOnSeq`). If that is an old one, the server moves
 them to a newer one before it stores the operation, or refuses it with 409 if their text is gone.
 
+Restoring a version is a `setDocument` whose `siteId` is `server`, followed by the operations that
+open its suggestions again, remove later ones, and put comments where their words are in it. All of
+that is stored together. What somebody did to a suggestion before that, or suggested, and arrives
+after it is refused with 409: they have to look at the suggestions again.
+
+Its `replaced` names the paragraphs and tables that say something else than right before. An edit
+from before the restore takes no text away in those, since its positions mean nothing there; what
+its author typed stays, and only that can still be deleted by them. Whoever has edits of their own
+waiting when such a `setDocument` arrives takes back what they decided about suggestions meanwhile
+and loads the comments and suggestions again. (An editor from before version 2 doesn't, so
+let people reload it after the update.)
+
+If others keep storing something in the document, or finding out where comments were at a version
+from very long ago takes more than a minute, the restore is answered with 503 and changes nothing.
+
 ## Opening a document
 
 1. `GET /docs/:id/document` returns `{ doc, version, role, cursor }`, and `history: false` or
    `comments: false` if you may not have those.
 2. Connect to `/ws?doc=<id>` and send `hello`.
-3. On `ready`, fetch `GET /docs/:id/changes?since=<version>&cursor=<cursor>` if `head` is not
-   your version, then `GET /docs/:id/review`.
+3. On `ready`, fetch `GET /docs/:id/changes?since=<version>&protocol=2&cursor=<cursor>` if `head` is
+   not your version, then `GET /docs/:id/review`.
 
 The cursor stands for the version it came with, and stays valid. With `history: false`,
 `/changes` answers 403 without one, or if `since` is before its version. Keep the first one:
@@ -101,6 +120,9 @@ From `ready` on, nothing is missed: what happens before it is in the changes you
 and what happens after it arrives on the socket. The two can overlap; skip any change
 whose `seq` is below your version. If one arrives whose `seq` is above it, fetch the ones
 between. That is normal when several server instances work together.
+
+`protocol` is the version that you speak ([below](#versions-of-the-protocol)). Without it you get
+what version 1 knows.
 
 ## Messages
 
@@ -121,7 +143,7 @@ know.
 
 | `type` | Fields | |
 |---|---|---|
-| `ready` | `protocol`, `role`, `head`, `history?`, `comments?`, `expiresAt?` | You are in. Sent again after `auth`, and when your `role`, `history` or `comments` changes. The latter two are only there when `false`. |
+| `ready` | `protocol`, `role`, `head`, `maxMessage`, `history?`, `comments?`, `expiresAt?` | You are in. `maxMessage` is how many bytes a message may have; servers before 0.14 don't say it, and take 16 MiB. Sent again after `auth`, and when your `role`, `history` or `comments` changes. The latter two are only there when `false`. |
 | `roster` | `entries` | Who else is here, in answer to `hello`. |
 | `change` | `change` | Accepted, with its `seq`. Your own come back too, which is the confirmation. |
 | `review` | `review` | Somebody else's. |
@@ -136,8 +158,21 @@ Send whatever was not confirmed again, **with the same `id`**. The server stores
 once and confirms a repeat without telling the others again.
 
 An `error` with a code of 500 or above means the server failed: keep the edit and try
-again, waiting longer each time. If the same one keeps failing for minutes while you get
-in, it always will: say so, and let people save their text. Below 500 it refused, and sending the same thing again will not help.
+again, waiting longer each time but no more than half a minute, for as long as it takes. Say
+that it isn't saved, and after some minutes offer people a copy. Below 500 it refused, and
+sending the same thing again will not help: what can never be stored gets a 400. A server of
+version 1 answers 500 to that as well, so there give up after half an hour.
+
+### What is too large
+
+A server closes the connection with 1009 when a message is larger than `maxMessage`, and so may a
+proxy with a lower limit. Don't send the same again. `POST /docs/:id/changes` takes a change with the same `id`,
+`POST /docs/:id/review/ops` a comment or suggestion, also with `content-encoding: gzip`. They allow 256 MiB
+(`BACKEND_BODY_LIMIT`), and answer 413 above that: then it can't be saved. An editor of version 1
+would send it for ever, so when it comes back it gets 4426.
+
+Nothing of a refused change is stored. If yours holds several edits, as after a time without a
+connection, send them in smaller changes with new ids, until the one that is refused is by itself.
 
 ### Close codes
 
@@ -147,6 +182,7 @@ in, it always will: say so, and let people save their text. Below 500 it refused
 | 4403 | The token doesn't cover this document | Stop |
 | 4404 | No such document, or it was deleted | Stop |
 | 4426 | This client is too old for the server | Stop, and ask the user to reload |
+| 1009 | Your message was too large | Reconnect, and send it [another way](#what-is-too-large) |
 | 1012 | The server restarts, or wants you to catch up | Reconnect |
 | 1013 | The server can't let you in right now, for example because of a limit | Reconnect after a while |
 
@@ -159,7 +195,7 @@ a client that sends none is taken to speak version 1.
 
 | Version | New in it |
 | --- | --- |
-| 2 | The operations `setWordGoal`, `setTocList`, `setWatermark`, `setSource` and `setCitationSettings`. A `setBookmark` is rewritten for edits that came first, as positions are; when a paragraph is split as somebody gives it a section break, that stays with the second half only. The runs of a `setRuns` can be longer or shorter than its `range`, as when a note's number goes from 9 to 10, and positions after them move along. Operations that carry rows of a table, or move a block, are rewritten with what others did in it. An `insertText` or `insertRuns` can name the suggested insertion that its text is part of (`suggestion`), and a suggestion can have `parts` and `exact` ([REVIEW.md](REVIEW.md#51-anchor-rebasing--mirror-rebasebookmarks)): text typed beside or within a suggestion is no longer part of it. An older client makes the same document of it; until it is reloaded, accepting or rejecting there takes that text along. |
+| 2 | The operations `setWordGoal`, `setTocList`, `setWatermark`, `setSource`, `setCitationSettings`, `setStyle` and `setDefaultStyle`. A `setBookmark` is rewritten for edits that came first, as positions are; when a paragraph is split as somebody gives it a section break, that stays with the second half only. The runs of a `setRuns` can be longer or shorter than its `range`, as when a note's number goes from 9 to 10, and positions after them move along. Text without a `style` that is inserted at the edge of a `setRuns` with a `range` gets the style it would have had after it, if the `setRuns` keeps the length. Operations that carry rows of a table, or move a block, are rewritten with what others did in it. An `insertText` or `insertRuns` can name the suggested insertion that its text is part of (`suggestion`), and a suggestion can have `parts` and `exact` ([REVIEW.md](REVIEW.md#51-anchor-rebasing--mirror-rebasebookmarks)): text typed beside or within a suggestion is no longer part of it. An older client makes the same document of it; until it is reloaded, accepting or rejecting there takes that text along. |
 
 - **Servers support older clients.** People keep a tab open for days, and embedders update
   the editor when it suits them. A server refuses a client only below its
@@ -171,6 +207,25 @@ a client that sends none is taken to speak version 1.
 - **What an operation does to something new needs a new operation.** An older peer leaves an
   operation that it doesn't know, but carries out one that it knows without looking at new
   fields. Stored documents and logs keep both for good.
+- **An older client gets a document that it can follow.** When a change has an operation that version 1
+  doesn't know, the server closes the connection of such a client with 1012. In the `/changes` that it
+  then fetches, those operations are left out, and the last change ends with a `setDocument` that
+  has everything. Versions stay the same, and its own unsent edits stay on top.
+- **Styles go one at a time** in version 2. An editor of version 1 sends all that it knows
+  with `setStylesheet`. A style that somebody else makes at that very moment is lost then. The text keeps its look.
+- **What a 0.13 editor costs while it is open** in a document that others edit at the same moment. It
+  moves its own edits past those of others by its old rules before it sends them, and the server can't
+  tell the result from what somebody wanted. Text gets lost and cells are doubled more often where
+  all have 0.13; with only 0.14, neither came up in thousands of random sessions.
+  - Somebody types in a table while it changes another cell, a setting of a row or the lines of that table: the
+    typed text is lost.
+  - It undoes an edit of a table that others have changed since: a cell or a word can be there twice.
+  - Somebody types right beside the number of a note: it shows that as part of the number until it is reloaded.
+  - Something changes in a row: "allow row to break" and repeated header rows are gone from it.
+  - It adds a column while somebody adds a row: the new cells can be one row off.
+
+  So once all pages of a host have the new editor, set [`minProtocol: 2`](DEPLOY.md#closing-tabs-with-an-old-editor).
+  Tabs that are still old are then told to reload.
 - **Update the server first,** then the editor. An editor that finds an older server in
   `ready` must not send it anything that version doesn't know.
 

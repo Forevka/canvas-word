@@ -259,7 +259,13 @@ export function showSources(env: CitationEnv, tag?: string): void {
 
   search.addEventListener("input", draw);
   style.addEventListener("change", () => env.dispatch(setCitationStyleCmd(style.value as CitationStyleId)));
-  env.watch(() => redraw?.(), signal);
+  // Drawing anew takes the focus from a button and closes an open list, so not when somebody types.
+  const shows = (): string => JSON.stringify([sources(), [...citationCounts(doc())], missingSources(doc()), deriveCitations(doc()).style]);
+  let shown = shows();
+  env.watch(() => {
+    if (shown === (shown = shows())) return;
+    redraw?.();
+  }, signal);
   const first = tag ? sourcesOf(doc()).get(tag) : undefined;
   if (first) edit(first);
   else main();

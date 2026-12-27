@@ -596,6 +596,8 @@ const CSS = `
 .cw-reply-box { display: none; gap: 8px; margin-top: 8px; }
 .cw-reply-box.open { display: flex; }
 .cw-reply-box textarea:focus { box-shadow: 0 0 0 1px #2b579a; }
+/* What is there is shown below it. */
+.cw-review-missing { padding: 10px 12px; margin-bottom: 10px; border: 1px solid #f0d28a; border-radius: 6px; background: #fff8e1; color: #5f4300; font-size: 12.5px; line-height: 1.5; }
 .cw-draft-why { color: #b3261e; font-size: 12px; line-height: 1.4; margin-top: 6px; }
 .cw-comment-bubble .cw-draft-why { margin-top: 0; }
 

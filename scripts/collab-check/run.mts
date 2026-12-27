@@ -30,7 +30,7 @@ setTimeout(() => {
 const { chromium } = createRequire(new URL("../../frontend/package.json", import.meta.url))("playwright") as typeof import("playwright");
 const secret = "x".repeat(32);
 /** Why the server refuses what one person sends, such as a limit that a host has set. */
-const refusals: { review?: { by: string; why: string } | undefined; change?: { by: string; why: string } | undefined } = {};
+const refusals: { review?: { by: string; why: string } | undefined; change?: { by: string; why: string; with?: string } | undefined } = {};
 const { appendReviewOp, appendChange } = MemoryChangeStore.prototype;
 const refuse = (what: { by: string; why: string } | undefined, by: string | undefined): void => {
   if (what?.by === by && what) throw Object.assign(new Error(what.why), { statusCode: 429 });
@@ -40,7 +40,7 @@ MemoryChangeStore.prototype.appendReviewOp = async function (docId, env) {
   return appendReviewOp.call(this, docId, env);
 };
 MemoryChangeStore.prototype.appendChange = async function (docId, change) {
-  refuse(refusals.change, change.userId);
+  if (JSON.stringify(change.ops).includes(refusals.change?.with ?? "")) refuse(refusals.change, change.userId);
   return appendChange.call(this, docId, change);
 };
 const store = new MemoryChangeStore();
@@ -52,6 +52,13 @@ const serve = async () => {
   return app;
 };
 let app = await serve();
+/** Chromium opens connections in advance, and Node waits for those that were never used. */
+const stop = async (): Promise<void> => {
+  const { server } = app;
+  const closed = app.close();
+  const rest = setTimeout(() => server.closeAllConnections(), 500);
+  await closed.finally(() => clearTimeout(rest));
+};
 const TOKEN_SECONDS = 4;
 /** The host app's own records, to change someone's rights in mid-session. */
 const rights = new Map<string, Record<string, string>>();
@@ -78,12 +85,18 @@ const open = async (who: string, doc?: string, before?: (page: Page) => Promise<
   const loading = new Set<string>();
   page.on("request", (r) => loading.add(r.url()));
   for (const event of ["requestfinished", "requestfailed"] as const) page.on(event, (r) => loading.delete(r.url()));
+  const failed: string[] = [];
+  page.on("requestfailed", (r) => failed.push(`${new Date().toISOString().slice(14, 23)} ${r.method()} ${r.url()}: ${r.failure()?.errorText}`));
   const evaluate = page.evaluate.bind(page) as (fn: unknown, arg?: unknown) => Promise<unknown>;
   page.evaluate = ((fn: unknown, arg?: unknown) =>
     within(30_000, `${who}'s page was asked for ${String(fn).replace(/\s+/g, " ").slice(0, 160)}`, evaluate(fn, arg)).catch(async (e: Error) => {
       if (/^nothing after/.test(e.message)) {
         const other = await within(3_000, "", evaluate(() => 1)).then(() => "answers other questions", () => "answers nothing at all");
         throw new Error(`${e.message}\n  loading: ${[...loading].join(", ") || "nothing"}\n  the page ${other}`);
+      }
+      if (/Failed to fetch/.test(e.message)) {
+        const server = await fetch(`http://127.0.0.1:${port}/`).then((r) => `answers ${r.status}`, (x: Error) => `doesn't answer: ${x.cause ?? x}`);
+        throw new Error(`${e.message}\n  failed: ${failed.join("\n          ") || "no request"}\n  the server ${server}`);
       }
       throw e;
     })) as Page["evaluate"];
@@ -227,6 +240,22 @@ try {
     await bob.context().close();
   });
 
+  await step("comments that can't be loaded are not said to be none, and come by themselves", async () => {
+    let down = true;
+    const bob = await open("bob", docId, (page) => page.route("**/review", (r) => (down ? r.fulfill({ status: 503, body: "{}" }) : r.continue())));
+    await bob.locator('.rib-tab[data-ribbon-tab="review"]').click();
+    await bob.locator('button[title^="Review pane"]').click();
+    await bob.locator(".cw-review-tab-comments").click();
+    const pane = bob.locator(".cw-review-body");
+    await pane.getByText("can't be loaded right now").waitFor();
+    assert.doesNotMatch((await pane.textContent())!, /No comments/);
+    if (process.env.SHOTS) await bob.screenshot({ path: `${process.env.SHOTS}/comments-missing.png` });
+    down = false;
+    await pane.getByText("Looks good to me").waitFor();
+    assert.doesNotMatch((await pane.textContent())!, /can't be loaded/);
+    await bob.context().close();
+  });
+
   await step("a stranger gets an empty page and events, not somebody's document", async () => {
     const eve = await open("eve", docId);
     const seen = (await events(eve)).map((e) => e.event);
@@ -237,7 +266,7 @@ try {
   });
 
   await step("edits made while the server is down arrive once it is back", async () => {
-    await app.close();
+    await stop();
     await until("an honest indicator", async () => /Reconnecting|Offline/.test(await badge(ada)));
     await Promise.all([type(ada, " ada-offline"), type(cy, " cy-offline")]);
     assert.match(await badge(ada), /Reconnecting|Offline/);
@@ -262,6 +291,41 @@ try {
       const [a, c] = await Promise.all([text(ada), text(cy)]);
       return a === c && !a.includes("ADAUNDO") && a.includes("CYKEEPS");
     });
+  });
+
+  await step("formats in one paragraph and new styles, made while the server is down, all stay, and undo takes only one's own", async () => {
+    const look = (p: Page): Promise<string> => p.evaluate(() => {
+      const { blocks, stylesheet } = (window as any).__cw.editor.getDocument();
+      const runs = blocks.find((b: any) => b.id === "one").runs.filter((r: any) => r.style.underline || r.style.italic);
+      return [...runs.map((r: any) => `${r.text}${r.style.underline ? "_" : ""}${r.style.italic ? "/" : ""}`), ...stylesheet.styles.map((s: any) => s.name).filter((n: string) => /^(Ada|Cy)'s$/.test(n)).sort()].join();
+    });
+    const make = async (p: Page, end: boolean, key: string, name: string): Promise<void> => {
+      await clickText(p);
+      await p.evaluate(([end, name]) => {
+        const { editor } = (window as any).__cw;
+        const { stylesheet } = editor.getDocument();
+        const styles = [...stylesheet.styles, { id: name, name, type: "paragraph", char: {}, para: {} }];
+        editor.dispatch((state: any) => ({ ops: [{ type: "setStylesheet", stylesheet: { ...stylesheet, styles } }], selectionAfter: state.selection, origin: "command" }));
+        const length = editor.getDocument().blocks.find((b: any) => b.id === "one").runs.map((r: any) => r.text).join("").length;
+        const [from, to] = end ? [length - 3, length] : [0, 3];
+        editor.setSelection({ anchor: { blockId: "one", offset: from }, focus: { blockId: "one", offset: to } });
+        editor.focus();
+      }, [end, name] as const);
+      await p.keyboard.press(key);
+    };
+    const [first, last] = await ada.evaluate(() => {
+      const t = (window as any).__cw.editor.getDocument().blocks.find((b: any) => b.id === "one").runs.map((r: any) => r.text).join("");
+      return [t.slice(0, 3), t.slice(-3)];
+    });
+    await stop();
+    await until("both to notice", async () => (await Promise.all([ada, cy].map(badge))).every((b) => /Reconnecting|Offline/.test(b)));
+    await make(ada, false, "Control+u", "Ada's");
+    await make(cy, true, "Control+i", "Cy's");
+    app = await serve();
+    await until("both formats and both styles everywhere", async () => (await Promise.all([ada, cy].map(look))).every((l) => l === `${first}_,${last}/,Ada's,Cy's`), 40_000);
+    await ada.keyboard.press("Control+z");
+    await ada.keyboard.press("Control+z");
+    await until("only Cy's", async () => (await Promise.all([ada, cy].map(look))).every((l) => l === `${last}/,Cy's`));
   });
 
   await step("text being composed lands where it was typed, though others edit before it", async () => {
@@ -384,7 +448,7 @@ try {
     const before = await said(ada);
     await until("the comments", async () => (await said(bob)).join() === before.join());
     const thread = (await threads(bob))[0]!.id;
-    await app.close();
+    await stop();
     await until("the lost connection", async () => /Reconnecting|Offline/.test(await badge(bob)));
     await comment(bob, "Written on the train");
     await bob.evaluate((id) => (window as any).editor.replyToComment(id, [{ text: "A reply, too", style: {} }]), thread);
@@ -410,6 +474,49 @@ try {
     rights.get(docId)!["bob"] = "comment";
   });
 
+  await step("an edit that is too large for the socket is sent another way", async () => {
+    // To this page everything is.
+    const page = await open("cy", docId, (p) => p.addInitScript(`
+      const { parse } = JSON;
+      JSON.parse = (...args) => { const v = parse(...args); if (v?.type === "ready") v.maxMessage = 50; return v; };
+    `));
+    const posts: string[] = [];
+    page.on("request", (r) => void (r.method() === "POST" && posts.push(new URL(r.url()).pathname)));
+    await type(page, " CY-POSTED");
+    await until("ada has it", async () => (await text(ada)).includes(" CY-POSTED"));
+    await until("nothing is unsaved", async () => ((await pending(page)) as { pending: number }).pending === 0);
+    assert(posts.includes(`/docs/${docId}/changes`), "it wasn't posted");
+    await page.context().close();
+  });
+
+  await step("an edit that is refused can be undone, and the rest is saved", async () => {
+    const page = await open("cy", docId);
+    refusals.change = { by: "cy", why: "the document is too large", with: "CY-TOO-MUCH" };
+    await page.context().setOffline(true);
+    await type(page, " CY-OFFLINE");
+    await page.keyboard.insertText(" CY-TOO-MUCH");
+    await page.keyboard.type(" CY-AFTER");
+    await page.context().setOffline(false);
+    const notice = page.locator('[role="status"]', { hasText: "the document is too large" });
+    await until("the message", () => notice.isVisible());
+    await until("ada has what came before it", async () => (await text(ada)).includes(" CY-OFFLINE"));
+    refusals.change = undefined;
+    await notice.getByRole("button", { name: "Undo that change" }).click();
+    await until("the connection is back", async () => ((await pending(page)) as { state: string }).state === "online");
+    assert(!(await notice.isVisible()), "the message is still there");
+    await type(page, " CY-LATER");
+    await until("ada has it", async () => (await text(ada)).includes(" CY-OFFLINE CY-AFTER CY-LATER"));
+    await until("both have the same", async () => (await text(ada)) === (await text(page)));
+
+    await page.keyboard.press("Control+f");
+    await page.getByRole("textbox", { name: "Find" }).fill("CY-LATER");
+    const found = page.getByLabel("Match count");
+    await until("one is found", async () => (await found.innerText()) === "1/1");
+    await type(ada, " CY-LATER");
+    await until("another is counted without searching again", async () => (await found.innerText()) === "1/2");
+    await page.context().close();
+  });
+
   await step("an edit that is refused ends the connection, and stays in the document for a copy", async () => {
     const page = await open("cy", docId);
     const before = await text(ada);
@@ -417,7 +524,7 @@ try {
     await type(page, " CY-TOO-MUCH");
     const notice = page.locator('[role="status"]', { hasText: "the document is too large" });
     await until("the message", () => notice.isVisible());
-    assert.match(await notice.innerText(), /no longer connected.*Download a copy/);
+    assert.match(await notice.innerText(), /One of your changes can't be saved.*Download a copy/);
     const last = (await pending(page)) as { state: string; pending: number };
     assert.equal(last.state, "failed");
     assert(last.pending > 0, "the host can't tell that something is unsaved");
@@ -425,14 +532,15 @@ try {
     assert(shown.includes(" CY"), "the refused text is gone");
     await type(page, "NOPE");
     assert.equal(await text(page), shown);
+    await new Promise((r) => setTimeout(r, 9_000));
+    assert(await notice.isVisible(), "the message went away by itself");
     const saved = await page.evaluate(async () => {
       const { editor } = window as any;
       await editor.openDocx(await (await editor.exportDocx()).arrayBuffer());
       return (await editor.whenReady()).getDocument().blocks.map((b: any) => (b.runs ?? []).map((r: any) => r.text).join("")).join("\n");
     });
     assert(saved.includes(shown.split("\n").at(-1)!), "the copy lacks what was refused");
-    await new Promise((r) => setTimeout(r, 9_000));
-    assert(await notice.isVisible(), "the message went away by itself");
+    assert(!(await notice.isVisible()), "the message is about a document that isn't open any more");
     assert.equal(await text(ada), before);
     refusals.change = undefined;
     await page.context().close();
@@ -671,6 +779,66 @@ try {
     await mode(ada, "edit");
   });
 
+  await step("a restored version brings its suggestions back, for everybody, and Ctrl+Z takes that back", async () => {
+    const both = async (): Promise<string[]> =>
+      Promise.all([ada, cy].map(async (p) => JSON.stringify([await text(p), await p.evaluate(async () => ((await (window as any).editor.getReview()).suggestions as { id: string }[]).map((s) => s.id).sort())])));
+    const all = (what: string, want: string): Promise<void> => until(what, async () => (await both()).every((s) => s === want));
+    const mode = (m: string): Promise<unknown> => ada.evaluate((x) => (window as any).editor.setMode(x), m);
+    await mode("suggest");
+    await clickText(ada);
+    await ada.keyboard.press("End");
+    for (let i = 0; i < 5; i++) await ada.keyboard.press("Shift+ArrowLeft");
+    await ada.keyboard.type("other");
+    await until("two suggestions", async () => (await both()).every((s, _, [first]) => s === first && JSON.parse(s)[1].length === 2));
+    const [undecided] = (await both()) as [string];
+    if (!(await ada.locator(".cw-versions").isVisible())) {
+      await ada.locator('.rib-tab[data-ribbon-tab="view"]').click();
+      await ada.locator('button[title^="Activity"]').click();
+    }
+    await ada.locator(".cw-versions button", { hasText: "Name this version" }).click();
+    await ada.locator(".cw-input-modal input").fill("To decide on");
+    await ada.locator(".cw-input-modal button", { hasText: "Save" }).click();
+    const row = ada.locator(".cw-versions-row", { hasText: "To decide on", hasNotText: "Before" });
+    await row.waitFor();
+    await ada.evaluate(() => (window as any).editor.acceptAllSuggestions());
+    await until("nothing left to decide", async () => (await both()).every((s) => JSON.parse(s)[1].length === 0));
+    const [accepted] = (await both()) as [string];
+
+    await row.click();
+    await ada.locator(".cw-ver-modal button", { hasText: "Compare" }).click();
+    await ada.getByText("Both documents say the same").waitFor(); // as they do once all is accepted
+    await ada.locator(".cw-cmp button", { hasText: "Close" }).click();
+    await row.click();
+    await ada.locator(".cw-ver-modal canvas").first().waitFor();
+    assert.equal(await ada.locator(".cw-ver-note").count(), 0);
+    if (process.env.SHOTS) await ada.screenshot({ path: `${process.env.SHOTS}/version-suggestions.png` });
+    await ada.locator(".cw-ver-modal button", { hasText: "Restore" }).click();
+    await all("the suggestions open again", undecided);
+    await ada.locator(".cw-ver-modal").waitFor({ state: "detached" });
+    await ada.locator(".cw-versions-row", { hasText: "Before restoring “To decide on”" }).waitFor();
+    if (process.env.SHOTS) await ada.screenshot({ path: `${process.env.SHOTS}/restored-suggestions.png` });
+    const late = await open("bob", docId);
+    await until("the same for somebody who comes later", async () => (await late.evaluate(async () => (await (window as any).editor.getReview()).suggestions.length)) === 2);
+    await late.context().close();
+    await clickText(ada);
+    await ada.keyboard.press("Control+z");
+    await all("the accepted text again", accepted);
+    await ada.keyboard.press("Control+z"); // what came before was made in another text
+    await row.click();
+    await ada.locator(".cw-ver-modal button", { hasText: "Restore" }).click();
+    await all("the suggestions open once more", undecided);
+    await type(cy, "Z");
+    await until("somebody else's letter", async () => (await both()).every((s, _, [first]) => s === first && s !== undecided));
+    const [edited] = (await both()) as [string];
+    await clickText(ada);
+    await ada.keyboard.press("Control+z");
+    await ada.getByText("Others have edited the document since").click();
+    await all("their letter still there", edited);
+    await mode("edit");
+    await ada.evaluate(() => (window as any).editor.rejectAllSuggestions());
+    await until("nothing left to decide", async () => (await both()).every((s) => JSON.parse(s)[1].length === 0));
+  });
+
   await step("a source comes with its citation, also for those who weren't told of it", async () => {
     const sources = (p: Page): Promise<string[]> => p.evaluate(async () => Object.values<any>((await (window as any).editor.whenReady()).getDocument().sources ?? {}).map((s) => s.title).sort());
     const cite = async (choose: () => Promise<void>): Promise<void> => {
@@ -789,8 +957,8 @@ try {
     const seen = (await events(ada)).filter((e) => e.event === "authError");
     assert.deepEqual(seen, []);
     const states = (await events(ada)).filter((e) => e.event === "connectionChanged").map((e) => e.state);
-    // Two planned restarts: a lapse would show as more reconnects.
-    assert.equal(states.filter((s, i) => s === "reconnecting" && states[i - 1] !== "reconnecting" && states[i - 1] !== "offline").length, 2);
+    // Three planned restarts: a lapse would show as more reconnects.
+    assert.equal(states.filter((s, i) => s === "reconnecting" && states[i - 1] !== "reconnecting" && states[i - 1] !== "offline").length, 3);
   });
 
   await step("what somebody deletes in many paragraphs is shown to others in one go", async () => {
@@ -839,6 +1007,6 @@ try {
   throw e;
 } finally {
   host.close();
-  await within(20_000, "closing the browser and the server", Promise.all([browser.close(), app.close()])).catch(console.error);
+  await within(20_000, "closing the browser and the server", Promise.all([browser.close(), stop()])).catch(console.error);
 }
 process.exit(0);
