@@ -147,7 +147,7 @@ describe("a table of contents", () => {
   });
 });
 
-describe("\"Recalculate TOC page numbers\"", () => {
+describe("recalculateToc", () => {
   const line = (id: string, says: string, targetId: string, level: number, indentLeftPx: number): Paragraph => {
     const e = p(id, says, `TOC${level}`);
     e.runs[0]!.style = { ...DEFAULT_CHAR_STYLE, color: "#0000ff", underline: true, link: `#_Toc${targetId}` };

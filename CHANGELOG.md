@@ -248,8 +248,12 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - Where a heading had suggestions, the table of contents ran the old and the new words together, also in the PDF, and went on
   doing so after "Accept all". Now the contents, cross-references and lists of figures say what will be there once all is
   accepted, as in Word, and so does the Headings pane; a file or print without the suggestions has its headings as they are
-  there. "Recalculate TOC page numbers" brings in what has changed in the headings too, line by line; their look and
-  what else a file has in them stay ("Insert / update table of contents" lists them anew). Words suggested to go aren't counted any more.
+  there. Words suggested to go aren't counted any more.
+- **One button updates the contents.** "Recalculate TOC page numbers" left renamed and new headings out, and "Insert / update table of
+  contents" beside it could take the look of contents that came with a file. Now "Update contents" asks: "Everything" brings in headings
+  and captions that are new or have changed, line by line, and "Page numbers only" leaves the words. Where contents from a file would
+  have to be listed anew, it says so first. "Insert contents" is a button of its own. Their ids for `customizeRibbon` are
+  `references.contents.update-contents` and `references.contents.insert-contents`.
 - **A PDF or print went out with an outdated table of contents or list of figures, and nobody was told.** The PDF and Print buttons
   ask first now, with "Update" and "Leave as it is"; somebody who can only read gets a note. Documents that were opened from a
   .docx with an earlier version aren't asked about. The numbers of notes in a heading are no longer in the contents, as in Word.

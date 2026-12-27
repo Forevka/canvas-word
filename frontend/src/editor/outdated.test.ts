@@ -9,7 +9,7 @@ import { runExport } from "../review/ooxml/exportReview";
 import { runImport } from "../review/ooxml/importReview";
 import { Suggesting } from "../review/test-suggesting";
 import { insertText, insertTocCmd } from "./commands";
-import { outdatedIn, updateOutdatedCmd } from "./outdated";
+import { listsFileAnew, outdatedIn, updateContentsCmd, updateOutdatedCmd } from "./outdated";
 import { insertCaptionCmd, insertCaptionListCmd } from "./referenceCommands";
 import type { Command, EditorState } from "./state";
 
@@ -29,6 +29,8 @@ const say = (doc: Document, old: string, text: string): Document => {
 const contents = (doc: Document): string[] => doc.blocks.filter(isContentsEntry).map((e) => `${e.style.tocEntry!.level} ${text(e)}`);
 const figures = (doc: Document): string[] => doc.blocks.flatMap((b) => (b.kind === "paragraph" && b.style.tocEntry?.tocId ? [text(b)] : []));
 const update = (doc: Document): Document => run(doc, updateOutdatedCmd(outdatedIn(doc)!));
+const everything = (doc: Document): Document => run(doc, updateContentsCmd());
+const anew = (doc: Document): boolean => listsFileAnew({ doc, selection: null });
 
 const made = (): Document => {
   let doc = {
@@ -87,6 +89,16 @@ describe.each([["made here", async () => made()], ["from a file", () => fromFile
     expect(figures(update(without))).toEqual(["Figure 1: Trams"]);
   });
 
+  it("have all that changed with \"Everything\", which has nothing to do when nothing did", async () => {
+    let doc = await open();
+    expect(updateContentsCmd()({ doc, selection: null } as EditorState)).toBeNull();
+    doc = run(say(doc, "Results", "Findings"), insertCaptionCmd({ label: "Figure", text: "Trams" } as never), at(find(doc, "Last").id));
+    expect(anew(doc)).toBe(false);
+    const now = everything(doc);
+    expect([contents(now), figures(now)]).toEqual([["1 Methods", "2 Findings", "1 Summary"], ["Figure 1: Noise", "Figure 2: Trams"]]);
+    expect(everything(now)).toEqual(now);
+  });
+
   it("are the same state until something else changes", async () => {
     const doc = say(await open(), "Results", "Noise at night");
     const { state } = outdatedIn(doc)!;
@@ -133,6 +145,16 @@ describe("contents from a file", () => {
     expect(contents(update(say(now, "Methods", "Material")))).toEqual(["1 Material", "2 Findings"]);
   });
 
+  it("are listed anew with \"Everything\" only when nothing has changed since, and it is known before", async () => {
+    const doc = await different();
+    const renamed = say(doc, "Results", "Findings");
+    expect(anew(renamed)).toBe(false);
+    expect(contents(everything(renamed))).toEqual(["1 How: methods", "2 Findings"]);
+    expect(anew(doc)).toBe(true);
+    expect(contents(everything(doc))).toEqual(["1 Methods", "2 Results", "1 Summary"]);
+    expect(anew(everything(doc))).toBe(false);
+  });
+
   it("stay so in a document they are put into", async () => {
     const doc = await different();
     const { doc: merged } = mergeDocuments({ ...made(), blocks: [p("a", "A")], tocs: undefined } as unknown as Document, doc);
@@ -143,7 +165,10 @@ describe("contents from a file", () => {
   it("read before this was noted are left alone", async () => {
     const doc = await different();
     const old = { ...doc, blocks: doc.blocks.map((b) => (b.kind === "paragraph" ? { ...b, style: { ...b.style, carried: undefined } } : b)) } as Document;
-    expect(outdatedIn(say(old, "Results", "Findings"))).toBeNull();
+    const renamed = say(old, "Results", "Findings");
+    expect(outdatedIn(renamed)).toBeNull();
+    expect(anew(renamed)).toBe(true); // all that is left is to list them anew
+    expect(contents(everything(renamed))).toEqual(["1 Methods", "2 Findings", "1 Summary"]);
   });
 });
 

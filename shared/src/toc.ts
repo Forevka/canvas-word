@@ -472,6 +472,14 @@ export function contentsOutdated(doc: Document): boolean {
     (sinceRead(doc, undefined).madeHere && order(entries.map((e) => e.style.tocEntry!.targetId)) !== order(contentsLines(doc).map((l) => l.targetId)));
 }
 
+/** Do the contents say anything else than the headings, also where the file they came with had it otherwise? */
+export function contentsDiffer(doc: Document): boolean {
+  const entries = doc.blocks.filter(isContentsEntry);
+  const of = (targetId: string, level: number, text: string): string => `${level} ${targetId} ${oneSpace(text)}`;
+  const says = entries.map((e) => of(e.style.tocEntry!.targetId, e.style.tocEntry!.level, textOfRuns(e.runs).slice(labelStart(e))));
+  return entries.length > 0 && says.join("\n") !== contentsLines(doc).map((l) => of(l.targetId, l.level, l.text)).join("\n");
+}
+
 /** The ops that let the contents of `doc` go along with its headings when suggestions have been
  *  settled in it. `views` are the same document with them open, and settled the other way. A
  *  line that says what its heading says in one of them says what it says now; one that says

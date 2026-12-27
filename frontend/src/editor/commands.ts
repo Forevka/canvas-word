@@ -1055,10 +1055,8 @@ export function replaceEntriesOps(doc: EditorState["doc"], old: Paragraph[], fre
 
 /** Insert a TOC at the caret, or REGENERATE the existing one (Word's F9). When
  *  regenerating WITHOUT an explicit look, the existing TOC's title presence and
- *  per-level styling are preserved (same fix as the "Update Field (TOC)" context
- *  action) — so the ribbon's insert/update button no longer clobbers an imported
- *  TOC with the editor defaults. An explicit `opts` (the headless backend route)
- *  still wins. */
+ *  per-level styling are preserved, so an imported TOC isn't clobbered with the
+ *  editor defaults. An explicit `opts` (the headless backend route) still wins. */
 export function insertTocCmd(opts?: TocOptions): Command {
   return (state) => {
     const existing = tocEntryBlocks(state.doc);
@@ -1134,7 +1132,7 @@ export function updateTocFieldCmd(): Command {
   return (state) => insertTocCmd(tocOptionsFromExisting(state.doc))(state);
 }
 
-/** The part of "Recalculate TOC page numbers" that isn't numbers: the lines go along with suggestions
+/** The part of `recalculateToc` that isn't numbers: the lines go along with suggestions
  *  and with what has changed in the headings since, in place. Nothing is listed anew, which would take the look and the lines that a file has. */
 export function updateTocTextCmd(): Command {
   return (state) => {

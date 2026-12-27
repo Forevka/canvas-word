@@ -1,4 +1,4 @@
-import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, resolveReferences, sliceRuns, soundDocument, toShownOffset, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
+import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, isContentsEntry, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, resolveReferences, sliceRuns, soundDocument, toShownOffset, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
 import { resolveConfig, type ChromePreset } from "./config";
 import { emptyParagraphFor } from "./builder/blockFactory";
 import { isHuge } from "./media/imageSize";
@@ -145,7 +145,6 @@ import {
   insertTocCmd,
   setWordGoal,
   reorderPageGroupCmd,
-  updateTocFieldCmd,
   insertFootnoteCmd,
   insertEndnoteCmd,
   deleteNoteCmd,
@@ -155,7 +154,7 @@ import {
   applyPageSetup,
   pageSetupAt,
 } from "./editor/commands";
-import { setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd } from "./editor/referenceCommands";
+import { setHeadingNumberingCmd, updateCaptionListCmd } from "./editor/referenceCommands";
 import { outdatedIn, updateOutdatedCmd } from "./editor/outdated";
 import { headingNumberingOf, isHiddenBookmark, listMarkers, shownSuggestions, suggestionCards, struckText } from "@cw/shared";
 import { defaultStylesheet, styleById, styleType, WORD_COMPAT } from "@cw/shared";
@@ -1240,6 +1239,12 @@ const print = async (): Promise<void> => {
   } finally {
     busy.done();
   }
+};
+/** There is only one table of contents: where it is already, it is updated. */
+const insertContents = (): void => {
+  if (editor.getDocument().blocks.some(isContentsEntry)) return editor.openContentsUpdate();
+  editor.dispatch(insertTocCmd());
+  editor.focus();
 };
 /** What somebody has decided about already: to leave it, or that updating doesn't change it. */
 let knownOutdated: string | undefined;
@@ -3280,16 +3285,8 @@ if (toolbar) {
   // What a paper needs: contents, notes, sources, and captions.
   const references = tab("references", "References");
   group(references, "Contents");
-  btn(ICONS.toc, "Insert / update table of contents (Ctrl+click an entry jumps to it)", () => {
-    editor.dispatch(insertTocCmd());
-    editor.focus();
-  });
-  btn(ICONS.tocRefresh, "Recalculate TOC page numbers from the current layout, and update the text of the contents and the lists of figures and tables", () => {
-    const n = editor.recalculateToc();
-    editor.dispatch(updateCaptionListsCmd());
-    console.log(n > 0 ? `[toc] updated ${n} line${n === 1 ? "" : "s"}` : "[toc] already current");
-    editor.focus();
-  });
+  btn(ICONS.toc, "Insert contents (Ctrl+click a line jumps to its heading)", insertContents);
+  btn(ICONS.tocRefresh, "Update contents", () => editor.openContentsUpdate());
   const numberHeadingsBtn = featured("captions", btn(ICONS.numberHeadings, "Number headings", () => {
     const now = headingNumberingOf(editor.getDocument());
     const way = (label: string, kind: Parameters<typeof setHeadingNumberingCmd>[0]) => ({
@@ -5880,7 +5877,7 @@ if (toolbar) {
         { kind: "item", label: "Table", onClick: () => editor.dispatch(insertTable(3, 3)) },
         { kind: "item", label: "Picture…", onClick: () => pickAndInsertImage() },
         { kind: "item", label: "Page break", onClick: () => editor.dispatch(insertPageBreak()) },
-        { kind: "item", label: "Table of contents", onClick: () => editor.dispatch(insertTocCmd()) },
+        { kind: "item", label: "Table of contents", onClick: insertContents },
         { kind: "item", label: "Footnote", onClick: () => editor.dispatch(insertFootnoteCmd()) },
         { kind: "item", label: "Citation…", feature: "citations", onClick: () => editor.openCitation() },
         { kind: "item", label: "Caption…", feature: "captions", onClick: () => editor.openCaptionDialog() },
@@ -6757,12 +6754,9 @@ if (!readonly) {
       hasRangeSelection: isRangeSelection,
       anchorRect: () => editor.getSelectionAnchorRect(),
       update: () => {
-        // Full regeneration (Word's F9 "update entire table"): re-lists headings and
-        // refreshes entry text, preserving the TOC's look. `recalculateToc` alone only
-        // rewrites a literal "\t<number>", which imported entries don't carry (their
-        // page number is paint-live) — so it would silently do nothing here.
         const list = editor.captionListAtCaret();
-        editor.dispatch(list !== null ? updateCaptionListCmd(list) : updateTocFieldCmd());
+        if (list === null) return editor.openContentsUpdate();
+        editor.dispatch(updateCaptionListCmd(list));
         editor.focus();
       },
     }),
@@ -6797,7 +6791,7 @@ if (!readonly) {
           { kind: "sep" },
           { kind: "item", label: "Table", onClick: insert(insertTable(3, 3)) },
           { kind: "item", label: "Page break", onClick: insert(insertPageBreak()) },
-          { kind: "item", label: "Table of contents", onClick: insert(insertTocCmd()) },
+          { kind: "item", label: "Table of contents", onClick: insertContents },
           { kind: "item", label: "Footnote", onClick: insert(insertFootnoteCmd()) },
           { kind: "item", label: "Citation…", feature: "citations", onClick: () => editor.openCitation() },
           { kind: "item", label: "Bibliography", feature: "citations", onClick: () => { editor.insertBibliography(); editor.focus(); } },

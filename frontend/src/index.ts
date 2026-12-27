@@ -82,8 +82,10 @@ const withStyleManager = lazyDialog(() => import("./ui/styleManager"));
 const withTableProperties = lazyDialog(() => import("./ui/tableProperties"));
 const withCitationDialogs = lazyDialog(() => import("./ui/citations"));
 const withSdtInspector = lazyDialog(() => import("./ui/sdtInspector"), true);
+const withOutdatedDialog = lazyDialog(() => import("./ui/outdatedDialog"), true);
 const withTocProperties = lazyDialog(() => import("./ui/tocProperties"), true);
 import { captionSuggestion, equationHasNumber, numberEquationCmd, removeCaptionListCmd, updateCaptionListCmd } from "./editor/referenceCommands";
+import { listsFileAnew, updateContentsCmd } from "./editor/outdated";
 import type { StyleManagerHandle } from "./ui/styleManager";
 import type { BorderStyleName, CellTextDir, TablePropertiesHandle } from "./ui/tableProperties";
 import { createA11yMirror, imageName } from "./a11y/mirror";
@@ -117,7 +119,6 @@ import {
   setEquationScaleCmd,
   updateFieldCmd,
   type CrossRefResolvers,
-  updateTocFieldCmd,
   updateTocTextCmd,
   setTocSwitchesCmd,
   mergeCellsCmd,
@@ -458,6 +459,8 @@ export interface Editor {
   /** Open the equation editor for the currently selected equation block (no-op if
    *  none). Reuses the same editor the right-click "Edit Equation…" opens. */
   editSelectedEquation(): void;
+  /** Ask what to update of the contents and the lists of captions, and do it. */
+  openContentsUpdate(): void;
   /** Open the dialogs of References ▸ Captions. The caption is for the selected object, or
    *  for what the caret is in or right after. */
   openCaptionDialog(): void;
@@ -3978,7 +3981,7 @@ export function createEditor(
     } else if (field?.kind === "toc") {
       entries.push(
         sep,
-        item("Update Field (TOC)", () => dispatch(updateTocFieldCmd())),
+        item("Update Contents…", openContentsUpdate),
         item("Table of Contents options…", () =>
           withTocProperties(({ showTocProperties }) => {
             if (destroyed) return;
@@ -4516,11 +4519,15 @@ export function createEditor(
     // Where the layout gives the number, only the text can be out of date.
     dispatch(updateTocTextCmd());
     const updated = doc.blocks.filter((b) => isContentsEntry(b) && !before.blocks.includes(b)).length;
+    return updatePageNumbers() + updated;
+  };
+
+  const updatePageNumbers = (): number => {
     // The page-number mapping lives in the shared, headless core (also used by the
     // backend recalc route). The editor owns only the dispatch wrapping so the
     // rewrite is undoable and replays to collaborators.
     const edits = computeTocEdits(doc, ownPages());
-    if (edits.length === 0) return updated;
+    if (edits.length === 0) return 0;
 
     dispatch((state) => {
       const ops: import("@cw/shared").Op[] = [];
@@ -4535,7 +4542,29 @@ export function createEditor(
       }
       return { ops, selectionAfter: state.selection, origin: "command" };
     });
-    return edits.length + updated;
+    return edits.length;
+  };
+
+  const openContentsUpdate = (): void => {
+    if (mode === "view") return;
+    if (!doc.blocks.some((b) => b.kind === "paragraph" && b.style.tocEntry)) return options.onNotice?.("This document has no contents yet.");
+    if (updateContentsCmd()(state()) === null && computeTocEdits(doc, ownPages()).length === 0) return options.onNotice?.("The contents are up to date.");
+    withOutdatedDialog(({ openUpdateContentsDialog }) => {
+      if (destroyed) return;
+      openUpdateContentsDialog({
+        surfaces,
+        anew: listsFileAnew(state()),
+        onEverything: () => {
+          dispatch(updateContentsCmd());
+          updatePageNumbers();
+          proxy.focus();
+        },
+        onNumbers: () => {
+          updatePageNumbers();
+          proxy.focus();
+        },
+      });
+    });
   };
 
   const referenceDialogHost = {
@@ -5268,6 +5297,7 @@ export function createEditor(
         }),
       );
     },
+    openContentsUpdate,
     openCaptionDialog: () => openCaptionDialog(),
     openCaptionListDialog: (): void => {
       if (mode === "view") return;

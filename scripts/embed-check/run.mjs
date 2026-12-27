@@ -297,12 +297,12 @@ try {
       let h = await w.whenReady();
       const contents = () => h.getDocument().blocks.filter((b) => b.style?.tocEntry).map((b) => b.runs.map((r) => r.text).join("")).join("|");
       const press = (title) => [...document.querySelectorAll("#b button")].find((b) => b.title.startsWith(title)).click();
-      press("Insert / update table of contents");
+      press("Insert contents");
       const pane = () => [...document.querySelectorAll("#b .outline-label")].map((l) => l.textContent).join("|");
       const said = [contents(), pane()];
       h.rejectAllSuggestions();
       said.push(contents(), pane());
-      press("Recalculate TOC page numbers");
+      h.recalculateToc();
       said.push(contents());
       press("Undo");
       press("Undo");
@@ -338,7 +338,7 @@ try {
       const saved = async () => { const n = files.length; press("Export to PDF"); return (await until(() => files.length > n || dialog())) && (dialog() ? "asked" : "saved"); };
       const choose = async (text) => { const n = files.length; [...dialog().querySelectorAll("button")].find((b) => b.textContent === text).click(); await until(() => files.length > n); return files.length - n; };
       await w.setDocument({ ...h.getDocument(), blocks: [paragraph("one", "Methods", "Heading1"), paragraph("text", "Text", "Normal")] });
-      press("Insert / update table of contents");
+      press("Insert contents");
       const said = [await saved()];
       await heading("Material");
       said.push(await saved(), dialog().textContent.includes("table of contents is out of date"), document.activeElement.textContent);
@@ -348,12 +348,20 @@ try {
       await heading("Findings");
       said.push(await saved(), await choose("Update"), contents(), await saved());
       await heading("Results");
+      for (const text of ["Page numbers only", "Everything"]) {
+        press("Update contents");
+        await until(dialog);
+        said.push(document.activeElement.textContent);
+        [...dialog().querySelectorAll("button")].find((b) => b.textContent === text).click();
+        said.push(contents());
+      }
+      await heading("Summary");
       await w.setMode("view");
       said.push(await saved(), document.body.textContent.includes("out of date in this document, and so in the PDF"));
       w.destroy();
       return said;
     });
-    assert.deepEqual(seen, ["saved", "asked", true, "Update", true, 1, "asked", 1, "Methods", "saved", "asked", 1, "Findings", "saved", "saved", true]);
+    assert.deepEqual(seen, ["saved", "asked", true, "Update", true, 1, "asked", 1, "Methods", "saved", "asked", 1, "Findings", "saved", "Everything", "Findings", "Everything", "Results", "saved", true]);
   });
 
   await step("copied text has suggestions as made, and no comments", async () => {
