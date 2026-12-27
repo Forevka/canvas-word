@@ -35,6 +35,7 @@ import {
   underlineWavePoints,
   runVerticalShift,
   widthScale,
+  innerSpacingPx,
   doubleStrikeOffsets,
   bulletShapeFor,
   paraDecorBox,
@@ -484,10 +485,10 @@ function paintLine(ctx: PaintCtx, block: PlacedBlock, line: LineBox, baselineY: 
     // Character width scaling (w:w): the fragment box already reserves the scaled
     // advance, so stretch the glyphs horizontally about the fragment's left edge.
     const wScale = widthScale(s);
-    const spaced = s.letterSpacingPx ? { px: s.letterSpacingPx, width: frag.width / wScale, hang: frag.hang ?? 0 } : undefined;
+    const spaced = s.letterSpacingPx ? { px: innerSpacingPx(s), width: frag.width / wScale, hang: frag.hang ?? 0 } : undefined;
 
     if (wScale !== 1) doc.save().scale(wScale, 1, { origin: [x, baselineY + vShift] });
-    drawText(ctx, frag.text, drawnFamily(s), s, sizePx, rp.color, x, baselineY + vShift, frag.wordSpacingPx ?? 0, frag.level, spaced);
+    drawText(ctx, frag.text, drawnFamily(s), s, sizePx, rp.color, x, baselineY + vShift, (frag.wordSpacingPx ?? 0) / wScale, frag.level, spaced);
     if (wScale !== 1) doc.restore();
 
     const th = decorationThickness(s.fontSizePx);

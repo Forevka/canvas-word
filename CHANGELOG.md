@@ -238,6 +238,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     `head`, and what is done to a suggestion while a version is being restored
 
 ### Fixed
+- Text with character scaling is broken into lines at the width it is drawn with, no longer at its unscaled width. The
+  scaling widens or narrows the letters but not the letter spacing, as in Word, on screen, at the caret and in PDF.
 - When the connection dropped while comments and suggestions were still loading, they stayed away until the next
   reconnection, or the editor stopped with "the server has an older version of this document".
 - When comments and suggestions couldn't be loaded, though the connection was fine, the review pane said that there were none.

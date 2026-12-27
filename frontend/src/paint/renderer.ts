@@ -42,6 +42,7 @@ import {
   underlineWavePoints,
   runVerticalShift,
   widthScale,
+  innerSpacingPx,
   doubleStrikeOffsets,
   bulletShapeFor,
   paraDecorBox,
@@ -1648,7 +1649,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         // paragraph text like Word (handled by runPaint's link normalization).
         const rp = runPaintFor(s);
         ctx.fillStyle = rp.color;
-        const wordSpacing = frag.wordSpacingPx ?? 0;
+        const wordSpacing = (frag.wordSpacingPx ?? 0) / widthScale(s); // inside the scaling below
         (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = `${wordSpacing}px`;
         // RTL fragment: anchor at its RIGHT edge with an RTL base so the canvas
         // shapes/orders the glyphs correctly (matters for Arabic joining and for
@@ -1660,7 +1661,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         // advance, so stretch the glyphs horizontally about the fragment's left
         // edge to fill it. RTL anchors at the NATURAL right edge so the post-scale
         // right edge lands at x + frag.width.
-        letterSpacing(s.letterSpacingPx ?? 0);
+        letterSpacing(innerSpacingPx(s));
         const wScale = spacing && JOINED_SCRIPT.test(frag.text) ? frag.width / (justifiedWidth(ctx, frag.hang ? frag.text.slice(0, -frag.hang) : frag.text, wordSpacing) || frag.width) : widthScale(s);
         const anchorX = rtl ? x + frag.width / wScale : x;
         if (wScale !== 1) {

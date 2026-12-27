@@ -141,6 +141,12 @@ export function widthScale(style: CharStyle): number {
   return pct !== undefined && pct > 0 ? pct / 100 : 1;
 }
 
+/** What to measure and draw with inside a run that is scaled by widthScale: w:w widens the letters,
+ *  not the space that w:spacing puts after each, so this comes out as the run's own letter spacing. */
+export function innerSpacingPx(style: CharStyle): number {
+  return (style.letterSpacingPx ?? 0) / widthScale(style);
+}
+
 /** The two rule offsets (px, relative to the baseline) of a double strikethrough
  *  (OOXML w:dstrike) — straddling the single-strike line so both rules stay on the
  *  glyph body. Shared by the canvas + PDF painters. */
