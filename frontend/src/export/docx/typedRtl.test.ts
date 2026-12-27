@@ -7,6 +7,8 @@ import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "@cw/shared";
 import { runImport } from "../../import/docx/pipeline";
 import { simpleDocx } from "../../import/docx/fixture";
 import { writeDocx } from "./writeDocx";
+import { insertText } from "../../editor/commands";
+import type { EditorState } from "../../editor/state";
 
 const H = "\u05d0\u05d1\u05d2";
 const doc = (text: string, style: Partial<ParaStyle> = {}): Document => ({
@@ -57,12 +59,28 @@ describe("saving text typed from the right", () => {
     expect(hebrew.every((m) => m[1]!.includes("<w:rtl/>"))).toBe(true);
   });
 
-  it("leaves a date after Arabic unmarked", async () => {
-    expect(await runsOf(doc("\u0632\u0627\u062f 28/8/2026", { direction: "rtl" }))).toEqual([["\u0632\u0627\u062f ", true], ["28/8/2026", false]]);
+  it.each(["rtl", "ltr"] as const)("marks a date after Arabic as Hebrew too, in a paragraph from the %s, over the language of the run", async (direction) => {
+    const d = doc("\u0632\u0627\u062f 28/8/2026 \u0632\u0627\u062f", { direction });
+    (d.blocks[0] as Paragraph).runs[0]!.style.lang = { bidi: "ar-SA" };
+    const xml = strFromU8(unzipSync((await writeDocx(d)).bytes)["word/document.xml"]!);
+    const date = [...xml.matchAll(/<w:r>(.*?)<\/w:r>/g)].map((m) => m[1]!).find((run) => run.includes(">28/8/2026<"))!;
+    expect(date).toContain("<w:rtl/>");
+    expect(date).toContain('w:bidi="he-IL"');
   });
 
   it("adds nothing to a Word file that has none", async () => {
     const { doc: opened } = runImport(simpleDocx(`<w:p><w:r><w:t>one ${H}, two</w:t></w:r></w:p>`));
     expect(await runsOf(opened)).toEqual([[`one ${H}, two`, false]]);
+  });
+});
+
+describe("typing behind a run from the right", () => {
+  it.each([["two words", undefined], [".", undefined], ["\u05d0", true]] as const)("%s takes the mark: %s", (text, rtl) => {
+    const d = doc(H);
+    (d.blocks[0] as Paragraph).runs[0]!.style.rtl = true;
+    const at = { blockId: d.blocks[0]!.id, offset: H.length };
+    const made = insertText(text)({ doc: d, selection: { anchor: at, focus: at }, pendingStyle: null } as unknown as EditorState)!;
+    const op = made.ops.find((o) => o.type === "insertText") as { style?: { rtl?: boolean } };
+    expect((op.style ?? (d.blocks[0] as Paragraph).runs[0]!.style).rtl).toBe(rtl);
   });
 });

@@ -537,14 +537,14 @@ function withDirections(p: Paragraph, ctx: PartCtx): Run[] {
   return p.runs.flatMap((r) => {
     const start = at;
     at += r.text.length;
-    if (!typed(r)) return [r];
+    if (!typed(r) || r.text === "") return [r];
     const out: Run[] = [];
     for (let from = 0, i = 1; i <= r.text.length; i++) {
       if (i < r.text.length && marks[start + i] === marks[start + from]) continue;
       const mark = marks[start + from];
       let style = r.style;
       if (mark) style = { ...style, rtl: true };
-      if (mark === "hebrew") style.lang = { ...style.lang, bidi: style.lang?.bidi ?? "he-IL" };
+      if (mark === "date") style.lang = { ...style.lang, bidi: "he-IL" };
       out.push({ text: r.text.slice(from, i), style });
       from = i;
     }
@@ -554,10 +554,10 @@ function withDirections(p: Paragraph, ctx: PartCtx): Run[] {
 
 /** Which characters Word is to order from the right: those at an odd level, and numbers among them,
  *  which are at a level above without Latin letters. Word puts a number that isn't marked elsewhere.
- *  But marked, it turns a date or a fraction round (28/8 to 8/28) unless the run is in Hebrew by its
- *  language. After Arabic they are left unmarked. */
-function marksFor(text: string, levels: Int8Array): ("rtl" | "hebrew" | undefined)[] {
-  const marks = Array.from(levels, (level): "rtl" | "hebrew" | undefined => (level % 2 === 1 ? "rtl" : undefined));
+ *  A date or a fraction marked so is turned round (28/8 to 8/28) unless its language is Hebrew, whatever
+ *  is around it and even beside Arabic. Its run holds digits and slashes only, so no word is misread. */
+function marksFor(text: string, levels: Int8Array): ("rtl" | "date" | undefined)[] {
+  const marks = Array.from(levels, (level): "rtl" | "date" | undefined => (level % 2 === 1 ? "rtl" : undefined));
   for (let from = 0; from < levels.length; from++) {
     if (levels[from] === 0 || levels[from]! % 2 === 1) continue;
     let to = from;
@@ -566,12 +566,7 @@ function marksFor(text: string, levels: Int8Array): ("rtl" | "hebrew" | undefine
     from = to - 1;
   }
   for (const found of text.matchAll(/\p{Nd}+(?:\/\p{Nd}+)+/gu)) {
-    const to = found.index + found[0].length;
-    if (!marks[found.index]) continue;
-    // By the letters before it, or else after it.
-    const letter = /[\p{Script=Hebrew}\p{Script=Arabic}]/u;
-    const near = [...text.slice(0, found.index)].reverse().find((c) => letter.test(c)) ?? letter.exec(text.slice(to))?.[0];
-    marks.fill(near !== undefined && /\p{Script=Hebrew}/u.test(near) ? "hebrew" : undefined, found.index, to);
+    if (marks[found.index]) marks.fill("date", found.index, found.index + found[0].length);
   }
   return marks;
 }
