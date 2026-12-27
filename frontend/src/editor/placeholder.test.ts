@@ -47,24 +47,6 @@ describe("a placeholder", () => {
     }
   });
 
-  it("shows again when what was suggested over it is rejected", () => {
-    const doc = built();
-    const id = Object.keys(doc.sdts!)[0]!;
-    const state = { doc, selection: null, pendingStyle: null } as unknown as EditorState;
-    const none: ReviewLayer = { docId: "d", baseVersion: 0, suggestions: [], threads: [] };
-    const made = intercept(setSdtContent(id, "Ann")(state)!, none, doc, { id: "u" } as UserInfo, 1);
-    let rejected = applyOps(doc, made.core.ops);
-    let layer = made.reviewOps.reduce((l, op) => applyReviewOp(l, op).layer, none);
-    // The words that went and the words that came are a suggestion each.
-    for (const s of [...layer.suggestions].reverse()) {
-      const res = rejectSuggestion(rejected, layer, s.id)!;
-      rejected = applyOps(rejected, res.ops);
-      layer = res.reviewOps.reduce((l, op) => applyReviewOp(l, op).layer, layer);
-    }
-    expect(textOfRuns(first(rejected).runs)).toBe("By [Your name].");
-    expect(rejected.sdts![id]!.placeholder).toBe(true);
-  });
-
   it("is not put back by a deletion that is only suggested", () => {
     const doc = built();
     const id = Object.keys(doc.sdts!)[0]!;

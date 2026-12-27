@@ -10,7 +10,6 @@
 // stay valid as later ranges collapse — one Transaction, one undo step.
 
 import { applyOp, applyStylePatchToRuns, containerOf, neighbours, tableById, type Op } from "../model/ops";
-import { paragraphsOf } from "../model/text";
 import { completeOp, wireOps } from "../shareOps";
 import type { Block, Document, Paragraph, TableBlock, TableRow } from "../model/document";
 import { renumberedNotes } from "../model/notes";
@@ -396,30 +395,7 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
     runReview = rebaseReview(runReview, res.mapPosition);
     ops.push(op);
   }
-  for (const op of toShow ? [] : promptsBack(doc, runDoc, which)) {
-    runDoc = applyOp(runDoc, op).doc;
-    ops.push(op);
-  }
   return { ops, reviewOps, doc: runDoc, left: runReview };
-}
-
-/** Whether the controls that these suggestions lie in show their placeholder once they are
- *  settled: a control does when it has its words alone. Others are left as they are, as one that
- *  was filled with those words on purpose is. */
-function promptsBack(before: Document, after: Document, settled: readonly Suggestion[]): Op[] {
-  const prompted = Object.entries(after.sdts ?? {}).filter(([, props]) => props.prompt !== undefined);
-  if (prompted.length === 0) return [];
-  const touched = new Set(settled.flatMap(rangesOf).flatMap((range) => stretches(before, range)).flatMap(({ p, from, to }) => {
-    let end = 0;
-    return p.runs.flatMap((r) => ((end += r.text.length) > from && end - r.text.length < to ? r.style.sdtPath ?? [] : []));
-  }));
-  const paragraphs = paragraphsOf(after);
-  return prompted.flatMap(([id, props]): Op[] => {
-    if (!touched.has(id)) return [];
-    const text = paragraphs.flatMap((p) => p.runs.filter((r) => r.style.sdtPath?.includes(id))).map((r) => r.text).join("");
-    const placeholder = text === props.prompt;
-    return placeholder === (props.placeholder === true) ? [] : [{ type: "setSdtProps", id, props: { ...props, placeholder } }];
-  });
 }
 
 /** What suggestions have taken out of the document: by the block that is gone, removed or joined
