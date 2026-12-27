@@ -70,7 +70,7 @@ function rowRoomMap(tree: LayoutTree): Map<string, number[]> {
     for (const { blockId, table } of blocks)
       for (const cell of table?.rows.flatMap((r) => r.cells) ?? []) {
         const rows = out.get(blockId) ?? [];
-        cell.rowRoom?.forEach((px, i) => (rows[cell.originRow + i] = px));
+        cell.rowRoom?.forEach((px, i) => (rows[cell.originRow + i] = Math.max(rows[cell.originRow + i] ?? 0, Math.ceil(px * 15 - 0.001) / 15)));
         if (cell.rowRoom) out.set(blockId, rows);
         scan(cell.blocks);
       }

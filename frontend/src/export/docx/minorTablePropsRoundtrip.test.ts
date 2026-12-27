@@ -10,6 +10,7 @@ import type { CharStyle, Document, Paragraph, SectionProps, TableBlock, TableCel
 import { CUT_AS_IN_WORD } from "@cw/shared";
 import { runImport } from "../../import/docx/pipeline";
 import { simpleDocx } from "../../import/docx/fixture";
+import { createLayoutEngine } from "../../layout/engine";
 import { runExport } from "../pipeline";
 import { writeDocx } from "./writeDocx";
 
@@ -140,5 +141,16 @@ describe("minor & advanced table properties — issue #61", () => {
     expect(nested).toBeGreaterThan(2000);
     expect(outer).toBeGreaterThanOrEqual(nested!);
     expect(first! + last!).toBeGreaterThan(2000);
+  });
+
+  it("breaks vertical text in the saved file as on the page, whatever its size", async () => {
+    const lines = (doc: Document): number[] =>
+      createLayoutEngine().layout(doc).pages.flatMap((p) => p.blocks).flatMap((b) => b.table?.rows ?? []).flatMap((r) => r.cells).filter((c) => c.rotation).map((c) => c.blocks[0]!.lines.length);
+    const label = (fontSizePx: number): TableCell => ({ id: `c${n++}`, textDirection: "btLr", blocks: [{ ...cellPara(""), runs: [{ text: "A longer label that takes several lines", style: { ...CHAR, fontSizePx } }] }] });
+    const sizes = Array.from({ length: 21 }, (_, i) => ((16 + i) / 2 / 72) * 96); // half points, as in a file
+    const blocks = sizes.flatMap((px): Document["blocks"] => [{ kind: "table", id: `T${px}`, revision: 0, colFractions: [0.08, 0.92], rows: [{ cells: [label(px), cell("b")] }] }, cellPara("")]);
+    const doc: Document = { section: SECTION, blocks };
+    expect(lines(roundTrip(doc))).not.toEqual(lines(doc)); // 2 cm, without a layout
+    expect(lines(runImport((await runExport(doc, "docx")).bytes).doc)).toEqual(lines(doc));
   });
 });

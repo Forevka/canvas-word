@@ -3845,6 +3845,8 @@ function cellMinMax(
   listCtx: CellListCtx,
   getLines: GetLines,
   available: number,
+  /** The height that vertical text in it is broken to. */
+  high: number,
 ): ColMinMax {
   const mgn = cellMargin(cell);
   const pad = mgn.left + mgn.right;
@@ -3858,7 +3860,7 @@ function cellMinMax(
     let cross = 0;
     for (const b of cell.blocks) {
       if (b.kind === "paragraph") {
-        cross += spaceAbove(b) + totalLinesHeight(getLines(b, AUTOFIT_NATURAL_W)) + spaceBelow(b);
+        cross += spaceAbove(b) + totalLinesHeight(getLines(b, Math.max(8, high - b.style.indentLeftPx - listCtx.indentOf(b) - (b.style.indentRightPx ?? 0)))) + spaceBelow(b);
       } else if (b.kind === "table") {
         cross += measureTable(b, available, getLines, listCtx).height;
       } else if (!((b.kind === "image" || b.kind === "shape") && b.anchor)) {
@@ -3910,14 +3912,14 @@ function autofitColMinMax(
   const shares = new Array<number>(ncols).fill(0);
   const spans: { cols: number[]; mm: ColMinMax }[] = [];
   const rowsRemaining = new Array<number>(ncols).fill(0);
-  for (const row of t.rows) {
+  for (const [ri, row] of t.rows.entries()) {
     let col = 0;
     for (const cell of row.cells) {
       while (col < ncols && rowsRemaining[col]! > 0) col++;
       const span = Math.max(1, cell.colSpan ?? 1);
       const rowSpan = Math.max(1, cell.rowSpan ?? 1);
       const colStart = col;
-      const mm = cellMinMax(cell, listCtx, getLines, available);
+      const mm = cellMinMax(cell, listCtx, getLines, available, makesRoom(t.rows, ri, cell) ? VERTICAL_MAX_PX : AUTOFIT_NATURAL_W);
       if (span === 1) {
         if (colStart < ncols) {
           if (mm.min > colMin[colStart]!) colMin[colStart] = mm.min;
@@ -4278,7 +4280,7 @@ function measureTable(
   });
   stretchForMerged(rows);
   rows.forEach((r, ri) => {
-    for (const mc of r.cells) if (mc.rot && makesRoom(t.rows, ri, mc.cell)) mc.rowRoom = rows.slice(ri, ri + mc.rowSpan).map((row) => row.height - row.line - row.margins);
+    for (const mc of r.cells) if (mc.rot && makesRoom(t.rows, ri, mc.cell)) mc.rowRoom = rows.slice(ri, ri + mc.rowSpan).map(roomOf);
   });
 
   // Fixed tables render at exactly the box width (fractions sum to 1); autofit
@@ -4293,6 +4295,9 @@ function measureTable(
   return { rows, colWidths, height: tableHeight(rows), tableWidth, xOffset };
 }
 
+/** How high a row is between its margins, as w:trHeight has it. */
+const roomOf = (r: MeasuredRow | undefined): number => (r ? r.height - r.line - r.margins : 0);
+
 /** How wide the lines of a cell with vertical text are together: they stand side by side. */
 const stackOf = (items: readonly MeasuredCellItem[]): number =>
   items.reduce((sum, it) => {
@@ -4304,6 +4309,8 @@ const brokenTo = (items: readonly MeasuredCellItem[], height: number): MeasuredC
 
 /** What it gets at most to be readable. */
 const VERTICAL_MAX_PX = 600;
+/** More than its text needs, which may be a little longer in Word. */
+const VERTICAL_SPARE_PX = 2;
 
 /** The least height, from `height` on, at which the text of a cell with vertical text can be read:
  *  its words are whole and its lines all have room beside each other. */
@@ -4315,11 +4322,11 @@ function readableHeight(mc: MeasuredCell, height: number, getLines: GetLines, li
     if (it.kind !== "para") continue;
     const around = it.block.style.indentLeftPx + listCtx.indentOf(it.block) + (it.block.style.indentRightPx ?? 0);
     const first = Math.max(0, it.block.style.indentFirstLinePx);
-    natural = Math.max(natural, around + first + FIT + Math.max(0, ...it.lines.map((l) => l.fragments.reduce((w, f) => w + f.width, 0))));
-    word = Math.max(word, around + first + getLines.longestWord(it.block));
+    natural = Math.max(natural, around + first + VERTICAL_SPARE_PX + Math.max(0, ...it.lines.map((l) => l.fragments.reduce((w, f) => w + f.width, 0))));
+    word = Math.max(word, around + first + VERTICAL_SPARE_PX + getLines.longestWord(it.block));
   }
   natural = Math.min(natural, VERTICAL_MAX_PX);
-  const fits = (px: number): boolean => stackOf(brokenTo(mc.items, px)) <= width + 0.5;
+  const fits = (px: number): boolean => stackOf(brokenTo(mc.items, px - VERTICAL_SPARE_PX)) <= width + 0.5;
   let low = Math.max(height, Math.min(natural, word));
   if (natural <= low || fits(low)) return low;
   let high = natural;
@@ -4668,7 +4675,7 @@ function placeTable(
           ...(mc.cell.borders !== undefined ? { borders: mc.cell.borders } : {}),
           contentClip: { x: cx + mgn.left, y: ry, width: innerWidth, height: cellHeight },
           rotation: { angle, originX, originY },
-          ...(mc.rowRoom ? { rowRoom: mc.rowRoom } : {}),
+          ...(mc.rowRoom ? { rowRoom: mc.rowRoom.map((px, i) => Math.max(px, roomOf(rows[i + (mc.originRow ?? firstRowIndex + lr) - firstRowIndex]))) } : {}),
         });
         continue;
       }

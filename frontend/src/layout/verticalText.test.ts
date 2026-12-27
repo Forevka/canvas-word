@@ -69,6 +69,13 @@ describe("engine — vertical cell text sizing (w:textDirection)", () => {
     expect(merged.rows.map((r) => Math.round(r.height))).toEqual([38, 38]);
   });
 
+  it("makes a column as wide as the lines of a text that is too long for one", () => {
+    const c = layoutTable(table([[cell("word ".repeat(60).trim(), { textDirection: "btLr" }), cell("alpha")]], "autofitContents")).rows[0]!.cells[0]!;
+    const { lines } = c.blocks[0]!;
+    expect(lines.length).toBeGreaterThan(1);
+    expect(lines.at(-1)!.y + lines.at(-1)!.height).toBeLessThanOrEqual(c.contentClip!.width + 0.5);
+  });
+
   // What was stored before the text was broken to its row has no such mark: nothing of it is cut.
   it.each([["tbRl", undefined], ["btLr", undefined], ["btLr", { value: 20, rule: "atLeast" }]] as const)("keeps all of the text readable in other documents (%s, height %o)", (dir, height) => {
     for (const text of [HEADER, "A longer label that takes several lines", "Two words"]) {
