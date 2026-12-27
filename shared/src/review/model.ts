@@ -104,6 +104,8 @@ export interface Comment {
    *  text carries the "@Display Name" spans; this is the resolved identity list,
    *  drawn from the editor's `knownUsers`. */
   mentions?: UserInfo[];
+  /** Pasted: the one that it is a copy of. The server leaves it what that one says, and the author. */
+  copyOf?: string;
 }
 
 export type ThreadStatus = "open" | "resolved";

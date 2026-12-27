@@ -7,7 +7,7 @@
 import type { Document, DocPosition } from "@cw/shared";
 import { findSdtRanges, sdtAtPosition, setSdtContent, toggleSdtCheckbox } from "./commands";
 import type { Command } from "./state";
-import { caretRect, type CaretRect, type GeoScope } from "../layout/geometry";
+import { caretRect, selectionRects, type CaretRect, type GeoScope } from "../layout/geometry";
 import type { LayoutTree } from "../layout/layoutTree";
 
 export interface SdtPopupDeps {
@@ -34,7 +34,7 @@ export interface SdtPopupController {
   /** Handle a press inside a control: toggles a checkbox immediately, or schedules
    *  the chooser to open after the caret is placed. Returns true if the press was
    *  consumed (checkbox toggle). */
-  handlePress(pos: DocPosition): boolean;
+  handlePress(pos: DocPosition, at?: { pageIndex: number; x: number; y: number }): boolean;
 }
 
 export function createSdtPopup(deps: SdtPopupDeps): SdtPopupController {
@@ -109,16 +109,27 @@ export function createSdtPopup(deps: SdtPopupDeps): SdtPopupController {
     popup = panel;
   };
 
-  const handlePress = (pos: DocPosition): boolean => {
+  /** Whether the press is on what the control shows, and not in the empty space beside it. */
+  const isOn = (id: string, pos: DocPosition, at: { pageIndex: number; x: number; y: number } | undefined): boolean => {
+    const range = findSdtRanges(getDoc(), id).find((r) => r.blockId === pos.blockId && r.start <= pos.offset && pos.offset <= r.end);
+    if (!at || !range) return true;
+    const [anchor, focus] = [range.start, range.end].map((offset) => ({ blockId: range.blockId, offset })) as [DocPosition, DocPosition];
+    const rects = selectionRects(getTree(), { anchor, focus }, scope());
+    return rects.length === 0 || rects.some((r) => r.pageIndex === at.pageIndex && at.x >= r.x - 2 && at.x <= r.x + r.width + 2 && at.y >= r.y && at.y <= r.y + r.height);
+  };
+
+  const handlePress = (pos: DocPosition, at?: { pageIndex: number; x: number; y: number }): boolean => {
     close();
     const doc = getDoc();
     const id = sdtAtPosition(doc, pos);
     const props = id ? doc.sdts?.[id] : undefined;
     if (!id || !props) return false;
     if (props.type === "checkbox") {
+      if (!isOn(id, pos, at)) return false;
       dispatch(toggleSdtCheckbox(id));
       return true; // consume: the click IS the toggle
     }
+    if (props.lockContent) return false;
     if (props.type === "dropDown" || props.type === "comboBox" || props.type === "date") {
       // Open after the controller places the caret (same frame ordering).
       requestAnimationFrame(() => open(id));

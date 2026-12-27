@@ -11,6 +11,11 @@ export interface NoteRefAt {
   id: string;
 }
 
+/** Whether a note came from a .docx ("fn2", or "fn2__2" in a document that had one already). Its text has
+ *  whatever stands between the note's number and its first word. For a note that was made here that is
+ *  a space, which its text doesn't have. */
+export const noteFromFile = (id: string): boolean => /^(?:fn|en)\d/.test(id);
+
 /** Every footnote/endnote reference of one kind in document order, walking body
  *  AND table-cell paragraphs so numbering stays correct wherever a ref lives.
  *  Shared by the insert commands (renumber-on-insert) and `deleteNoteCmd`

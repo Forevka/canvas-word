@@ -9,7 +9,11 @@ import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "./model/defaults";
 import { applyOp, type Op, type SectionGeometry } from "./model/ops";
 import { applyOps } from "./replay";
 import { MISSING_REFERENCE, resolveReferences } from "./references";
+import { defaultStylesheet, type NamedStyle } from "./model/stylesheet";
 import { textOfRuns } from "./model/text";
+import { isKnownTo } from "./older";
+import { completeOp } from "./shareOps";
+import { transformOps } from "./transform";
 import { MIN_PROTOCOL_VERSION, PROTOCOL_VERSION } from "./protocol";
 
 /** The operations of protocol version 1, and all that they said. It is what was released:
@@ -32,7 +36,7 @@ type Version1 = typeof VERSION_1;
 
 /** The operations that came later, and with which version of the protocol. The editor asks
  *  for that version (`serverProtocol`) before it sends one, and docs/PROTOCOL.md lists it. */
-const LATER: Record<Exclude<Op["type"], keyof Version1>, number> = { setWordGoal: 2, setTocList: 2, setWatermark: 2, setSource: 2, setCitationSettings: 2 };
+const LATER: Record<Exclude<Op["type"], keyof Version1>, number> = { setWordGoal: 2, setTocList: 2, setWatermark: 2, setSource: 2, setCitationSettings: 2, setStyle: 2, setDefaultStyle: 2 };
 
 /** Fields that an operation of version 1 has got since. There may be none that says
  *  anything about the document: a version that doesn't know the field carries the operation out
@@ -41,7 +45,7 @@ type NewFields = { [T in keyof Version1]: Exclude<keyof Extract<Op, { type: T }>
 /** Carrying the operation out doesn't need these. `suggestion` and `back` are for the review layer, the others
  *  tell the server how to fit it to others. (With `moved`, comments and bookmarks stay on the block,
  *  too. In a version that doesn't know it, they go to the next one until it loads the document again.) */
-type NotForTheDocument = "breakChanges" | "change" | "changes" | "after" | "before" | "moved" | "index" | "suggestion" | "back";
+type NotForTheDocument = "breakChanges" | "change" | "changes" | "after" | "before" | "moved" | "index" | "suggestion" | "back" | "replaced";
 const noNewFields: [NewFields] extends [never] ? true : NewFields = true;
 
 /** What a document can hold since version 1, by where it is, and what an older version makes
@@ -118,9 +122,10 @@ function released(doc: Document, ops: readonly Op[]): Document {
 const para = (id: string, text: string, fieldId?: string): Paragraph => ({
   kind: "paragraph", id, revision: 0, runs: [{ text, style: { ...DEFAULT_CHAR_STYLE, ...(fieldId ? { fieldId } : {}) } }], style: { ...DEFAULT_PARA_STYLE },
 });
+const mine: NamedStyle = { id: "Mine", name: "Mine", type: "paragraph", char: {}, para: { align: "center" } };
 const document = (): Document => ({
   section: { pageWidthPx: 800, pageHeightPx: 1000, marginPx: { top: 90, right: 90, bottom: 90, left: 90 } },
-  blocks: [para("a", "Introduction"), para("b", "?", "f")], tocInstruction: ' TOC \\o "1-3" ',
+  blocks: [para("a", "Introduction"), para("b", "?", "f")], tocInstruction: ' TOC \\o "1-3" ', stylesheet: defaultStylesheet(),
 });
 
 describe("a version that has been released", () => {
@@ -183,6 +188,8 @@ describe("a version that has been released", () => {
       setWatermark: [{ type: "setWatermark", watermark: { kind: "text", text: "DRAFT", fontFamily: "Arial", color: "#c0c0c0" } }, { type: "setWatermark", watermark: null }],
       setTocList: [{ type: "setTocList", tocId: "l", instruction: ' TOC \\c "Figure" ' }, { type: "setTocList", tocId: "l", instruction: null }],
       setSource: [{ type: "setSource", tag: "Ada20", source: { tag: "Ada20", type: "book", title: "On engines" } }, { type: "setSource", tag: "Ada20", source: null }],
+      setStyle: [{ type: "setStyle", id: "Mine", style: mine }, { type: "setStyle", id: "Mine", style: null, unused: true }],
+      setDefaultStyle: [{ type: "setDefaultStyle", id: "Heading1" }, { type: "setDefaultStyle", id: "Normal" }],
       setCitationSettings: [{ type: "setCitationSettings", settings: { style: "ieee" } }, { type: "setCitationSettings", settings: null }],
     };
     for (const ops of Object.values(later)) {
@@ -190,6 +197,25 @@ describe("a version that has been released", () => {
       expect(applyOps(document(), ops.slice(0, 1))).not.toEqual(document());
       expect(applyOps(document(), ops)).toEqual(document());
     }
+  });
+
+  it("changes a style and takes away those made since, but text keeps its look and what the style was called", () => {
+    const { namedStyle: _, ...plain } = (document().blocks[0] as Paragraph).style;
+    const make: Op[] = [{ type: "setStyle", id: "Mine", style: mine }, { type: "setParaStyle", blockId: "a", patch: { ...plain, align: "center", namedStyle: "Mine" } }];
+    const old = released(document(), make);
+    const redefined = { ...old.stylesheet!, styles: old.stylesheet!.styles.map((s) => (s.id === "Heading1" ? { ...s, name: "Changed" } : s)) };
+    const theirs: Op = { type: "setStylesheet", stylesheet: redefined };
+    const now = applyOps(document(), [...make, theirs]);
+    expect(now.stylesheet!.styles.map((s) => s.name)).toEqual(redefined.styles.map((s) => s.name));
+    expect((now.blocks[0] as Paragraph).style).toMatchObject({ align: "center", namedStyle: "Mine" });
+    // Made at the same time, it stays.
+    expect(applyOps(document(), [theirs, ...transformOps(make, [theirs], "right")]).stylesheet!.styles.map((s) => s.name)).toEqual([...redefined.styles.map((s) => s.name), "Mine"]);
+  });
+
+  it("knows a restyle of only a part of the paragraph", () => {
+    const op = completeOp(document(), { type: "setRuns", blockId: "a", runs: [{ text: "Intro", style: { ...DEFAULT_CHAR_STYLE, bold: true } }, { text: "duction", style: DEFAULT_CHAR_STYLE }] });
+    expect(op).toMatchObject({ range: { start: 0, end: 5 }, runs: [{ text: "Intro" }] });
+    expect(released(document(), [op])).toEqual(applyOps(document(), [op]));
   });
 
   const setup: Op[] = [
@@ -228,4 +254,11 @@ describe("a version that has been released", () => {
     // For this version it is all of the paragraph, also when that was empty for a while.
     expect(reads(applyOps(document(), [...setup, remove(0, 12), insert(0, "Preface")]))).toBe("Preface");
   });
+});
+
+it("is told to load the document anew for every operation that came later, and for no other", () => {
+  const known = (type: string): boolean => isKnownTo(1, { ops: [{ type } as Op] });
+  expect(Object.keys(LATER).filter(known)).toEqual([]);
+  expect(Object.keys(VERSION_1).filter((type) => !known(type))).toEqual([]);
+  expect(isKnownTo(2, { ops: Object.keys(LATER).map((type) => ({ type }) as Op) })).toBe(true);
 });

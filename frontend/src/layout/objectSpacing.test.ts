@@ -25,7 +25,7 @@ const picture = (more: Partial<ImageBlock> = {}): ImageBlock => ({ kind: "image"
 const line = (pt: number, style?: CellBorder["style"]): CellBorder => ({ color: "#000000", widthPx: pt * PX, ...(style ? { style } : {}) });
 const all = (b: CellBorder): Partial<TableCell> => ({ borders: { top: b, right: b, bottom: b, left: b } });
 const cell = (blocks: Block[], more: Partial<TableCell> = {}): TableCell => ({ id: id(), blocks, ...more });
-const table = (rows: TableCell[][], props?: RowProps): TableBlock => ({ kind: "table", id: id(), revision: 0, colFractions: [0.5, 0.5], rows: rows.map((cells) => ({ cells, ...(props ? { props } : {}) })) });
+const table = (rows: TableCell[][], props?: RowProps): TableBlock => ({ kind: "table", id: id(), revision: 0, defaultBorders: {}, colFractions: [0.5, 0.5], rows: rows.map((cells) => ({ cells, ...(props ? { props } : {}) })) });
 const rowsOf = (count: number, more: Partial<TableCell> = {}, text = (): Paragraph => para("x")): TableCell[][] => Array.from({ length: count }, () => [cell([text()], more), cell([para("y")], more)]);
 const layout = (blocks: Block[], more: Partial<Document> = {}): LayoutTree =>
   createLayoutEngine().layout({ section: { pageWidthPx: 11906 / 15, pageHeightPx: 16838 / 15, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } }, blocks, ...more });

@@ -18,7 +18,7 @@ import type {
   TabStop, TextWatermark, TocEntryRef,
 } from "./model/document";
 import type { ListDefinition, ListLevel } from "./model/lists";
-import type { MathEquation, MathNode, MathRow, MathVariant } from "./model/math";
+import type { EmbeddedObject, MathEquation, MathNode, MathRow, MathVariant } from "./model/math";
 import type { DocPosition } from "./model/position";
 import type { NamedStyle, Stylesheet } from "./model/stylesheet";
 import type { TableCondProps, TableStyle } from "./model/tableStyles";
@@ -200,7 +200,8 @@ const mathNodes: Rule<MathNode> = either<MathNode>("type", {
   phantom: shape<Math_<"phantom">>({ type: word, child: mathNode }, { type: always("phantom"), child: noNode }),
   unknown: shape<Math_<"unknown">>({ type: word, omml: text, mathml: text }, { type: always("unknown") }),
 });
-const equation = shape<MathEquation>({ root: row, display: flag }, { root: always<MathRow>({ type: "row", children: [] }), display: no });
+const embedded = shape<EmbeddedObject>({ objectRef: text, widthPx: size, heightPx: size, raisePx: size }, { objectRef: none, widthPx: always(1), heightPx: always(1) });
+const equation = shape<MathEquation>({ root: row, display: flag, object: embedded }, { root: always<MathRow>({ type: "row", children: [] }), display: no });
 
 const charRules: Rules<CharStyle> = {
   fontFamily: text, fontFamilyComplexScript: text, fontFamilyEastAsia: text, lang: shape<RunLang>({ val: text, eastAsia: text, bidi: text }, {}), noProof: flag,
@@ -301,7 +302,10 @@ const geometry = shape<ShapeBlock["geometry"]>(
   { preset: word, adjust: map(size), custom: shape<ShapePath>({ segments: list(segment) }, { segments: always([]) }) },
   { preset: always("rect") },
 );
-const shapeText = shape<NonNullable<ShapeBlock["text"]>>({ blocks: paragraphs }, { blocks: broken(always([])) });
+const shapeText = shape<NonNullable<ShapeBlock["text"]>>(
+  { blocks: paragraphs, insetsPx: shape<NonNullable<NonNullable<ShapeBlock["text"]>["insetsPx"]>>({ left: size, top: size, right: size, bottom: size }, {}), anchor: word },
+  { blocks: broken(always([])) },
+);
 const shapeBlock: Rule<ShapeBlock> = (v, found) => shapes(v, found);
 const group: Rule<ShapeGroup> = shape<ShapeGroup>(
   {
@@ -393,6 +397,7 @@ const contentControl = shape<SdtProps>(
   {
     carried, type: word, alias: text, tag: text, placeholder: flag, listItems: list(shape<{ display: string; value: string }>({ display: text, value: text }, { display: none, value: none })),
     dateFormat: text, checked: flag, checkedSymbol: symbolOf("val"), uncheckedSymbol: symbolOf("val"), lockContent: flag, lockControl: flag,
+    object: shape<NonNullable<SdtProps["object"]>>({ xml: text, parts: carriedParts }, { xml: none, parts: always({}) }),
   },
   { type: always("richText") },
 );
@@ -532,6 +537,8 @@ const ops: { [T in Op["type"]]: Rule<O<T>> } = {
   insertTableColumn: shape<O<"insertTableColumn">>({ type: word, tableId: text, colIndex: number, cells, fractions: list(size) }, { ...inTable, colIndex: open, cells: missing }),
   removeTableColumn: shape<O<"removeTableColumn">>({ type: word, tableId: text, colIndex: number }, { ...inTable, colIndex: open }),
   setStylesheet: shape<O<"setStylesheet">>({ type: word, stylesheet }, { type: missing, stylesheet: missing }),
+  setStyle: shape<O<"setStyle">>({ type: word, id: text, style: orNull(namedStyle), before: text, unused: yes }, { type: missing, id: missing, style: open }),
+  setDefaultStyle: shape<O<"setDefaultStyle">>({ type: word, id: text }, { type: missing, id: missing }),
   setTableStyleSheet: shape<O<"setTableStyleSheet">>({ type: word, tableStyles }, { type: missing, tableStyles: missing }),
   setListDefinition: shape<O<"setListDefinition">>({ type: word, listId: text, def: orNull(listDefinition) }, { type: missing, listId: missing, def: open }),
   setSectionProps: shape<O<"setSectionProps">>(
@@ -550,7 +557,7 @@ const ops: { [T in Op["type"]]: Rule<O<T>> } = {
   setTocList: shape<O<"setTocList">>({ type: word, tocId: text, instruction: orNull(text) }, { type: missing, tocId: missing, instruction: open }),
   setWordGoal: shape<O<"setWordGoal">>({ type: word, words: orNull(number) }, { type: missing, words: open }),
   setBookmark: shape<O<"setBookmark">>({ type: word, name: text, range: orNull(bookmark) }, { type: missing, name: missing, range: open }),
-  setDocument: shape<O<"setDocument">>({ type: word, doc: document }, { type: missing, doc: missing }),
+  setDocument: shape<O<"setDocument">>({ type: word, doc: document, replaced: list(text) }, { type: missing, doc: missing }),
 };
 const knownOp = complete(either<Op>("type", ops));
 /** One of an unknown kind stays: it may come from a later version. */
@@ -563,7 +570,7 @@ const nobody = always<UserInfo>({ id: "", firstName: "", lastName: "" });
 const range = shape<ReviewAnchor>({ start: position, end: position }, { start: always({ blockId: "", offset: 0 }), end: always({ blockId: "", offset: 0 }) });
 const nowhere = always<ReviewAnchor>({ start: { blockId: "", offset: 0 }, end: { blockId: "", offset: 0 } });
 const structural = complete(shape<StructuralChange>({ op, inverse: op, blockId: text, order: number, seam: flag, was: word, beside: shape<NonNullable<StructuralChange["beside"]>>({ above: list(text), below: list(text) }, {}), ends: list(text) }, { op: missing, inverse: missing, blockId: missing }));
-const comment = shape<Comment>({ id: text, author: user, body: runs, createdAt: number, editedAt: number, mentions: list(user) }, { id: none, author: nobody, body: always([]), createdAt: zero });
+const comment = shape<Comment>({ id: text, author: user, body: runs, createdAt: number, editedAt: number, mentions: list(user), copyOf: text }, { id: none, author: nobody, body: always([]), createdAt: zero });
 const thread = shape<CommentThread>({ id: text, anchor: range, lost, status: word, comments: list(comment) }, { id: none, anchor: nowhere, status: always("open"), comments: always([]) });
 const suggestions = shape<Suggestion>(
   {

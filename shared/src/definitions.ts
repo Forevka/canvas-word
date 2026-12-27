@@ -45,6 +45,7 @@ function idsIn(value: unknown, doc: Document, inUse?: () => Ids, lists = true): 
       else if (key === "endnoteRef") add("endnotes", child);
       else if (key === "fieldId") add("fields", child);
       else if (key === "tocId") add("tocs", child);
+      else if (key === "objectRef") add("sdts", child);
       else if ((key === "sdtPath" || key === "newSdtPath") && Array.isArray(child)) for (const id of child) add("sdts", id);
       else visit(child);
     }
@@ -75,6 +76,16 @@ const definition = (doc: Document, kind: Kind, id: string): unknown => {
   const all = doc[kind];
   return all && Object.hasOwn(all, id) ? all[id] : undefined;
 };
+
+/** The definitions that `value` points to. */
+export function definitionsFor(doc: Document, value: unknown): Pick<Document, Kind> {
+  const ids = idsIn(value, doc);
+  const found = KINDS.map((kind) => [kind, [...ids[kind]].flatMap((id) => {
+    const def = definition(doc, kind, id);
+    return def === undefined ? [] : [[id, def]];
+  })] as const);
+  return Object.fromEntries(found.filter(([, all]) => all.length > 0).map(([kind, all]) => [kind, Object.fromEntries(all)]));
+}
 
 /** The document without definitions that neither it nor `others` point to. `allSources`: but
  *  with every source, for somebody who may see them: a list of sources is work of its own. */

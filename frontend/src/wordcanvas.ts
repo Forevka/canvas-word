@@ -80,7 +80,8 @@ export interface WordCanvasOptions {
   saveTracked?: TrackedExport;
   /** Human-readable document name shown in the chrome (top-left of the ribbon,
    *  next to the live save-state indicator). Falls back to the opened .docx
-   *  filename, then "Untitled document". Presentational only. */
+   *  filename, then "Untitled document". Downloads are named after it. Change it later
+   *  with `setDocumentTitle`. */
   documentTitle?: string;
   /** Mount as a view-only viewer: the document renders and stays selectable and
    *  copyable, but the editing chrome is hidden and every mutation is a no-op.
@@ -475,6 +476,11 @@ export class WordCanvas {
     (await this.ready).setKnownUsers(users);
   }
 
+  /** The document has another name now. The next downloads get it. */
+  async setDocumentTitle(title: string): Promise<void> {
+    (await this.ready).setDocumentTitle(title);
+  }
+
   /** Turn spellcheck on with another source, or off with null. */
   async setSpellcheck(spellcheck: SpellcheckOptions | null): Promise<void> {
     (await this.ready).setSpellcheck(spellcheck);
@@ -515,6 +521,11 @@ export class WordCanvas {
    *  the editor isn't focused. */
   getSelection(): DocSelection | null {
     return this.handle?.getSelection() ?? null;
+  }
+
+  /** Put the keyboard into the text: at the caret, or at the start if there is none yet. */
+  async focus(): Promise<void> {
+    (await this.ready).focus();
   }
 
   /** Insert plain text at the caret (replacing any selection). */

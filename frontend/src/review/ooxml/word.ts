@@ -48,6 +48,13 @@ export const del = (text: string, who?: string, date?: string): string => `<w:de
 export const p = (content: string, mark = "", pPr = ""): string => `<w:p>${mark || pPr ? `<w:pPr>${pPr}${mark ? `<w:rPr>${mark}</w:rPr>` : ""}</w:pPr>` : ""}${content}</w:p>`;
 export const MARK_INS = `<w:ins ${by()}/>`;
 export const MARK_DEL = `<w:del ${by()}/>`;
+/** A run with a text box, in the line or beside the text. */
+export const box = (inner: string, inLine = true): string => {
+  const place = `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>`;
+  const [tag, attrs, before, wrap] = inLine ? ["wp:inline", "", "", ""] : ["wp:anchor", ` simplePos="0" relativeHeight="2" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"`, place, `<wp:wrapSquare wrapText="bothSides"/>`];
+  const shape = `<wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2000000" cy="900000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent>${inner}</w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp>`;
+  return `<w:r><w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><${tag} distT="0" distB="0" distL="0" distR="0"${attrs}>${before}<wp:extent cx="2000000" cy="900000"/>${wrap}<wp:docPr id="9" name="Box"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">${shape}</a:graphicData></a:graphic></${tag}></w:drawing></w:r>`;
+};
 export const row = (cells: string[], trPr = ""): string => `<w:tr>${trPr ? `<w:trPr>${trPr}</w:trPr>` : ""}${cells.map((c) => `<w:tc><w:p>${c}</w:p></w:tc>`).join("")}</w:tr>`;
 export const table = (...rows: string[]): string => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>${rows.join("")}</w:tbl>`;
 

@@ -8,8 +8,8 @@ import type { BookmarkRange, DocPosition, DocSelection, GridRect, GridSlot } fro
 import { insertedSpacing, isCollapsed, BAND_CONTAINERS } from "@cw/shared";
 import type { ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
 import { applyOp, sliceRuns, applyStylePatchToRuns, mapTextInRuns, splitRunsAt, normalizeRuns, ptToPx, pxToPt, containerOf, containerBlocks, containerListOf, locateImage, locateEquation, locateShape, locateBlock, tableById, freshId } from "@cw/shared";
-import { inSdt, innermostSdtId, pushSdt, removeSdt, ancestryThrough } from "@cw/shared";
-import { buildTableGrid, cellsInRect, gridOriginOfCell, lineOpFor, linesOf, mergeRows, normalizeRect, rebuildRows, unmergeRows } from "@cw/shared";
+import { inSdt, innermostSdtId, isFormField, pushSdt, removeSdt, ancestryThrough, FORM_BLANK } from "@cw/shared";
+import { buildTableGrid, cellsInRect, gridOriginOfCell, lineOpFor, linesOf, mergeRows, normalizeRect, rebuildRows, unmergeRows, withTableLines } from "@cw/shared";
 import type { CellSelection } from "./state";
 import {
   blockById,
@@ -340,12 +340,69 @@ export function insertText(text: string, origin: TransactionOrigin = "typing"): 
     const op: Op = { type: "insertText", at: base.at, text };
     // A pending toggle at a collapsed caret styles the next typed text.
     const block = blockById(state.doc, base.at.blockId);
-    const inherited = block ? typingStyleAt(block.runs, base.at.offset) : undefined;
+    const inherited = block ? besideForm(state.doc, block, typingStyleAt(block.runs, base.at.offset)) : undefined;
     if (inherited && (state.pendingStyle || styleAtRuns(block!.runs, base.at.offset) !== inherited)) {
       op.style = { ...inherited, ...state.pendingStyle };
     }
     base.ops.push(op);
     return tr(base.ops, caret(base.at.blockId, base.at.offset + text.length), origin);
+  };
+}
+
+/** What is typed right beside a box or a choice of a form isn't in it, nor is what is typed in a
+ *  new paragraph after a text field. */
+function besideForm(doc: EditorState["doc"], p: Paragraph, style: CharStyle | undefined): CharStyle | undefined {
+  const id = style && innermostSdtId(style);
+  const props = id !== undefined ? doc.sdts?.[id] : undefined;
+  if (!isFormField(props) || (props!.type === "plainText" && textOfRuns(p.runs))) return style;
+  return { ...style!, sdtPath: removeSdt(style!.sdtPath, id!) };
+}
+
+/** Whether a place is right before or after a box or a choice of a form, and not in it. */
+export function besideFormChoice(doc: EditorState["doc"], pos: DocPosition): boolean {
+  const id = inlineSdtAtPosition(doc, pos);
+  const props = id ? doc.sdts?.[id] : undefined;
+  if (!isFormField(props) || props!.type === "plainText") return false;
+  return findSdtRanges(doc, id!).some((r) => r.blockId === pos.blockId && (r.start === pos.offset || r.end === pos.offset));
+}
+
+/** The text field of a form that is selected whole: what is typed then goes into it. */
+export function selectedFormField(state: Pick<EditorState, "doc" | "selection">): string | null {
+  const { doc, selection } = state;
+  if (!selection || selection.anchor.blockId !== selection.focus.blockId) return null;
+  const [start, end] = [Math.min(selection.anchor.offset, selection.focus.offset), Math.max(selection.anchor.offset, selection.focus.offset)];
+  const style = styleOfCharAt(blockById(doc, selection.focus.blockId)?.runs ?? [], start);
+  const id = style && innermostSdtId(style);
+  const props = id !== undefined ? doc.sdts?.[id] : undefined;
+  if (!isFormField(props) || props!.type !== "plainText" || props!.lockContent) return null;
+  const ranges = findSdtRanges(doc, id!);
+  return ranges.length === 1 && ranges[0]!.start === start && ranges[0]!.end === end ? id! : null;
+}
+
+/** Enter in a form. A text field can have several paragraphs, as in Word. After one that nobody
+ *  has filled in, and beside a box or a choice, the next paragraph begins. Null: not here. */
+export function splitAtFormField(doc: EditorState["doc"], pos: DocPosition): Command | null {
+  const id = inlineSdtAtPosition(doc, pos);
+  const props = id ? doc.sdts?.[id] : undefined;
+  if (!isFormField(props) || props!.lockContent) return null;
+  if (props!.type !== "plainText") return besideFormChoice(doc, pos) ? splitParagraph() : null;
+  const blank = props!.placeholder ? findSdtRanges(doc, id!).find((r) => r.blockId === pos.blockId) : undefined;
+  return blank ? (state) => splitParagraph()({ ...state, selection: caret(blank.blockId, blank.end) }) : splitParagraph();
+}
+
+/** As `command`, but a text field of a form that would lose all its text is empty then, as in
+ *  Word, and isn't gone. */
+export function keepingFormField(command: Command): Command {
+  return (state) => {
+    const done = command(state);
+    const [op] = done?.ops.length === 1 ? done.ops : [];
+    if (op?.type !== "deleteRange") return done;
+    const style = styleOfCharAt(blockById(state.doc, op.blockId)?.runs ?? [], op.start);
+    const id = style && innermostSdtId(style);
+    if (id === undefined || !isFormField(state.doc.sdts?.[id]) || state.doc.sdts![id]!.type !== "plainText") return done;
+    const [all, more] = findSdtRanges(state.doc, id);
+    if (more || all?.start !== op.start || all.end !== op.end) return done;
+    return setSdtContent(id, FORM_BLANK, { placeholder: true })(state);
   };
 }
 
@@ -1638,9 +1695,9 @@ export function setSdtContent(id: string, text: string, patch: Partial<SdtProps>
         type: "insertText",
         at: { blockId: range.blockId, offset: range.start },
         text,
-        style: { ...base, color: props.placeholder ? "#202124" : base.color, sdtPath: path },
+        style: { ...base, color: props.placeholder && !isFormField(props) ? "#202124" : base.color, sdtPath: path },
       },
-      { type: "setSdtProps", id, props: { ...props, ...patch, placeholder: false } },
+      { type: "setSdtProps", id, props: { ...props, placeholder: false, ...patch } },
     ];
     return tr(ops, caret(range.blockId, range.start + text.length), "command");
   };
@@ -2400,14 +2457,16 @@ export function insertTable(rows: number, cols: number): Command {
         indentLeftPx: 0,
       },
     });
-    return insertBlockAtCaret(state, () => ({
-      kind: "table",
-      id: freshBlockId(),
-      revision: 0,
-      rows: Array.from({ length: rows }, () => ({
-        cells: Array.from({ length: cols }, () => ({ id: freshBlockId(), blocks: [cellPara()] })),
-      })),
-    }));
+    return insertBlockAtCaret(state, () =>
+      withTableLines({
+        kind: "table",
+        id: freshBlockId(),
+        revision: 0,
+        rows: Array.from({ length: rows }, () => ({
+          cells: Array.from({ length: cols }, () => ({ id: freshBlockId(), blocks: [cellPara()] })),
+        })),
+      }),
+    );
   };
 }
 
@@ -2501,7 +2560,11 @@ export function insertTableRowCmd(side: "above" | "below"): Command {
     const lines = linesOf(ctx.table.rows, "row");
     let rowIndex = side === "above" ? slot.originRow : slot.originRow + 1;
     if (side === "below") while (lines[rowIndex]?.every((c, i) => c === lines[rowIndex - 1]![i])) rowIndex++;
-    const [proto, beyond] = side === "above" ? [lines[rowIndex]!, lines[rowIndex - 1]] : [lines[rowIndex - 1]!, lines[rowIndex]];
+    const like = side === "above" ? rowIndex : rowIndex - 1;
+    const [proto, beyond] = [lines[like]!, lines[side === "above" ? like - 1 : rowIndex]];
+    // It leaves out the same columns at its start and end.
+    const gaps = Object.entries(ctx.table.rows[like]!.props?.carried ?? {}).filter(([tag]) => /^w:(?:grid|w)(?:Before|After)$/.test(tag));
+    const props = gaps.length > 0 ? { props: { carried: Object.fromEntries(gaps) } } : {};
     const cells = [...new Set(proto)].map((c): TableCell => {
       const colSpan = proto.filter((x) => x === c).length;
       return { ...emptyCellLike(c), ...(colSpan > 1 ? { colSpan } : {}) };
@@ -2509,7 +2572,7 @@ export function insertTableRowCmd(side: "above" | "below"): Command {
     const ends = proto.filter((c, i) => c !== beyond?.[i]);
     const caretCell = cells[[...new Set(proto)].indexOf(ends.includes(slot.cell) ? slot.cell : ends[0])]!;
     return tr(
-      [lineOpFor(ctx.table, { type: "insertTableRow", tableId: ctx.table.id, rowIndex, row: { cells } })],
+      [lineOpFor(ctx.table, { type: "insertTableRow", tableId: ctx.table.id, rowIndex, row: { cells, ...props } })],
       caret(caretCell.blocks[0]!.id, 0),
       "command",
     );
@@ -2729,6 +2792,13 @@ export interface BorderEdgeFlags {
   insideV?: boolean;
 }
 
+/** Without what a file said of the continued cells of its merged ones: lines set here are for all of them. */
+function withoutContinued(row: TableRow): TableRow {
+  if (row.props?.carried?.["w:tr"] === undefined) return row;
+  const { "w:tr": _, ...carried } = row.props.carried;
+  return { ...row, props: { ...row.props, carried } };
+}
+
 /** Apply (spec) or clear (spec=null) borders on the targeted edges of every cell
  *  in the range. Each cell's physical edge is an OUTER edge when it lies on the
  *  selection perimeter and an INTERIOR edge otherwise, so the same flag set drives
@@ -2738,7 +2808,7 @@ export function setCellsBordersCmd(spec: CellBorder | null, edges: BorderEdgeFla
   return (state) => {
     const found = cellRangeFromState(state, range);
     if (!found) return null;
-    const grid = buildTableGrid(found.table);
+    const grid = buildTableGrid(withTableLines(found.table));
     const rect = normalizeRect(grid, found.rect);
     let changed = false;
     const rows = rebuildRows(grid, (cell, s) => {
@@ -2766,7 +2836,7 @@ export function setCellsBordersCmd(spec: CellBorder | null, edges: BorderEdgeFla
       return { ...cell, borders };
     });
     if (!changed) return null;
-    return tr([structureOp(found.table, rows)], state.selection, "command");
+    return tr([structureOp(found.table, rows.map(withoutContinued))], state.selection, "command");
   };
 }
 
@@ -3546,7 +3616,21 @@ export function setTablePropsAtSelectionCmd(patch: TablePropsPatch): Command {
     if (Object.keys(patch).length === 0) return null;
     const table = tableForPropsEdit(state);
     if (!table) return null;
-    return tr([{ type: "setTableProps", blockId: table.id, patch }], state.selection, "command");
+    if (patch.defaultBorders === undefined) return tr([{ type: "setTableProps", blockId: table.id, patch }], state.selection, "command");
+    // The lines of the whole table are those of its cells too, which are what is shown. A cell
+    // without any says so: one that says nothing may get the grid of a table from before.
+    const of = patch.defaultBorders ?? {};
+    const grid = buildTableGrid(table);
+    const rows = rebuildRows(grid, (cell, s) => {
+      const edges = {
+        top: s.originRow === 0 ? of.top : of.insideH,
+        bottom: s.originRow + s.rowSpan >= grid.rows ? of.bottom : of.insideH,
+        left: s.originCol === 0 ? of.left : of.insideV,
+        right: s.originCol + s.colSpan >= grid.cols ? of.right : of.insideV,
+      };
+      return { ...cell, borders: Object.fromEntries(Object.entries(edges).filter(([, line]) => line)) };
+    });
+    return tr([{ type: "setTableProps", blockId: table.id, patch }, structureOp(table, rows.map(withoutContinued))], state.selection, "command");
   };
 }
 

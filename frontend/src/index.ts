@@ -11,10 +11,11 @@ import type { CommentThread, DocPosition, DocSelection, UserInfo } from "@cw/sha
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
-import { soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes } from "@cw/shared";
-import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
+import { soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, onlyOnce, shareStyles, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes, mapSuggestion, mapThread, type MapPosition } from "@cw/shared";
+import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, withTableLines, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
 import { isBibliography, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
+import { uuid } from "./app/uuid";
 import { createLayoutEngine, rowMargins, type LayoutEngine } from "./layout/engine";
 import {
   caretRect,
@@ -49,6 +50,7 @@ import { createSdtPopup } from "./editor/sdtPopup";
 import { findMatches, type FindQuery, type Match } from "./editor/find";
 import { createCommentController, type CommentDraft } from "./editor/commentController";
 import { createPaintLayer, type RemoteCaret, type PaintLayerOptions, type ReviewDecorations } from "./paint/renderer";
+import { scrollAlong, seenOf, seenOfWindow } from "./paint/intoView";
 import { createChildDocument, type ChildDocument, type StyleContext } from "./child/childDocument";
 export type { ChildDocument, ChildContent, ChildRenderOptions, ChildEditorHandle, StyleContext } from "./child/childDocument";
 import { createSelectionController } from "./input/selectionController";
@@ -58,6 +60,7 @@ import { bandRegionRect, createBandHoverController } from "./input/bandHoverCont
 import { clipOf, createImeProxy, type Clip } from "./input/imeProxy";
 import { createKeymapHandler, inField, type StyleKey } from "./input/keymap";
 import { copyCells, copyRange, type DocFragment, type Flavors } from "./input/clipboard";
+import { putOn, recall, remember, type Copied } from "./input/ownClipboard";
 import { parsePasted, type Pasted } from "./input/pasteHtml";
 import { storeImage, storePasted } from "./input/pasteImages";
 import { insertPasted, pastedImages, plainLines, plainTable } from "./editor/paste";
@@ -83,6 +86,10 @@ const withTableProperties = lazyDialog(() => import("./ui/tableProperties"));
 const withCitationDialogs = lazyDialog(() => import("./ui/citations"));
 const withSdtInspector = lazyDialog(() => import("./ui/sdtInspector"), true);
 const withTocProperties = lazyDialog(() => import("./ui/tocProperties"), true);
+// Ready before somebody copies, as a copy event doesn't wait, or pastes, so that what is typed
+// right after that comes after it.
+let ownClip: typeof import("./input/ownClip") | null = null;
+const loadOwnClip = (): Promise<void> => import("./input/ownClip").then((m) => void (ownClip = m), () => {});
 import { captionSuggestion, equationHasNumber, numberEquationCmd, removeCaptionListCmd, updateCaptionListCmd } from "./editor/referenceCommands";
 import type { StyleManagerHandle } from "./ui/styleManager";
 import type { BorderStyleName, CellTextDir, TablePropertiesHandle } from "./ui/tableProperties";
@@ -175,11 +182,16 @@ import {
   setRowHeightAtSelectionCmd,
   setRowPropsCmd,
   setTablePropsAtSelectionCmd,
+  besideFormChoice,
+  keepingFormField,
+  selectedFormField,
+  splitAtFormField,
 } from "./editor/commands";
 import { citationAtPosition, citationsWithoutSource, citingNow, insertBibliographyCmd, keepingCited, onlyOwnEdits, outsideCitations, removeCitationCmd, setBibliographyCmd, withStyle } from "./editor/citations";
 import type { CitedAtCaret } from "./ui/citationContextToolbar";
 import { firstStyle, type CitationEnv, type CitationsOptions } from "./ui/citations/host";
 import type { SdtType } from "@cw/shared";
+import { mathToPlainText } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import type { CellSelection, Command, EditMode, EditorState, Transaction } from "./editor/state";
 import { UndoManager, type UndoEntry } from "./editor/undo";
@@ -524,6 +536,9 @@ export interface Editor {
    *  `via` is that edit as ops on the current document, for moving the caret, comments
    *  and undo history along. Not recorded, and not undoable here. */
   applyRemote(next: Document, via: Op[]): void;
+  /** A version was restored for this user, and nothing has changed since. `takeBack` undoes
+   *  that (see UndoEntry). */
+  restored(takeBack: (changed: boolean) => void): void;
   /** Upsert a remote collaborator's caret (rebased through edits, rendered with
    *  their name). `selection` null hides their caret. */
   setPeerPresence(siteId: string, user: UserInfo | undefined, selection: DocSelection | null): void;
@@ -611,6 +626,8 @@ export interface EditorOptions {
   onChangeRecorded?: ChangeSink;
   /** Fires whenever the local selection/caret moves (for presence broadcast). */
   onSelectionChange?: (selection: DocSelection | null) => void;
+  /** Fires when what is searched for has been counted again, as after an edit. */
+  onSearchChange?: (state: SearchState) => void;
   /** Request the host's styled hyperlink editor for the current selection (the
    *  same popover the ribbon/context-toolbar use). Lets the right-click menu open
    *  it instead of a native prompt(). `currentUrl` is the existing link, or null
@@ -638,6 +655,8 @@ export interface EditorOptions {
   citations?: CitationsOptions;
   /** Whether what brings sources can be sent on: an older server doesn't know the operations. */
   takesCitations?: () => boolean;
+  /** The same for styles one at a time: an older one gets all of them. */
+  takesStyles?: () => boolean;
   /** Whether others write in the document too, and it can have what this editor isn't given. */
   shared?: () => boolean;
   /** Seed the review overlay (e.g. a layer loaded from the backend). */
@@ -790,6 +809,8 @@ export function createEditor(
   let mode: EditMode = options.mode ?? (options.readonly ? "view" : "edit");
   const allowedModes = options.allowedModes;
   // Editors nested in this one (previews, style samples) share its surfaces.
+  /** They listen to the page, which would keep this editor in memory after it is destroyed. */
+  const children = new Set<ChildDocument>();
   const makeChildEditor: typeof createEditor = (host, childDoc, o) => createEditor(host, childDoc, { ...o, surfaces });
   const readonly = mode === "view";
   // Multiplicative zoom step (toolbar +/- and Ctrl+wheel) — per-instance.
@@ -1234,14 +1255,12 @@ export function createEditor(
       paint.setCaret(null);
       return;
     }
+    const caret = caretRect(tree, selection.focus, scope());
+    const at = caret && paint.caretToContainer(caret);
+    if (at) proxy.moveTo(at.left, at.top, caret.height);
     if (isCollapsed(selection)) {
       paint.setSelectionRects([]);
-      const caret = caretRect(tree, selection.focus, scope());
       paint.setCaret(caret);
-      if (caret) {
-        const at = paint.caretToContainer(caret);
-        if (at) proxy.moveTo(at.left, at.top, caret.height);
-      }
     } else {
       paint.setSelectionRects(selectionRects(tree, selection, scope()));
       paint.setCaret(null); // Word hides the caret while a range is selected
@@ -1367,6 +1386,57 @@ export function createEditor(
     mirror.sync(state());
     notifyChange();
     options.onSelectionChange?.(selection);
+  };
+
+  /** Scrolls to the caret, or the moving end of what is selected, if it can't be seen. For what
+   *  the user does by keyboard; a click or somebody else's edit must not move the page. */
+  const followCaret = (): void => {
+    const caret = selection && caretRect(tree, selection.focus, scope());
+    if (caret) paint.ensureVisible(caret);
+  };
+
+  /** Page Up and Page Down: what is seen goes on by nearly its height, and the caret with it.
+   *  Where there is no text to go to, as between tall pictures, the caret stays behind. */
+  const movePage = (dir: 1 | -1, extend: boolean): void => {
+    const caret = selection && caretRect(tree, selection.focus, scope());
+    const edges = documentEdges(tree, scope());
+    if (!selection || !caret || !edges) return;
+    const { focus, goalX = caret.x } = selection;
+    const moveTo = (to: DocPosition): void => setSelection({ anchor: extend ? selection!.anchor : to, focus: to, goalX });
+    const edge = dir === 1 ? edges.end : edges.start;
+    if (scope()) { // a header or a text box has no pages
+      moveTo(edge);
+      return followCaret();
+    }
+    const placeOf = (at: DocPosition): ReturnType<typeof paint.caretInWindow> => {
+      const rect = caretRect(tree, at);
+      return rect && paint.caretInWindow(rect);
+    };
+    const [was, seen] = [placeOf(focus)!, seenOf(container)];
+    /** How far something is beyond what can be seen, in the direction of the key. */
+    const beyond = (at: { top: number; bottom: number }): number => (dir === 1 ? at.bottom - seen.bottom : seen.top - at.top);
+    const [height, room] = [was.bottom - was.top, seen.bottom - seen.top];
+    const step = Math.max(height, room - 2 * height);
+    // The caret may be out of view, as after pictures: then on from what is seen.
+    const isSeen = was.top >= seen.top && was.bottom <= seen.bottom;
+    const from = isSeen ? was.top : dir === 1 ? seen.top + height : seen.bottom - 2 * height;
+    for (let y = step; y < step + room; y += height) {
+      const pt = paint.clientToPage(was.left, from + dir * y);
+      const to = pt && hitTest(tree, pt.pageIndex, goalX, pt.y);
+      const at = to && placeOf(to);
+      if (!at || "noteId" in (locateParagraph(doc, to!.blockId) ?? {})) continue;
+      if ((isSeen ? comparePositions(tree, to!, focus) : at.top - from) * dir <= 0) continue;
+      if (beyond(at) > room - 2 * height) continue; // something would be passed over
+      moveTo(to!);
+      scrollAlong(container, Math.max(-room, Math.min(room, at.top - from)));
+      return followCaret();
+    }
+    const page = dir === 1 ? tree.pages.at(-1)! : tree.pages[0]!;
+    const y = dir === 1 ? Math.max(0, ...page.blocks.map((b) => b.y + placedHeight(b))) : Math.min(page.heightPx, ...page.blocks.map((b) => b.y));
+    const rest = beyond(paint.caretInWindow({ pageIndex: page.index, x: 0, y, height: 0 })!);
+    if (rest > 1 && scrollAlong(container, dir * Math.min(step, rest + height))) return;
+    const end = placeOf(edge);
+    if (end && end.top >= seen.top && end.bottom <= seen.bottom) moveTo(edge);
   };
 
   /** Set (or clear) the rectangular table-cell selection. Repaints the cell rects
@@ -2233,10 +2303,11 @@ export function createEditor(
    *  only happen when undoing around a collaborator's edit. `cut` gives the suggestions that
    *  they took text from, but for those that the action restores by itself. The last of `applied`,
    *  `numbered`, give the notes their numbers. */
-  const runOps = (ops: Op[], lenient = false, preview = false): { applied: Op[]; inverses: Op[]; cut: (but: ReviewOp[]) => ReviewOp[]; numbered: Op[] } => {
+  const runOps = (ops: Op[], lenient = false, preview = false): { applied: Op[]; inverses: Op[]; cut: (but: ReviewOp[]) => ReviewOp[]; numbered: Op[]; numbering: MapPosition[] } => {
     const [before, reviewBefore] = [doc, review];
     const applied: Op[] = [];
     const inverses: Op[] = [];
+    const moves: MapPosition[] = [];
     const run = (raw: Op): void => {
       const op = unsuggested(completeOp(doc, raw), review, reviewAuthor().id);
       const res = lenient ? tryApplyEdit(doc, op) : applyEdit(doc, op);
@@ -2246,8 +2317,10 @@ export function createEditor(
       rebasePeers(res.mapPosition); // keep peer carets aligned with the edited text
       rebaseReviewLayer(res.mapPosition); // suggestion/comment anchors travel too
       applied.push(op);
+      moves.push(res.mapPosition);
     };
-    ops.forEach(run);
+    for (const op of ops) for (const own of lenient ? onlyOnce(doc, op) : [op]) shareStyles(doc, own, options.takesStyles?.() ?? true).forEach(run);
+    const made = moves.length;
     let numbered: Op[] = [];
     if (!preview && (before.footnotes ?? before.endnotes ?? doc.footnotes ?? doc.endnotes) && withNotes([...applied, ...inverses])) {
       changedNotes = true;
@@ -2260,7 +2333,7 @@ export function createEditor(
       const suggestions = reviewBefore.suggestions.filter((s) => !known.has(s.id));
       return cutBy({ ...reviewBefore, suggestions }, reviewAfter, applied, inverses).map((s) => ({ type: "addSuggestion", s }));
     };
-    return { applied, inverses, cut, numbered };
+    return { applied, inverses, cut, numbered, numbering: moves.slice(made) };
   };
 
   /** The document without the preview currently shown, or null when none is. */
@@ -2289,7 +2362,7 @@ export function createEditor(
   // pass, so per-frame we relayout + repaint + reposition the caret/frame but
   // DEFER the heavy, drag-irrelevant work (search re-run, peer-caret and
   // review-overlay re-measurement) to that final commit.
-  const afterMutation = (selectionAfter: DocSelection | null, transient = false): void => {
+  const afterMutation = (selectionAfter: DocSelection | null, transient = false, isRemote = false): void => {
     const prevSelection = selection;
     relayout();
     selection = selectionAfter;
@@ -2301,7 +2374,7 @@ export function createEditor(
       runSearch(); // live re-search while the find bar is open
       paintSearch();
     }
-    // Only chase the caret into view when the mutation actually MOVED it.
+    // Only chase the caret into view when the user's own mutation actually MOVED it.
     // Edits that leave the caret where it is — e.g. dragging a table column
     // grip, which keeps the selection untouched — must not yank the viewport
     // back to a caret parked on another page (the resize "scroll jump" bug).
@@ -2310,10 +2383,7 @@ export function createEditor(
       !selection ||
       prevSelection.focus.blockId !== selection.focus.blockId ||
       prevSelection.focus.offset !== selection.focus.offset;
-    if (selection && isCollapsed(selection) && caretMoved) {
-      const caret = caretRect(tree, selection.focus, scope());
-      if (caret) paint.ensureVisible(caret);
-    }
+    if (selection && isCollapsed(selection) && caretMoved && !isRemote) followCaret();
     if (!transient) {
       paintRemoteCarets(); // peers' carets re-measured against the new layout
       refreshReviewDecorations(); // suggestion/comment overlays re-measured too
@@ -2328,12 +2398,15 @@ export function createEditor(
    *  interception. Couples the review ops into the undo entry so Ctrl+Z reverses
    *  text + records as one action. Used by the mode-aware commit (after
    *  intercept) and by accept/reject. */
-  const commitCore = (trn: Transaction, reviewOps: ReviewOp[]): void => {
+  const commitCore = (trn: Transaction, unnumbered: ReviewOp[]): void => {
     const selectionBefore = selection;
     const before = doc;
-    const suggestionsBefore = review.suggestions;
+    const { suggestions: suggestionsBefore, threads: threadsBefore } = review;
     if (trn.origin === "transient") previewReview ??= review;
-    const { applied, inverses, cut, numbered } = runOps(trn.ops, false, trn.origin === "transient");
+    const { applied, inverses, cut, numbered, numbering } = runOps(trn.ops, false, trn.origin === "transient");
+    // The numbers of notes can get longer.
+    const reviewOps = numbering.length === 0 ? unnumbered : unnumbered.map((op): ReviewOp =>
+      op.type === "addSuggestion" ? { ...op, s: numbering.reduce(mapSuggestion, op.s) } : op.type === "addThread" ? { ...op, t: numbering.reduce(mapThread, op.t) } : op);
     const selectionAfter = movedBy(numbered, trn.selectionAfter);
     // A preview always reverts itself with another transient edit before the real one
     // is committed; back at the start means it is over.
@@ -2358,7 +2431,8 @@ export function createEditor(
       // The edit may have taken a suggestion's text, and the suggestion with it.
       const id = rop.type === "removeSuggestion" ? rop.id : rop.type === "addSuggestion" ? rop.s.id : undefined;
       const s = id === undefined ? undefined : suggestionsBefore.find((x) => x.id === id);
-      reviewInverses.unshift(s ? { type: "addSuggestion", s } : inverse);
+      const t = rop.type === "addThread" ? threadsBefore.find((x) => x.id === rop.t.id) : undefined; // it was cut, and is moved here
+      reviewInverses.unshift(s ? { type: "addSuggestion", s } : t ? { type: "addThread", t } : inverse);
     }
     if (trn.origin !== "transient" && (trn.ops.length > 0 || reviewOps.length > 0)) {
       undoMgr.record({
@@ -2392,14 +2466,14 @@ export function createEditor(
       // Rewrite destructive edits into non-destructive review records.
       suggestedAt = Math.max(Date.now(), suggestedAt + 1);
       const r = intercept(trn, review, doc, reviewAuthor(), suggestedAt);
-      commitCore(r.core, r.reviewOps);
+      commitCore(r.core, [...r.reviewOps, ...(trn.reviewOps ?? [])]);
       if (r.untracked && !toldUntracked) {
         toldUntracked = true;
         options.onNotice?.("This can't be suggested, so the change was made right away. That goes for formatting of tables and objects too.");
       }
       return;
     }
-    commitCore(trn, []);
+    commitCore(trn, trn.reviewOps ?? []);
   };
 
   const dispatch = (cmd: Command): void => {
@@ -2469,6 +2543,12 @@ export function createEditor(
 
   const undo = (): void => {
     if (!mayReplay(undoMgr.nextUndo)) return;
+    const { takeBack, foreign } = undoMgr.nextUndo ?? {};
+    if (takeBack) {
+      const changed = (foreign?.length ?? 0) > 0;
+      if (!changed) undoMgr.clear();
+      return takeBack(changed);
+    }
     const entry = undoMgr.popUndo();
     if (!entry) return;
     const before = doc;
@@ -2493,9 +2573,10 @@ export function createEditor(
     // Review inverses AFTER the text inverses, so anchors are valid when records
     // are restored (reverse application order — they were unshifted on record).
     // What somebody else deleted and brought back is theirs, and stays: still as a suggestion.
-    const left = new Set(review.suggestions.flatMap((s) => (s.kind === "insert" ? [s.id] : [])));
+    const left = new Set(review.suggestions.flatMap((s) => (s.kind === "insert" && blockById(doc, s.anchor.start.blockId) ? [s.id] : [])));
     replayReview(entry.reviewInverses?.filter((op) => op.type !== "removeSuggestion" || !left.has(op.id)), entry.reviewOps);
     afterMutation(fitSelection(entry.selectionBefore));
+    followCaret();
   };
 
   const redo = (): void => {
@@ -2509,6 +2590,7 @@ export function createEditor(
     recorder.record([...definitionOps(before, [applied, entry.reviewOps]), ...applied], "redo", entry.selectionAfter, Date.now());
     replayReview(entry.reviewOps, entry.reviewInverses);
     afterMutation(fitSelection(entry.selectionAfter));
+    followCaret();
   };
 
   const applyRemote = (next: Document, via: Op[]): void => {
@@ -2523,7 +2605,8 @@ export function createEditor(
       rebaseReviewLayer(res.mapPosition); // remote insert shifts everyone's pins
       if (sel) sel = { ...sel, anchor: res.mapPosition(sel.anchor), focus: res.mapPosition(sel.focus) };
     }
-    undoMgr.rebase(via);
+    if (via.some((op) => op.type === "setDocument")) undoMgr.clear();
+    else undoMgr.rebase(via);
     doc = adoptDocument(before, soundDocument(next));
     // Of two who changed notes at once, each has numbered them without the other's.
     if (changedNotes && mode !== "view" && via.some((op) => op.type !== "insertText" || withNotes([op]))) {
@@ -2535,7 +2618,12 @@ export function createEditor(
       }
     }
     if (via.length > 0) notifyReviewChanged();
-    if (doc !== before || via.length > 0) afterMutation(fitSelection(sel));
+    if (doc !== before || via.length > 0) afterMutation(fitSelection(sel), false, true);
+  };
+
+  const restored = (takeBack: (changed: boolean) => void): void => {
+    undoMgr.record({ ops: [], inverseOps: [], selectionBefore: null, selectionAfter: null, origin: "command", time: Date.now(), takeBack });
+    notifyChange();
   };
 
   // ---- review actions (track changes + comments) --------------------------
@@ -2762,20 +2850,24 @@ export function createEditor(
     dispatch,
     focusProxy: () => proxy.focus(),
   });
-  container.addEventListener("mousedown", () => sdtPopupCtl.close());
+  const closeSdtPopup = (): void => sdtPopupCtl.close();
+  container.addEventListener("mousedown", closeSdtPopup);
 
   const insertWithAutoCorrect = (data: string): void => {
     const sdt = sdtAtCaret();
     if (sdt) {
       const { id, props } = sdt;
       // Not text-editable: locked content, pure dropdowns, checkboxes.
-      if (props.lockContent || props.type === "dropDown" || props.type === "checkbox") return;
+      const beside = selection && isCollapsed(selection) && besideFormChoice(doc, selection.focus);
+      if (!beside && (props.lockContent || props.type === "dropDown" || props.type === "checkbox")) return;
       if (props.placeholder) {
         // First keystroke replaces the gray prompt with real content.
         dispatch(setSdtContent(id, data));
         return;
       }
     }
+    const field = selectedFormField({ doc, selection });
+    if (field) return dispatch(setSdtContent(field, data));
     const typing = data.length === 1 && selection && isCollapsed(selection) && !cellSelection;
     dispatch(insertText(data));
     if (typing && selection) dispatch(autoformat(data, selection.focus, (rule) => isAutoformatOn(rule) && (!sdt || !STRUCTURAL.has(rule))));
@@ -2841,6 +2933,8 @@ export function createEditor(
       return scopes.length > 0 ? scopes.flatMap((sc) => selectionRects(tree, range, sc)) : selectionRects(tree, range);
     });
     paint.setSearchRects(rects);
+    matchIndex = Math.min(matchIndex, matches.length - 1);
+    options.onSearchChange?.(searchState());
   };
 
   const searchState = (): SearchState => ({ index: matchIndex + 1, total: matches.length });
@@ -3007,11 +3101,13 @@ export function createEditor(
     onInsertText: (text) => insertWithAutoCorrect(text),
     onDeleteBackward: (by) => {
       if (sdtBlocksEdit()) return;
-      dispatch(deleteBackward(by));
+      dispatch(keepingFormField(deleteBackward(by)));
+      followCaret(); // it may stay where it is, as after Delete
     },
     onDeleteForward: (by) => {
       if (sdtBlocksEdit()) return;
-      dispatch(deleteForward(by));
+      dispatch(keepingFormField(deleteForward(by)));
+      followCaret();
     },
     onSplitParagraph: () => {
       // Only INLINE controls block Enter (they can't span a paragraph break).
@@ -3019,12 +3115,16 @@ export function createEditor(
       // paragraphs (Word's behaviour), so Enter splits and the new paragraph
       // stays inside the control — see splitParagraph / the splitParagraph op.
       const focus = selection?.focus;
-      if (focus && inlineSdtAtPosition(doc, focus)) return;
+      if (focus && inlineSdtAtPosition(doc, focus)) {
+        const split = splitAtFormField(doc, focus);
+        if (split) dispatch(split);
+        return;
+      }
       const at = selection && isCollapsed(selection) ? selection.focus : null;
       dispatch(splitParagraph());
       if (at) dispatch(autoformat("\n", at, isAutoformatOn));
     },
-    onPaste: (clip) => pasteClip(clip),
+    onPaste: (clip) => (lateCopy && !clip.own ? void lateCopy.then(() => pasteClip({ ...clip, own: recall(clip.text) })) : pasteClip(clip)),
     onCompositionStart,
     onCompositionUpdate,
     onCompositionEnd,
@@ -3033,6 +3133,7 @@ export function createEditor(
   const mirror = createA11yMirror(proxy.el);
   // Somebody who comes here by keyboard needs a caret to move. After a moment, because a
   // click places its own.
+  proxy.el.addEventListener("focus", () => void loadOwnClip(), { once: true });
   proxy.el.addEventListener("focus", () =>
     setTimeout(() => {
       if (selection || selectedObject || cellSelection || activeStory || !proxy.hasFocus()) return;
@@ -3053,7 +3154,10 @@ export function createEditor(
     getGridSpacing: () => paint.getGridSpacing(),
     isSnapToGrid: () => paint.getSnapToGrid(),
     focusProxy: () => proxy.focus(),
-    onDeleteSelection: () => dispatch(deleteBackward()),
+    onDeleteSelection: () => {
+      dispatch(keepingFormField(deleteBackward()));
+      followCaret();
+    },
     getStory: () => activeStory,
     setStory,
     decorationAt: (x, y) => paint.decorationAt(x, y),
@@ -3111,6 +3215,8 @@ export function createEditor(
       if (!transient && shp?.anchor) mirror.announce(describeShapeMoved(shp, ox, oy));
     },
     onTab: tabInTable,
+    followCaret,
+    movePage,
     say: (message) => mirror.announce(message),
     ...(options.onFocusToolbar ? { focusToolbar: options.onFocusToolbar } : {}),
     onSdtPress: sdtPopupCtl.handlePress,
@@ -3232,7 +3338,7 @@ export function createEditor(
 
   // The clipboard flavors for the active selection: a rectangular cell selection
   // serializes as an HTML table + tab-separated text; otherwise the text range.
-  const clipboardPayload = (cut = false): Flavors | null => {
+  const clipboardPayload = (cut = false): Copied | null => {
     let copied: Flavors | null;
     if (cellSelection) {
       const { tableId, anchor: a, focus: f } = cellSelection;
@@ -3242,14 +3348,54 @@ export function createEditor(
       const pages = new Map(tree.pages.flatMap((p) => p.blocks.flatMap((b) => (b.toc ? [[b.blockId, b.toc.numText] as const] : []))));
       copied = o && copyRange(doc, review, o[0], o[1], pages);
     }
-    if (cut && copied?.hidden && mode === "edit" && !sdtBlocksEdit()) options.onNotice?.("Hidden text was cut as well, but it isn't copied. Undo brings it back.");
-    return copied;
+    if (!copied) return null;
+    const own = ownPayload(cut);
+    const all = { ...copied, own: own() };
+    lateCopy = ownClip ? null : loadOwnClip().then(() => void (all.own = own()));
+    remember(all);
+    if (cut && copied.hidden && mode === "edit" && !sdtBlocksEdit()) {
+      const tell = (): void => void (all.own || options.onNotice?.("Hidden text was cut as well, but it isn't copied. Undo brings it back."));
+      if (lateCopy) void lateCopy.then(tell);
+      else tell();
+    }
+    return all;
   };
+  /** The last copy was made before our own type could be loaded, and is on the clipboard without it. */
+  let lateCopy: Promise<void> | null = null;
+  /** What is selected now, for our own type. */
+  const ownPayload = (cut: boolean): (() => string | null) => {
+    const [of, layer, cells, o] = [doc, review, cellSelection, orderedSelection()];
+    return () => {
+      const table = cells && findTableById(of, cells.tableId)?.table;
+      const excerpt = cells
+        ? table && ownClip?.excerptOfCells(of, layer, table, { r0: cells.anchor.row, c0: cells.anchor.col, r1: cells.focus.row, c1: cells.focus.col })
+        : o && ownClip?.excerptOf(of, layer, o[0], o[1]);
+      return (excerpt && ownClip?.writeOwn({ ...excerpt, ...(cut ? { cut } : {}) }, clipSource)) || null;
+    };
+  };
+  /** What says that something copied is from this document, also in another tab. */
+  const clipSource = options.docId ?? uuid();
 
   const copySelection = async (cut = false): Promise<void> => {
     const payload = clipboardPayload(cut);
     if (!payload) return;
+    if (lateCopy) await lateCopy;
     const { html, text } = payload;
+    // Only a copy event takes our own type.
+    let done = false;
+    const onCopyEvent = (ev: ClipboardEvent): void => {
+      putOn(ev.clipboardData, payload);
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      done = true;
+    };
+    document.addEventListener("copy", onCopyEvent, true);
+    try {
+      done = document.execCommand?.("copy") === true && done;
+    } finally {
+      document.removeEventListener("copy", onCopyEvent, true);
+    }
+    if (done) return;
     try {
       await navigator.clipboard.write([
         new ClipboardItem({
@@ -3289,6 +3435,26 @@ export function createEditor(
     if (blocks.length > 0) paste({ blocks, lists: [], inline: false, missingImages: 0 });
   };
 
+  const tellMissing = (missing: number): void => {
+    if (missing > 0) options.onNotice?.(missing === 1 ? "A picture was left out. Copy the picture itself to paste it." : `${missing} pictures were left out. Copy a picture itself to paste it.`);
+  };
+
+  /** What an editor copied, with all that belongs to it. False if that can't stand at the caret. */
+  const pasteOwn = (data: string): Promise<boolean> | boolean => {
+    if (!ownClip) return loadOwnClip().then(() => !!ownClip && pasteOwn(data));
+    const { imagesOf, insertExcerpt, readOwn, storeOwn } = ownClip;
+    const clip = readOwn(data);
+    if (!clip || (selection && inlineSdtAtPosition(doc, selection.focus))) return false;
+    const put = (missing: number): boolean => {
+      const trn = insertExcerpt(clip.excerpt, { review, same: clip.from === clipSource, author: options.shared?.() ? reviewAuthor() : undefined, citations: takesCitations(), captionLists: options.takesCaptionLists?.() !== false })(state());
+      if (!trn) return false;
+      commit(trn);
+      tellMissing(missing);
+      return true;
+    };
+    return imagesOf(clip.excerpt).length === 0 ? put(0) : storeOwn(clip, doc).then(put);
+  };
+
   const pasteClip = (clip: Clip, plain = false): void => {
     if (mode === "view" || sdtBlocksEdit()) return;
     const { text } = clip;
@@ -3305,6 +3471,10 @@ export function createEditor(
     const url = text ? linkOf(text.trim()) : null;
     if (url && !plain && selection && !isCollapsed(selection) && selection.anchor.blockId === selection.focus.blockId) return dispatch(setLinkCmd(url));
 
+    const own = !plain && clip.own ? pasteOwn(clip.own) : false;
+    if (own === true) return;
+    if (own) return void own.then((done) => done || pasteClip({ ...clip, own: null }));
+
     const pasted = !plain && clip.html ? parsePasted(clip.html) : null;
     const pictures = plain ? [] : clip.files.filter((f) => f.type.startsWith("image/"));
     // A picture copied in a browser comes both as itself and as HTML with its address;
@@ -3314,18 +3484,15 @@ export function createEditor(
       if (text) pastePlain(text);
       return;
     }
-    const tell = (missing: number): void => {
-      if (missing > 0) options.onNotice?.(missing === 1 ? "A picture was left out. Copy the picture itself to paste it." : `${missing} pictures were left out. Copy a picture itself to paste it.`);
-    };
     const images = pastedImages(pasted);
     if (images.length === 0) {
       paste(pasted);
-      tell(pasted.missingImages);
+      tellMissing(pasted.missingImages);
       return;
     }
     void storePasted(images).then((unreadable) => {
       paste(pasted);
-      tell(pasted.missingImages + unreadable);
+      tellMissing(pasted.missingImages + unreadable);
     });
   };
 
@@ -3352,7 +3519,7 @@ export function createEditor(
         return; // clipboard read blocked
       }
     }
-    pasteClip(clip, plain);
+    pasteClip({ ...clip, own: recall(clip.text) }, plain);
   };
 
   // ---- dropping files and text ----------------------------------------------
@@ -3723,7 +3890,7 @@ export function createEditor(
     if (!captured) return;
     const found = findTableById(doc, captured.tableId);
     if (!found) return;
-    const grid = buildTableGrid(found.table);
+    const grid = buildTableGrid(withTableLines(found.table));
     const rect = normalizeRect(grid, {
       r0: captured.anchor.row,
       c0: captured.anchor.col,
@@ -3753,7 +3920,7 @@ export function createEditor(
         cantSplit: anchorRow?.props?.cantSplit ?? false,
         repeatHeader: anchorRow?.props?.repeatHeader ?? false,
         tableIndentPx: found.table.indentPx ?? 0,
-        hasTableDefaultBorders: !!found.table.defaultBorders,
+        hasTableDefaultBorders: !!withTableLines(found.table).defaultBorders,
         tableDefaultShading: found.table.defaultShading ?? null,
         tableDefaultCellMargin: found.table.defaultCellMargin ?? null,
       },
@@ -4093,7 +4260,8 @@ export function createEditor(
         const off = eqInline.start;
         const blockId = eqInline.blockId;
         const equation = eqStyle.equation;
-        entries.push(
+        if (equation.object) entries.push(sep, item(`Delete ${mathToPlainText(equation.root)}`, () => dispatch(removeInlineEquationCmd(blockId, off)), { danger: true }));
+        else entries.push(
           sep,
           item("Edit Equation…", () =>
             withEquationEditor(({ showEquationEditor, equationToMathmlString }) =>
@@ -4721,6 +4889,7 @@ export function createEditor(
       const rect = bandRegionRect(pg, band);
       const pos = hitTest(tree, pageIndex, rect.x + 1, rect.y + 1, scope());
       if (pos) setSelection({ anchor: pos, focus: pos });
+      followCaret();
     }
     proxy.focus();
   };
@@ -4815,32 +4984,28 @@ export function createEditor(
 
   // Ctrl/Cmd + wheel zooms (Word/browser convention), anchored on the cursor so
   // the point under the pointer stays put across the zoom.
-  container.addEventListener(
-    "wheel",
-    (ev: WheelEvent) => {
-      if (!ev.ctrlKey && !ev.metaKey) return;
-      ev.preventDefault();
-      applyZoom(paint.getZoom() * (ev.deltaY < 0 ? zoomStep : 1 / zoomStep), ev.clientY);
-    },
-    { passive: false },
-  );
-
-  // Soft keyboard: when it opens, the VISUAL viewport shrinks but the document's
-  // native scroll doesn't know the caret is now behind it. On a visualViewport
-  // resize/scroll, re-center a focused, collapsed caret so it stays readable
-  // above the keyboard. (Android resizes the layout viewport so centering is
-  // exact; iOS overlays the keyboard, where centering keeps the caret in the
-  // upper half, clear of a typical keyboard.)
-  const vv = window.visualViewport;
-  const onViewportChange = (): void => {
-    if (!proxy.hasFocus() || !selection || !isCollapsed(selection)) return;
-    const caret = caretRect(tree, selection.focus, scope());
-    if (caret) paint.ensureVisible(caret, "center");
+  const onWheel = (ev: WheelEvent): void => {
+    if (!ev.ctrlKey && !ev.metaKey) return;
+    ev.preventDefault();
+    applyZoom(paint.getZoom() * (ev.deltaY < 0 ? zoomStep : 1 / zoomStep), ev.clientY);
   };
-  if (vv) {
-    vv.addEventListener("resize", onViewportChange);
-    vv.addEventListener("scroll", onViewportChange);
-  }
+  container.addEventListener("wheel", onWheel, { passive: false });
+
+  // A phone's keyboard only covers the page: the window stays as large, and what is seen of it
+  // gets smaller. If the caret was in view, it stays so, and the end of the document has room to
+  // come out from under it.
+  const vv = window.visualViewport;
+  let seen = seenOfWindow();
+  const onViewportResize = (): void => {
+    const was = seen;
+    seen = seenOfWindow();
+    const covered = Math.min(container.getBoundingClientRect().bottom, document.documentElement.clientHeight) - seen.bottom;
+    container.style.paddingBottom = vv!.scale < 1.01 && covered > 1 ? `${Math.round(covered)}px` : "";
+    const caret = selection && caretRect(tree, selection.focus, scope());
+    const at = caret && paint.caretInWindow(caret);
+    if (at && proxy.hasFocus() && seen.bottom - seen.top < was.bottom - was.top && at.top >= was.top && at.bottom <= was.bottom) paint.ensureVisible(caret);
+  };
+  vv?.addEventListener("resize", onViewportResize);
 
   // Pinch-to-zoom (touch): two fingers zoom the DOCUMENT through the same
   // anchor-aware applyZoom the wheel uses — not the browser chrome (#app has
@@ -4925,13 +5090,22 @@ export function createEditor(
     },
     getDocumentPages: ownPages,
     getStyleContext,
-    createChild: (): ChildDocument =>
-      createChildDocument({
+    createChild: (): ChildDocument => {
+      const child = createChildDocument({
         getStyleContext,
         makeEditor: makeChildEditor,
         ...(options.theme ? { theme: options.theme } : {}),
         ...(options.behavior ? { behavior: options.behavior } : {}),
-      }),
+      });
+      children.add(child);
+      return {
+        ...child,
+        destroy: () => {
+          children.delete(child);
+          child.destroy();
+        },
+      };
+    },
     getSelectedObject(): string | null {
       return selectedObject;
     },
@@ -4957,6 +5131,7 @@ export function createEditor(
       return recorder.head();
     },
     applyRemote,
+    restored,
     setPeerPresence,
     removePeer,
     isReadonly: (): boolean => mode === "view",
@@ -5295,12 +5470,15 @@ export function createEditor(
     canRedo: (): boolean => mayReplay(undoMgr.nextRedo) && undoMgr.canRedo,
     destroy(): void {
       destroyed = true;
+      for (const child of children) child.destroy();
       remoteReview.stop();
       cancelFormatPainter();
       searchClear();
       closeContextMenu();
       sdtInspector?.close();
       tableProps?.close();
+      container.removeEventListener("mousedown", closeSdtPopup);
+      container.removeEventListener("wheel", onWheel);
       container.removeEventListener("keydown", keymapHandler);
       container.removeEventListener("keydown", onCropKeyCapture, true);
       container.removeEventListener("contextmenu", onContextMenu);
@@ -5312,10 +5490,7 @@ export function createEditor(
         cancelAnimationFrame(sdtHoverRaf);
         sdtHoverRaf = null;
       }
-      if (vv) {
-        vv.removeEventListener("resize", onViewportChange);
-        vv.removeEventListener("scroll", onViewportChange);
-      }
+      vv?.removeEventListener("resize", onViewportResize);
       if (pinchRaf !== null) cancelAnimationFrame(pinchRaf);
       container.removeEventListener("pointerdown", onPinchDown);
       container.removeEventListener("pointermove", onPinchMove);

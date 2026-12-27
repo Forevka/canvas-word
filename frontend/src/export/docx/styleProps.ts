@@ -224,7 +224,7 @@ export function partialRPrXml(c: Partial<CharStyle>, kept: string[] = []): strin
   if (rFonts && kept.length > 0) {
     const own = rFonts.slice("<w:rFonts".length, -"/>".length);
     const said = [...own.matchAll(/ (w:\w+)=/g)].flatMap(([, name]) => [name, name === "w:cs" ? "w:cstheme" : `${name}Theme`]);
-    out.push(...kept.map((x) => (x.startsWith("<w:rFonts") ? x.replace(/ (w:\w+)="[^"]*"/g, (at, name: string) => (said.includes(name) ? "" : at)).replace(/\s*\/>$/, `${own}/>`) : x)));
+    out.push(...kept.map((x) => (x.startsWith("<w:rFonts") ? x.replace(/ (w:\w+)="[^"]*"/g, (at, name: string) => (said.includes(name) ? "" : at)).replace(/\s*\/>$/, () => `${own}/>`) : x)));
   } else out.push(...kept, ...(rFonts ? [rFonts] : []));
   if (c.bold !== undefined) for (const tag of ["w:b", "w:bCs"]) out.push(el(tag, { "w:val": c.bold ? "1" : "0" }));
   if (c.italic !== undefined) for (const tag of ["w:i", "w:iCs"]) out.push(el(tag, { "w:val": c.italic ? "1" : "0" }));

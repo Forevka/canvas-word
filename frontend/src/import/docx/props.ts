@@ -110,7 +110,7 @@ export function decodeRunProps(rPr: XmlNode): IRRunProps {
     const raw = attr(w, "w:val");
     if (raw !== undefined) {
       const pct = Number(raw.replace("%", ""));
-      if (Number.isFinite(pct) && pct > 0) props.widthScalePct = pct;
+      if (Number.isFinite(pct) && pct > 0) props.widthScalePct = Math.min(600, Math.max(1, pct));
     }
   }
   const em = bagVal(bag, "w:em");

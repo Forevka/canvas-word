@@ -194,6 +194,19 @@ export type MathNode =
 export interface MathEquation {
   root: MathRow;
   display: boolean;
+  /** This is an object of another program in a Word file, such as a formula of MathType. It can't
+   *  be shown or edited: a box as large as it has the text of `root`, which says what it is. */
+  object?: EmbeddedObject;
+}
+
+export interface EmbeddedObject {
+  /** The key in `Document.sdts` of what the file has for it (`SdtProps.object`). It is not in the
+   *  run, which is copied with every edit of its paragraph. */
+  objectRef: string;
+  widthPx: number;
+  heightPx: number;
+  /** How far its lower edge is above the baseline; below it if negative (w:position). */
+  raisePx?: number;
 }
 
 // ── Constructors / guards ────────────────────────────────────────────────────

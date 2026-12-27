@@ -143,6 +143,16 @@ describe("compareDocuments", () => {
     expect(Object.keys(res.doc.footnotes!)).toHaveLength(3);
   });
 
+  it("doesn't call the space a change that follows the number in a note from a file", () => {
+    const make = (id: string, text: string | Run[]): Document => doc([p([run("Alpha"), run("1", { footnoteRef: id })])], { footnotes: { [id]: [p(text)] } });
+    const [own, file] = [make("fn_a", [run("See annex A.", { bold: true })]), make("fn2", [run(" "), run("See annex A.", { bold: true })])];
+    expect(compareDocuments(own, file).changes).toEqual([]);
+    expect(compareDocuments(file, own).changes).toEqual([]);
+    expect(compareDocuments(own, make("fn2", " See annex B.")).changes.map(say)).toContain('footnote: replace "A" "B"');
+    expect(compareDocuments(make("fn2", "See annex A."), make("fn3", " See annex A.")).changes).toHaveLength(1);
+    expect(own.footnotes!["fn_a"]![0]!.runs[0]!.text).toBe("See annex A.");
+  });
+
   it("keeps a list one list, and says if a paragraph left it", () => {
     const list = { id: "l", levels: [{ format: "decimal" as const, text: "%1.", indentLeftPx: 24, hangingPx: 22, start: 1 }] };
     const item = (t: string): Paragraph => p(t, { list: { listId: "l", level: 0 } });

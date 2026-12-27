@@ -19,6 +19,10 @@ const p = (id: string, text: string, style: Partial<ParaStyle> = {}): Paragraph 
   ({ kind: "paragraph", id, revision: 0, runs: [{ text, style: { ...DEFAULT_CHAR_STYLE } }], style: { ...DEFAULT_PARA_STYLE, ...style } });
 const table = (id: string, cells: Block[][]): TableBlock =>
   ({ kind: "table", id, revision: 0, colFractions: cells.map(() => 1 / cells.length), rows: [{ cells: cells.map((blocks) => ({ colSpan: 1, blocks })) }] }) as unknown as TableBlock;
+const rows = (id: string): TableBlock => ({
+  kind: "table", id, revision: 0, colFractions: [0.5, 0.5],
+  rows: [0, 1, 2].map((r) => ({ cells: [0, 1].map((c) => ({ id: `${id}-${r}${c}`, blocks: [p(`${id}x${r}${c}`, `in ${r}${c}`), p(`${id}y${r}${c}`, `and ${r}${c}`)] })) })),
+}) as unknown as TableBlock;
 const picture = (id: string): Block => ({ kind: "image", id, revision: 0, src: "data:,", widthPx: 80, heightPx: 40, align: "left" }) as unknown as Block;
 const docOf = (blocks: Block[], more: Partial<Document> = {}): Document =>
   ({ section: { pageWidthPx: 600, pageHeightPx: 500, marginPx: { top: 50, right: 50, bottom: 50, left: 50 } }, blocks, ...more }) as Document;
@@ -134,6 +138,18 @@ describe("what suggestions have deleted", () => {
     expect(s.view.changed(s.doc, s.review)).toBe(true);
   });
 
+  it("isn't worked out anew for text far from a joined paragraph in a row that was away", () => {
+    const s = new Shown(docOf([rows("t"), p("a", "a"), p("b", "b"), p("c", "c")])).join("tx21");
+    s.select(["tx21", 0]).run(deleteTableRowCmd());
+    s.settle(s.review.suggestions.find((x) => x.structural?.op.type === "removeTableRow")!.id, rejectSuggestion);
+    void s.tree;
+    s.select(["c", 1]).run(insertText(" far"));
+    expect(s.view.changed(s.doc, s.review)).toBe(false);
+    s.select(["tx21", 2]).run(insertText("ner"));
+    expect(s.view.changed(s.doc, s.review)).toBe(true);
+    expect(read(s.tree)).toBe(read(createLayoutEngine().layout(s.doc, undefined, { arrange: createDeletedView().of(s.doc, s.review) })));
+  });
+
   it("isn't counted in lists", () => {
     const list = (id: string): Paragraph => p(id, id, { list: { listId: "l", level: 0 } });
     const s = new Shown(docOf(["a", "b", "c", "d"].map(list), { lists: { l: { id: "l", levels: [{ format: "decimal", text: "%1.", start: 1, indentLeftPx: 24, hangingPx: 24 }] } } as never })).cut(["b", 0], ["c", 0]);
@@ -243,6 +259,27 @@ describe("what suggestions have deleted", () => {
       expect(hitTestCell(tree, 0, row!.x + 5, last.y + 5)).toEqual({ tableId: "t", row: 1, col: 0 });
       expect(hitTestRowBoundary(tree, 0, row!.x + 5, last.y + last.height)!.rowIndex).toBe(1);
       expect(decorate(s.review, tree).changeBars).toHaveLength(1);
+    });
+
+    it("are divided at the end of a page, and so are those below them", () => {
+      const long = (name: string): string => Array.from({ length: 200 }, (_, i) => `${name}${i}`).join(" ");
+      const table = grid("t", [[["a1"], ["b1"], ["c1"]], [["a2"], ["b2"], ["c2"]], [["a3"], ["b3"], ["c3"]]]);
+      const divided: string[] = [];
+      for (const [row, name] of [[1, "a2"], [2, "a3"]] as const) {
+        for (let above = 0; above < 60; above += 4) {
+          const s = new Shown(docOf([...Array.from({ length: above }, (_, i) => p(`p${i}`, "above")), { ...table, rows: table.rows.map((r, i) => (i === row ? { cells: [{ ...r.cells[0]!, blocks: [p(name, long(name))] }, ...r.cells.slice(1)] } : r)) }, p("b", "under")]));
+          s.select(["b2", 0]).run(deleteTableRowCmd());
+          const { tree } = s;
+          const on = tree.pages.flatMap((page) => ((row === 1 ? page.struck : page.blocks) ?? []).flatMap((b) => (b.table?.rows ?? []).flatMap((r) => r.cells.flatMap((c) => c.blocks.filter((x) => x.blockId.endsWith(name)).map((x) => ({ page: page.index, r, c, text: linesOf(x) }))))));
+          expect(on.map((x) => x.text).join("").replace(/\s/g, "")).toBe(long(name).replace(/\s/g, ""));
+          if (on.length < 2) continue;
+          divided.push(name);
+          for (const { page, r, c } of on) expect(hitTestCell(tree, page, c.x + 5, r.y + 5)).toEqual(row === 1 ? null : { tableId: "t", row: 1, col: 0 });
+          const { page, r, c } = on.at(-1)!;
+          if (row === 2) expect(hitTestRowBoundary(tree, page, c.x + 40, r.y + r.height)).toMatchObject({ rowIndex: 1, rowTop: r.y - on.slice(0, -1).reduce((h, x) => h + x.r.height, 0) });
+        }
+      }
+      expect(new Set(divided)).toEqual(new Set(["a2", "a3"]));
     });
 
     it("go when that is accepted, and what is typed in the others is there", () => {
@@ -433,10 +470,6 @@ describe("what suggestions have deleted", () => {
     };
     const textsIn = (blocks: readonly Block[]): string =>
       blocks.map((b) => (b.kind === "paragraph" ? textOfRuns(b.runs) : b.kind === "table" ? `<${b.rows.map((r) => r.cells.map((c) => textsIn(c.blocks)).join("|")).join("||")}>` : b.kind)).join("/");
-    const rows = (id: string): TableBlock => ({
-      kind: "table", id, revision: 0, colFractions: [0.5, 0.5],
-      rows: [0, 1, 2].map((r) => ({ cells: [0, 1].map((c) => ({ id: `${id}-${r}${c}`, blocks: [p(`${id}x${r}${c}`, `in ${r}${c}`), p(`${id}y${r}${c}`, `and ${r}${c}`)] })) })),
-    }) as unknown as TableBlock;
     for (let round = 0; round < 80; round++) {
       const s = new Shown(docOf(Array.from({ length: 8 }, (_, i) => (i % 4 === 2 ? rows(`t${i}`) : i === 5 ? picture("i") : p(`p${i}`, i === 7 ? "" : `word${i} text${i}`)))));
       const place = (list: readonly Paragraph[]): [string, number] => {
@@ -461,8 +494,13 @@ describe("what suggestions have deleted", () => {
         const { tree } = s;
         const anew = createLayoutEngine();
         expect(read(tree), name).toBe(read(anew.layout(s.doc, undefined, { arrange: createDeletedView().of(s.doc, s.review) })));
-        const live = (on: LayoutTree): string => on.pages.flatMap((page) => page.blocks.flatMap((b) => [b, ...(b.table?.rows ?? []).flatMap((r) => r.cells.flatMap((c) => c.blocks))])).map(linesOf).join("").replace(/\s/g, "");
-        expect(live(tree), name).toBe(live(anew.layout(s.doc)));
+        // By paragraph: a row may be divided at the end of a page in one of them, and not in the other.
+        const live = (on: LayoutTree): Record<string, string> => {
+          const texts: Record<string, string> = {};
+          for (const b of on.pages.flatMap((page) => page.blocks.flatMap((b) => [b, ...(b.table?.rows ?? []).flatMap((r) => r.cells.flatMap((c) => c.blocks))]))) texts[b.blockId] = (texts[b.blockId] ?? "") + linesOf(b).replace(/\s/g, "");
+          return texts;
+        };
+        expect(live(tree), name).toEqual(live(anew.layout(s.doc)));
         const taken = new Set([...deletedBlocks(s.doc, s.review).values(), ...s.review.suggestions.filter((x) => rowTakenFrom(x) !== undefined)]);
         const shown = displayDocument(s.doc);
         const arranged = createDeletedView().of(s.doc, s.review)?.(shown).doc ?? shown.doc;

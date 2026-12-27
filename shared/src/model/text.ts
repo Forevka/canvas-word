@@ -142,6 +142,9 @@ const paraIndex = (doc: Document): DocParaIndex => {
 export const paragraphsOf = (doc: Document): Paragraph[] => paraIndex(doc).list;
 
 export const blockById = (doc: Document, blockId: string): Paragraph | undefined => {
+  // Where it is, is still known after most edits; the list is made anew after each.
+  const loc = paraIndexCache.has(doc) ? null : locateParagraph(doc, blockId);
+  if (loc) return paragraphAt(doc, loc);
   const idx = paraIndex(doc);
   const i = idx.byId.get(blockId);
   return i === undefined ? undefined : idx.list[i];
@@ -256,13 +259,18 @@ export const collectBlockIds = (blocks: Block[], into: Set<string>): void => {
 };
 
 /** Does a block with this id exist anywhere in the document (any kind, any
- *  container, including table cells)? */
+ *  container, including table cells)? Memoized per document identity: at every key
+ *  it is asked for each suggestion. */
+const blockIdCache = new WeakMap<Document, ReadonlySet<string>>();
 export const blockExists = (doc: Document, blockId: string): boolean => {
+  const known = blockIdCache.get(doc);
+  if (known) return known.has(blockId);
   const ids = new Set<string>();
   collectBlockIds(doc.blocks, ids);
   for (const band of BAND_CONTAINERS) collectBlockIds(doc.section[band] ?? [], ids);
   for (const paras of Object.values(doc.footnotes ?? {})) for (const p of paras) ids.add(p.id);
   for (const paras of Object.values(doc.endnotes ?? {})) for (const p of paras) ids.add(p.id);
+  blockIdCache.set(doc, ids);
   return ids.has(blockId);
 };
 
@@ -357,8 +365,20 @@ export function paragraphAt(doc: Document, loc: ParaLocation): Paragraph {
   return table.rows[loc.ri]!.cells[loc.ci]!.blocks[loc.pi] as Paragraph;
 }
 
+/** `next` has every paragraph where `doc` has it: what is known of that needn't be found out again. */
+export function samePlaces(doc: Document, next: Document): Document {
+  const idx = locIndexCache.get(doc);
+  if (idx) locIndexCache.set(next, idx);
+  return next;
+}
+
 /** Immutable path-clone replace; bumps the containing table's revision too. */
 export function replaceParagraphAt(doc: Document, loc: ParaLocation, p: Paragraph): Document {
+  const next = withParagraphAt(doc, loc, p);
+  return paragraphAt(doc, loc).id === p.id ? samePlaces(doc, next) : next;
+}
+
+function withParagraphAt(doc: Document, loc: ParaLocation, p: Paragraph): Document {
   if (loc.kind === "footnote") {
     const paras = doc.footnotes![loc.noteId]!.slice();
     paras[loc.pi] = p;
