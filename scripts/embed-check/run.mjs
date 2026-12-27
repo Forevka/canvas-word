@@ -321,7 +321,8 @@ try {
     assert.equal(await clip("copy"), "Text here");
     assert.equal(await told.count(), 0);
     assert.equal(await clip("cut"), "Text here");
-    await told.waitFor();
+    await told.click(); // it stays for 8 seconds, and a later step wants the page clean
+    assert.equal(await told.count(), 0);
     assert.equal(await text("b3"), "");
     await page.evaluate(() => b3.destroy());
   });
