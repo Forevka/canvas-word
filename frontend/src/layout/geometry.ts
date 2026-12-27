@@ -93,7 +93,7 @@ interface LineEntry {
   place?: CellPlace;
 }
 
-/** Where a cell is in its table: the first and the last row that it covers here. */
+/** Where a cell is in its table: the first and the last row that it covers, on whatever pages. */
 interface CellPlace {
   table: string;
   id: string;
@@ -157,6 +157,7 @@ function buildIndex(
   // The entries of each block, and of each cell with what of it is on later pages.
   const parts: number[][] = [];
   const cells = new Map<string, number[]>();
+  const places = new Map<string, CellPlace>();
   let divided = false;
   const indexBlock = (pageIndex: number, block: PlacedBlock, part: number[], depth = 0, cell?: PlacedTableCell, place?: CellPlace): void => {
     if (block.table) {
@@ -171,7 +172,12 @@ function buildIndex(
           const key = `${block.blockId}/${c.originRow}/${c.originCol}`;
           let last = ri;
           while (last + 1 < rows.length && rows[last + 1]!.y < c.y + c.height - 0.5) last++;
-          const here = { table: block.blockId, id: key, top: c.originRow, bottom: block.firstLineIndex + last, repeated: block.table.repeated === true };
+          const repeated = block.table.repeated === true;
+          const bottom = block.firstLineIndex + last;
+          const known = repeated ? undefined : places.get(key);
+          const here = known ?? { table: block.blockId, id: key, top: c.originRow, bottom, repeated };
+          here.bottom = Math.max(here.bottom, bottom); // it can go on on the next page
+          if (!repeated) places.set(key, here);
           const text = c.blocks.find((cb) => cb.lines.length > 0);
           let own = cells.get(key);
           if (own && !(text?.firstLineIndex === 0 && byBlock.has(text.blockId))) divided = true;

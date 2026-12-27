@@ -64,6 +64,14 @@ describe("up and down in a table", () => {
     expect(way(tree, "b1", "down")).toEqual(["d1", "d2", "after"]);
     expect(way(tree, "d2", "up")).toEqual(["d1", "b1"]);
   });
+  it("goes below a merged cell that ends on the next page", () => {
+    const rows = Array.from({ length: 60 }, (_, i) => (i === 30 ? [cell("tall", { rowSpan: 25 }), cell("b30")] : i > 30 && i < 55 ? [cell(`b${i}`)] : [cell(`a${i}`), cell(`b${i}`)]));
+    const tree = treeOf(table(rows), para("after"));
+    expect(caretRect(tree, { blockId: "tall", offset: 0 })!.pageIndex).toBe(0);
+    expect(caretRect(tree, { blockId: "b54", offset: 0 })!.pageIndex).toBe(1);
+    expect(way(tree, "tall", "down")).toEqual(["a55", "a56", "a57", "a58", "a59", "after"]);
+    expect(way(tree, "a55", "up")[0]).toBe("tall");
+  });
   it("goes on over the pages, past the header rows that are repeated", () => {
     const rows = Array.from({ length: 60 }, (_, i) => [cell(`a${i}`), cell(`b${i}`)]);
     const t = table(rows);
