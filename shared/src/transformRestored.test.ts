@@ -62,6 +62,34 @@ describe("edits from before a version was restored", () => {
     }
   });
 
+  it("leave every paragraph once and as it was restored, when some were joined and all of that taken back", () => {
+    let seed = 5;
+    const int = (n: number): number => ((seed = (seed * 48271) % 2147483647) % n);
+    const word = (n: number): string => Array.from({ length: n }, () => "abcdefgh"[int(8)]).join("");
+    const joined = (before: Document, after: Document, pairs: () => number[]): void => {
+      let mine = before;
+      const ops: Op[] = [];
+      const undo: Op[] = [];
+      for (const i of pairs()) {
+        const [first, next] = [mine.blocks[i], mine.blocks[i + 1]] as Paragraph[];
+        const op: Op = { type: "mergeParagraphs", firstBlockId: first!.id, second: { blockId: next!.id, offset: textOfRuns(first!.runs).length, length: textOfRuns(next!.runs).length, style: next!.style } };
+        const { doc, inverse } = tryApplyEdit(mine, op)!;
+        mine = doc;
+        ops.push(op);
+        undo.unshift(inverse);
+      }
+      const all = (d: Document): string[] => paragraphsOf(d).map((p) => `${p.id}=${textOfRuns(p.runs)}`);
+      expect(all(applyOps(mine, undo))).toEqual(all(before));
+      expect(all(afterRestore(before, after, [...ops, ...undo])), JSON.stringify([all(before), ops])).toEqual(all(after));
+    };
+    joined(doc({ a: "bgb", b: "acafbb", c: "", d: "c" }), doc({ a: "bgb", b: "acafbb", c: "bcde", d: "c" }), () => [1, 1, 0]);
+    for (let round = 0; round < 3000; round++) {
+      const was = ["a", "b", "c", "d"].map((id): [string, string] => [id, int(4) ? word(1 + int(6)) : ""]);
+      const is = was.map(([id, text]): [string, string] => [id, int(2) ? text : word(int(6))]);
+      joined(doc(Object.fromEntries(was)), doc(Object.fromEntries(is)), () => [int(3), int(2), 0].slice(0, 1 + int(3)));
+    }
+  });
+
   it("bring back what they had typed along with it", () => {
     const typed = type("a", 4, "xyz");
     for (const op of [erase("a", 2, 9), { type: "removeBlock", blockId: "a" }] as Op[]) {

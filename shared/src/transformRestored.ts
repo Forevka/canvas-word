@@ -30,11 +30,14 @@ interface Part {
   length: number;
   /** They typed it, or it is as it was. */
   own?: boolean;
-  /** Which deletion of theirs took it. What isn't their own is still there. */
+  /** Which deletion of theirs took it, or UNSEEN. What isn't their own is still there. */
   deleted?: number;
   /** The restored paragraph isn't that long. */
   missing?: boolean;
 }
+
+/** The restored paragraph is longer than the one they joined to another. */
+const UNSEEN = -1;
 
 const seen = (p: Part): number => (p.deleted ? 0 : p.length);
 const real = (p: Part): number => (p.missing || (p.own && p.deleted) ? 0 : p.length);
@@ -113,6 +116,7 @@ export function sparing(restored: Document, replaced: readonly string[]): (ops: 
     const lengths = new Map<number, number>();
     for (const p of parts.slice(i)) {
       if (!p.deleted) break;
+      if (p.deleted === UNSEEN) continue;
       lengths.set(p.deleted, (lengths.get(p.deleted) ?? 0) + p.length);
     }
     return [...lengths].filter(([, n]) => n === length).map(([deletion]) => deletion).sort((a, b) => b - a)[0];
@@ -169,10 +173,13 @@ export function sparing(restored: Document, replaced: readonly string[]): (ops: 
             out.push(op);
             break;
           }
-          const i = cutAt(parts, op.at.offset);
-          const at = placeAt(parts, i);
+          let i = cutAt(parts, op.at.offset);
           // They had joined these two, and took that back.
-          const apart = parts.slice(i).some((p) => p.in === op.newBlockId);
+          const again = parts.findIndex((p, k) => k >= i && p.in === op.newBlockId);
+          const apart = again >= 0;
+          // Between them can be what doesn't show, such as an empty paragraph. That stays with the first.
+          if (apart && parts.slice(i, again).every((p) => seen(p) === 0)) i = again;
+          const at = placeAt(parts, i);
           const rest = parts.splice(i).map((p) => (!apart && p.in === at.blockId ? { ...p, in: op.newBlockId } : p));
           followed.set(op.newBlockId, rest.length > 0 ? rest : [{ in: op.newBlockId, length: 0 }]);
           if (parts.length === 0) parts.push({ in: at.blockId, length: 0 });
@@ -190,9 +197,8 @@ export function sparing(restored: Document, replaced: readonly string[]): (ops: 
           }
           const first = followed.get(firstBlockId) ?? [{ in: firstBlockId, length: second.offset, own: true }];
           const start = first[0]!.in;
-          let end = cutAt(first, second.offset);
-          while (first[end]?.deleted) end++;
-          first.splice(end);
+          const beyond = first.splice(cutAt(first, second.offset)).filter((p) => p.deleted || !p.missing);
+          first.push(...beyond.map((p) => ({ ...p, deleted: p.deleted ?? UNSEEN })));
           if (first.length === 0) first.push({ in: start, length: 0 });
           const next = followed.get(second.blockId) ?? [{ in: second.blockId, length: second.length, own: true }];
           followed.delete(second.blockId);
