@@ -5,7 +5,7 @@ import "../../layout/test-canvas-setup";
 import { strFromU8, unzipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import { applyEdit, applyOps, applyReviewOp, bakeReview, emptyReview, FORM_BLANK, isFormField, paragraphsOf, rebaseReview, textOfRuns, type DocPosition, type Document, type SdtProps } from "@cw/shared";
-import { besideFormChoice, deleteBackward, insertText, keepingFormField, reorderPageGroupCmd, selectedFormField, setSdtContent, splitAtFormField, toggleSdtCheckbox } from "../../editor/commands";
+import { besideFormChoice, deleteBackward, insertText, keepingFormField, reorderPageGroupCmd, selectedFormField, setSdtContent, splitAtFormField, toggleCharStyle, toggleSdtCheckbox } from "../../editor/commands";
 import { createSdtPopup } from "../../editor/sdtPopup";
 import type { Command } from "../../editor/state";
 import { CONTENT_TYPES_XML, documentXml, makeDocx } from "../../import/docx/fixture";
@@ -241,6 +241,23 @@ describe("a list of a form", () => {
       const said = (how: "accept" | "reject"): string[] => lines(runImport(settle(bytes, how)).doc);
       expect([said("reject"), said("accept")], `${days[from]} to ${days[to]}`).toEqual([[`Day ${days[from]}.`], [`Day ${days[to]}.`]]);
       expect((xmlOf(settle(bytes, "accept")).match(/<w:ffData>/g) ?? []).length).toBe(1);
+    }
+  });
+
+  it.each([["31", 0, 1], ["31", 1, 2], ["11", 0, 1], ["31", 0, 2]] as const)("stays one with a comment or another look on a part of its choice: %s from %i to %i", async (day, from, to) => {
+    const doc = open(p(t("Day "), listOf(days, chosen(days.indexOf(day))), t(".")));
+    const range = { start: at(doc, 0, 4 + from), end: at(doc, 0, 4 + to) };
+    const comment = { ...emptyReview("d"), threads: [{ id: "t", anchor: range, status: "open" as const, comments: [{ id: "c", author: ann, body: [{ text: "Sure?", style: [...paragraphsOf(doc)][0]!.runs[0]!.style }], createdAt: 1 }] }] };
+    const edit = toggleCharStyle("bold")({ doc, selection: { anchor: range.start, focus: range.end } } as never)!;
+    const { core, reviewOps } = intercept(edit, emptyReview("d"), doc, ann, 1)!;
+    const bold = reviewOps.reduce((r, op) => applyReviewOp(r, op).layer, emptyReview("d"));
+    expect(bold.suggestions.map((s) => s.kind)).toEqual(["format"]);
+    for (const [now, review] of [[doc, comment], [applyOps(doc, core.ops), bold]] as const) {
+      const { bytes, warnings } = await runExport(now, "docx", {}, undefined, undefined, review);
+      expect(warnings.filter((x) => x.code === "form-field-text")).toEqual([]);
+      expect(xmlOf(bytes).match(/<w:ffData>/g)).toHaveLength(1);
+      for (const how of ["accept", "reject"] as const) expect(lines(runImport(settle(bytes, how)).doc)).toEqual([`Day ${day}.`]);
+      if (review === comment) expect(runReviewedImport(bytes, undefined, { tracked: true }).review!.threads).toHaveLength(1);
     }
   });
 
