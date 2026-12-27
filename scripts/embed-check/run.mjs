@@ -1298,6 +1298,7 @@ try {
       window.h = await b.whenReady();
     });
     await page.locator("#b").getByLabel("Document editor").focus();
+    await page.waitForFunction(() => h.getSelection()); // the caret comes a moment later
     await page.keyboard.press("Control+Home");
     await page.evaluate(() => {
       const clipboardData = new DataTransfer();
@@ -1345,6 +1346,7 @@ try {
       await page.waitForTimeout(600); // the next one isn't a double click
     };
     await page.locator("#b").getByLabel("Document editor").focus();
+    await page.waitForFunction(() => h.getSelection()); // the caret comes a moment later
     const inField = (yes) => page.waitForFunction((y) => (document.activeElement?.tagName === "TEXTAREA") === y, yes);
     for (const k of ["Control+Home", "Shift+End", "Control+Alt+m"]) await page.keyboard.press(k);
     await inField(true);
