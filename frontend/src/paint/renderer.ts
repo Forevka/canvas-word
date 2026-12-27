@@ -46,6 +46,7 @@ import {
   underlineWavePoints,
   runVerticalShift,
   widthScale,
+  innerSpacingPx,
   doubleStrikeOffsets,
   bulletShapeFor,
   paraDecorBox,
@@ -57,6 +58,7 @@ import type { RunPaint, BulletShape } from "./paintStyle";
 import type { UnderlineStyle } from "@cw/shared";
 import { DEFAULT_THEME, type ResolvedTheme } from "../config";
 import { ZOOM_MAX, ZOOM_MIN } from "../uiConstants";
+import { bringIntoView } from "./intoView";
 
 /** Paint a default-bullet marker as a vector shape (disc / ring / square), the
  *  canvas counterpart of the PDF painter's drawBulletShape — both consume the same
@@ -363,9 +365,11 @@ export interface PaintScheduler {
   caretToContainer(caret: CaretRect): { left: number; top: number } | null;
   /** Page placeholder element — host for DOM overlays (object selection frame). */
   getPageElement(pageIndex: number): HTMLElement | null;
-  /** Scroll the container to reveal the caret. "nearest" (default) scrolls the
-   *  minimum amount; "center" vertically centers the target in the viewport. */
+  /** Scroll the container, and the page around it, to reveal the caret. "nearest" (default)
+   *  scrolls only if it can't be seen; "center" vertically centers the target in the container. */
   ensureVisible(caret: CaretRect, align?: "nearest" | "center"): void;
+  /** Where a caret is in the window, or null if its page isn't there. */
+  caretInWindow(caret: CaretRect): { left: number; right: number; top: number; bottom: number } | null;
   /** Presentational zoom (1 = 100%). Scales pages, canvases, caret — NOT the
    *  layout (document coords are unchanged), so no relayout. Clamped to [.25, 5]. */
   setZoom(zoom: number): void;
@@ -1583,7 +1587,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       } else {
         setFont(charStyleToFont(block.marker.style));
         (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = "0px";
-        fillInColors(ctx, block.marker.text, block.marker.x, markerBaseline, block.marker.style.color);
+        fillInColors(ctx, block.marker.text, block.marker.x, markerBaseline + runVerticalShift(block.marker.style), block.marker.style.color); // the number of a note is raised
       }
       if (block.marker.struck) strikeMarker(ctx, block, block.marker.struck);
     }
@@ -1670,7 +1674,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         // paragraph text like Word (handled by runPaint's link normalization).
         const rp = runPaintFor(s);
         ctx.fillStyle = rp.color;
-        const wordSpacing = frag.wordSpacingPx ?? 0;
+        const wordSpacing = (frag.wordSpacingPx ?? 0) / widthScale(s); // inside the scaling below
         (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = `${wordSpacing}px`;
         // RTL fragment: anchor at its RIGHT edge with an RTL base so the canvas
         // shapes/orders the glyphs correctly (matters for Arabic joining and for
@@ -1682,7 +1686,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         // advance, so stretch the glyphs horizontally about the fragment's left
         // edge to fill it. RTL anchors at the NATURAL right edge so the post-scale
         // right edge lands at x + frag.width.
-        letterSpacing(s.letterSpacingPx ?? 0);
+        letterSpacing(innerSpacingPx(s));
         const wScale = spacing && JOINED_SCRIPT.test(frag.text) ? frag.width / (justifiedWidth(ctx, frag.hang ? frag.text.slice(0, -frag.hang) : frag.text, wordSpacing) || frag.width) : widthScale(s);
         const anchorX = rtl ? x + frag.width / wScale : x;
         if (wScale !== 1) {
@@ -2161,24 +2165,14 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     },
 
     ensureVisible(caret: CaretRect, align: "nearest" | "center" = "nearest"): void {
-      const ph = placeholders[caret.pageIndex];
-      if (!ph) return;
-      const phRect = ph.getBoundingClientRect();
-      const cRect = container.getBoundingClientRect();
-      const caretTop = phRect.top - cRect.top + caret.y * zoom; // viewport-relative
-      const caretHeight = caret.height * zoom;
-      const caretBottom = caretTop + caretHeight;
-      if (align === "center") {
-        // Place the target's middle at the viewport's middle (clamped by the
-        // container's own scroll range, so the ends don't overscroll).
-        container.scrollTop += caretTop + caretHeight / 2 - cRect.height / 2;
-        return;
-      }
-      const margin = 32;
-      if (caretTop < margin) container.scrollTop += caretTop - margin;
-      else if (caretBottom > cRect.height - margin) {
-        container.scrollTop += caretBottom - (cRect.height - margin);
-      }
+      if (placeholders[caret.pageIndex]) bringIntoView(container, () => this.caretInWindow(caret)!, align);
+    },
+
+    caretInWindow(caret: CaretRect): { left: number; right: number; top: number; bottom: number } | null {
+      const page = placeholders[caret.pageIndex]?.getBoundingClientRect();
+      if (!page) return null;
+      const [left, top] = [page.left + caret.x * zoom, page.top + caret.y * zoom];
+      return { left, right: left, top, bottom: top + caret.height * zoom };
     },
 
     setZoom(next: number): void {
@@ -2255,13 +2249,13 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
   };
 }
 
-/** Paint a placed cell's borders. No `borders` field → the legacy uniform light
- *  grid (keeps native/unstyled tables visibly gridded). Otherwise draw exactly
- *  the edges present; an omitted edge means no line on that side. */
+/** Paint a placed cell's borders: exactly the edges present, an omitted edge means no line
+ *  on that side. A cell that says nothing has no lines; the screen alone shows where it is,
+ *  dotted, so that nobody takes that for a line (as Word's "View gridlines"). */
 function paintCellBorders(ctx: CanvasRenderingContext2D, cell: PlacedTableCell, gridColor: string): void {
   const { x, y, width: w, height: h } = cell;
   if (cell.borders === undefined) {
-    ctx.setLineDash([]);
+    ctx.setLineDash([2, 3]);
     ctx.strokeStyle = gridColor;
     ctx.lineWidth = 1;
     ctx.strokeRect(x + 0.5, y + 0.5, w, h);

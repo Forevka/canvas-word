@@ -139,11 +139,12 @@ const until = async (what: string, cond: () => Promise<boolean>, ms = 15_000): P
   }
 };
 /** Click into the first line. The page is the tall, wide canvas (the ribbon has some
- *  too), and a document that was only just set is painted a frame later. */
+ *  too), and a document that was only just set, or scrolled, is painted a frame later. */
 const clickText = async (p: Page): Promise<void> => {
   const find = (): Promise<{ x: number; y: number } | null> =>
     p.locator("#editor").evaluate((h) => {
-      const r = [...h.querySelectorAll("canvas")].map((c) => c.getBoundingClientRect()).find((c) => c.width > 500 && c.height > 500);
+      h.querySelector(".cw-app")!.scrollTop = 0;
+      const r = [...h.querySelectorAll("canvas")].map((c) => c.getBoundingClientRect()).find((c) => c.width > 500 && c.height > 500 && c.y > 0);
       return r ? { x: r.x, y: r.y } : null;
     });
   let box = await find();
@@ -949,6 +950,41 @@ try {
     await ada.evaluate(() => (window as any).editor.setMode("edit"));
   });
 
+  await step("a comment moves with text that is cut, and a copy of it keeps its author", async () => {
+    type At = { blockId: string; offset: number };
+    /** Who said it, and on which words. Ada's own page doesn't know who she is. */
+    const said = (p: Page): Promise<string[]> => p.evaluate(async () => {
+      const { threads } = (await (window as any).editor.getReview()) as { threads: { anchor: { start: At; end: At }; comments: { author: { id: string }; body: { text: string }[] }[] }[] };
+      const { blocks } = (await (window as any).editor.whenReady()).getDocument();
+      return threads.filter((t) => t.comments[0]!.body[0]!.text === "Which fox?").map(({ anchor, comments }) => {
+        const all = (blocks.find((b: any) => b.id === anchor.start.blockId)?.runs ?? []).map((r: any) => r.text).join("");
+        return `${comments[0]!.author.id}: ${all.slice(anchor.start.offset, anchor.end.offset)}`;
+      });
+    });
+    const all = (what: string, line: string, on: string[]): Promise<void> =>
+      until(what, async () => (await Promise.all([ada, cy].map(async (p) => (await text(p)).endsWith(line) && (await said(p)).join().replaceAll("anon:", "ada:") === on.join()))).every(Boolean));
+    const press = async (p: Page, ...keys: string[]): Promise<void> => {
+      for (const key of keys) await p.keyboard.press(key);
+    };
+    await clickText(ada);
+    await press(ada, "Control+End");
+    await ada.keyboard.type("\nred fox\nlast");
+    await press(ada, "ArrowUp", "End", ...Array<string>(3).fill("Shift+ArrowLeft"));
+    await ada.evaluate(() => (window as any).editor.addComment([{ text: "Which fox?" }]));
+    await all("the comment", "\nred fox\nlast", ["ada: fox"]);
+    await press(ada, "Home", "Shift+End", "Control+x");
+    await all("the text cut", "\n\nlast", ["ada: "]);
+    await press(ada, "ArrowDown", "End", "Control+v");
+    await all("the text and its comment", "\n\nlastred fox", ["ada: fox"]);
+    await press(ada, "Control+z");
+    await all("the paste undone", "\n\nlast", ["ada: "]);
+    await press(ada, "Control+y");
+    await all("it redone", "\n\nlastred fox", ["ada: fox"]);
+    await clickText(cy);
+    await press(cy, "Control+End", ...Array<string>(7).fill("Shift+ArrowLeft"), "Control+c", "Control+End", "Home", "Control+v");
+    await all("somebody else's copy", "\n\nred foxlastred fox", ["ada: fox", "ada: fox"]);
+  });
+
   await step("the session outlives its tokens", async () => {
     await new Promise((r) => setTimeout(r, Math.max(0, started + 2.5 * TOKEN_SECONDS * 1000 - Date.now())));
     await type(cy, " STILL HERE");
@@ -979,6 +1015,23 @@ try {
     await ada.evaluate(() => (window as any).editor.acceptAllSuggestions());
     await until("it accepted", async () => (await left(cy)) === 0 && !(await text(cy)).includes("line 5"));
     await ada.evaluate(() => (window as any).editor.setMode("edit"));
+  });
+
+  await step("what somebody else writes doesn't scroll the page away from what is being read", async () => {
+    await type(ada, Array.from({ length: 80 }, (_, i) => `\nmore ${i}`).join(""));
+    await until("the lines", async () => (await text(cy)).endsWith("more 79"));
+    await type(cy, "CYHERE");
+    await until("cy's word", async () => (await text(ada)).endsWith("CYHERE"));
+    const scrolled = (p: Page, to?: number): Promise<number> =>
+      p.locator("#editor .cw-app").evaluate((e, top) => { if (top !== undefined) e.scrollTop = top; return Math.round(e.scrollTop); }, to);
+    assert((await scrolled(cy)) > 500, "typing at the end shows the end");
+    await scrolled(cy, 0);
+    // In front of cy's caret, which goes along with it.
+    await ada.keyboard.press("Home");
+    await ada.keyboard.type("ADAFIRST ");
+    await until("it at the other end", async () => (await text(cy)).includes("ADAFIRST"));
+    await cy.waitForTimeout(200);
+    assert.equal(await scrolled(cy), 0);
   });
 
   assert.deepEqual(errors, []);

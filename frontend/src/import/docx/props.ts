@@ -4,7 +4,7 @@
 
 import { PAGE_NUMBER_FORMATS, type PageNumFmt } from "@cw/shared";
 import { decodeShdFill } from "./borders";
-import { carrySection } from "./carry";
+import { carry, carrySection } from "./carry";
 import type { BandRefs, IRLineNumbering, IRParaBorders, IRParaProps, IRRawBorder, IRRunProps } from "./types";
 import { WarningSink } from "./types";
 import { lineAutoToMultiplier } from "./units";
@@ -76,6 +76,10 @@ export function decodeRunProps(rPr: XmlNode): IRRunProps {
     if (eastAsia) props.fontEastAsia = eastAsia;
     const eastAsiaTheme = attr(rFonts, "w:eastAsiaTheme");
     if (eastAsiaTheme) props.fontThemeEastAsia = eastAsiaTheme;
+    if (themeFont || hAnsiTheme || csTheme || eastAsiaTheme) {
+      const xml = carry(rPr, ["w:rFonts"])?.["w:rFonts"];
+      if (xml) props.themeFonts = xml;
+    }
   }
   // Tri-state (issue #155): "none" is an explicit clear (overrides a character
   // style's highlight), kept as null so mergeProps propagates it; absent = inherit.
@@ -110,7 +114,7 @@ export function decodeRunProps(rPr: XmlNode): IRRunProps {
     const raw = attr(w, "w:val");
     if (raw !== undefined) {
       const pct = Number(raw.replace("%", ""));
-      if (Number.isFinite(pct) && pct > 0) props.widthScalePct = pct;
+      if (Number.isFinite(pct) && pct > 0) props.widthScalePct = Math.min(600, Math.max(1, pct));
     }
   }
   const em = bagVal(bag, "w:em");

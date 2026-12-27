@@ -9,7 +9,7 @@ import type { CharStyle, DocPosition, DocSelection } from "@cw/shared";
 import type { InlineFragment, LayoutTree, LineBox, PageRegion, PlacedBlock, PlacedTableCell } from "./layoutTree";
 import { charStyleToFont } from "./metrics";
 import { JOINED_SCRIPT } from "./bidi";
-import { drawnSize, justifiedWidth, MARK_PX, markOffset, runVerticalShift, widthScale } from "../paint/paintStyle";
+import { drawnSize, innerSpacingPx, justifiedWidth, MARK_PX, markOffset, runVerticalShift, widthScale } from "../paint/paintStyle";
 
 export interface CaretRect {
   pageIndex: number;
@@ -177,6 +177,7 @@ function buildIndex(
       byBlock.set(block.blockId, list);
     }
     for (const line of block.lines) {
+      if (line.numberOnly) continue;
       // Fragments are stored in VISUAL order, so on a bidi-reordered (RTL/mixed)
       // line fragments[0]/[last] are the visually-, not logically-, first/last —
       // their offsets can run backwards. Scan for the logical min/max so line
@@ -379,8 +380,8 @@ function clustersOf(frag: InlineFragment): ClusterInfo {
   advCtx.font = charStyleToFont(frag.style);
   // letter/wordSpacing are supported in all evergreen canvases; must match paint.
   const ctx2 = advCtx as CanvasRenderingContext2D & { letterSpacing: string };
-  ctx2.letterSpacing = `${frag.style.letterSpacingPx ?? 0}px`;
-  const measure = (text: string): number => justifiedWidth(advCtx, text, frag.wordSpacingPx ?? 0);
+  ctx2.letterSpacing = `${innerSpacingPx(frag.style)}px`;
+  const measure = (text: string): number => justifiedWidth(advCtx, text, (frag.wordSpacingPx ?? 0) / widthScale(frag.style));
   const boundaries: number[] = [0];
   const advances: number[] = [0];
   // Character width scaling (w:w): the painted glyphs are stretched horizontally,
@@ -735,8 +736,14 @@ export function hitTest(
     const e = idx.entries[i]!;
     if (targetCell && e.cell !== targetCell) continue; // pinned to the clicked cell
     if (pinned && !pinned.has(e)) continue;
-    const top = e.block.y + e.line.y;
-    const bottom = top + e.line.height;
+    let top = e.block.y + e.line.y;
+    let bottom = top + e.line.height;
+    // A row of exact height cuts off what doesn't fit: only what is seen of it takes a click.
+    if (e.cell && !e.cell.rotation) {
+      top = Math.max(top, e.cell.y);
+      bottom = Math.min(bottom, e.cell.y + e.cell.height);
+      if (top >= bottom) continue;
+    }
     if (y >= top && y < bottom) {
       if (containing === null || xDistance(e) < xDistance(containing)) containing = e;
     } else if (bottom <= y) {
@@ -1331,7 +1338,8 @@ export interface RowBoundaryHit {
   /** MODEL index of the row whose bottom edge is being dragged. */
   rowIndex: number;
   /** Boundary y (page-local doc coords) and the row's top edge — drag delta is
-   *  measured against the rendered height (y − rowTop). */
+   *  measured against the rendered height (y − rowTop). Of a row that began on the page
+   *  before, it is as far above the edge as if it stood here whole. */
   y: number;
   rowTop: number;
   /** This table chunk's horizontal extent on the hit page — drives the hover guide. */
@@ -1352,6 +1360,26 @@ const ROW_CARET_BAND_PX = 6;
  *  shrinking from {@link ROW_GRIP_PX} on thin rows so the centre stays caret-clickable. */
 const rowGripInto = (rowHeight: number): number =>
   Math.min(ROW_GRIP_PX, Math.max(0, (rowHeight - ROW_CARET_BAND_PX) / 2));
+
+/** What there is of a row on other pages: how high its parts before this one are, and whether more comes. */
+function otherParts(tree: LayoutTree, block: PlacedBlock, ri: number): { before: number; goesOn: boolean } {
+  const rows = block.table!.rows;
+  const n = block.firstLineIndex + ri;
+  if (block.table!.repeated || (ri > 0 && ri < rows.length - 1)) return { before: 0, goesOn: false };
+  let before = 0;
+  let passed = false;
+  for (const page of tree.pages) {
+    for (const b of page.blocks) {
+      if (b === block) passed = true;
+      else if (b.blockId === block.blockId && b.table && !b.table.repeated) {
+        const part = b.table.rows[n - b.firstLineIndex];
+        if (part && passed) return { before, goesOn: true };
+        if (part) before += part.height;
+      }
+    }
+  }
+  return { before, goesOn: false };
+}
 
 /** Horizontal boundary (a row's bottom edge) of a body table within grip distance
  *  of a point. Mirrors {@link hitTestColumnBoundary}; the caller checks columns
@@ -1383,11 +1411,13 @@ export function hitTestRowBoundary(
       const downExtent = nextRow ? rowGripInto(nextRow.height) : ROW_GRIP_PX;
       const within = y <= edge ? edge - y <= upExtent : y - edge <= downExtent;
       if (within) {
+        const { before, goesOn } = otherParts(tree, block, ri);
+        if (goesOn) continue; // it doesn't end here
         return {
           tableId: block.blockId,
           rowIndex: block.firstLineIndex + ri,
           y: edge,
-          rowTop: row.y,
+          rowTop: row.y - before,
           pageIndex,
           tableX: t.x,
           tableWidth: t.width,

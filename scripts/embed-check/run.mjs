@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { strToU8, zipSync } from "fflate";
 import { build } from "vite-latest";
+import { checkCaretInView } from "./caret.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const frontend = join(here, "../../frontend");
@@ -186,6 +187,13 @@ try {
     assert(ok, `could not focus editor ${id}`);
   };
 
+  await step("focus() puts the keyboard into the text, at its start when there is no caret yet", async () => {
+    await setText("a", "Start.");
+    await page.evaluate(() => a.focus());
+    await page.keyboard.type("Now ");
+    assert.equal(await text("a"), "Now Start.");
+  });
+
   await step("typing edits the document", async () => {
     await setText("a", "Start.");
     await clickInto("a");
@@ -231,6 +239,17 @@ try {
     assert.equal(docx.magic, "PK\u0003\u0004");
     assert.equal(pdf.magic, "%PDF");
     assert(docx.size > 1000 && pdf.size > 1000);
+  });
+
+  await step("downloads are named after the title the document has now", async () => {
+    const name = async (title) => {
+      await page.evaluate((t) => a.setDocumentTitle(t), title);
+      const [download] = await Promise.all([page.waitForEvent("download"), page.evaluate(() => document.querySelector("#a [title^='Export to .docx']").click())]);
+      return download.suggestedFilename();
+    };
+    assert.equal(await name("First offer"), "First offer.docx");
+    assert.equal(await name("Offer 2/2026: Lindqvist"), "Offer 2_2026_ Lindqvist.docx");
+    assert.equal(await name("  "), "Untitled document.docx");
   });
 
   let reviewed;
@@ -302,28 +321,35 @@ try {
     assert.deepEqual(copied, ["The new text", "The new text"]);
   });
 
-  await step("cutting hidden text says that it isn't copied", async () => {
-    await page.evaluate(async () => {
-      window.b3 = new WordCanvas({ container: document.getElementById("b") });
-      const doc = (await b3.whenReady()).getDocument();
-      const [p] = doc.blocks;
-      const { style } = p.runs[0];
-      await b3.setDocument({ ...doc, blocks: [{ ...p, runs: [{ text: "Text ", style }, { text: "secret ", style: { ...style, hidden: true } }, { text: "here", style }] }] });
-    });
-    await focus("b");
-    await page.keyboard.press("Control+a");
+  await step("cutting hidden text says so only if it can't be pasted here either", async () => {
+    await page.evaluate(() => void (window.b3 = new WordCanvas({ container: document.getElementById("b") })));
+    const open = async (inCells) => {
+      await page.evaluate(async (inCells) => {
+        const doc = (await b3.whenReady()).getDocument();
+        const p = doc.blocks.find((b) => b.kind === "paragraph") ?? doc.blocks[0].rows[0].cells[0].blocks[0];
+        const { style } = p.runs[0];
+        const text = { ...p, runs: [{ text: "Text ", style }, { text: "secret ", style: { ...style, hidden: true } }, { text: "here", style }] };
+        const cells = [text, { ...p, id: "p2", runs: [{ text: "too", style }] }].map((x, i) => ({ id: `c${i}`, blocks: [x] }));
+        await b3.setDocument({ ...doc, blocks: [inCells ? { kind: "table", id: "t", revision: 0, rows: [{ cells }] } : text] });
+      }, inCells);
+      await focus("b");
+      await page.keyboard.press("Control+a");
+    };
     const clip = (type) => page.evaluate((type) => {
       const clipboardData = new DataTransfer();
       document.activeElement.dispatchEvent(new ClipboardEvent(type, { clipboardData, bubbles: true, cancelable: true }));
       return clipboardData.getData("text/plain");
     }, type);
     const told = page.getByText("Hidden text was cut as well");
+    await open(false);
     assert.equal(await clip("copy"), "Text here");
-    assert.equal(await told.count(), 0);
     assert.equal(await clip("cut"), "Text here");
-    await told.click(); // it stays for 8 seconds, and a later step wants the page clean
-    assert.equal(await told.count(), 0);
     assert.equal(await text("b3"), "");
+    await open(true);
+    assert.equal(await clip("copy"), "Text here\ttoo");
+    assert.equal(await told.count(), 0);
+    assert.equal(await clip("cut"), "Text here\ttoo");
+    await told.click(); // it stays for 8 seconds, and a later step wants the page clean
     await page.evaluate(() => b3.destroy());
   });
 
@@ -590,6 +616,29 @@ try {
       await a.whenReady();
     });
     assert((await page.locator("#a canvas").count()) > 0);
+  });
+
+  await step("a message goes with the editor that showed it, and only that", async () => {
+    await page.evaluate(async () => {
+      window.b = new WordCanvas({ container: document.getElementById("b") });
+      await b.whenReady();
+    });
+    const messages = page.locator("body > div > [role=status]", { hasText: "Select the text to comment on first." });
+    for (const id of ["a", "b"]) {
+      await clickInto(id);
+      await page.keyboard.press("Control+End");
+      await page.keyboard.press("Enter"); // there is no word here to comment on
+      await page.keyboard.press("Control+Alt+m");
+    }
+    assert.equal(await messages.count(), 2);
+    await page.evaluate(() => b.destroy());
+    assert.equal(await messages.count(), 1);
+    await page.evaluate(() => a.destroy());
+    assert.equal(await messages.count(), 0);
+    await page.evaluate(async () => {
+      window.a = new WordCanvas({ container: document.getElementById("a") });
+      await a.whenReady();
+    });
   });
 
   await step("nothing keeps an editor in memory that is destroyed", async () => {
@@ -1253,6 +1302,14 @@ try {
     assert.deepEqual(failed, []);
     await bundled.close();
   });
+
+  const reading = await browser.newPage({ viewport: { width: 1300, height: 800 } });
+  await watch(reading);
+  reading.on("pageerror", (e) => errors.push(String(e)));
+  await reading.goto(origin);
+  await reading.waitForFunction(() => window.loaded);
+  await checkCaretInView(reading, step);
+  await reading.close();
 
   await step("nothing left the page's origin, and nothing threw", () => {
     assert.deepEqual(outside, []);

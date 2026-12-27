@@ -221,7 +221,7 @@ export function createChildDocument(deps: ChildDeps): ChildDocument {
           blocks: [para(`cw-tbl-p-${r}-${c}`, [{ text, style: char }], { ...fallbackPara(), spaceAfterPx: 0, spaceBeforePx: 0 })],
         };
         if (props.shading !== undefined) cell.shading = props.shading;
-        if (props.borders && Object.keys(props.borders).length > 0) cell.borders = props.borders;
+        cell.borders = props.borders ?? {}; // said, also when there are none: see withTableLines
         if (props.margin) cell.margin = props.margin;
         cells.push(cell);
       }

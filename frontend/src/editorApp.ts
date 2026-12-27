@@ -17,7 +17,7 @@ import { createLayoutEngine } from "./layout/engine";
 import { stressDoc } from "./model/stressDoc";
 import { importDocx, type ImportResult, type ImportPhase } from "./import/docx/importDocx";
 import { exportDocument, type ExportFormat, type ExportWarning } from "./export/exportDocument";
-import { loadArabicFallbackFont, loadCjkFallbackFont, watchForMoreCjk, loadHebrewFallbackFont, loadEditorFonts } from "./export/shared/editorFonts";
+import { loadArabicFallbackFont, loadCjkFallbackFont, watchForMoreCjk, dropPendingCjk, loadHebrewFallbackFont, loadEditorFonts } from "./export/shared/editorFonts";
 import { ARABIC_FONT_FAMILY, CJK_FONT_FAMILY, HEBREW_FONT_FAMILY } from "./fonts/clones";
 import { fontsProgress } from "./app/loadProgress";
 import { uuid } from "./app/uuid";
@@ -73,7 +73,7 @@ import { downloadMedia, fetchChanges, loadCollabDocument, loadCollabReview, loca
 import { attachMentionAutocomplete } from "./review/mentions";
 import { showBusy } from "./app/busyOverlay";
 import { forgetPrinted, printPdf } from "./app/printPdf";
-import { showNotice } from "./app/notice";
+import { noticesOf } from "./app/notice";
 import { downloadBlob } from "./app/download";
 import { pageOfBlockMap } from "./recalc/recalcToc";
 import type { Version } from "./compare/openComparison";
@@ -158,7 +158,7 @@ import { setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd } f
 import { headingNumberingOf, isHiddenBookmark, listMarkers, shownSuggestions, suggestionCards } from "@cw/shared";
 import { defaultStylesheet, styleById, styleType, WORD_COMPAT } from "@cw/shared";
 import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
-import { blockById, containerListOf, locateParagraph } from "@cw/shared";
+import { blockById, containerListOf, locateParagraph, withTableLines } from "@cw/shared";
 import type { RowProps, TableBlock, TableCell } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import { readRecent, pushRecent } from "./ui/recentList";
@@ -256,6 +256,7 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
   // page-setup, the colour <input>) are tracked in `detachables` — destroy()
   // aborts the signal and removes them, so nothing leaks outside shell.root.
   const teardown = new AbortController();
+  const showNotice = noticesOf(teardown.signal);
   // This instance's dialogs/overlays and its Escape handling (never shared with
   // another editor on the page). Also decides which editor owns a page-level key.
   const surfaces = createSurfaceManager(shell.root, () => editor.focus());
@@ -558,6 +559,7 @@ let importWarnings: ImportResult["warnings"] | null = null;
 let refreshFidelity: () => void = () => {};
 let syncQat: () => void = () => {}; // enable/disable the quick-access undo/redo
 let resetSaveBaseline: () => void = () => {};
+let setDocTitle: (title: string) => void = () => {};
 let setDocTitleFromFile: (name: string | null) => void = () => {};
 // Filesystem-safe base name for a downloaded export, derived from the document
 // title (assigned in the toolbar block; falls back to "document" when chromeless).
@@ -1118,6 +1120,7 @@ const replaceDocument = (next: typeof doc): void => {
   // at revision 0, so the new document collides with the old one and would render
   // the two merged unless we clear first.
   engine.reset();
+  dropPendingCjk();
   doc = next;
   // The outgoing document's media (bytes + blob: URLs) would otherwise stay
   // resident for the rest of the session — the editor was just rebuilt (fresh
@@ -3815,8 +3818,12 @@ if (toolbar) {
     lastDownloadAt = null;
     refreshSaveState();
   };
+  setDocTitle = (title: string): void => {
+    docTitle = title.trim() || "Untitled document";
+    applyTitle();
+  };
   setDocTitleFromFile = (name: string | null): void => {
-    if (name) { docTitle = stripExt(name); applyTitle(); }
+    if (name) setDocTitle(stripExt(name));
   };
   // Downloaded exports are named after the document title (filesystem-safe).
   currentDocBaseName = (): string => docTitle.replace(/[\\/:*?"<>|]+/g, "_").trim() || "document";
@@ -5279,8 +5286,9 @@ if (toolbar) {
       const cell: TableCell | undefined = row?.cells[loc.ci];
       const rowCount = table.rows.length;
       const colCount = table.rows.reduce((m, r) => Math.max(m, r.cells.length), 0);
-      const hasBorders = !!table.defaultBorders ||
-        table.rows.some((r) => r.cells.some((c) => { const b = c.borders; return !!b && !!(b.top || b.bottom || b.left || b.right); }));
+      const lined = withTableLines(table);
+      const hasBorders = !!lined.defaultBorders?.top ||
+        lined.rows.some((r) => r.cells.some((c) => { const b = c.borders; return !!b && !!(b.top || b.bottom || b.left || b.right); }));
       const expanded = isExpanded("Table");
       const sec = insSection("Table", `${rowCount}×${colCount} · ${hasBorders ? "Grid" : "No borders"}`, expanded);
       if (!expanded) return;
@@ -6992,12 +7000,14 @@ const handle: EditorHandle = {
   getDocId: () => collabId,
   getShareLink: () => shareLink,
   getSelection: () => editor.getSelection(),
+  focus: () => editor.focus(),
   insertText: (text) => editor.dispatch(insertTextCmd(text)),
   getMode: () => editor.getMode(),
   setMode: (mode) => editor.setMode(mode),
   getReview: () => editor.getReview(),
   getKnownUsers: () => editor.getKnownUsers(),
   setKnownUsers: (users) => editor.setKnownUsers((fromHost.knownUsers = users)),
+  setDocumentTitle: (title) => setDocTitle(title),
   setSpellcheck: (spellcheck) => {
     editor.setSpellcheck((fromHost.spellcheck = spellcheck));
     refreshReviewButtons();
