@@ -12,7 +12,7 @@
 
 import type { EditorState } from "../editor/state";
 import type { Block, Document, ImageBlock } from "@cw/shared";
-import { bibliographyParagraphs, CARRIED_OBJECT, type CarriedObject, deriveCitations, isBibliography, isCollapsed, resolveReferences, styleById, textOfBlock, textOfRuns } from "@cw/shared";
+import { bibliographyParagraphs, CARRIED_OBJECT, type CarriedObject, deriveCitations, isBibliography, isCollapsed, resolveReferences, styleById, textOfBlock, textOfRuns, struckText } from "@cw/shared";
 
 export interface A11yMirror {
   /** Take over the document and selection, after a moment: on a long document this must not
@@ -169,9 +169,9 @@ export function createA11yMirror(proxyEl: HTMLElement): A11yMirror {
    *  the STRUCTURE changes (blocks added/removed/reordered, heading level changed);
    *  a plain text edit patches just the affected node, so typing doesn't recreate
    *  hundreds of nodes per keystroke on a large document. */
-  const rebuild = (doc: Document): void => {
+  const rebuild = ({ doc, suggested }: EditorState): void => {
     const nodes: Node[] = [];
-    describe(doc, resolveReferences(doc).doc.blocks, nodes);
+    describe(doc, resolveReferences(doc, struckText(suggested)).doc.blocks, nodes);
     // Structure signature excludes text — a text edit patches in place below.
     const structSig = nodes.map((n) => `${n.role}:${n.blockId ?? ""}:${n.level ?? ""}:${n.role === "table-open" ? (n.text ?? "") : ""}`).join("\n");
     if (structSig === lastStructSig) {
@@ -305,7 +305,7 @@ export function createA11yMirror(proxyEl: HTMLElement): A11yMirror {
   const syncNow = (): void => {
     syncTimer = null;
     if (!latest) return;
-    rebuild(latest.doc);
+    rebuild(latest);
     reflect(latest);
   };
   let placeTimer: ReturnType<typeof setTimeout> | null = null;

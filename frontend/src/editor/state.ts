@@ -1,7 +1,7 @@
 // Layer 5: editor core. One-way data flow:
 // input -> command -> transaction -> applyOp* -> new EditorState -> layout -> paint (rAF).
 
-import type { CharStyle, Document, ReviewLayer, ReviewOp } from "@cw/shared";
+import { bakeReview, type CharStyle, type Document, type ReviewLayer, type ReviewOp } from "@cw/shared";
 import type { DocSelection } from "@cw/shared";
 import type { Op } from "@cw/shared";
 
@@ -30,7 +30,13 @@ export interface EditorState {
   shared?: boolean;
   /** While suggesting: then text that is deleted stays, struck through. */
   review?: ReviewLayer;
+  /** What is suggested in the document, whoever writes and in whatever mode. */
+  suggested?: ReviewLayer;
 }
+
+/** The document as it will read once all suggestions are accepted. A table of contents and the
+ *  like are made from this one, as in Word. */
+export const agreedDocument = ({ doc, suggested }: EditorState): Document => (suggested && suggested.suggestions.length > 0 ? bakeReview(doc, suggested, "accept") : doc);
 
 export type TransactionOrigin =
   | "typing" // coalesces into one undo step

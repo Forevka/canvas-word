@@ -7,8 +7,8 @@
 //  3. turn the bookmarks into w:ins, w:del, w:rPrChange and comments.
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
 import {
-  applyEdit, applyOp, applyStylePatchToRuns, blockById, byParagraph, containerOf, insertRunsInRuns, isFormField, isPageLayout, isParagraphLook, locateParagraph, newestFirst, paragraphAt, rangesOf, rebaseReview, replaceParagraphAt, sliceRuns, soundDocument, soundReview, statesBefore, structuralRejectOps, textOfRuns, userDisplayName,
-  type Block, type BookmarkRange, type CharStyle, type CommentThread, type DocPosition, type Document, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type Suggestion, type TableRow, type UserInfo
+  applyEdit, applyOp, applyStylePatchToRuns, blockById, byParagraph, containerOf, insertRunsInRuns, isFormField, isPageLayout, isParagraphLook, locateParagraph, newestFirst, paragraphAt, rangesOf, rebaseReview, replaceParagraphAt, sliceRuns, soundDocument, soundReview, statesBefore, structuralRejectOps, textOfRuns, userDisplayName, struckText,
+  type Block, type BookmarkRange, type CharStyle, type CommentThread, type DocPosition, type Document, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type Suggestion, type TableRow, type UserInfo, type StruckText,
 } from "@cw/shared";
 import { CONTROL_OPENED, textControlAt } from "../../export/docx/documentXml";
 import { runExport as exportPlain, type CjkExportConfig } from "../../export/pipeline";
@@ -29,9 +29,9 @@ export async function runExport(
   const warnings = new Map<string, ExportWarning>();
   const warn = (code: string, detail: string): void => void warnings.set(code, { code, detail, count: (warnings.get(code)?.count ?? 0) + 1 });
   const plan = compared ? prepareCompared(doc, compared, warn) : prepare(doc, review!, warn);
-  const now = await exportPlain(plan.doc, format, images, fonts, cjk);
+  const now = await exportPlain(plan.doc, format, images, fonts, cjk, plan.struck);
   // What formatting was before, as the writer would put it.
-  const before = plan.before && (await exportPlain(plan.before, format, images, fonts, cjk)).bytes;
+  const before = plan.before && (await exportPlain(plan.before, format, images, fonts, cjk, plan.struck)).bytes;
   return { bytes: rewrite(now.bytes, before, plan.marks, plan.prefix, warn), warnings: [...now.warnings, ...warnings.values()] };
 }
 
@@ -52,6 +52,7 @@ export interface Plan {
   before: Document | undefined;
   marks: Mark[];
   prefix: string;
+  struck?: StruckText | undefined;
 }
 
 // ---- 1. the document as Word would have it --------------------------------------------------
@@ -527,7 +528,8 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
 
   /** What was deleted where that can't be tracked: it is taken out, as the warnings say. */
   const deleted: { blockId: string; from: number; to: number }[] = [];
-  const withoutDeleted = (d: Document): Document => {
+  const withoutDeleted = (d: Document): { doc: Document; left: ReviewLayer } => {
+    let left = review;
     // Somebody may have deleted a word and then the sentence around it: each letter goes once.
     const united: typeof deleted = [];
     for (const x of [...deleted].sort((a, b) => (a.blockId === b.blockId ? a.from - b.from : a.blockId < b.blockId ? -1 : 1))) {
@@ -536,8 +538,13 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
       else united.push({ ...x });
     }
     // Last first, so that places stay.
-    for (const { blockId, from, to } of united.reverse()) if (to > from) d = applyEdit(d, { type: "deleteRange", blockId, start: from, end: to }).doc;
-    return d;
+    for (const { blockId, from, to } of united.reverse()) {
+      if (to <= from) continue;
+      const next = applyEdit(d, { type: "deleteRange", blockId, start: from, end: to });
+      d = next.doc;
+      left = rebaseReview(left, next.mapPosition);
+    }
+    return { doc: d, left };
   };
   const earlier: [blockId: string, from: number, to: number, look: ReturnType<typeof formatBefore>][] = [];
   for (const s of review.suggestions) {
@@ -577,7 +584,8 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
     if (first && last) put({ kind: "comment", author: thread.comments[0]!.author, at: 0, thread }, thread.anchor.start, thread.anchor.end);
     else warn("comments-outside-body", "Word has no comments in headers, footers and notes, so those were left out.");
   }
-  return { doc: withoutDeleted({ ...doc, bookmarks }), before: before && withoutDeleted({ ...before, bookmarks }), marks, prefix };
+  const now = withoutDeleted({ ...doc, bookmarks });
+  return { doc: now.doc, before: before && withoutDeleted({ ...before, bookmarks }).doc, marks, prefix, struck: struckText(now.left) };
 }
 
 // ---- 3. from bookmarks to Word's markup -----------------------------------------------------

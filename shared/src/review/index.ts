@@ -15,3 +15,5 @@ export { isPageLayout, isParagraphLook, layoutChanges } from "./pageLayout";
 export * from "./bake";
 export * from "./rehydrate";
 export * from "./images";
+export { struckText } from "./struck";
+export { settleAll } from "./settle";

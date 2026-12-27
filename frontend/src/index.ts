@@ -13,9 +13,9 @@ import type { CommentThread, DocPosition, DocSelection, UserInfo } from "@cw/sha
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
-import { applyOps, navigableBandParagraphs, tableById, soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, onlyOnce, shareStyles, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes, mapSuggestion, mapThread, type MapPosition, styleInPlaceOf, applyOp, bytesToBase64 } from "@cw/shared";
-import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, withTableLines, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
-import { isBibliography, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
+import { soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, onlyOnce, shareStyles, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes } from "@cw/shared";
+import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
+import { displayDocument, isBibliography, isContentsEntry, sameShown, struckText, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData, mapSuggestion, mapThread, type MapPosition, styleInPlaceOf, withTableLines, applyOps, navigableBandParagraphs, tableById, applyOp, bytesToBase64 } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { uuid } from "./app/uuid";
 import { createLayoutEngine, rowMargins, type LayoutEngine } from "./layout/engine";
@@ -89,6 +89,7 @@ const withStyleManager = lazyDialog(() => import("./ui/styleManager"));
 const withTableProperties = lazyDialog(() => import("./ui/tableProperties"));
 const withCitationDialogs = lazyDialog(() => import("./ui/citations"));
 const withSdtInspector = lazyDialog(() => import("./ui/sdtInspector"), true);
+const withOutdatedDialog = lazyDialog(() => import("./ui/outdatedDialog"), true);
 const withTocProperties = lazyDialog(() => import("./ui/tocProperties"), true);
 // Ready before somebody copies, as a copy event doesn't wait, or pastes, so that what is typed
 // right after that comes after it.
@@ -97,6 +98,7 @@ const loadOwnClip = (): Promise<void> => import("./input/ownClip").then((m) => v
 /** What reads formulas; null if it couldn't be loaded. */
 let pasteMath: MathReader | null | undefined;
 import { captionSuggestion, equationHasNumber, numberEquationCmd, removeCaptionListCmd, updateCaptionListCmd } from "./editor/referenceCommands";
+import { listsFileAnew, updateContentsCmd } from "./editor/outdated";
 import type { StyleManagerHandle } from "./ui/styleManager";
 import type { BorderStyleName, CellTextDir, TablePropertiesHandle } from "./ui/tableProperties";
 import { createA11yMirror, imageName } from "./a11y/mirror";
@@ -131,7 +133,7 @@ import {
   setEquationScaleCmd,
   updateFieldCmd,
   type CrossRefResolvers,
-  updateTocFieldCmd,
+  updateTocTextCmd,
   setTocSwitchesCmd,
   mergeCellsCmd,
   replaceFieldResultCmd,
@@ -202,7 +204,7 @@ import { firstStyle, type CitationEnv, type CitationsOptions } from "./ui/citati
 import type { SdtType } from "@cw/shared";
 import { mathToPlainText } from "@cw/shared";
 import { ICONS } from "./ui/icons";
-import type { CellSelection, Command, EditMode, EditorState, Transaction } from "./editor/state";
+import { type CellSelection, type Command, type EditMode, type EditorState, type Transaction } from "./editor/state";
 import { UndoManager, type UndoEntry } from "./editor/undo";
 import { endPast, peersPast, selectionPast, type PeerSelection } from "./sync/caret";
 import { ChangeRecorder, type ChangeSink } from "./sync/changeRecorder";
@@ -222,7 +224,6 @@ import {
 } from "@cw/shared";
 import { forgetWidths } from "./layout/prepareCache";
 import { intercept, unsuggested } from "./review/intercept";
-import { struckIn } from "./review/struck";
 import { decorate, rowPutBy } from "./review/decorate";
 import { createDeletedView } from "./review/deletedView";
 import { together } from "./review/together";
@@ -395,8 +396,10 @@ export interface Editor {
    *  for both text and object (image) selections. */
   activeContentControlId(): string | null;
   /** Update every TOC entry's page number to its target's current page (the
-   *  imported pre-calculated numbers are shown until the user asks for this).
-   *  Returns the count of entries whose number changed. */
+   *  imported pre-calculated numbers are shown until the user asks for this), and
+   *  its text to what the heading says once all suggestions are accepted. Contents that came with
+   *  a file only follow what has changed since; no line loses its look.
+   *  Returns the count of entries that changed. */
   recalculateToc(): number;
   /** Drop all cached layout and re-lay-out + repaint. Call after a FontFace the
    *  document depends on finishes loading post-mount (e.g. the lazily-loaded CJK
@@ -473,6 +476,8 @@ export interface Editor {
   /** Open the equation editor for the currently selected equation block (no-op if
    *  none). Reuses the same editor the right-click "Edit Equation…" opens. */
   editSelectedEquation(): void;
+  /** Ask what to update of the contents and the lists of captions, and do it. */
+  openContentsUpdate(): void;
   /** Open the dialogs of References ▸ Captions. The caption is for the selected object, or
    *  for what the caret is in or right after. */
   openCaptionDialog(): void;
@@ -863,7 +868,7 @@ export function createEditor(
 
   let doc = partMarks(soundDocument(initialDoc));
   const deletedView = createDeletedView();
-  let tree: LayoutTree = engine.layout(doc, undefined, { arrange: deletedView.of(doc, review) });
+  let tree: LayoutTree = engine.layout(doc, undefined, { arrange: deletedView.of(doc, review), struck: struckText(review) });
   let selection: DocSelection | null = null;
   let cellSelection: CellSelection | null = null; // rectangular table-cell selection
   let pendingStyle: Partial<CharStyle> | null = null;
@@ -876,7 +881,7 @@ export function createEditor(
   let activeShapeText: string | null = null;
   paint.setTree(tree);
 
-  const state = (): EditorState => ({ doc, selection, cellSelection, pendingStyle, ...(options.shared?.() ? { shared: true } : {}), ...(mode === "suggest" ? { review } : {}) });
+  const state = (): EditorState => ({ doc, selection, cellSelection, pendingStyle, ...(options.shared?.() ? { shared: true } : {}), ...(mode === "suggest" ? { review } : {}), suggested: review });
   /** Page index a placed shape currently lives on (for its edit scope). */
   const shapePageIndex = (shapeId: string): number => {
     for (const page of tree.pages) {
@@ -1474,9 +1479,12 @@ export function createEditor(
 
   // ---- story mode (header/footer band editing) ----------------------------
 
+  /** What was last laid out. */
+  let shown = displayDocument(doc, struckText(review));
   const relayout = (): void => {
     const arrange = reviewDrawing ? undefined : deletedView.of(doc, review);
-    tree = engine.layout(doc, undefined, { rawBand: activeStory?.band ?? null, arrange });
+    tree = engine.layout(doc, undefined, { rawBand: activeStory?.band ?? null, arrange, struck: struckText(review) });
+    shown = displayDocument(doc, struckText(review));
     ownTree = arrange || bare ? null : tree;
     paint.setTree(tree);
   };
@@ -1484,7 +1492,7 @@ export function createEditor(
   /** The pages of the document itself: what suggestions deleted takes room on the screen, but
    *  the page numbers that are stored don't count it. */
   let ownTree: LayoutTree | null = null;
-  const ownPages = (): LayoutTree => (ownTree ??= engine.layout(bare ?? doc, undefined, { rawBand: activeStory?.band ?? null }));
+  const ownPages = (): LayoutTree => (ownTree ??= engine.layout(bare ?? doc, undefined, { rawBand: activeStory?.band ?? null, struck: struckText(review) }));
 
   const setStory = (next: BandScope | null): void => {
     const changingBand = (activeStory?.band ?? null) !== (next?.band ?? null);
@@ -2322,9 +2330,10 @@ export function createEditor(
   let reviewDrawing: ((tree: LayoutTree) => ReviewDecorations) | null = null;
 
   /** Recompute + repaint review decorations from the current layer + layout
-   *  tree. Without a new layout, unless other blocks are deleted now. */
+   *  tree. Without a new layout, unless other blocks are deleted now, or a reference to text that
+   *  is suggested to go reads otherwise. */
   const refreshReviewDecorations = (): void => {
-    if (!reviewDrawing && deletedView.changed(doc, review)) {
+    if ((!reviewDrawing && deletedView.changed(doc, review)) || !sameShown(shown, displayDocument(doc, struckText(review)))) {
       relayout();
       refreshSelectionVisuals();
       refreshObjectFrame();
@@ -3019,7 +3028,7 @@ export function createEditor(
   let matchIndex = -1;
 
   const runSearch = (): void => {
-    matches = searchQuery ? findMatches(doc, searchQuery, (p) => isPlaced(p.id), (id) => struckIn(review, id)) : [];
+    matches = searchQuery ? findMatches(doc, searchQuery, (p) => isPlaced(p.id), struckText(review)) : [];
   };
 
   const paintSearch = (): void => {
@@ -4268,7 +4277,7 @@ export function createEditor(
     } else if (field?.kind === "toc") {
       entries.push(
         sep,
-        item("Update Field (TOC)", () => dispatch(updateTocFieldCmd())),
+        item("Update Contents…", openContentsUpdate),
         item("Table of Contents options…", () =>
           withTocProperties(({ showTocProperties }) => {
             if (destroyed) return;
@@ -4795,6 +4804,14 @@ export function createEditor(
    *  each to the target heading's CURRENT page (from the live layout). An entry
    *  is "label <tab> number" with an in-document anchor link to its heading. */
   const recalculateToc = (): number => {
+    const before = doc;
+    // Where the layout gives the number, only the text can be out of date.
+    dispatch(updateTocTextCmd());
+    const updated = doc.blocks.filter((b) => isContentsEntry(b) && !before.blocks.includes(b)).length;
+    return updatePageNumbers() + updated;
+  };
+
+  const updatePageNumbers = (): number => {
     // The page-number mapping lives in the shared, headless core (also used by the
     // backend recalc route). The editor owns only the dispatch wrapping so the
     // rewrite is undoable and replays to collaborators.
@@ -4815,6 +4832,28 @@ export function createEditor(
       return { ops, selectionAfter: state.selection, origin: "command" };
     });
     return edits.length;
+  };
+
+  const openContentsUpdate = (): void => {
+    if (mode === "view") return;
+    if (!doc.blocks.some((b) => b.kind === "paragraph" && b.style.tocEntry)) return options.onNotice?.("This document has no contents yet.");
+    if (updateContentsCmd()(state()) === null && computeTocEdits(doc, ownPages()).length === 0) return options.onNotice?.("The contents are up to date.");
+    withOutdatedDialog(({ openUpdateContentsDialog }) => {
+      if (destroyed) return;
+      openUpdateContentsDialog({
+        surfaces,
+        anew: listsFileAnew(state()),
+        onEverything: () => {
+          dispatch(updateContentsCmd());
+          updatePageNumbers();
+          proxy.focus();
+        },
+        onNumbers: () => {
+          updatePageNumbers();
+          proxy.focus();
+        },
+      });
+    });
   };
 
   const referenceDialogHost = {
@@ -5554,6 +5593,7 @@ export function createEditor(
         }),
       );
     },
+    openContentsUpdate,
     openCaptionDialog: () => openCaptionDialog(),
     openHeaderFooter,
     insertPageNumber: (where): void => {

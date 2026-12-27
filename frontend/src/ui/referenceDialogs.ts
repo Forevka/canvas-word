@@ -10,7 +10,7 @@ import {
   captionSuggestion, insertCaptionCmd, insertCaptionListCmd, insertCrossReferenceCmd, referenceForms,
   type CaptionOptions, type ReferenceForm,
 } from "../editor/referenceCommands";
-import type { Command, EditorState } from "../editor/state";
+import { agreedDocument, type Command, type EditorState } from "../editor/state";
 import { createDialogShell, type DialogShell } from "./dialogShell";
 import type { SurfaceManager } from "./surfaceManager";
 
@@ -211,7 +211,7 @@ function formLabel(target: ReferenceTarget, form: ReferenceForm): string {
 }
 
 export function showCrossReferenceDialog(host: ReferenceDialogHost): void {
-  const targets = referenceTargets(host.state().doc);
+  const targets = referenceTargets(host.state().doc, agreedDocument(host.state()));
   const chosen = (): ReferenceTarget | undefined => targets[Number(list.value)];
   const command = (): Command | null => {
     const target = list.value === "" ? undefined : chosen();

@@ -1,4 +1,4 @@
-import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, resolveReferences, sliceRuns, soundDocument, toShownOffset, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
+import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, isContentsEntry, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, resolveReferences, sliceRuns, soundDocument, toShownOffset, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
 import { resolveConfig, type ChromePreset } from "./config";
 import { emptyParagraphFor } from "./builder/blockFactory";
 import { isHuge } from "./media/imageSize";
@@ -73,6 +73,7 @@ import type { ParagraphDialogHandle } from "./ui/paragraphDialog";
 import type { SymbolPickerHandle } from "./ui/symbolPicker";
 import { downloadMedia, fetchChanges, loadCollabDocument, loadCollabReview, localiseOps, mediaIdsInOps, portableOps, postLarge, publishDocument, uploadMedia, type DocumentRights, type DocumentRole } from "./sync/collab";
 import { attachMentionAutocomplete } from "./review/mentions";
+import { struckIn, unstruck } from "./review/struck";
 import { showBusy } from "./app/busyOverlay";
 import { forgetPrinted, printPdf } from "./app/printPdf";
 import { noticesOf } from "./app/notice";
@@ -150,7 +151,6 @@ import {
   insertTocCmd,
   setWordGoal,
   reorderPageGroupCmd,
-  updateTocFieldCmd,
   insertFootnoteCmd,
   insertEndnoteCmd,
   deleteNoteCmd,
@@ -160,8 +160,9 @@ import {
   applyPageSetup,
   pageSetupAt,
 } from "./editor/commands";
-import { setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd } from "./editor/referenceCommands";
-import { headingNumberingOf, isHiddenBookmark, listMarkers, shownSuggestions, suggestionCards } from "@cw/shared";
+import { setHeadingNumberingCmd, updateCaptionListCmd } from "./editor/referenceCommands";
+import { outdatedIn, updateOutdatedCmd } from "./editor/outdated";
+import { headingNumberingOf, isHiddenBookmark, listMarkers, shownSuggestions, suggestionCards, struckText } from "@cw/shared";
 import { defaultStylesheet, styleById, styleType, WORD_COMPAT } from "@cw/shared";
 import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
 import { blockById, containerListOf, containerOf, locateParagraph, withTableLines } from "@cw/shared";
@@ -173,6 +174,7 @@ import { readRecent, pushRecent } from "./ui/recentList";
 const withStyleManager = lazyDialog(() => import("./ui/styleManager"));
 const withPageLayout = lazyDialog(() => import("./ui/pageLayout"));
 const withWatermarkDialog = lazyDialog(() => import("./ui/watermarkDialog"));
+const withOutdatedDialog = lazyDialog(() => import("./ui/outdatedDialog"), true);
 const withOrganizePages = lazyDialog(() => import("./ui/organizePages"));
 const withDevPanel = lazyDialog(() => import("./ui/devPanel"));
 // Small ones that are asked for from the keyboard or a menu; fetched when the browser is idle.
@@ -706,6 +708,8 @@ const editorOpts = {
     runtime.onEvent?.({ type: "reviewChanged", review });
     refreshReview();
     refreshReviewButtons();
+    refreshStatus(); // what is suggested to go isn't counted
+    refreshOutline(); // nor among the headings
     scheduleRefreshContextToolbars(); // the box of a comment goes when somebody resolves it
   },
   onNotice: (message: string, kind?: "info") => void showNotice(message, kind),
@@ -1275,11 +1279,49 @@ const print = async (): Promise<void> => {
     busy.done();
   }
 };
+/** There is only one table of contents: where it is already, it is updated. */
+const insertContents = (): void => {
+  if (editor.getDocument().blocks.some(isContentsEntry)) return editor.openContentsUpdate();
+  editor.dispatch(insertTocCmd());
+  editor.focus();
+};
+/** What somebody has decided about already: to leave it, or that updating doesn't change it. */
+let knownOutdated: string | undefined;
+/** Before a PDF is made for a person: are its contents and lists of captions up to date? */
+const withCurrentLists = (go: () => void): void => {
+  const look = (): ReturnType<typeof outdatedIn> => outdatedIn(bakeReview(editor.getDocument(), editor.getReview(), "reject"));
+  const outdated = look();
+  if (!outdated || outdated.state === knownOutdated) return go();
+  const { contents, lists } = outdated;
+  const what = [...(contents ? ["table of contents"] : []), ...(lists.length > 0 ? [`list${lists.length === 1 ? "" : "s"} of figures or tables`] : [])];
+  const says = `The ${what.join(" and the ")} ${what.length > 1 || lists.length > 1 ? "are" : "is"} out of date`;
+  if (editor.getMode() === "view") {
+    knownOutdated = outdated.state;
+    showNotice(`${says} in this document, and so in the PDF.`, "info");
+    return go();
+  }
+  withOutdatedDialog(({ openOutdatedDialog }) => openOutdatedDialog({
+    surfaces, says,
+    onUpdate: () => {
+      editor.dispatch(updateOutdatedCmd(outdated));
+      const left = look();
+      knownOutdated = left?.state;
+      if (left) showNotice(editor.getMode() === "suggest"
+        ? "New lines in the contents are suggestions for now. They will be in the PDF once they are accepted."
+        : "Not everything in the contents could be updated.", "info");
+      go();
+    },
+    onLeave: () => {
+      knownOutdated = outdated.state;
+      go();
+    },
+  }));
+};
 const showPrint = runtime.view?.print ?? true;
-const printFromUi = (): void => void print().catch((e) => {
+const printFromUi = (): void => withCurrentLists(() => void print().catch((e) => {
   console.error("[print] failed", e);
   showNotice("This document couldn't be prepared for printing.", "warning");
-});
+}));
 teardown.signal.addEventListener("abort", forgetPrinted);
 if (showPrint) {
   window.addEventListener(
@@ -2475,7 +2517,7 @@ if (toolbar) {
   const showExportText = runtime.view?.exportText ?? (showExportPdf || showExportDocx);
   if (showExportPdf || showExportDocx || showExportText) {
     group(fileTab, "Export");
-    if (showExportPdf) txtBtn("PDF", "Export to PDF", () => void exportAs("pdf"), "font-size:11px;font-weight:600;");
+    if (showExportPdf) txtBtn("PDF", "Export to PDF", () => withCurrentLists(() => void exportAs("pdf")), "font-size:11px;font-weight:600;");
     if (showExportDocx) txtBtn("DOCX", toolbarExport === "keep" ? "Export to .docx, with suggestions and comments" : "Export to .docx", () => void exportAs("docx"), "font-size:11px;font-weight:600;");
     if (showExportText) {
       const more = txtBtn(
@@ -3340,16 +3382,8 @@ if (toolbar) {
   // What a paper needs: contents, notes, sources, and captions.
   const references = tab("references", "References");
   group(references, "Contents");
-  inserts(btn(ICONS.toc, "Insert / update table of contents (Ctrl+click an entry jumps to it)", () => {
-    editor.dispatch(insertTocCmd());
-    editor.focus();
-  }), true);
-  btn(ICONS.tocRefresh, "Recalculate TOC page numbers from the current layout, and update the lists of figures and tables", () => {
-    const n = editor.recalculateToc();
-    editor.dispatch(updateCaptionListsCmd());
-    console.log(n > 0 ? `[toc] updated ${n} page number${n === 1 ? "" : "s"}` : "[toc] page numbers already current");
-    editor.focus();
-  });
+  inserts(btn(ICONS.toc, "Insert contents (Ctrl+click a line jumps to its heading)", insertContents), true);
+  btn(ICONS.tocRefresh, "Update contents", () => editor.openContentsUpdate());
   const numberHeadingsBtn = featured("captions", btn(ICONS.numberHeadings, "Number headings", () => {
     const now = headingNumberingOf(editor.getDocument());
     const way = (label: string, kind: Parameters<typeof setHeadingNumberingCmd>[0]) => ({
@@ -4655,9 +4689,21 @@ if (toolbar) {
 
     const build = (): void => {
       const collected: Entry[] = [];
-      const numbers = listMarkers(editor.getDocument());
-      editor.getDocument().blocks.forEach((b, index) => {
-        if (b.kind !== "paragraph") return;
+      const live = editor.getDocument();
+      const review = editor.getReview();
+      const at = new Map(review.suggestions.length > 0 ? live.blocks.map((b, i) => [b.id, i]) : []);
+      // Only what is to go from headings: the rest is in the text already, and to settle all of
+      // them at every key would be felt.
+      const suggestions = review.suggestions.filter(({ kind, anchor: { start, end } }) => {
+        const [from, to] = [at.get(start.blockId), at.get(end.blockId)];
+        return kind === "delete" && from !== undefined && to !== undefined &&
+          live.blocks.slice(from, to + 1).some((b) => b.kind === "paragraph" && headingLevel(b.style.namedStyle) !== null);
+      });
+      const agreed = bakeReview(live, { ...review, suggestions }, "accept"); // as the contents have them
+      const numbers = listMarkers(agreed);
+      agreed.blocks.forEach((b, i) => {
+        const index = at.size > 0 ? at.get(b.id) : i;
+        if (b.kind !== "paragraph" || index === undefined) return;
         const level = headingLevel(b.style.namedStyle);
         if (level === null) return;
         const text = b.runs.map((r) => r.text).join("").replace(/\v/g, " ").trim();
@@ -5947,7 +5993,7 @@ if (toolbar) {
         { kind: "item", label: "Header", onClick: () => editor.openHeaderFooter("header") },
         { kind: "item", label: "Footer", onClick: () => editor.openHeaderFooter("footer") },
         { kind: "submenu", label: "Page number", items: pageNumberMenu(editor) },
-        { kind: "item", label: "Table of contents", onClick: () => editor.dispatch(insertTocCmd()) },
+        { kind: "item", label: "Table of contents", onClick: insertContents },
         { kind: "item", label: "Footnote", onClick: () => editor.dispatch(insertFootnoteCmd()) },
         { kind: "item", label: "Citation…", feature: "citations", onClick: () => editor.openCitation() },
         { kind: "item", label: "Caption…", feature: "captions", onClick: () => editor.openCaptionDialog() },
@@ -6172,12 +6218,14 @@ if (toolbar) {
       const ranges = editor.getSelectedRanges().filter((r) => r.end > r.start);
       if (ranges.length === 0) return null;
       const sum: TextCounts = { words: 0, chars: 0, charsNoSpaces: 0, paragraphs: 0 };
-      const { doc: shown, ranges: differ } = resolveReferences(editor.getDocument());
+      const struck = struckText(editor.getReview());
+      const { doc: shown, ranges: differ } = resolveReferences(editor.getDocument(), struck);
       for (const range of ranges) {
         const para = blockById(shown, range.para.id) ?? range.para;
         const [start, end] = [toShownOffset(differ.get(para.id), range.start), toShownOffset(differ.get(para.id), range.end)];
         const whole = start === 0 && end >= textOfRuns(para.runs).length;
-        const n = whole ? countParagraph(para) : countRuns(sliceRuns(para.runs, start, end));
+        const gone = struck?.has(para.id) ? struckIn(editor.getReview(), para.id).map((s) => ({ start: toShownOffset(differ.get(para.id), s.start), end: toShownOffset(differ.get(para.id), s.end) })) : [];
+        const n = whole && gone.length === 0 ? countParagraph(para) : countRuns(unstruck({ start, end }, gone).flatMap((r) => sliceRuns(para.runs, r.start, r.end)));
         for (const k of ["words", "chars", "charsNoSpaces", "paragraphs"] as const) sum[k] += n[k];
       }
       return sum;
@@ -6224,7 +6272,7 @@ if (toolbar) {
             const [d, tree] = [editor.getDocument(), editor.getDocumentPages()];
             const selected = selectedCounts();
             return {
-              document: { ...countDocument(d, countOptions), ...countLines(tree, d, countOptions) },
+              document: { ...countDocument(d, countOptions, struckText(editor.getReview())), ...countLines(tree, d, countOptions) },
               selection: selected && { ...selected, ...countLines(tree, d, countOptions, editor.getSelectedRanges()) },
             };
           },
@@ -6246,7 +6294,7 @@ if (toolbar) {
     };
     refreshStatus = (): void => {
       pageCount = editor.getLayoutInfo().pageCount;
-      total = countDocument(editor.getDocument(), countOptions).words;
+      total = countDocument(editor.getDocument(), countOptions, struckText(editor.getReview())).words;
       showWords();
       const pct = Math.round(editor.getZoom() * 100);
       slider.value = String(Math.min(300, Math.max(50, pct)));
@@ -6828,12 +6876,9 @@ if (!readonly) {
       hasRangeSelection: isRangeSelection,
       anchorRect: () => editor.getSelectionAnchorRect(),
       update: () => {
-        // Full regeneration (Word's F9 "update entire table"): re-lists headings and
-        // refreshes entry text, preserving the TOC's look. `recalculateToc` alone only
-        // rewrites a literal "\t<number>", which imported entries don't carry (their
-        // page number is paint-live) — so it would silently do nothing here.
         const list = editor.captionListAtCaret();
-        editor.dispatch(list !== null ? updateCaptionListCmd(list) : updateTocFieldCmd());
+        if (list === null) return editor.openContentsUpdate();
+        editor.dispatch(updateCaptionListCmd(list));
         editor.focus();
       },
     }),
@@ -6871,7 +6916,7 @@ if (!readonly) {
           { kind: "item", label: "Header", onClick: () => editor.openHeaderFooter("header") },
           { kind: "item", label: "Footer", onClick: () => editor.openHeaderFooter("footer") },
           { kind: "submenu", label: "Page number", items: pageNumberMenu(editor) },
-          { kind: "item", label: "Table of contents", onClick: insert(insertTocCmd()) },
+          { kind: "item", label: "Table of contents", onClick: insertContents },
           { kind: "item", label: "Footnote", onClick: insert(insertFootnoteCmd()) },
           { kind: "item", label: "Citation…", feature: "citations", onClick: () => editor.openCitation() },
           { kind: "item", label: "Bibliography", feature: "citations", onClick: () => { editor.insertBibliography(); editor.focus(); } },

@@ -1,5 +1,4 @@
-import type { Stretch } from "../review/struck";
-import { bandParagraphs, BAND_CONTAINERS, paragraphsOf, resolveReferences, textOfRuns, toModelOffset, type Document, type Paragraph } from "@cw/shared";
+import { bandParagraphs, BAND_CONTAINERS, paragraphsOf, resolveReferences, textOfRuns, toModelOffset, type Document, type Paragraph, type StruckText } from "@cw/shared";
 
 export interface FindQuery {
   q: string;
@@ -20,8 +19,8 @@ const NUMBER_TOKEN = /\{pages?(?::\w+)?\}/g;
 
 /** Every place of a text: in the body with its tables and text boxes, then in headers and footers,
  *  then in notes. `isShown` leaves out what is on no page, such as the first page's header when
- *  it is turned off, and `struckIn` says where text is suggested as deleted, which isn't found. */
-export function findMatches(doc: Document, { q, matchCase, wholeWord }: FindQuery, isShown: (p: Paragraph) => boolean = () => true, struckIn: (blockId: string) => Stretch[] = () => []): Match[] {
+ *  it is turned off, and `struck` says where text is suggested as deleted, which isn't found. */
+export function findMatches(doc: Document, { q, matchCase, wholeWord }: FindQuery, isShown: (p: Paragraph) => boolean = () => true, struck?: StruckText): Match[] {
   const matches: Match[] = [];
   if (q.length === 0) return matches;
   const inBand = new Set(BAND_CONTAINERS.flatMap((band) => bandParagraphs(doc, band)).map((p) => p.id));
@@ -29,13 +28,12 @@ export function findMatches(doc: Document, { q, matchCase, wholeWord }: FindQuer
   const fold = (s: string): string => (matchCase ? s : [...s].map((c) => (c.toLowerCase().length === c.length ? c.toLowerCase() : c)).join(""));
   const needle = fold(q);
   // What is read is searched; where it is, is a place in the model.
-  const { doc: shown, ranges } = resolveReferences(doc);
+  const { doc: shown, ranges } = resolveReferences(doc, struck);
   for (const p of paragraphsOf(shown)) {
     let text = textOfRuns(p.runs);
     if (inBand.has(p.id) || p.runs.some((r) => r.style.fieldId)) text = text.replace(NUMBER_TOKEN, (t) => "\0".repeat(t.length));
     const hay = fold(text);
     let from = 0;
-    let struck: Stretch[] | undefined;
     for (;;) {
       const i = hay.indexOf(needle, from);
       if (i < 0) break;
@@ -45,8 +43,7 @@ export function findMatches(doc: Document, { q, matchCase, wholeWord }: FindQuer
         if (matches.at(-1)?.blockId !== p.id && !isShown(p)) break;
         const differ = ranges.get(p.id);
         const [start, stop] = [toModelOffset(differ, i), toModelOffset(differ, end, true)];
-        struck ??= struckIn(p.id);
-        if (struck.some((s) => s.start < stop && s.end > start)) {
+        if (struck?.get(p.id)?.some((s) => s.start < stop && s.end > start)) {
           from = i + 1;
           continue;
         }

@@ -13,8 +13,8 @@ import {
 } from "@chenglou/pretext/rich-inline";
 import type { Block, CellBorder, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, ObjectSpacing, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
-import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, resolveSections, sameSheet, sliceRuns, turnedBox, noteFromFile, numberedParagraph, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, resolveStyle, textOfRuns, makesRoom, verticalRowHeights } from "@cw/shared";
-import { withTableLines, displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type DisplayDocument, type References, type ShownRange } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, resolveSections, sameSheet, sliceRuns, turnedBox } from "@cw/shared";
+import { displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type DisplayDocument, type References, type ShownRange, type StruckText, noteFromFile, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, resolveStyle, textOfRuns, makesRoom, verticalRowHeights, withTableLines, numberedParagraph } from "@cw/shared";
 import { pagedBands, type PagedBands } from "./pageReferences";
 import { placeLists } from "./derivedText";
 // Section resolution moved to the shared model core; re-export so existing
@@ -276,6 +276,8 @@ export interface LayoutOptions {
   rawBand?: "header" | "footer" | null;
   /** Shows more than there is in the document. */
   arrange?: Arrange | undefined;
+  /** What is suggested to go. It is laid out, but what refers to it leaves it out. */
+  struck?: StruckText | undefined;
 }
 
 /** Gives a document to lay out for the one that is shown. */
@@ -457,7 +459,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
       activeDefaultTabStopPx = doc.defaultTabStopPx && doc.defaultTabStopPx > 0 ? doc.defaultTabStopPx : DEFAULT_TAB_STOP_PX;
       activeLists = doc.lists ?? {};
       // Caption numbers, cross-references and citations are laid out as they read now, not as stored.
-      const display = displayDocument(doc);
+      const display = displayDocument(doc, options?.struck);
       const said = display.doc.compatSettings?.find((c) => c.name === "compatibilityMode")?.val;
       const mode = Number(said ?? 12);
       const standOut = said !== undefined && mode < 15;
