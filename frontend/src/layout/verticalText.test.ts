@@ -64,7 +64,7 @@ describe("engine — vertical cell text sizing (w:textDirection)", () => {
   });
 
   it("gives rows without a height 2 cm for vertical text, together if the cell is merged", () => {
-    expect(layoutTable(table([[cell("Hi", { textDirection: "btLr" }), cell("alpha")], [cell("b"), cell("c")]])).rows[0]!.height).toBeCloseTo(75.6, 0);
+    expect(layoutTable(table([[cell("Hi", { textDirection: "btLr" }), cell("alpha")], [cell("b"), cell("c")]])).rows[0]!.height).toBeCloseTo(75.6 + 2 / 3); // with the line above it
     const merged = layoutTable(table([[cell("Hi", { textDirection: "btLr", rowSpan: 2 }), cell("alpha")], [cell("beta")]]));
     expect(merged.rows.map((r) => Math.round(r.height))).toEqual([38, 38]);
   });
