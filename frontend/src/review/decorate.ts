@@ -6,7 +6,7 @@
 
 import { colorForId, rangesOf, type Op, type ReviewLayer, type Suggestion, type TableRow } from "@cw/shared";
 import type { LayoutTree, PlacedTableCell } from "../layout/layoutTree";
-import { caretRect, placedHeight, selectionRects, type GeoScope, type Rect } from "../layout/geometry";
+import { caretRect, placedHeight, selectionRects, strikeRects, type GeoScope, type Rect } from "../layout/geometry";
 import type { ReviewDecoBox, ReviewDecorations, ReviewPin } from "../paint/renderer";
 
 const collapsed = (a: { blockId: string; offset: number }, b: { blockId: string; offset: number }): boolean =>
@@ -125,9 +125,8 @@ export function decorate(review: ReviewLayer, tree: LayoutTree, scope?: GeoScope
     if (collapsed(s.anchor.start, s.anchor.end)) continue;
     const rects = rangesOf(s).flatMap((r) => selectionRects(tree, { anchor: r.start, focus: r.end }, scope));
     if (rects.length === 0) continue;
-    const boxes = rects.map((r) => ({ ...r, color }));
-    if (s.kind === "insert") inserts.push(...boxes);
-    else if (s.kind === "delete") deletes.push(...boxes);
+    if (s.kind === "insert") inserts.push(...rects.map((r) => ({ ...r, color })));
+    else if (s.kind === "delete") deletes.push(...rangesOf(s).flatMap((r) => strikeRects(tree, { anchor: r.start, focus: r.end }, scope)).map((r) => ({ ...r, color })));
     addChangeBar(rects, color); // every tracked change gets a change bar
   }
 

@@ -601,6 +601,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   very old version made the document slow to open for everybody, and more than some 125,000 steps in one change kept its
   comments from loading at all. Snapshots are also written after 2,000 steps, and a comment that comes late is stored
   where its text is by then. If that text is gone, the answer is 409.
+- With line spacing above single, the line through deleted text sat so low that the text looked underlined, and the lines under inserted and
+  misspelled words were too low as well. Text that is raised or lowered was struck through near its top, on screen and in the PDF.
 - A connection that gave no answer while somebody was writing was shown as "Saving…" for about 40 seconds; it is given up after 15.
   Back after more time away than a token lasts, the editor waited up to half a minute more before it connected.
 - When a shared document couldn't be opened, the message went away after eight seconds and an empty page stayed. It stays too now, says when
