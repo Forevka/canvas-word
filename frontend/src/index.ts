@@ -12,7 +12,7 @@ import type { CommentThread, DocPosition, DocSelection, UserInfo } from "@cw/sha
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
-import { soundDocument, soundReview, adoptDocument, applyEdit, applyOp, bytesToBase64, canCite, completeOp, definitionOps, onlyOnce, shareStyles, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes, mapSuggestion, mapThread, type MapPosition } from "@cw/shared";
+import { soundDocument, soundReview, adoptDocument, applyEdit, applyOp, bytesToBase64, canCite, completeOp, definitionOps, onlyOnce, shareStyles, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes, mapSuggestion, mapThread, type MapPosition, styleInPlaceOf } from "@cw/shared";
 import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, withTableLines, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
 import { isBibliography, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
@@ -2223,8 +2223,8 @@ export function createEditor(
     const target = pos + (backward ? -1 : 1);
     if (target < 0) return true; // Shift+Tab in the first cell: stay (Word)
     if (target >= flat.length) {
-      // Tab in the last cell appends a row and moves into it (Word behavior).
-      dispatch(insertTableRowCmd("below"));
+      // Tab in the last cell appends a row and moves to its first cell (Word behavior).
+      dispatch(insertTableRowCmd("below", "start"));
       return true;
     }
     const cell = table.rows[flat[target]!.ri]!.cells[flat[target]!.ci]!;
@@ -3005,13 +3005,18 @@ export function createEditor(
     });
   };
 
-  const replaceMatchTr = (m: Match, replacement: string): Command => (state) => ({
-    ops: [
+  const replaceMatchOps = (m: Match, replacement: string): Op[] => {
+    const style = styleInPlaceOf(blockById(doc, m.blockId)?.runs ?? [], m.start, m.end);
+    return [
       { type: "deleteRange", blockId: m.blockId, start: m.start, end: m.end },
       ...(replacement.length > 0
-        ? ([{ type: "insertText", at: { blockId: m.blockId, offset: m.start }, text: replacement }] as Op[])
+        ? [{ type: "insertText" as const, at: { blockId: m.blockId, offset: m.start }, text: replacement, ...(style ? { style } : {}) }]
         : []),
-    ],
+    ];
+  };
+
+  const replaceMatchTr = (m: Match, replacement: string): Command => () => ({
+    ops: replaceMatchOps(m, replacement),
     selectionAfter: {
       anchor: { blockId: m.blockId, offset: m.start },
       focus: { blockId: m.blockId, offset: m.start + replacement.length },
@@ -3036,12 +3041,7 @@ export function createEditor(
     const count = all.length;
     if (count === 0) return 0;
     const cmd: Command = () => ({
-      ops: all.flatMap((m): Op[] => [
-        { type: "deleteRange", blockId: m.blockId, start: m.start, end: m.end },
-        ...(replacement.length > 0
-          ? ([{ type: "insertText", at: { blockId: m.blockId, offset: m.start }, text: replacement }] as Op[])
-          : []),
-      ]),
+      ops: all.flatMap((m) => replaceMatchOps(m, replacement)),
       selectionAfter: selection,
       origin: "command",
     });

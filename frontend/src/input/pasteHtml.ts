@@ -2,7 +2,9 @@
 // of our model. Nothing here depends on the document it goes into: editor/paste.ts gives
 // the pieces its styles, lists and ids.
 
-import { cleanSource, isHiddenBookmark, levelIndentPx, type CellBorder, type CellBorders, type CharStyle, type EquationBlock, type ListNumberFormat, type MathEquation, type ParaStyle, type Source } from "@cw/shared";
+import { cleanSource, DEFAULT_CHAR_STYLE, isHiddenBookmark, levelIndentPx, type CellBorder, type CellBorders, type CellMargin, type CharStyle, type EquationBlock, type ListNumberFormat, type MathEquation, type ParaStyle, type RowProps, type Source } from "@cw/shared";
+import { round2 } from "../import/docx/units";
+import { EXTERNAL_LINK_COLOR } from "../paint/paintStyle";
 
 export interface PastedRun {
   text: string;
@@ -48,6 +50,8 @@ export interface PastedCell {
   vAlign?: "center" | "bottom";
   /** What every cell has, or none: a source that says nothing of lines leaves them to us. */
   borders?: CellBorders;
+  /** Between its lines and its text, on the sides that the source tells. */
+  padding?: Partial<CellMargin>;
   widthPx?: number;
   /** Of the table's width. */
   widthPercent?: number;
@@ -61,6 +65,10 @@ export interface PastedTable {
   /** Of the text's width, if the source counts that way for the cells as well. */
   percent?: number;
   align?: "center" | "right";
+  indentPx?: number;
+  /** By row, for those that have one. */
+  heights?: RowProps["height"][];
+  rightToLeft?: boolean;
 }
 
 /** A list of sources, which is made from what is cited where it goes. */
@@ -145,7 +153,9 @@ function cssColor(value: string | undefined): string | null {
 const SIDES = ["top", "right", "bottom", "left"] as const;
 const LINE_PARTS = ["style", "width", "color"] as const;
 
-const partsOf = (value: string | undefined): string[] => value?.toLowerCase().match(/[^\s()]+(\([^()]*\))?/g) ?? [];
+/** Four colours are the longest that is said of lines and margins. */
+const MAX_PARTS = 200;
+const partsOf = (value = ""): string[] => (value.length <= MAX_PARTS && value.toLowerCase().match(/[^\s()]+(\([^()]*\))?/g)) || [];
 
 /** A line such as "solid windowtext .5pt", in any order; undefined for none. The first of each kind counts. */
 function lineOf(parts: string[]): CellBorder | undefined {
@@ -183,6 +193,34 @@ function linesOf(css: Css): CellBorders {
   return out;
 }
 
+/** Word's widest padding is wider than most columns. */
+const MAX_PADDING = 48;
+/** A browser's usual size of text. */
+const EM = 16;
+
+function paddingOf(css: Css, attribute: string): Partial<CellMargin> | undefined {
+  const all = partsOf(css.get("padding"));
+  const out: Partial<CellMargin> = {};
+  SIDES.forEach((side, i) => {
+    const said = css.get(`padding-${side}`) ?? all[i] ?? all[i - 2] ?? all[0] ?? (attribute && `${attribute}px`);
+    const px = lengthPx(said) ?? Number(/^([\d.]+)r?em$/i.exec(said)?.[1] ?? NaN) * EM;
+    if (px >= 0) out[side] = round2(Math.min(MAX_PADDING, px));
+  });
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** Word's highest row, 22 inches. */
+const MAX_HEIGHT = 2112;
+
+/** A browser counts the padding of the cells as well, Word doesn't. */
+function heightOf(css: Css, attribute: string, padding: number): RowProps["height"] {
+  const rule = css.get("mso-height-rule");
+  const value = (sizePx(css.get("height"), attribute.endsWith("%") ? "" : attribute) ?? 0) - (rule ? 0 : padding);
+  return value > 0 ? { value: round2(Math.min(MAX_HEIGHT, value)), rule: rule === "exactly" ? "exact" : "atLeast" } : undefined;
+}
+
+const fillOf = (css: Css, attribute: string): string | null => cssColor(css.get("background-color") ?? css.get("background") ?? attribute);
+
 function widthOf(css: Css, attribute: string): { widthPx?: number; widthPercent?: number } {
   const stated = css.get("width") ?? "";
   const widthPx = sizePx(stated, attribute.endsWith("%") ? "" : attribute);
@@ -204,6 +242,51 @@ function tooLight(hex: string): boolean {
   const [r, g, b] = [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16));
   return 0.299 * r! + 0.587 * g! + 0.114 * b! > 215;
 }
+
+/** How light a colour is, as WCAG has it for the contrast of two. */
+function lightness(hex: string): number {
+  const [r, g, b] = [1, 3, 5].map((i) => {
+    const c = Number.parseInt(hex.slice(i, i + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b! + 0.05;
+}
+
+const inkOf = (style: Partial<CharStyle>): string => style.color ?? (style.link ? EXTERNAL_LINK_COLOR : DEFAULT_CHAR_STYLE.color);
+
+/** Whether this is dark text on a colour that is about as dark. */
+function tooDark(style: Partial<CharStyle>, ground: string): boolean {
+  const [ink, behind] = [lightness(inkOf(style)), lightness(ground)];
+  return ink < 0.25 && Math.max(ink, behind) < 2 * Math.min(ink, behind);
+}
+
+const markOf = ({ highlightColor, ...style }: Partial<CharStyle>): string | undefined => (highlightColor && !tooDark(style, highlightColor) ? highlightColor : undefined);
+
+/** Whether the colour of a cell hides some of its text. What was between the two on a page, such as
+ *  a white box, may not have come along. */
+const hidesText = (fill: string, blocks: PastedCell["blocks"]): boolean =>
+  blocks.some((b) => b.kind === "text" && b.runs.some((r) => r.text.trim() !== "" && !markOf(r.style) && tooDark(r.style, fill)));
+
+/** Everything as it can be read on what is behind it in the end: its highlight, the colour of its
+ *  cell or the white page. A colour that can't be seen there goes, and so does one that hides text. */
+export const readable = <B extends PastedBlock>(blocks: B[], ground = "#ffffff"): B[] =>
+  blocks.map((b) => {
+    if (b.kind === "table") {
+      const rows = b.rows.map((r) => r.map(({ shading, ...cell }) => {
+        const fill = shading && !hidesText(shading, cell.blocks) ? shading : undefined;
+        return { ...cell, blocks: readable(cell.blocks, fill), ...(fill ? { shading: fill } : {}) };
+      }));
+      return { ...b, rows };
+    }
+    if (b.kind !== "text") return b;
+    const runs = b.runs.map((r) => {
+      const { color, highlightColor: _, ...style } = r.style;
+      const mark = markOf(r.style);
+      const hidden = color && tooLight(color) && tooLight(mark ?? ground);
+      return { ...r, style: { ...style, ...(mark ? { highlightColor: mark } : {}), ...(color && !hidden ? { color } : {}) } };
+    });
+    return { ...b, runs };
+  });
 
 /** Longer than anything that is read here, such as a picture in the background. */
 const MAX_VALUE = 1000;
@@ -234,8 +317,8 @@ function declarations(text: string, into: Css = new Map()): Css {
 /** What `Reader` asks of a style sheet. A rule goes for thousands of elements, so the rest isn't kept. */
 const USED = new Set([
   "background", "background-color", "break-before", "color", "direction", "display", "font-family", "font-size", "font-style", "font-weight",
-  "list-style-type", "margin", "margin-bottom", "margin-left", "margin-right", "margin-top", "mso-element", "mso-hide", "mso-highlight", "mso-list", "mso-tab-count",
-  "page-break-before", "text-align", "text-decoration", "text-decoration-line", "text-indent", "vertical-align", "white-space", "width", "height",
+  "list-style-type", "margin", "margin-bottom", "margin-left", "margin-right", "margin-top", "mso-element", "mso-height-rule", "mso-hide", "mso-highlight", "mso-ignore", "mso-list", "mso-tab-count",
+  "padding", "padding-bottom", "padding-left", "padding-right", "padding-top", "page-break-before", "text-align", "text-decoration", "text-decoration-line", "text-indent", "vertical-align", "white-space", "width", "height",
 ]);
 
 interface Sheet {
@@ -387,7 +470,7 @@ class Reader {
     this.end();
     const only = this.out.length === 1 ? this.out[0]! : null;
     const inline = only?.kind === "text" && !only.named && !only.list && !only.para.borders;
-    return { blocks: this.out, lists: this.lists, ...(Object.keys(this.fields).length > 0 ? { fields: this.fields } : {}), ...(this.sources.length > 0 ? { sources: this.sources } : {}), inline, missingImages: this.missingImages };
+    return { blocks: readable(this.out), lists: this.lists, ...(Object.keys(this.fields).length > 0 ? { fields: this.fields } : {}), ...(this.sources.length > 0 ? { sources: this.sources } : {}), inline, missingImages: this.missingImages };
   }
 
   private css(el: HtmlNode): Css {
@@ -505,7 +588,7 @@ class Reader {
     if (inner.link) {
       delete inner.color;
       delete inner.underline;
-    } else if (inner.color && !inner.highlightColor && tooLight(inner.color)) delete inner.color;
+    }
     const field = attr("data-cw-field");
     const bar = field.indexOf("|");
     if (bar > 0) {
@@ -685,9 +768,14 @@ class Reader {
     }
     const css = this.css(node);
     const base = charOf("TABLE", css, style, null);
-    const out = rows.map((row) => {
-      const rowStyle = charOf("TR", this.css(row), base, null);
-      return cellsOf(row).map((c) => this.cell(c, rowStyle));
+    const heights: RowProps["height"][] = [];
+    const out = rows.map((row, i) => {
+      const rowCss = this.css(row);
+      const rowAttr = (name: string): string => row.getAttribute?.(name) ?? "";
+      const rowStyle = charOf("TR", rowCss, base, null);
+      const made = cellsOf(row).map((c) => this.cell(c, rowStyle, fillOf(rowCss, rowAttr("bgcolor")), attr("cellpadding")));
+      heights[i] = heightOf(rowCss, rowAttr("height"), this.office ? 0 : Math.max(0, ...made.map((c) => (c.padding?.top ?? 0) + (c.padding?.bottom ?? 0))));
+      return made;
     });
     // A table of Word's without lines says nothing of them.
     const lined =
@@ -700,20 +788,26 @@ class Reader {
     const fits = count <= MAX_SPAN && spans.reduce((n, span) => n + span, 0) === count;
     const widths = fits ? cols.flatMap((c, i) => new Array<number | undefined>(spans[i]!).fill(widthOf(this.css(c), c.getAttribute?.("width") ?? "").widthPx)) : [];
     const known = widths.length === count && widths.every((w) => w !== undefined);
-    const sides = (css.get("margin") ?? "").split(/\s+/);
-    const right = css.get("margin-right") ?? sides[1] ?? sides[0];
-    const left = css.get("margin-left") ?? sides[3] ?? sides[1] ?? sides[0];
+    const sides = partsOf(css.get("margin"));
+    const right = css.get("margin-right")?.toLowerCase() ?? sides[1] ?? sides[0];
+    const left = css.get("margin-left")?.toLowerCase() ?? sides[3] ?? sides[1] ?? sides[0];
     const align = left === "auto" ? (right === "auto" ? "center" : "right") : attr("align").toLowerCase() || this.around;
+    const rightToLeft = attr("dir").toLowerCase() === "rtl" || css.get("direction") === "rtl";
+    const indentPx = round2(lengthPx(left) ?? 0);
+    const cells = out.flat();
     this.out.push({
       kind: "table",
       rows: out,
-      ...(align === "center" || align === "right" ? { align } : {}),
+      // From right to left, the right is where a table stands anyway.
+      ...(align === "center" || (align === "right" && !rightToLeft) ? { align } : indentPx ? { indentPx } : {}),
+      ...(rightToLeft ? { rightToLeft } : {}),
+      ...(heights.some(Boolean) ? { heights } : {}),
       ...(known ? { widthsPx: widths as number[] } : {}),
-      ...(out.flat().every((c) => c.widthPercent) ? { percent: Math.min(100, widthOf(css, attr("width")).widthPercent ?? 100) } : {}),
+      ...(cells.some((c) => c.widthPercent) && !cells.some((c) => c.widthPx) ? { percent: Math.min(100, widthOf(css, attr("width")).widthPercent ?? 100) } : {}),
     });
   }
 
-  private cell(node: HtmlNode, style: Partial<CharStyle>): PastedCell {
+  private cell(node: HtmlNode, style: Partial<CharStyle>, behind: string | null, cellpadding: string): PastedCell {
     const css = this.css(node);
     const attr = (name: string): string => node.getAttribute?.(name) ?? "";
     const outside = { out: this.out, open: this.open };
@@ -733,8 +827,11 @@ class Reader {
     const [colSpan, rowSpan] = [spanOf(attr("colspan")), spanOf(attr("rowspan"), MAX_ROWS)];
     if (colSpan > 1) cell.colSpan = colSpan;
     if (rowSpan > 1) cell.rowSpan = rowSpan;
-    const shading = cssColor(css.get("background-color") ?? css.get("background") ?? attr("bgcolor"));
-    if (shading && shading !== "#ffffff") cell.shading = shading;
+    const fill = fillOf(css, attr("bgcolor")) ?? behind;
+    if (fill && fill !== "#ffffff") cell.shading = fill;
+    // Excel has some for browsers, which its own style sheet says to ignore.
+    const padding = this.sheet.rules.get("td")?.has("mso-ignore") ? undefined : paddingOf(css, cellpadding);
+    if (padding) cell.padding = padding;
     const vertical = css.get("vertical-align") ?? attr("valign");
     if (vertical === "middle") cell.vAlign = "center";
     // Excel says "bottom" of every cell, which only shows in a tall one.

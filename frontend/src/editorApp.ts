@@ -4466,8 +4466,9 @@ if (toolbar) {
     };
     const updatePages = (): void => {
       for (const [id, span] of pageSpans) {
-        const p = editor.getBlockPage(id);
-        span.textContent = p != null ? String(p) : "";
+        const page = String(editor.getBlockPage(id) ?? "");
+        // Writing the same again costs a layout of the whole list, on every key.
+        if (span.textContent !== page) span.textContent = page;
       }
     };
     const hasChildren = (i: number): boolean => i + 1 < entries.length && entries[i + 1]!.level > entries[i]!.level;

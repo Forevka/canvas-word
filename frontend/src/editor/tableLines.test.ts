@@ -57,6 +57,15 @@ const without = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>
 const SINGLE = '<w:top w:val="single" w:sz="4" w:space="0" w:color="000000"/>';
 const hasLines = (doc: Document): boolean => /<w:tcBorders><w:top w:val="single" w:sz="4"/.test(xml(doc));
 
+it("a new table has the caret in its first cell, also after a list of contents", () => {
+  const { doc, selection } = start();
+  const contents = { ...doc, tocAnchorBlockId: doc.blocks[0]!.id };
+  for (const from of [doc, contents]) {
+    const made = run({ doc: from, selection }, insertTable(3, 2));
+    expect(made.selection).toEqual(inFirstCell(made.doc).selection);
+  }
+});
+
 describe("the lines of a table made here", () => {
   it("a new table has Word's Table Grid, also in the file, and keeps it as it grows", () => {
     let s = run(start(), insertTable(2, 2));

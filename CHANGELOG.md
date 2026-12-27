@@ -269,8 +269,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 ### Fixed
 - A font pasted from Word or a web page is named without quotation marks, and the inspector shows a font that its list lacks.
 - Letters as files are named after a column that differs in every row, or numbered, not after whatever column comes first.
+- Typing over the first words of a paragraph, right up to a cross-reference, lost the first letter and put the rest behind the
+  reference; before a page or merge field, what was typed became part of the field. The same went for "Replace" and
+  `replaceText` of `DocumentEditor`, there right behind a field too. All of it stays where it was typed now.
 - **A saved .docx lost the margins of its text boxes, and their text moved to the middle.** Both are written back as they came, also from
-  older (VML) text boxes. The page here still draws every box with the usual margins and its text in the middle.
+  older (VML) text boxes. The page here and the PDF draw them too.
 - **"Insert image" and the other Insert commands did nothing while a picture or drawing was selected.** A new picture now takes the
   selected one's place, with its width and wrapping. Everything else goes behind the object and its caption, or says why it can't.
   A picture inserted at the start of a paragraph, or in an empty one, no longer leaves an empty line above it.
@@ -659,6 +662,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - Cutting text says so if there was hidden text in it that isn't copied, not even for pasting it
   in the editor, as from one cell to another.
 - **Copied tables keep their looks in Word**: lines, shading, column widths, row heights, cell margins, and where the table and its text stand.
+- **A new table** has the caret in its first cell. It was below the table.
+- **Tab in the last cell of a table** goes to the first cell of the new row. It went to the last one, where the next Tab made another row.
+- **Pasted tables keep the padding of their cells, the height and colour of their rows and their indent**, and one from right to left has
+  its first column on the right. White text on a coloured row stays white. Widths in percent count too when some cells don't have one.
+  A dark cell with dark text, which had white between them on the page, comes without its colour.
 - **Pasted tables keep their lines, shading and column widths, and stay centred or on the right**, from Word, Google Docs, Excel and other documents here. A table without lines in Word has none here either, columns under merged cells are as wide as they were, and widths in percent stay in percent. A row of empty cells no longer appears below a table whose cells don't line up.
 - Double lines of a table are as thick in Word when copied, and double on a web page that is saved.
 - A paragraph style such as "Table heading" or "Table heading 1" made headings, in the outline, tables of contents, for screen readers, and in what is saved as a web page or Markdown. Only one whose name begins with "Heading" does now.

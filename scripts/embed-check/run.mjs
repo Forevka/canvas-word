@@ -960,6 +960,11 @@ try {
     assert.equal((await blocks())[1], "/", "a plain / can't be typed");
     await keys("Backspace", "/", ..."table", "Enter");
     assert.equal((await blocks())[2], "table", "/table made no table");
+    const caretIn = () => page.evaluate(() => {
+      const { blockId } = h.getSelection().focus;
+      return h.getDocument().blocks.some((x) => x.kind === "table" && x.rows[0].cells[0].blocks[0].id === blockId) ? "first cell" : blockId;
+    });
+    assert.equal(await caretIn(), "first cell", "/table leaves the caret beside the table");
     await keys("Control+z");
 
     const before = await blocks();
@@ -991,6 +996,13 @@ try {
     await keys("ArrowRight", "ArrowDown", "ArrowDown");
     assert.equal(await at(), "2 × 3 table");
     await keys("Escape");
+    await text.focus();
+    const line = await caretIn();
+    await press("insert", "Insert table");
+    await keys("ArrowRight", "Enter");
+    assert.equal(await caretIn(), "first cell", "the grid leaves the caret beside the table");
+    await keys("Control+z");
+    assert.equal(await caretIn(), line, "undo doesn't bring the caret back");
     await press("insert", "Insert symbol or special character");
     await page.locator("[role=dialog]").waitFor();
     await page.waitForTimeout(50);
