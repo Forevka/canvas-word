@@ -195,7 +195,7 @@ const mathNodes: Rule<MathNode> = either<MathNode>("type", {
   radical: shape<Math_<"radical">>({ type: word, radicand: mathNode, index: mathNode }, { type: always("radical"), radicand: noNode }),
   fenced: shape<Math_<"fenced">>({ type: word, open: text, close: text, separators: text, child: mathNode }, { type: always("fenced"), open: none, close: none, child: noNode }),
   limit: shape<Math_<"limit">>({ type: word, base: mathNode, under: mathNode, over: mathNode, accent: flag, accentUnder: flag }, { type: always("limit"), base: noNode }),
-  nary: shape<Math_<"nary">>({ type: word, op: text, sub: mathNode, sup: mathNode, body: mathNode, hideOp: flag }, { type: always("nary"), op: none, body: noNode }),
+  nary: shape<Math_<"nary">>({ type: word, op: text, sub: mathNode, sup: mathNode, body: mathNode, hideOp: flag, around: flag }, { type: always("nary"), op: none, body: noNode }),
   matrix: shape<Math_<"matrix">>({ type: word, rows: list(nodes), colAlign: list(word), equations: word }, { type: always("matrix"), rows: always([]) }),
   phantom: shape<Math_<"phantom">>({ type: word, child: mathNode }, { type: always("phantom"), child: noNode }),
   unknown: shape<Math_<"unknown">>({ type: word, omml: text, mathml: text }, { type: always("unknown") }),
@@ -481,8 +481,8 @@ const sectionGeometry: Rules<SectionGeometry> = {
 /** Looked at where it is read (transformTables.ts), and left out there if it is of no use. Which row it is about is read in more places. */
 const tableChange: Rule<TableChange> = (v) => (isRecord(v) && (v.row === undefined || (isRecord(v.row) && typeof v.row.index === "number")) ? v : undefined);
 const ops: { [T in Op["type"]]: Rule<O<T>> } = {
-  insertText: shape<O<"insertText">>({ type: word, at: position, text, style: charStyle, suggestion: text }, { type: missing, at: missing, text: missing }),
-  insertRuns: shape<O<"insertRuns">>({ type: word, at: position, runs, suggestion: text, back: yes }, { type: missing, at: missing, runs: missing }),
+  insertText: shape<O<"insertText">>({ type: word, at: position, text, style: charStyle, suggestion: text, continues: yes }, { type: missing, at: missing, text: missing }),
+  insertRuns: shape<O<"insertRuns">>({ type: word, at: position, runs, suggestion: text, back: yes, continues: yes }, { type: missing, at: missing, runs: missing }),
   deleteRange: shape<O<"deleteRange">>({ type: word, blockId: text, start: number, end: number }, { ...place, start: open, end: open }),
   setRuns: shape<O<"setRuns">>({ type: word, blockId: text, runs, range: shape<{ start: number; end: number }>({ start: number, end: number }, { start: open, end: open }) }, { ...place, runs: missing }),
   setParaStyle: shape<O<"setParaStyle">>({ type: word, blockId: text, patch: paraPatch, unset: list(word) as Rule<NonNullable<O<"setParaStyle">["unset"]>>, breakChanges: orBroken(list(text)) }, { ...place, patch: missing }),

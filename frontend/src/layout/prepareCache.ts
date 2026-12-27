@@ -218,6 +218,9 @@ export interface PreparedSegment {
   lead?: Spaces[];
   spaces?: Map<number, Spaces[]>;
   trail?: Spaces[];
+  /** Nothing but formulas: as in Word they are as large as in a paragraph of their own, and
+   *  stand in the middle. */
+  apart?: true;
 }
 
 /** Spaces of a run, by their place in it. */
@@ -591,7 +594,12 @@ export class PrepareCache {
     const hit = this.map.get(p.id);
     if (hit && hit.revision === p.revision) return hit.segments;
 
-    const segments: PreparedSegment[] = segmentRuns(p.runs).map((seg) => {
+    const segments: PreparedSegment[] = segmentRuns(p.runs).map((seg): PreparedSegment => {
+      const shown = seg.runs.filter((r) => !r.style.hidden);
+      if (shown.length > 0 && shown.every((r) => r.style.equation)) {
+        const runs = seg.runs.map((r) => (r.style.equation ? { ...r, style: { ...r.style, equation: { ...r.style.equation, display: true } } } : r));
+        return { ...seg, ...prepareRunSegment(runs), apart: true };
+      }
       // Script-split for CJK fallback BEFORE prepare so item indices, fragment
       // styles, and offsets all derive from the same (split) run list.
       return { ...seg, ...prepareRunSegment(seg.runs) };

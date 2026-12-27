@@ -44,6 +44,14 @@ export function sectionBreakMenu(editor: LayoutMenuEditor): MenuEntry[] {
   ];
 }
 
+export function pageNumberMenu(editor: { insertPageNumber(where: "header" | "footer" | "caret"): void; focus(): void }): MenuEntry[] {
+  return [
+    { kind: "item", label: "In the Header", onClick: () => editor.insertPageNumber("header") },
+    { kind: "item", label: "In the Footer", onClick: () => editor.insertPageNumber("footer") },
+    { kind: "item", label: "At the Caret", onClick: () => { editor.insertPageNumber("caret"); editor.focus(); } },
+  ];
+}
+
 /** `more` opens the page layout dialog at its columns. */
 export function columnsMenu(editor: LayoutMenuEditor, more: () => void): MenuEntry[] {
   const selection = editor.getSelection();

@@ -3,11 +3,12 @@
 // the HTML flavor is what makes paste into real Word / Google Docs keep styles.
 // Paste is in pasteHtml.ts.
 
-import type { Block, BookmarkRange, CharStyle, CustomBlock, Document, GridRect, GridSlot, ListDefinition, ListLevel, ListNumberFormat, ParaStyle, Paragraph, ReviewLayer, Run, TableBlock, TableCell, TableRow } from "@cw/shared";
+import type { Block, BookmarkRange, CarriedObject, CharStyle, CustomBlock, Document, GridRect, GridSlot, ListDefinition, ListLevel, ListNumberFormat, ParaStyle, Paragraph, ReviewLayer, Run, TableBlock, TableCell, TableRow } from "@cw/shared";
 import type { DocPosition, MathEquation } from "@cw/shared";
-import { BAND_CONTAINERS, bakeSuggestions, bandParagraphIds, blockById, bodyParagraphs, buildTableGrid, bytesToBase64, citationItems, containerBlocks, DEFAULT_CHAR_STYLE, displayDocument, headingLevels, isAddinField, isCollapsed, isHiddenBookmark, isHiddenParagraph, markerPattern, markerText, mathToPlainText, normalizeRect, paragraphsOf, shapeTextParagraphIds, sliceRuns, sourcesOf, toShownOffset, withTableLines, withTokensShown } from "@cw/shared";
+import { BAND_CONTAINERS, bakeSuggestions, bandParagraphIds, blockById, bodyParagraphs, buildTableGrid, bytesToBase64, citationItems, containerBlocks, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, displayDocument, headingLevels, isAddinField, isCollapsed, isHiddenBookmark, isHiddenParagraph, markerPattern, markerText, mathToPlainText, normalizeRect, paragraphsOf, shapeTextParagraphIds, sliceRuns, sourcesOf, toShownOffset, withTableLines, withTokensShown } from "@cw/shared";
 import { textOfRuns } from "@cw/shared";
 import { headingLevelOf } from "../a11y/mirror";
+import { shapeAccessibleName } from "../a11y/shapeAnnounce";
 import { findTableById } from "../editor/commands";
 import { cellCss, read, safeLink, type Marker, type Note, type Reading } from "../export/text/common";
 import { bodyRoom, columnWidths, DEFAULT_CELL_MARGIN, eachTable, textWidth } from "../import/docx/tableWidth";
@@ -59,6 +60,23 @@ export function copyCells(model: Document, review: ReviewLayer, tableId: string,
   const doc = show ? withTokensShown(now, (p, t) => show(t, p.id)).doc : now;
   const found = findTableById(doc, tableId);
   return found && tableRectToClipboard(found.table, rect, doc);
+}
+
+/** The clipboard flavors of selected objects. What only this editor can draw is its text, or its name. */
+export function copyObjects(model: Document, review: ReviewLayer, ids: ReadonlySet<string>): Flavors {
+  const made = bakeSuggestions(model, review, "accept").doc;
+  const { doc, entries } = displayDocument(made);
+  const named = (text: string): Paragraph => ({ kind: "paragraph", id: "", revision: 0, runs: [{ text, style: DEFAULT_CHAR_STYLE }], style: DEFAULT_PARA_STYLE });
+  const shown = (b: Block): Block[] => {
+    if (!ids.has(b.id) && !ids.has(entries.get(b.id) ?? "")) return b.kind === "table" ? b.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks.flatMap(shown))) : [];
+    if (b.kind === "shape") return b.text?.blocks.some((x) => textOfRuns(x.runs)) ? b.text.blocks : [named(shapeAccessibleName(b))];
+    if (b.kind !== "custom") return [b];
+    const { label, alt } = (b.data ?? {}) as Partial<CarriedObject>;
+    return [named([label, alt].filter((x) => typeof x === "string" && x).join(": ") || b.customType)];
+  };
+  const blocks = (["body", ...BAND_CONTAINERS] as const).flatMap((where) => containerBlocks(doc, where).flatMap(shown));
+  const c = copied(doc, blocks);
+  return flavors(blocksToHtml(blocks, c), blocksToText(blocks.filter((b) => b.kind !== "image"), c), c);
 }
 
 // ---------------------------------------------------------------------------

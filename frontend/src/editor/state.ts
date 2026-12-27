@@ -52,4 +52,8 @@ export interface Transaction {
 
 /** Commands are pure (state) -> Transaction | null. Keymap entries and toolbar
  *  buttons share this single code path, so editing is testable headless. */
-export type Command = (state: EditorState) => Transaction | null;
+export interface Command {
+  (state: EditorState): Transaction | null;
+  /** What it puts in, if a header or footer can't have that: "A page break". */
+  textOnly?: string;
+}

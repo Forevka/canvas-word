@@ -165,6 +165,13 @@ describe("a table", () => {
     expect(pages.slice(0, 3)).toEqual([[42], [1, 41], [1, 41]]);
   });
 
+  it("comes to an end with margins that fill a page", () => {
+    for (const margin of [{ top: 2000, right: 0, bottom: 0, left: 0 }, { top: 0, right: 0, bottom: 2000, left: 0 }]) {
+      const tall = table([[cell([para("x")], { margin })]], { height: { value: 3000, rule: "atLeast" } });
+      expect(layout([tall, para("end")]).pages.length).toBeLessThan(5);
+    }
+  });
+
   it("divides a row that is taller than a page, with a line at both ends", () => {
     const t = table([[cell(Array.from({ length: 130 }, () => para("x")), all(line(4))), cell([para("y")], all(line(4)))]]);
     const tree = layout([t]);
@@ -271,7 +278,7 @@ describe("a picture on a line of its own", () => {
 });
 
 describe("other objects", () => {
-  const equation = (more: Partial<EquationBlock> = {}): EquationBlock => ({ kind: "equation", id: id(), revision: 0, equation: { ...parseMathml("<math><mi>x</mi><mo>=</mo><mn>1</mn></math>"), display: true }, scale: 2 / 3, ...more });
+  const equation = (more: Partial<EquationBlock> = {}): EquationBlock => ({ kind: "equation", id: id(), revision: 0, equation: { ...parseMathml("<math><mi>x</mi><mo>=</mo><mn>1</mn></math>"), display: true }, scale: 8 / 11, ...more });
 
   it("an equation has a line as high as Word's, and its paragraph's spacing", () => {
     near(height(equation()), 14.08, 0.25);

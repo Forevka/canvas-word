@@ -7,7 +7,7 @@ import { bakeTableStyleRows, DEFAULT_TBL_LOOK, DEFAULT_CHAR_STYLE, DEFAULT_PARA_
 import { buildTocParagraphs, keepTocBreaks, sameContent, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isForeignField, isMergeField, resolveReferences } from "@cw/shared";
 import type { BookmarkRange, DocPosition, DocSelection, GridRect, GridSlot } from "@cw/shared";
 import { insertedSpacing, isCollapsed, BAND_CONTAINERS } from "@cw/shared";
-import type { ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
+import type { Container, ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
 import { applyOp, sliceRuns, applyStylePatchToRuns, mapTextInRuns, splitRunsAt, normalizeRuns, ptToPx, pxToPt, containerOf, containerBlocks, containerListOf, locateImage, locateEquation, locateShape, locateBlock, tableById, freshId } from "@cw/shared";
 import { inSdt, innermostSdtId, isFormField, pushSdt, removeSdt, ancestryThrough, filledSdtStyle, FORM_BLANK, holdsEmptySdt } from "@cw/shared";
 import { buildTableGrid, cellsInRect, gridOriginOfCell, lineOpFor, linesOf, mergeRows, normalizeRect, rebuildRows, unmergeRows, withTableLines } from "@cw/shared";
@@ -38,6 +38,7 @@ import {
 } from "@cw/shared";
 import type { DocFragment } from "../input/clipboard";
 import { deletePageGroupOps, pinPageBreakBeforeOps, reorderPageGroupsOps } from "../layout/pageGroups";
+import { EQUATION_DISPLAY_PX } from "../layout/math/equationLayout";
 import { struckIn, unstruck } from "../review/struck";
 import type { Command, EditorState, Transaction, TransactionOrigin } from "./state";
 import { columnsOf, holdsOnlyBreak, insertBreakOps, joinedBreakOps, removeBreakOps, secondHalf, sectionGeometryAt, setGeometryOps, setRangeGeometryOps, splitBreakOps, type ColumnPreset } from "./sectionOps";
@@ -444,9 +445,11 @@ export function overPlaceholder(command: Command): Command {
     if (more || range?.start !== start || range.end !== end) return done;
     // Only what takes the placeholder's place fills it.
     if (!done.ops.some((op) => op.type === "deleteRange" && op.blockId === sel.focus.blockId && op.start === start && op.end === end)) return done;
+    const had = textOfRuns(block!.runs).slice(start, end);
+    const empty = holdsEmptySdt(had, was!); // it says nothing that could be shown again
     const color = styleColor(state.doc, block!);
     const filled = (style: CharStyle): CharStyle => {
-      const out: CharStyle = { ...style, color: style.color === was!.color ? color : style.color, sdtPath: was!.sdtPath };
+      const out: CharStyle = { ...(empty ? filledSdtStyle(style) : style), color: style.color === was!.color ? color : style.color, sdtPath: was!.sdtPath };
       if (out.charStyleId === "PlaceholderText") delete out.charStyleId;
       return out;
     };
@@ -457,7 +460,7 @@ export function overPlaceholder(command: Command): Command {
       return op.type === "insertText" ? { ...op, style: filled(op.style ?? was!) } : { ...op, runs: op.runs.map((r) => ({ ...r, style: filled(r.style) })) };
     });
     if (!put) return done;
-    ops.push({ type: "setSdtProps", id: id!, props: { ...props, placeholder: false, prompt: textOfRuns(block!.runs).slice(start, end) } });
+    ops.push({ type: "setSdtProps", id: id!, props: { ...props, placeholder: false, ...(empty ? {} : { prompt: had }) } });
     return { ...done, ops };
   };
 }
@@ -958,7 +961,7 @@ export function listBackspaceLadder(state: EditorState): Transaction | null {
 /** Break the section at the caret: the paragraph is split, and what follows starts as `type`
  *  says. Both parts keep the section's page setup, headers and footers. */
 export function insertSectionBreak(type: SectionBreakType = "nextPage"): Command {
-  return (state) => {
+  return inTextOnly("A section break", (state) => {
     const base = withSelectionDeleted(state);
     if (!base) return null;
     const c = containerOf(state.doc, base.at.blockId);
@@ -978,8 +981,11 @@ export function insertSectionBreak(type: SectionBreakType = "nextPage"): Command
     for (const op of head) doc = applyOp(doc, op).doc;
     base.ops.push(...head, ...insertBreakOps(doc, block.id, c.index + 1, type));
     return tr(base.ops, caret(newBlockId, 0), "command");
-  };
+  });
 }
+
+/** A command for what is only in the text itself: in a header or footer somebody is told so. */
+const inTextOnly = (what: string, cmd: Command): Command => Object.assign(cmd, { textOnly: what });
 
 /** What a change of the page setup applies to: the caret's section, everything from its
  *  paragraph on, the paragraphs that are selected, or the whole document. */
@@ -1164,7 +1170,7 @@ export function replaceEntriesOps(doc: EditorState["doc"], old: Paragraph[], fre
  *  TOC with the editor defaults. An explicit `opts` (the headless backend route)
  *  still wins. */
 export function insertTocCmd(opts?: TocOptions): Command {
-  return (state) => {
+  return inTextOnly("A table of contents", (state) => {
     const existing = tocEntryBlocks(state.doc);
     const effectiveOpts = opts ?? (existing.length > 0 ? tocOptionsFromExisting(state.doc) : undefined);
     const fresh = buildTocParagraphs(state.doc, effectiveOpts);
@@ -1176,7 +1182,7 @@ export function insertTocCmd(opts?: TocOptions): Command {
       loc && (loc.kind === "top" || (loc.kind === "cell" && loc.where === "body")) ? loc.bi : 0;
     const { ops, firstId } = replaceEntriesOps(state.doc, existing, fresh, "toc", insertIndex);
     return ops.length > 0 ? tr(ops, caret(firstId, 0), "command") : null;
-  };
+  });
 }
 
 /** Derive TocOptions that REPRODUCE the document's current TOC look — its title
@@ -1603,6 +1609,23 @@ export function insertFieldCmd(spec: FieldSpec, resolvers?: CrossRefResolvers, l
   };
 }
 
+/** A page number in the middle of a line of its own: the caret's, if that is empty, or a new one below it. */
+export function insertPageNumberLine(): Command {
+  return (state) => {
+    const at = state.selection?.focus;
+    const p = at && blockById(state.doc, at.blockId);
+    if (!p) return null;
+    const length = textOfRuns(p.runs).length;
+    const blockId = length === 0 ? p.id : freshBlockId();
+    const ops: Op[] = [
+      ...(length === 0 ? [] : [{ type: "splitParagraph" as const, at: { blockId: p.id, offset: length }, newBlockId: blockId }]),
+      { type: "setParaStyle", blockId, patch: { align: "center" } },
+    ];
+    const field = insertFieldCmd({ type: "PAGE" })({ ...state, doc: applyOps(state.doc, ops), selection: caret(blockId, 0) });
+    return field && { ...field, ops: [...ops, ...field.ops] };
+  };
+}
+
 /** Build the edit that makes a field; if its text is worked out, build it again with the
  *  text that the first one gives it there. */
 function withShown(
@@ -1806,7 +1829,9 @@ export function setSdtContent(id: string, text: string, patch: Partial<SdtProps>
     const block = blockById(state.doc, range.blockId);
     if (!block) return null;
     const was = styleAtRuns(block.runs, range.start + 1) ?? DEFAULT_CELL_CHAR;
-    const base = holdsEmptySdt(textOfRuns(block.runs).slice(range.start, range.end), was) ? filledSdtStyle(was) : was;
+    const had = textOfRuns(block.runs).slice(range.start, range.end);
+    const empty = holdsEmptySdt(had, was);
+    const base = empty ? filledSdtStyle(was) : was;
     // Preserve the control's full ancestry up to and including `id`.
     const path = ancestryThrough(base.sdtPath, id) ?? [id];
     // What replaces a placeholder looks like the text of its paragraph; a placeholder is gray.
@@ -1817,7 +1842,7 @@ export function setSdtContent(id: string, text: string, patch: Partial<SdtProps>
     const ops: Op[] = [
       { type: "deleteRange", blockId: range.blockId, start: range.start, end: range.end },
       { type: "insertText", at: { blockId: range.blockId, offset: range.start }, text, style },
-      { type: "setSdtProps", id, props: { ...props, placeholder: false, ...(filling ? { prompt: textOfRuns(block.runs).slice(range.start, range.end) } : {}), ...patch } },
+      { type: "setSdtProps", id, props: { ...props, placeholder: false, ...(filling && !empty ? { prompt: had } : {}), ...patch } },
     ];
     return tr(ops, caret(range.blockId, range.start + text.length), "command");
   };
@@ -2051,7 +2076,7 @@ export function removeContentControl(id: string, deleteContents: boolean): Comma
 // markers (which echo the ref text) can never disagree.
 
 export function insertFootnoteCmd(): Command {
-  return (state) => {
+  return inTextOnly("A footnote", (state) => {
     const sel = state.selection;
     if (!sel || !isCollapsed(sel)) return null;
     const at = withSelectionDeleted(state)?.at ?? sel.focus; // not within a number
@@ -2093,7 +2118,7 @@ export function insertFootnoteCmd(): Command {
     ops.push({ type: "setFootnote", noteId, paras: [notePara] });
     // Word drops the caret into the new note for immediate typing.
     return tr(ops, caret(notePara.id, 0), "command");
-  };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -2102,7 +2127,7 @@ export function insertFootnoteCmd(): Command {
 // note body lives in Document.endnotes and lays out at the document end.
 
 export function insertEndnoteCmd(): Command {
-  return (state) => {
+  return inTextOnly("An endnote", (state) => {
     const sel = state.selection;
     if (!sel || !isCollapsed(sel)) return null;
     const at = withSelectionDeleted(state)?.at ?? sel.focus; // not within a number
@@ -2145,7 +2170,7 @@ export function insertEndnoteCmd(): Command {
     ops.push({ type: "setEndnote", noteId, paras: [notePara] });
     // Word drops the caret into the new note for immediate typing.
     return tr(ops, caret(notePara.id, 0), "command");
-  };
+  });
 }
 
 /** Delete a footnote/endnote by id: drop its superscript marker run from the host
@@ -2183,7 +2208,7 @@ export function deleteNoteCmd(kind: "footnote" | "endnote", noteId: string): Com
 
 /** Ctrl+Enter: split at the caret; the new paragraph starts a fresh page. */
 export function insertPageBreak(): Command {
-  return (state) => {
+  return inTextOnly("A page break", (state) => {
     const base = withSelectionDeleted(state);
     if (!base) return null;
     if (isInCell(state.doc, base.at.blockId)) return null; // no page breaks inside cells
@@ -2192,13 +2217,13 @@ export function insertPageBreak(): Command {
     base.ops.push({ type: "splitParagraph", at: base.at, newBlockId, ...secondHalf(block) }, ...splitBreakOps(block, newBlockId));
     base.ops.push({ type: "setParaStyle", blockId: newBlockId, patch: { pageBreakBefore: true } });
     return tr(base.ops, caret(newBlockId, 0), "command");
-  };
+  });
 }
 
 /** Ctrl+Shift+Enter: split; the new paragraph starts the next newspaper column
  *  (a layout no-op in single-column sections, exactly like Word). */
 export function insertColumnBreak(): Command {
-  return (state) => {
+  return inTextOnly("A column break", (state) => {
     const base = withSelectionDeleted(state);
     if (!base) return null;
     if (isInCell(state.doc, base.at.blockId)) return null;
@@ -2207,7 +2232,7 @@ export function insertColumnBreak(): Command {
     base.ops.push({ type: "splitParagraph", at: base.at, newBlockId, ...secondHalf(block) }, ...splitBreakOps(block, newBlockId));
     base.ops.push({ type: "setParaStyle", blockId: newBlockId, patch: { columnBreakBefore: true } });
     return tr(base.ops, caret(newBlockId, 0), "command");
-  };
+  });
 }
 
 export function toggleCharStyle(
@@ -2301,9 +2326,11 @@ function insertBlockAtCaret(state: EditorState, makeBlock: () => Block): Transac
   const sel = state.selection;
   if (!sel || !isCollapsed(sel)) return null;
   const at = sel.focus;
-  const blocks = state.doc.blocks;
-  const bi = blocks.findIndex((b) => b.id === at.blockId);
-  if (bi < 0) return null; // inside a cell
+  const found = containerOf(state.doc, at.blockId);
+  if (!found) return null; // inside a cell
+  const blocks = containerBlocks(state.doc, found.where);
+  const bi = found.index;
+  const inBand = found.where !== "body" ? { where: found.where } : {};
   let block = makeBlock();
   const here = blocks[bi]!;
   if (here.kind === "paragraph" && block.kind !== "table" && block.kind !== "paragraph" && block.kind !== "custom") block = { ...block, ...insertedSpacing(here) };
@@ -2318,12 +2345,16 @@ function insertBlockAtCaret(state: EditorState, makeBlock: () => Block): Transac
     // ends the document, or the next block isn't a paragraph (a table/image/shape can't
     // hold a text caret), keep the caret where it was — the block still lands correctly.
     const nextSel = after?.kind === "paragraph" ? caret(after.id, 0) : sel;
-    return tr([{ type: "insertBlock", index: end + 1, block }], nextSel, "command");
+    return tr([{ type: "insertBlock", index: end + 1, block, ...inBand }], nextSel, "command");
   }
+  // An empty line above it would only push the text of every page down.
+  if (inBand.where && at.offset === 0) return tr([{ type: "insertBlock", index: bi, block, ...inBand }], sel, "command");
 
-  // A picture at the start of a paragraph goes in front of it, without an empty line, and takes the
-  // place of an empty one. A break before the paragraph has to stay before the picture: split there.
-  if (block.kind === "image" && at.offset === 0 && here.kind === "paragraph" && !here.style.pageBreakBefore && !here.style.columnBreakBefore) {
+  // A picture or table at the start of a paragraph goes in front of it, without an empty line, and
+  // takes the place of an empty one. A break before the paragraph has to stay before it: split there.
+  // So does a table at the very start, to have a line above, and after a table, which it would join.
+  const inFront = block.kind === "image" || (block.kind === "table" && bi > 0 && blocks[bi - 1]!.kind !== "table");
+  if (inFront && at.offset === 0 && here.kind === "paragraph" && !here.style.pageBreakBefore && !here.style.columnBreakBefore) {
     const next = blocks[bi + 1];
     const front: Op = { type: "insertBlock", index: bi, block };
     if (textOfRuns(here.runs) !== "" || here.style.sectionBreak || next?.kind !== "paragraph") return tr([front], sel, "command");
@@ -2334,7 +2365,7 @@ function insertBlockAtCaret(state: EditorState, makeBlock: () => Block): Transac
   const ops: Op[] = [
     { type: "splitParagraph", at, newBlockId: tailId, ...secondHalf(blocks[bi]) },
     ...splitBreakOps(blocks[bi], tailId),
-    { type: "insertBlock", index: bi + 1, block },
+    { type: "insertBlock", index: bi + 1, block, ...inBand },
   ];
   return tr(ops, caret(tailId, 0), "command");
 }
@@ -2504,16 +2535,20 @@ export function addShapeText(blockId: string, paraId: string): Command {
   };
 }
 
-/** Insert a display equation as its own block at the caret. */
+/** Insert a display equation as its own block at the caret, as large as the text there. */
 export function insertEquation(equation: MathEquation): Command {
-  return (state) =>
-    insertBlockAtCaret(state, (): EquationBlock => ({
+  return (state) => {
+    const at = state.selection?.focus;
+    const size = at && fieldBaseStyle(state.doc, at.blockId, at.offset)?.fontSizePx;
+    return insertBlockAtCaret(state, (): EquationBlock => ({
       kind: "equation",
       id: freshBlockId(),
       revision: 0,
       equation,
       align: "center",
+      ...(size ? { scale: Math.min(EQUATION_SCALE_MAX, Math.max(EQUATION_SCALE_MIN, size / EQUATION_DISPLAY_PX)) } : {}),
     }));
+  };
 }
 
 /** Replace an existing display equation's MathML (the editor's Apply). */
@@ -2664,6 +2699,7 @@ export function insertTable(rows: number, cols: number): Command {
 
 interface CellContext {
   table: TableBlock;
+  where: Container;
   bi: number;
   ri: number;
   ci: number;
@@ -2676,6 +2712,7 @@ function cellContext(state: EditorState): CellContext | null {
   if (loc?.kind !== "cell") return null;
   return {
     table: containerBlocks(state.doc, loc.where)[loc.bi] as TableBlock,
+    where: loc.where,
     bi: loc.bi,
     ri: loc.ri,
     ci: loc.ci,
@@ -2785,8 +2822,9 @@ export function insertTableColumnCmd(side: "left" | "right"): Command {
 }
 
 /** Caret target for after a whole table (or its last row/col) disappears. */
-function caretAfterTable(state: EditorState, bi: number): DocSelection | null {
-  const neighbor = state.doc.blocks[bi + 1] ?? state.doc.blocks[bi - 1];
+function caretAfterTable(state: EditorState, bi: number, where: Container = "body"): DocSelection | null {
+  const blocks = containerBlocks(state.doc, where);
+  const neighbor = blocks[bi + 1] ?? blocks[bi - 1];
   if (neighbor && neighbor.kind === "paragraph") return caret(neighbor.id, 0);
   return null;
 }
@@ -3060,7 +3098,7 @@ export function deleteTableCmd(): Command {
     if (!ctx) return null;
     return tr(
       [{ type: "removeBlock", blockId: ctx.table.id }],
-      caretAfterTable(state, ctx.bi),
+      caretAfterTable(state, ctx.bi, ctx.where),
       "command",
     );
   };
@@ -3517,8 +3555,7 @@ export function deleteImage(blockId: string): Command {
         "command",
       );
     }
-    const bi = state.doc.blocks.findIndex((b) => b.id === blockId);
-    return tr([{ type: "removeBlock", blockId }], caretAfterTable(state, bi), "command");
+    return tr([{ type: "removeBlock", blockId }], caretAfterTable(state, loc.index, loc.where), "command");
   };
 }
 

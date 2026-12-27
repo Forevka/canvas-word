@@ -110,8 +110,8 @@ export interface PartCtx {
   bookmarksByBlock: Map<string, ExportBookmarkMark[]>;
   /** Model note id ("fn2") -> w:id. Set for the body. */
   noteIds?: ReadonlyMap<string, number>;
-  /** The part is that of the footnotes or the endnotes. */
-  inNote?: boolean;
+  /** In a note that is counted: the paragraph that its number is in. */
+  numberIn?: string | undefined;
   /** The notes that aren't counted, and have no number in front of their text. */
   ownMarks?: ReadonlySet<string>;
   /** model list id -> Word-valid integer numId (shared with numbering.xml). */
@@ -238,7 +238,7 @@ function singleRun(run: Run, ctx: PartCtx): string {
     return oMath;
   }
   const rPr = rPrXml(s, ctx);
-  const place = s.noteMark && ctx.inNote ? BEHIND_THIS : "";
+  const place = s.noteMark && ctx.numberIn !== undefined ? BEHIND_THIS : "";
   const sym = (): string => el("w:sym", { "w:font": s.symbol!.font, "w:char": s.symbol!.char }).repeat([...run.text].length);
   // A mark whose note is gone is left out: Word calls a file with one damaged.
   if (s.footnoteRef ?? s.endnoteRef) {
@@ -293,9 +293,10 @@ function nestRunSdt(runs: Run[], depth: number, ctx: PartCtx): string {
       while (i < runs.length && runs[i]!.style.sdtPath?.[depth] === id) seg.push(runs[i++]!);
       const empty = seg.length === 1 && path.length === depth + 1 && holdsEmptySdt(seg[0]!.text, seg[0]!.style);
       const inner = empty ? "" : nestRunSdt(seg, depth + 1, ctx);
-      // The number of a note doesn't go into a control that holds only text.
-      const behind = holdsOnlyText(ctx.sdts[id]) && inner.includes(BEHIND_THIS);
-      out += controlXml(ctx.sdts[id], behind ? withoutPlaces(inner) : inner, ctx) + (behind ? BEHIND_THIS : "");
+      // The number of a note goes behind a control for text, if nothing in it comes after the number.
+      const number = inner.includes(BEHIND_THIS);
+      const behind = number && holdsOnlyText(ctx.sdts[id]) && seg.every((r) => r.style.noteMark || r.text === "");
+      out += controlXml(ctx.sdts[id], behind ? withoutPlaces(inner) : inner, ctx, number && !behind) + (behind ? BEHIND_THIS : "");
     }
   }
   return out;
@@ -395,11 +396,12 @@ function endsBookmarkBehindText(content: string): boolean {
 
 /** Word doesn't open a file in which a control for a line of text, a choice, a date or a box to
  *  tick, or one bound to data, holds more than that (measured in Word, as is what counts as more).
- *  Such a control is written as one for any content. While it shows its placeholder it may hold anything. */
-function controlXml(props: SdtProps | undefined, content: string, ctx: PartCtx): string {
+ *  Such a control is written as one for any content, also when the number of a note comes into it
+ *  (`number`). While it shows its placeholder it may hold anything. */
+function controlXml(props: SdtProps | undefined, content: string, ctx: PartCtx, number: boolean): string {
   if (props && holdsOnlyText(props)) {
     const more = props.type === "checkbox" ? /<w:(?:sdt|drawing|pict|object|footnoteReference|endnoteReference)\b/ : /<w:(?:sdt|drawing|pict|object|footnoteReference|endnoteReference|hyperlink|fldSimple|fldChar|sym|ptab)\b|<m:oMath/;
-    if (more.test(content) || endsBookmarkBehindText(content) || (content.match(/<w:p[ >/]/g)?.length ?? 0) > 1) {
+    if (number || more.test(content) || endsBookmarkBehindText(content) || (content.match(/<w:p[ >/]/g)?.length ?? 0) > 1) {
       const { "w:dataBinding": _, ...carried } = props.carried ?? {};
       props = { ...props, type: "richText", carried };
       ctx.warn(...CONTROL_OPENED);
@@ -1152,7 +1154,7 @@ export function emitBlocks(blocks: Block[], depth: number, ctx: PartCtx): string
       const id = path[depth]!;
       const seg: Block[] = [];
       while (i < blocks.length && blocks[i]!.sdtPath?.[depth] === id) seg.push(blocks[i++]!);
-      out += controlXml(ctx.sdts[id], emitBlocks(seg, depth + 1, ctx), ctx);
+      out += controlXml(ctx.sdts[id], emitBlocks(seg, depth + 1, ctx), ctx, ctx.numberIn !== undefined && seg.some((b) => b.id === ctx.numberIn));
     }
   }
   return out;
@@ -1925,6 +1927,8 @@ export function sectPrXml(
   const band = (blocks: Block[] | undefined, kind: "header" | "footer", type: string): void => {
     if (!blocks) return;
     const marked = ctx.watermark && kind === "header" && !(type === "first" && ctx.watermark.notOnFirst);
+    // Nothing in it, and no section before that has one: what taking back a new header leaves.
+    if (blocks.length === 0 && type === "default" && !marked && !ctx.bandRefs?.has(kind + type)) return;
     const id = addBand(blocks, kind, s, !!marked);
     // One that is the previous section's is left out: Word calls it "linked to previous",
     // and would make a copy of a part that is named twice.

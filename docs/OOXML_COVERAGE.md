@@ -485,8 +485,10 @@ w:pict → …                                  (import-only → DrawingML on re
 ```
 m:oMath (inline) ........................ ✅ CharStyle.equation (MathML AST)
 m:oMathPara (display) ................... ✅ EquationBlock, wrapped in a w:p (#193); w:pPr/w:spacing of that ↔ EquationBlock.spacing. Beside text, a tab, a list number, or in an inline control or link it is inline, as in Word
-m:eqArr (& and #) ....................... ✅ MathMatrix.equations: "aligned" | "numbered" (the number stands behind the equation, not at the margin)
+m:eqArr (& and #) ....................... ✅ MathMatrix.equations: "aligned" | "numbered" (the equation in the middle, its number at the margin)
 m:oMathParaPr/m:jc (alignment) .......... ✅ EquationBlock.align
+m:func .................................. ✅ U+2061 between the name and what it is applied to
+m:nary/m:naryPr/m:limLoc ................ ✅ MathNary.around, where the limits aren't in the usual place
 size of an equation ..................... ✅ EquationBlock.scale (display), fontSizePx (inline) ↔ w:sz of every m:r and m:ctrlPr; none = that of the paragraph's style, as in Word
 ```
 
@@ -497,7 +499,7 @@ size of an equation ..................... ✅ EquationBlock.scale (display), fon
 ```
 w:footnote / w:endnote bodies ........... ✅ (separator/continuation pseudo-notes skipped)
 w:footnoteReference / w:endnoteReference . ✅ (id markers); raised unless its style or w:vertAlign says otherwise
-w:footnoteRef / w:endnoteRef ............ ✅ number painted by engine (marker skipped by design); text before it in its paragraph → noteMark on that text, written before it again
+w:footnoteRef / w:endnoteRef ............ ✅ number painted by engine (marker skipped by design); text before it in its paragraph → noteMark on that text, written before it again. Never inside a control that holds only text: behind it, or the control is written as rich text
 Tables inside notes ..................... ❌ (paragraphs only, warning)
 w:footnotePr / w:endnotePr (numFmt/start/restart/pos) 📦 shown as 1, 2, 3; a new file says so for endnotes, which Word counts i, ii, iii otherwise
 ```

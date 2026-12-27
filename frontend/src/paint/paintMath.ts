@@ -33,7 +33,15 @@ export function paintMathBoxCanvasRaw(
   for (const r of box.rules) ctx.fillRect(originX + r.x, baselineY + r.y, r.w, r.h);
   for (const g of box.glyphs) {
     ctx.font = mathGlyphFont(family, g.sizePx, g.italic, g.bold);
-    fillInColors(ctx, g.text, originX + g.x, baselineY + g.y, color);
+    if (g.stretch === undefined) {
+      fillInColors(ctx, g.text, originX + g.x, baselineY + g.y, color);
+      continue;
+    }
+    ctx.save();
+    ctx.translate(originX + g.x, baselineY + g.y);
+    ctx.scale(g.stretch, 1);
+    fillInColors(ctx, g.text, 0, 0, color);
+    ctx.restore();
   }
 }
 

@@ -1,6 +1,6 @@
 // The connection state machine, against a scripted socket and a fake clock. Whether
 // collaborators converge is tested with real ones: backend/integration.
-import { applyEdit, applyOps, emptyReview, mappersOn, mapReviewAnchorsAll, PROTOCOL_VERSION, textOfRuns, transformOps, WS_CLOSE, type Change, type CommentThread, type Document, type Op, type Paragraph, type ReviewLayer, type ReviewOp } from "@cw/shared";
+import { applyEdit, applyOps, applyReviewOp, emptyReview, mappersOn, mapReviewAnchorsAll, PROTOCOL_VERSION, textOfRuns, transformOps, WS_CLOSE, type Change, type CommentThread, type Document, type Op, type Paragraph, type ReviewLayer, type ReviewOp } from "@cw/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onlineBadge } from "./onlineBadge";
 import { SyncClient, type ConnectionStatus, type SyncClientOptions, type SyncEditor } from "./SyncClient";
@@ -165,6 +165,29 @@ describe("connecting", () => {
 });
 
 describe("losing the connection", () => {
+  it("deletes only its own letter when an older server comes back, which puts somebody else's first", async () => {
+    const at = (offset: number, text: string): Op => ({ type: "insertText", at: { blockId: "p", offset }, text });
+    let shown = doc();
+    start({}, { getDocument: () => shown, applyRemote: (next) => (shown = next) });
+    const edit = (op: Op): void => {
+      shown = applyOps(shown, [op]);
+      client.localEdit([op]);
+    };
+    const first = await admit({ head: 0, protocol: 2 });
+    edit(at(5, "a"));
+    first.deliver({ type: "change", change: { ...(first.of("submit")[0]!.change as Change), seq: 0 } });
+    edit(at(6, "x"));
+    expect((first.of("submit")[1]!.change as Change).ops).toEqual([{ ...at(6, "x"), continues: true }]);
+    edit({ type: "deleteRange", blockId: "p", start: 6, end: 7 });
+    first.close(1006);
+    await vi.advanceTimersByTimeAsync(30_000);
+    const second = await admit({ head: 1, protocol: 1 });
+    second.deliver({ type: "change", change: { ...remote(1), ops: [at(6, "B")] } });
+    second.deliver({ type: "change", change: { ...(second.of("submit")[0]!.change as Change), seq: 2, ops: [at(7, "x")] } });
+    expect(textOfRuns((shown.blocks[0] as Paragraph).runs)).toBe("helloaB");
+    expect((second.of("submit")[1]!.change as Change).ops).toEqual([{ type: "deleteRange", blockId: "p", start: 7, end: 8 }]);
+  });
+
   it("retries with growing pauses, and calls it offline when it stays down", async () => {
     const { statuses } = start();
     (await admit()).close(1006);
@@ -841,6 +864,62 @@ describe("comments", () => {
     expect(sentId(again)).toBe(id);
     again.deliver({ type: "reviewAck", reviewId: id });
     expect(client.status()).toEqual({ state: "online", pending: 0 });
+  });
+
+  it("have their replies in the server's order, and are open again after one that came last", async () => {
+    const reply = (id: string): ReviewOp => ({ type: "addComment", threadId: "t", c: { id, author: { id, firstName: id, lastName: "" }, createdAt: 0, body: [] } });
+    const at = { blockId: "p", offset: 0 };
+    const question: ReviewOp = { type: "addThread", t: { id: "t", status: "open", anchor: { start: at, end: at }, comments: [] } };
+    let layer = applyReviewOp(emptyReview("d"), question).layer;
+    const apply = (op: ReviewOp): void => void (layer = applyReviewOp(layer, op).layer);
+    start({}, { applyRemoteReviewOp: apply });
+    const ws = await admit();
+    const say = (id: string): void => (apply(reply(id)), client.localReviewOp(reply(id)));
+    const hear = (id: string, op: ReviewOp): void => ws.deliver({ type: "review", review: { id, dependsOnSeq: 0, op } });
+    const shown = () => [layer.threads[0]!.status, ...layer.threads[0]!.comments.map((c) => c.id)];
+    say("ours");
+    say("ours too");
+    hear("1", { type: "setThreadStatus", threadId: "t", status: "resolved" }); // stored before ours
+    hear("2", reply("theirs"));
+    expect(shown()).toEqual(["open", "theirs", "ours", "ours too"]);
+    for (const { review } of ws.of("review")) ws.deliver({ type: "reviewAck", reviewId: (review as { id: string }).id });
+    hear("3", reply("later"));
+    hear("4", { type: "setThreadStatus", threadId: "t", status: "resolved" });
+    expect(shown()).toEqual(["resolved", "theirs", "ours", "ours too", "later"]);
+  });
+
+  it("are open or resolved as on the server when a reply is there twice", async () => {
+    const at = { blockId: "p", offset: 0 };
+    const reply = (id: string): ReviewOp => ({ type: "addComment", threadId: "t", c: { id, author: { id, firstName: id, lastName: "" }, createdAt: 0, body: [] } });
+    const status = (of: "open" | "resolved"): ReviewOp => ({ type: "setThreadStatus", threadId: "t", status: of });
+    const question: ReviewOp = { type: "addThread", t: { id: "t", status: "open", anchor: { start: at, end: at }, comments: [] } };
+    const after = (...ops: ReviewOp[]): ReviewLayer => [question, ...ops].reduce((l, op) => applyReviewOp(l, op).layer, emptyReview("d"));
+    let layer = emptyReview("d");
+    let answer: (r: { layer: ReviewLayer; version: number }) => void = () => {};
+    start({ fetchReview: () => new Promise((r) => (answer = r)) }, { seedReview: (l) => (layer = l), applyRemoteReviewOp: (op) => (layer = applyReviewOp(layer, op).layer) });
+    const shown = () => [layer.threads[0]!.status, ...layer.threads[0]!.comments.map((c) => c.id)];
+
+    const first = await admit();
+    answer({ layer: after(), version: 0 });
+    await tick();
+    client.localReviewOp(reply("ours"));
+    first.close(1006); // it was stored, but we aren't told, and somebody resolves the thread
+    await vi.advanceTimersByTimeAsync(1_000);
+    const ws = await admit();
+    answer({ layer: after(reply("ours"), status("resolved")), version: 0 });
+    await tick();
+    expect(shown()).toEqual(["resolved", "ours"]);
+    ws.deliver({ type: "reviewAck", reviewId: sentId(ws) });
+
+    ws.close(1006);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const next = await admit();
+    // Both come live as well while the overlay that has them is on its way.
+    next.deliver({ type: "review", review: { id: "1", dependsOnSeq: 0, op: status("resolved") } });
+    next.deliver({ type: "review", review: { id: "2", dependsOnSeq: 0, op: reply("theirs") } });
+    answer({ layer: after(reply("ours"), status("resolved"), reply("theirs")), version: 0 });
+    await tick();
+    expect(shown()).toEqual(["open", "ours", "theirs"]);
   });
 
   it("confirmed while the overlay is being fetched are still in it", async () => {

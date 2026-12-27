@@ -29,6 +29,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   (author-date), Harvard, IEEE, Vancouver and ДСТУ 8302:2015. "Sources" adds, edits, merges and deletes them, and
   imports BibTeX, RIS and CSL-JSON. A citation whose source is gone is underlined in red, and "Sources" lets you
   choose another for it. In a .docx they are Word's own sources, citations and bibliography, both ways.
+- **Headers and footers in a document that has none.** A double-click in the top or bottom margin begins one, and so do
+  Insert ▸ Header and Footer, the "/" menu, and the menu of the right button or the menu key; Escape goes back to the text. One that nothing was put
+  into doesn't stay. Insert ▸ Page Number puts the number into the header, the footer or the text.
+- **Pictures, shapes and tables in headers and footers** can be inserted there, chosen with a click, made larger and deleted. Until
+  now these commands did nothing there. What can't be in a header, such as a page break or a footnote, says so.
 - **The chapter's name in headers and footers**: double-click one, right-click, Insert Field ▸ Chapter name. Each page shows its own, or
   its number, as Word's STYLEREF does, on screen, in print and in the PDF. `chapterField()` in the builder,
   `ChapterField()` in .NET. Where a name takes two lines, all pages of the section leave room for them.
@@ -198,8 +203,17 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   look: one that you make here has 16.5 pt and had that of the text in Word, also after you had resized it. From a file it is read
   where Word looks, and without a size an equation is as large as the text of its paragraph; it always had 16.5 pt. Those in a file saved by an earlier
   version are now as large here as they were in Word all the time, but one that was resized keeps its size.
+- **Formulas typed in Word look here as there.** Word keeps what is typed in one go together, such as "2a+b", and its letters stood upright here,
+  without space around the signs. A fraction in one line has its stroke, and normal text in a formula stays that when saved.
+- **Formulas take as much room as in Word**, so that lines and pages with them end where Word's do: letters, fractions, roots, sums, integrals,
+  brackets, braces, matrices and the space between them have Word's size and place. A formula with nothing beside it on its line is large and
+  in the middle, also when it is in the text of a paragraph. The numbers of equations written with `#` in Word stand at the margin. A new
+  equation is as large as the text at the caret. Functions such as sin, and limits of a sum or an integral that stand where they usually
+  don't, stay so in a `.docx`.
 - **A page number in a list of figures, or a date, keeps its look when Word updates it.** It took that of the default style. Lines with
   fields in text smaller than usual, as in tables of contents, were also higher in Word than here.
+- **A line between columns is as long as the longest column**, and there is none beside an empty one, as in Word. It went down to the end of
+  the page.
 - **Footnotes and endnotes stand where Word puts them**, so pages with notes can hold other lines than before. The number is raised, right in
   front of the text, without an indent. A footnote that doesn't fit below its number goes on at the bottom of the next page, at least two
   lines on both; before, the text with its number moved. Above the notes is one line of the default style. On a page with footnotes
@@ -278,6 +292,20 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   copying gave "{page}". It goes, is selected and is passed by the arrow keys as a whole now, also the number of pages and
   the date in headers and footers. What is copied, and a text, HTML or Markdown file, has the number that stands on the page.
   Change case leaves it alone, it counts as one digit, and screen readers and suggestions call it "page number".
+- **The box "Open | Resolve" no longer covers the line above while you write in commented text.** It comes with a click and
+  goes with the next key, and no longer comes where the commented words are gone.
+- **You see at a glance which comments are open.** Resolved ones kept their colour in the text. Now only their grey dot at the
+  edge stays, and the Review pane still lists them and goes to them.
+- **A reply to a comment that was resolved meanwhile opens it again.** It went unseen into the resolved one. Everybody also has the
+  replies in the same order now: until a reload, your own came before those of others that were sent earlier.
+- **Two people who write at the same spot no longer get their letters mixed**, such as "BAravo lpha": each one's text stays in one
+  piece, one after the other. Also in tables, headers and notes. The server has to be updated too; a tab that still
+  has an older editor can get its own text divided until it is reloaded. A selection no longer grows by what somebody else writes right behind it.
+- Somebody else's caret no longer stands some letters too far to the right after they typed fast.
+- **GIF and WebP pictures were grey boxes in a PDF and in print.** They are drawn now when the PDF is made in the browser; on a server they
+  still are boxes, with the warning `image-format-unsupported`. PNGs with a small palette and transparency, with one transparent colour, or
+  interlaced with few colours came out wrong, on a server too.
+- **When a picture can't be drawn in a PDF, in print or in letters, the editor says so.** Letters also say which characters no font has.
 - A font pasted from Word or a web page is named without quotation marks, and the inspector shows a font that its list lacks.
 - Letters as files are named after a column that differs in every row, or numbered, not after whatever column comes first.
 - Typing over the first words of a paragraph, right up to a cross-reference, lost the first letter and put the rest behind the
@@ -287,7 +315,7 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   older (VML) text boxes. The page here and the PDF draw them too.
 - **"Insert image" and the other Insert commands did nothing while a picture or drawing was selected.** A new picture now takes the
   selected one's place, with its width and wrapping. Everything else goes behind the object and its caption, or says why it can't.
-  A picture inserted at the start of a paragraph, or in an empty one, no longer leaves an empty line above it.
+  A picture or table inserted at the start of a paragraph, or in an empty one, no longer leaves an empty line above it.
 - Text with character scaling is broken into lines at the width it is drawn with, no longer at its unscaled width. The
   scaling widens or narrows the letters but not the letter spacing, as in Word, on screen, at the caret and in PDF.
 - **Lines switched off in a table of a table style stay off.** A table with "Table Grid" and no lines got the full
@@ -298,6 +326,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Formulas can be copied and pasted**, between documents, to and from Word and from web pages: they were a character that
   shows nothing, or missing. As plain text they are LaTeX. An object such as a formula of MathType can be moved and copied
   in its document; anywhere else its name is pasted.
+- **A selected picture, shape, text box, chart or equation can be cut and copied**, with Ctrl+C, in the menu and the ribbon: nothing
+  happened, and the old clipboard was pasted. A picture is there as a PNG too, for programs that take only that. Pasting while
+  one is selected puts it behind that one.
 - Footnotes and endnotes in the same paragraph no longer change the text beside them when both get other numbers and one
   gets longer, from 9 to 10.
 - **Formulas of MathType and other embedded objects of a .docx were left out, and gone in the file that was saved.** They stay
@@ -400,6 +431,7 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - A content control that holds only the number of a note no longer loses the note when the file is opened.
 - A note's number of which one digit is bold no longer makes a .docx that Word refuses to open.
 - What stands before the number in a note's text, such as the bracket of "(1)", stays before it, on the page and in the saved file. "(1) Text" became "1() Text".
+- A content control for plain text around the text of a note no longer makes a .docx that Word refuses to open: the note's number comes into it, so it is saved as rich text, with a warning.
 - Content controls in the text that have nothing in them stay in the file, and can be filled in from code. They were gone on saving.
 - Bookmarks and comments beside a content control, or on a part of one, stay where they are. They grew over all of it with each
   saving. Of a control that holds only text they have all or nothing, as Word opens no file with others.

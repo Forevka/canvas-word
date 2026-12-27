@@ -47,9 +47,12 @@ const LABEL_PX = 12;
 
 /** Typeset an equation to a positioned box. Requires a measurement context to be
  *  installed (the browser canvas is automatic; Node hosts call installMeasureHost
- *  first). Inline vs display only differ in `sizePx` chosen by the caller. */
-export function equationBox(eq: MathEquation, family: string, sizePx: number): MathBox {
-  const key = `${family}|${sizePx}`;
+ *  first). `room`: how wide the page is there; the number of a display equation stands
+ *  at its end. */
+export function equationBox(eq: MathEquation, family: string, sizePx: number, room?: number): MathBox {
+  const [first, more] = eq.root.children;
+  if (!eq.display || more || first?.type !== "matrix" || first.equations !== "numbered") room = undefined;
+  const key = `${family}|${sizePx}|${room}`;
   let byKey = boxCache.get(eq);
   if (byKey) {
     const hit = byKey.get(key);
@@ -61,6 +64,7 @@ export function equationBox(eq: MathEquation, family: string, sizePx: number): M
   const box = eq.object ? embeddedBox(eq, eq.object, family) : layoutMathRow(eq.root.children, {
     font: fontFor(family),
     style: { sizePx, cramped: false, display: eq.display },
+    room,
   });
   byKey.set(key, box);
   return box;

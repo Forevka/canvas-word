@@ -82,7 +82,7 @@ const KEPT: Record<string, (word: string) => string> = {
   "a row that repeats": (w) => table(`<w:tr>${cell(p(""))}${cell(p(""))}</w:tr>${control(control(`<w:tr>${cell(p(r(w)))}${cell(p(""))}</w:tr>`, "<w15:repeatingSectionItem/>"), "<w15:repeatingSection/>")}`),
   "a content control around a cell": (w) => table(`<w:tr>${control(cell(p(r(w))))}${cell(p(""))}</w:tr>`),
   "text that was moved here": (w) => p(`<w:moveTo ${by}>${r(w)}</w:moveTo>`),
-  "a formula that was moved here": (w) => p(`<w:moveTo ${by}>${math(`<m:r><m:t>${w}</m:t></m:r>`)}</w:moveTo>`),
+  "a formula that was moved here": (w) => p(`<w:moveTo ${by}>${math(`<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>${w}</m:t></m:r>`)}</w:moveTo>`),
   "the direction of a text": (w) => p(`<w:dir w:val="rtl"><w:bdo w:val="ltr">${r(w)}</w:bdo></w:dir>`),
   "alternatives around a paragraph": (w) => `<mc:AlternateContent><mc:Choice Requires="wps">${p(r(w))}</mc:Choice><mc:Fallback>${p(r(w))}</mc:Fallback></mc:AlternateContent>`,
   "alternatives around a run": (w) => p(`<mc:AlternateContent><mc:Choice Requires="wps">${r(w)}</mc:Choice><mc:Fallback>${r(w)}</mc:Fallback></mc:AlternateContent>`),
@@ -91,11 +91,11 @@ const KEPT: Record<string, (word: string) => string> = {
   "a button": (w) => p(char("begin") + instr(` MACROBUTTON NoMacro ${w} `) + char("end")),
   "a text box": (w) => p(shape(p(r(w)))),
   "a table in a text box": (w) => p(shape(table(`<w:tr>${cell(p(r(w)))}</w:tr>`) + p(""))),
-  "a formula in a text box": (w) => p(shape(p(`<m:oMathPara>${math(`<m:r><m:t>${w}</m:t></m:r>`)}</m:oMathPara>`))),
+  "a formula in a text box": (w) => p(shape(p(`<m:oMathPara>${math(`<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>${w}</m:t></m:r>`)}</m:oMathPara>`))),
   "text behind a text box": (w) => p(r("a") + shape(p(r("b"))) + r(w)),
   "an old text box": (w) => p(pict(p(r(w)))),
   "text behind an object": (w) => p(`<w:r><w:object/></w:r>${r(w)}`),
-  "the second formula of a paragraph": (w) => p(`<m:oMathPara>${math("<m:r><m:t>x</m:t></m:r>")}${math(`<m:r><m:t>${w}</m:t></m:r>`)}</m:oMathPara>`),
+  "the second formula of a paragraph": (w) => p(`<m:oMathPara>${math("<m:r><m:t>x</m:t></m:r>")}${math(`<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>${w}</m:t></m:r>`)}</m:oMathPara>`),
   "text behind a formula": (w) => p(`<m:oMathPara>${math("<m:r><m:t>x</m:t></m:r>")}</m:oMathPara>${r(w)}`),
 };
 

@@ -309,6 +309,23 @@ function getIndex(tree: LayoutTree, scope?: GeoScope): TreeIndex {
 
 const scopesCache = new WeakMap<LayoutTree, Map<string, GeoScope[]>>();
 
+const storyTrees = new WeakMap<LayoutTree, Map<string, LayoutTree>>();
+
+/** The pages to look for pictures, shapes and tables on: while a header or footer is open, with
+ *  nothing on them but that one. */
+export function storyTree(tree: LayoutTree, scope: BandScope | null): LayoutTree {
+  if (!scope) return tree;
+  let known = storyTrees.get(tree);
+  if (!known) storyTrees.set(tree, (known = new Map()));
+  const key = `${scope.band}:${scope.pageIndex}`;
+  let story = known.get(key);
+  if (!story) {
+    story = { ...tree, pages: tree.pages.map((p) => ({ ...p, blocks: (p.index === scope.pageIndex && p[scope.band]) || [] })) };
+    known.set(key, story);
+  }
+  return story;
+}
+
 /** The headers, footers and text boxes that show a paragraph: a header does on many pages.
  *  Nothing for the body's own. */
 export function scopesOf(tree: LayoutTree, blockId: string): readonly GeoScope[] {

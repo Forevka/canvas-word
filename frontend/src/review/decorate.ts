@@ -139,7 +139,8 @@ export function decorate(review: ReviewLayer, tree: LayoutTree, scope?: GeoScope
       rects = c ? [{ pageIndex: c.pageIndex, x: c.x, y: c.y, width: 2, height: c.height }] : [];
     } else {
       rects = selectionRects(tree, { anchor: t.anchor.start, focus: t.anchor.end }, scope);
-      for (const r of rects) comments.push({ ...r, color });
+      // A resolved one keeps only its pin, so that one sees what is open.
+      if (t.status === "open") for (const r of rects) comments.push({ ...r, color });
     }
     if (rects.length === 0) continue;
     const first = rects[0]!;

@@ -10,8 +10,8 @@ import type { LineBox, Page, PlacedBlock, PlacedShape, PlacedTableCell, PlacedWa
 import type { MathBox } from "../../layout/math/mathBox";
 import { isHuge } from "../../media/imageSize";
 import { oldPicture } from "../../media/oldPictures";
-import { checkPng } from "./png";
-import { drawnFamily, KERNED, MATH_FONT_FAMILY } from "../../fonts/clones";
+import { readPng, type Pixels } from "./png";
+import { drawnFamily, MATH_FONT_FAMILY, KERNED } from "../../fonts/clones";
 import { JOINED_SCRIPT, levelsFor, visualOrder } from "../../layout/bidi";
 import {
   cellBorderDash,
@@ -221,7 +221,7 @@ export function paintWatermark(ctx: PaintCtx, w: PlacedWatermark): void {
   } else if (w.src) {
     const bytes = ctx.image(w.src);
     try {
-      if (bytes) drawImage(doc, toBuffer(bytes), -w.width / 2, -w.height / 2, w.width, w.height);
+      if (bytes) drawImage(doc, bytes, -w.width / 2, -w.height / 2, w.width, w.height);
       else ctx.warn("image-unresolved", w.src);
     } catch {
       ctx.warn("image-format-unsupported", w.src);
@@ -259,7 +259,7 @@ export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
           doc.save();
           doc.rect(block.x, block.y, width, height).clip();
           try {
-            drawImage(doc, toBuffer(bytes), block.x - crop.left * fullW, block.y - crop.top * fullH, fullW, fullH);
+            drawImage(doc, bytes, block.x - crop.left * fullW, block.y - crop.top * fullH, fullW, fullH);
           } finally {
             // Always pop the clip, even if drawImage throws on an undecodable
             // image: otherwise the clip leaks and blanks the rest of the page
@@ -268,7 +268,7 @@ export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
             doc.restore();
           }
         } else {
-          drawImage(doc, toBuffer(bytes), block.x, block.y, width, height);
+          drawImage(doc, bytes, block.x, block.y, width, height);
         }
       } catch {
         ctx.warn("image-format-unsupported", block.image.src);
@@ -278,6 +278,7 @@ export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
         else placeholderBox(ctx, block.x, block.y, width, height);
       }
     } else {
+      ctx.warn("image-unresolved", block.image.src);
       placeholderBox(ctx, block.x, block.y, width, height);
     }
     if (rotation) doc.restore();
@@ -451,7 +452,12 @@ function drawMathBoxPdf(ctx: PaintCtx, box: MathBox, originX: number, baselineY:
   const { doc } = ctx;
   const family = firstFamily(MATH_FONT_FAMILY);
   for (const r of box.rules) doc.rect(originX + r.x, baselineY + r.y, r.w, r.h).fill(color);
-  for (const g of box.glyphs) drawText(ctx, g.text, family, g, g.sizePx, color, originX + g.x, baselineY + g.y);
+  for (const g of box.glyphs) {
+    const [x, y] = [originX + g.x, baselineY + g.y];
+    if (g.stretch !== undefined) doc.save().scale(g.stretch, 1, { origin: [x, y] });
+    drawText(ctx, g.text, family, g, g.sizePx, color, x, y);
+    if (g.stretch !== undefined) doc.restore();
+  }
 }
 
 function paintLine(ctx: PaintCtx, block: PlacedBlock, line: LineBox, baselineY: number): void {
@@ -693,20 +699,39 @@ interface OpenableImageDoc {
 /** Draw an image, correcting pdfkit's JPEG colorspace bug: its parser reads the
  *  first component's *id* (1) instead of the component *count* (3/4), tagging
  *  every standard color JPEG as DeviceGray (renders grayed/garbled). We parse the
- *  real count and override colorSpace on the opened image before placing it. PNGs
- *  go straight through pdfkit. */
-function drawImage(doc: PDFKit.PDFDocument, buf: Buffer, x: number, y: number, w: number, h: number): void {
-  // pdfkit takes a PNG with transparency (colour type 4 or 6) or interlacing apart, with twice the bytes.
-  if (isHuge(buf, buf[0] === 0x89 && (buf[25]! >= 4 || buf[28]) ? 8 : 4)) throw new Error("too many pixels");
-  if (buf[0] === 0x89) checkPng(buf);
+ *  real count and override colorSpace on the opened image before placing it. Plain
+ *  PNGs go straight through pdfkit. */
+function drawImage(doc: PDFKit.PDFDocument, bytes: Uint8Array, x: number, y: number, w: number, h: number): void {
+  let known = opened.get(doc);
+  if (!known) opened.set(doc, (known = new Map()));
+  let picture = known.get(bytes);
+  if (!picture) known.set(bytes, (picture = openPicture(doc, toBuffer(bytes))));
+  doc.image(picture as unknown as Buffer, x, y, { width: w, height: h });
+}
+
+/** The pictures that a PDF has already: a logo in the header is in the file once, not once for each page. */
+const opened = new WeakMap<PDFKit.PDFDocument, Map<Uint8Array, object>>();
+
+function openPicture(doc: PDFKit.PDFDocument, buf: Buffer): object {
+  if (isHuge(buf)) throw new Error("too many pixels");
+  const pixels = buf[0] === 0x89 ? readPng(buf) : undefined;
+  if (pixels) return pictureOf(doc, pixels);
+  const img = (doc as unknown as OpenableImageDoc).openImage(buf);
   const cs = jpegColorSpace(buf);
-  if (cs) {
-    const img = (doc as unknown as OpenableImageDoc).openImage(buf);
-    img.colorSpace = cs;
-    doc.image(img as unknown as Buffer, x, y, { width: w, height: h });
-  } else {
-    doc.image(buf, x, y, { width: w, height: h });
-  }
+  if (cs) img.colorSpace = cs;
+  return img;
+}
+
+/** What pdfkit makes of a file itself, from pixels: with transparency, that is a picture of its own. */
+function pictureOf(doc: PDFKit.PDFDocument, { width, height, channels, colours, alpha }: Pixels): object {
+  const picture = (bytes: Uint8Array, more: object): PDFKit.PDFKitReference => {
+    const ref = doc.ref({ Type: "XObject", Subtype: "Image", Width: width, Height: height, BitsPerComponent: 8, ...more });
+    ref.end(toBuffer(bytes));
+    return ref;
+  };
+  const mask = alpha && picture(alpha, { ColorSpace: "DeviceGray" });
+  const obj = picture(colours, { ColorSpace: channels === 3 ? "DeviceRGB" : "DeviceGray", ...(mask ? { SMask: mask } : {}) });
+  return { label: `I${++(doc as unknown as { _imageCount: number })._imageCount}`, width, height, obj };
 }
 
 /** Real JPEG colorspace from the SOF component count (DeviceGray/RGB/CMYK), or

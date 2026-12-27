@@ -21,7 +21,8 @@
 // An op whose target is gone becomes [] where that is known here, and otherwise
 // does nothing when applied (tryApplyEdit).
 //
-// `side` breaks ties. At the same position, "left" stays put and "right" moves past;
+// `side` breaks ties. At the same position, "left" stays put and "right" moves past, but text
+// that continues what its author typed right before it stays with that (`continues`);
 // writing the same thing, "right" wins and "left" is dropped. An op being rebased
 // onto an already-ordered one is "right". Applying two ops in either order must give
 // the same document (transform.fuzz.test.ts): sequences are transformed pair by pair,
@@ -502,7 +503,8 @@ export function transformOp(a: Op, b: Op, side: Side): Op[] {
     }
     case "insertText":
     case "insertRuns": {
-      const at = shiftPos(a.at, b, side);
+      const theirs = (b.type === "insertText" || b.type === "insertRuns") && b.continues === true;
+      const at = shiftPos(a.at, b, (a.continues === true) === theirs ? side : theirs ? "right" : "left");
       return at ? [at === a.at ? a : { ...a, at }] : [];
     }
     case "deleteRange":
