@@ -34,6 +34,11 @@ export class BackendError extends Error {
  *  or the host's `getAuthToken`, and while a document loads, which takes the server longer. */
 const LIMITS = { answer: 30_000, document: 60_000 };
 
+/** What a browser says then is not for people ("Failed to fetch"), and each says it differently. */
+const unreachable = (e: unknown): never => {
+  throw e instanceof TypeError ? new Error("the server can't be reached", { cause: e }) : e;
+};
+
 /** Fails once nothing has come for `ms`. What does come, however slowly, starts it anew. */
 async function fetchUnlessSilent(url: string, init: RequestInit, ms: number): Promise<Response> {
   const quit = new AbortController();
@@ -111,11 +116,11 @@ export class Backend {
       const token = await this.token(docId, { ...opts, renew: attempt > 0 });
       const headers = new Headers(init.headers);
       if (token) headers.set("authorization", `Bearer ${token}`);
-      const res = init.signal ? await fetch(this.url + path, { ...init, headers }) : await fetchUnlessSilent(this.url + path, { ...init, headers }, this.limits[opts.loads ?? "answer"]);
+      const res = await (init.signal ? fetch(this.url + path, { ...init, headers }) : fetchUnlessSilent(this.url + path, { ...init, headers }, this.limits[opts.loads ?? "answer"])).catch(unreachable);
       if (res.ok) return res;
       if (res.status === 401 && token && attempt === 0) continue;
       const detail = await res.json().then((b: { error?: string }) => b.error, () => undefined);
-      const message = `${detail ?? "request failed"} (${res.status})`;
+      const message = `${detail ?? (res.status >= 500 ? "the server has a problem" : "request failed")} (${res.status})`;
       if (res.status === 401 || res.status === 403) throw new AuthError(res.status, message);
       throw new BackendError(res.status, message);
     }
