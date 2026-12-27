@@ -10,6 +10,7 @@ import { createKeymapHandler, KEYMAP_ENTRIES, type KeymapDeps } from "./keymap";
 function setup() {
   const deps: KeymapDeps = {
     dispatch: vi.fn(),
+    insert: vi.fn(),
     undo: vi.fn(),
     redo: vi.fn(),
     toggleStyle: vi.fn(),

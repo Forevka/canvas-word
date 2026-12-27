@@ -161,6 +161,7 @@ import {
   groupShapes,
   ungroupShape,
   insertTextBox as insertTextBoxCmd,
+  caretBehindObject,
   insertShape as insertShapeCmd,
   clampAnchorOffsetToPage,
   addShapeText,
@@ -1977,8 +1978,14 @@ export function createEditor(
   /** Insert a text box at the caret and immediately enter its (empty) body — the
    *  Insert → Shapes → Text Box ribbon entry. Mints the shape + first-paragraph ids
    *  up front so the caret lands inside deterministically after the insert. #235. */
+  /** What is inserted while an object is selected goes behind it. */
+  const leaveObject = (): void => {
+    if (selectedObject) dispatch(caretBehindObject(selectedObject));
+  };
+
   const insertTextBoxAndEdit = (): void => {
     if (mode === "view") return;
+    leaveObject();
     const shapeId = freshId();
     const paraId = freshId();
     dispatch(insertTextBoxCmd(shapeId, paraId));
@@ -1995,6 +2002,7 @@ export function createEditor(
    *  so select only when the shape actually landed. */
   const insertShapeAndSelect = (preset: ShapePreset): void => {
     if (mode === "view") return;
+    leaveObject();
     const shapeId = freshId();
     dispatch(insertShapeCmd(preset, shapeId));
     if (!locateShape(doc, shapeId)) return;
@@ -2367,6 +2375,7 @@ export function createEditor(
     const prevSelection = selection;
     relayout();
     selection = selectionAfter;
+    if (selection && selectedObject && !transient) selectObject(null); // a caret replaces the object selection
     cellSelection = null; // grid coords are invalidated by any structural change
     refreshSelectionVisuals();
     refreshObjectFrame(); // images move/resize with reflow; frame follows
@@ -3276,6 +3285,10 @@ export function createEditor(
 
   const keymapHandler = createKeymapHandler({
     dispatch,
+    insert: (cmd) => {
+      leaveObject();
+      dispatch(cmd);
+    },
     undo,
     redo,
     toggleStyle,
