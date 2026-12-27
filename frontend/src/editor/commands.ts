@@ -338,9 +338,11 @@ export function insertText(text: string, origin: TransactionOrigin = "typing"): 
     if (!base || text.length === 0) return null;
     const op: Op = { type: "insertText", at: base.at, text };
     // A pending toggle at a collapsed caret styles the next typed text.
+    // What stands beside it is what is there once the selection is gone.
     const block = blockById(state.doc, base.at.blockId);
-    const inherited = block ? besideForm(state.doc, block, typingStyleAt(block.runs, base.at.offset)) : undefined;
-    if (inherited && (state.pendingStyle || styleAtRuns(block!.runs, base.at.offset) !== inherited)) {
+    const left = base.ops.length > 0 ? blockById(applyOps(state.doc, base.ops), base.at.blockId) : block;
+    const inherited = block && left ? besideForm(state.doc, block, typingStyleAt(left.runs, base.at.offset)) : undefined;
+    if (inherited && (state.pendingStyle || styleAtRuns(left!.runs, base.at.offset) !== inherited)) {
       op.style = { ...inherited, ...state.pendingStyle };
     }
     base.ops.push(op);

@@ -267,6 +267,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     `head`, and what is done to a suggestion while a version is being restored
 
 ### Fixed
+- Typing over the first words of a paragraph, right up to a cross-reference, lost the first letter and put the rest behind the
+  reference; before a page or merge field, what was typed became part of the field. The same went for "Replace" and
+  `replaceText` of `DocumentEditor`, there right behind a field too. All of it stays where it was typed now.
 - **A saved .docx lost the margins of its text boxes, and their text moved to the middle.** Both are written back as they came, also from
   older (VML) text boxes. The page here still draws every box with the usual margins and its text in the middle.
 - Text with character scaling is broken into lines at the width it is drawn with, no longer at its unscaled width. The

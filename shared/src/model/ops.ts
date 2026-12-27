@@ -39,6 +39,7 @@ import {
   paragraphAt,
   replaceParagraphAt,
   styleAtRuns,
+  typingStyleAt,
   styleOfCharAt,
   textOfRuns,
   type ParaLocation,
@@ -459,6 +460,14 @@ function restyled(doc: Document, was: Run[], now: Run[]): Run[] {
     }
   }
   return changed ? normalizeRuns(out, out[0]!.style) : now;
+}
+
+/** The style to give along with text that takes the place of [start, end): without one it would
+ *  become part of a field that begins or ends right there, and be gone when that is worked out. */
+export function styleInPlaceOf(runs: Run[], start: number, end: number): CharStyle | undefined {
+  const left = deleteInRuns(runs, start, end);
+  const style = typingStyleAt(left, start);
+  return style === styleAtRuns(left, start) ? undefined : style;
 }
 
 export function insertTextInRuns(runs: Run[], offset: number, text: string, style?: CharStyle): Run[] {
