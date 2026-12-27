@@ -1,7 +1,7 @@
 // Everything that can stand in a document, cut and pasted: nothing may be different after it.
 import { describe, expect, it } from "vitest";
 import {
-  applyEdit, blankDocument, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, excerptOf, makeDefaultStylesheet, renumberedNotes, soundDocument, textOfRuns,
+  applyEdit, blankDocument, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, excerptOf, makeDefaultStylesheet, noteFromFile, renumberedNotes, soundDocument, textOfRuns,
   type Block, type CharStyle, type Document, type Excerpt, type Paragraph, type ReviewLayer, type Run,
 } from "@cw/shared";
 import { everyPlace } from "../everyPlace";
@@ -116,6 +116,17 @@ describe("whatever is cut and pasted", () => {
     expect(kindsIn(has)).toEqual(kindsIn(had, /^MINE$/, ...(block.id === "heading" ? [] : [/^(PAGE)?REF$/])));
     for (const kind of ["footnotes", "endnotes", "tocs", "lists"] as const) expect(has[kind]).toEqual(had[kind]);
     expect(has.blocks.map((b: Block) => b.kind)).toEqual(had.blocks.map((b: Block) => b.kind));
+  });
+
+  it("keeps saying of a note that it came from a file, whose text begins as it did there", () => {
+    const { footnotes, ...doc } = whole();
+    const excerpt = taken(around({ ...doc, footnotes: { fn2: footnotes!.fn! } }, line("noted", say("Text"), say("1", { footnoteRef: "fn2" }))));
+    const { doc: once } = intoOther(excerpt);
+    const { doc: twice } = run(once, ["x", 2], ["x", 2], insertExcerpt(excerpt, { review: emptyReview("e") }));
+    const ids = Object.keys(twice.footnotes!);
+    expect(ids).toHaveLength(2);
+    expect(ids.every(noteFromFile)).toBe(true);
+    expect(Object.keys(intoOther(taken(around(whole(), line("noted", say("1", { footnoteRef: "fn" }))))).doc.footnotes!).some(noteFromFile)).toBe(false);
   });
 
   it("comes along together with what refers to it", () => {

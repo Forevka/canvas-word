@@ -423,7 +423,8 @@ function mergeKeyed<T>(
   const taken = new Set(Object.keys(out));
   for (const key of Object.keys(source ?? {})) {
     let newKey = key;
-    if (fresh) newKey = freshId();
+    const note = /^(?:fn|en)\d+/.exec(key)?.[0]; // it still says that it is from a file (noteFromFile)
+    if (fresh) newKey = note ? `${note}__${freshId()}` : freshId();
     else if (taken.has(newKey)) newKey = uniqueKey(key, taken);
     taken.add(newKey);
     map.set(key, newKey);
