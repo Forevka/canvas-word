@@ -861,8 +861,9 @@ try {
       await ada.keyboard.press("Control+Alt+f");
     }
     await numbers("four notes", "1,2,3,4");
+    const behind = async (p: Page, i: number): Promise<void> => caret(p, (await marks(p))[i]!.end);
     const backspace = async (p: Page, i: number): Promise<void> => {
-      await caret(p, (await marks(p))[i]!.end);
+      await behind(p, i);
       await p.keyboard.press("Backspace");
     };
     await ada.waitForTimeout(1_100); // or it is undone in one go
@@ -870,7 +871,9 @@ try {
     await numbers("one deleted", "1,2,3");
     await ada.keyboard.press("Control+z");
     await numbers("it undone", "1,2,3,4");
-    await Promise.all([backspace(ada, 0), backspace(cy, 2)]);
+    // Both are there before one of them deletes: the way is counted in characters.
+    await Promise.all([behind(ada, 0), behind(cy, 2)]);
+    await Promise.all([ada, cy].map((p) => p.keyboard.press("Backspace")));
     await numbers("two deleted at once", "1,2");
     await Promise.all([ada, cy].map((p) => p.keyboard.press("Control+z")));
     await numbers("both undone", "1,2,3,4");
