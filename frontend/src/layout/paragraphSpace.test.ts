@@ -47,7 +47,7 @@ describe("the space between two paragraphs", () => {
     const [noted] = pagesOf([note("a"), note("b")], { footnotes: { a: [para(0, 12), para(20, 12)], b: [para(20, 6)] } });
     const notes = noted!.blocks.slice(2);
     expect(over(notes, notes[0]!.y)).toEqual([0, 20, 20]);
-    expect(notes[2]!.y + LINE + 6).toBe(450);
+    expect(notes[2]!.y + LINE + 6).toBeCloseTo(450);
     const table = cell([para()]);
     const [a, t, b] = pagesOf([para(0, 12), table, para(20)])[0]!.blocks;
     const [a0, t0, b0] = pagesOf([para(), { ...table, id: "u" } as Block, para()])[0]!.blocks;

@@ -209,6 +209,7 @@
 . interface EditorHandle.setCustomBlockData
 . interface EditorHandle.setDecorations
 . interface EditorHandle.setDocument
+. interface EditorHandle.setDocumentTitle
 . interface EditorHandle.setFeatures
 . interface EditorHandle.setKnownUsers
 . interface EditorHandle.setMode
@@ -329,6 +330,7 @@
 . interface RibbonActionContext.setCustomBlockData
 . interface RibbonActionContext.setDecorations
 . interface RibbonActionContext.setDocument
+. interface RibbonActionContext.setDocumentTitle
 . interface RibbonActionContext.setFeatures
 . interface RibbonActionContext.setKnownUsers
 . interface RibbonActionContext.setMode
@@ -472,6 +474,7 @@
 . class WordCanvas.replyToComment
 . class WordCanvas.resolveThread
 . class WordCanvas.setDocument
+. class WordCanvas.setDocumentTitle
 . class WordCanvas.setFeatures
 . class WordCanvas.setKnownUsers
 . class WordCanvas.setMode

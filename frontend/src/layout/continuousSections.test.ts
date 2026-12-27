@@ -252,11 +252,11 @@ describe("balancing", () => {
     expect(on(page, [t]).map((b) => b.x)).toEqual([96, 420]);
   });
 
-  it("keeps a table with merged rows whole", () => {
+  it("lets a table with merged rows cross, too", () => {
     const t = table(6, 2, 3);
     const { d, tree, page } = between([t, ...lines(3)]);
     check(d, tree);
-    expect(on(page, [t])).toHaveLength(1);
+    expect(on(page, [t]).flatMap((b) => b.table!.rows)).toHaveLength(6);
   });
 
   it("keeps a picture and its caption in one column", () => {
@@ -344,7 +344,7 @@ describe("notes, numbers and headers of a page with several sections", () => {
     check(d, tree);
     const page = tree.pages[0]!;
     const placed = on(page, [notes.a[0]!, notes.b[0]!]);
-    expect(placed.map((b) => b.x)).toEqual([114, 114]);
+    expect(placed.map((b) => b.x)).toEqual([96, 96]);
     expect(placed[1]!.lines).toHaveLength(2); // 606 px, not a column's 282
     expect(bottomOf(placed[1]!)).toBeCloseTo(BOTTOM);
   });

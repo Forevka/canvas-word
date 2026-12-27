@@ -1584,7 +1584,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       } else {
         setFont(charStyleToFont(block.marker.style));
         (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = "0px";
-        fillInColors(ctx, block.marker.text, block.marker.x, markerBaseline, block.marker.style.color);
+        fillInColors(ctx, block.marker.text, block.marker.x, markerBaseline + runVerticalShift(block.marker.style), block.marker.style.color); // the number of a note is raised
       }
       if (block.marker.struck) strikeMarker(ctx, block, block.marker.struck);
     }

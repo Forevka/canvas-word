@@ -74,6 +74,8 @@ export interface PartCtx {
   bandRefs?: Map<string, string>;
   /** Even pages have headers and footers of their own somewhere, and so everywhere in Word. */
   evenAndOdd?: boolean;
+  /** There are endnotes, and all of them were made here. */
+  ownEndnotes?: boolean;
   /** The document has a watermark, which every section's headers must hold; `even`: even
    *  pages have headers of their own. */
   watermark?: { even: boolean; notOnFirst: boolean };
@@ -1878,6 +1880,9 @@ export function sectPrXml(
     c.push(numbers);
   }
   c.push(...carried);
+  // Word counts them i, ii, iii if the section doesn't say it: it reads no format in the settings.
+  // A file that came without one keeps its look.
+  if (ctx.ownEndnotes && !carried.some((x) => x.startsWith("<w:endnotePr"))) c.push(el("w:endnotePr", undefined, el("w:numFmt", { "w:val": "decimal" })));
   if (s.lineNumbering) c.push(lnNumTypeXml(s.lineNumbering));
   // A non-body sectPr (on a paragraph) always carries its break type. The body
   // sectPr omits w:type for the default (nextPage) but emits an even/odd parity

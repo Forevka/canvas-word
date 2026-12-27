@@ -80,7 +80,8 @@ export interface WordCanvasOptions {
   saveTracked?: TrackedExport;
   /** Human-readable document name shown in the chrome (top-left of the ribbon,
    *  next to the live save-state indicator). Falls back to the opened .docx
-   *  filename, then "Untitled document". Presentational only. */
+   *  filename, then "Untitled document". Downloads are named after it. Change it later
+   *  with `setDocumentTitle`. */
   documentTitle?: string;
   /** Mount as a view-only viewer: the document renders and stays selectable and
    *  copyable, but the editing chrome is hidden and every mutation is a no-op.
@@ -473,6 +474,11 @@ export class WordCanvas {
   /** Replace the configured base roster (live editors are still merged on top). */
   async setKnownUsers(users: UserInfo[]): Promise<void> {
     (await this.ready).setKnownUsers(users);
+  }
+
+  /** The document has another name now. The next downloads get it. */
+  async setDocumentTitle(title: string): Promise<void> {
+    (await this.ready).setDocumentTitle(title);
   }
 
   /** Turn spellcheck on with another source, or off with null. */

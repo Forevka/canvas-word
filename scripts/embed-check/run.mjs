@@ -234,6 +234,17 @@ try {
     assert(docx.size > 1000 && pdf.size > 1000);
   });
 
+  await step("downloads are named after the title the document has now", async () => {
+    const name = async (title) => {
+      await page.evaluate((t) => a.setDocumentTitle(t), title);
+      const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#a [title^='Export to .docx']").click()]);
+      return download.suggestedFilename();
+    };
+    assert.equal(await name("First offer"), "First offer.docx");
+    assert.equal(await name("Offer 2/2026: Lindqvist"), "Offer 2_2026_ Lindqvist.docx");
+    assert.equal(await name("  "), "Untitled document.docx");
+  });
+
   let reviewed;
   await step("a document reviewed in Word opens with its changes and comments, and is saved with them", async () => {
     const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
