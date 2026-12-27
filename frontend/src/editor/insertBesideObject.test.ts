@@ -2,7 +2,7 @@
 // is inserted goes behind it.
 import { describe, expect, it } from "vitest";
 import { applyOps, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, type Block, type Document, type ImageBlock, type Paragraph, type TableBlock } from "@cw/shared";
-import { caretBehindObject, insertImage, insertImageInCell, insertPageBreak, replaceImage } from "./commands";
+import { caretBehindObject, insertImage, insertImageInCell, insertPageBreak, insertTable, replaceImage } from "./commands";
 import type { Command } from "./state";
 
 const para = (id: string, text: string, namedStyle?: string): Paragraph => ({
@@ -81,5 +81,23 @@ describe("a picture inserted at the start of a paragraph", () => {
     const cellOf = (d: Document): Block[] => (d.blocks[0] as TableBlock).rows[0]!.cells[0]!.blocks;
     expect(shown(cellOf(at(doc(table(para("p", "text"))), "p", insertImageInCell("s", 10, 10))))).toEqual(["image", "p"]);
     expect(shown(cellOf(at(doc(table(para("e", ""), para("p", "text"))), "e", insertImageInCell("s", 10, 10))))).toEqual(["image", "e", "p"]);
+  });
+});
+
+describe("a table inserted at the start of a paragraph", () => {
+  const shown = (d: Document, id: string): string[] => {
+    const t = insertTable(1, 1)({ doc: d, selection: { anchor: { blockId: id, offset: 0 }, focus: { blockId: id, offset: 0 } } } as never)!;
+    return applyOps(d, t.ops).blocks.map((b) => (b.kind === "paragraph" ? (b.id === id || d.blocks.some((x) => x.id === b.id) ? b.id : "new") : b.kind));
+  };
+
+  it("takes the place of an empty line, and goes in front of text without one", () => {
+    expect(shown(doc(para("a", "x"), para("e", ""), para("p", "text")), "e")).toEqual(["a", "table", "p"]);
+    expect(shown(doc(para("a", "x"), para("p", "text")), "p")).toEqual(["a", "table", "p"]);
+    expect(shown(doc(para("a", "x"), para("e", "")), "e")).toEqual(["a", "table", "e"]);
+  });
+
+  it("keeps a line above it at the start of the document and behind another table", () => {
+    expect(shown(doc(para("e", ""), para("p", "text")), "e")).toEqual(["e", "table", "new", "p"]);
+    expect(shown(doc(para("a", "x"), table(para("c", "")), para("e", ""), para("p", "text")), "e")).toEqual(["a", "table", "e", "table", "new", "p"]);
   });
 });

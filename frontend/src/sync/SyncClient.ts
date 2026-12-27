@@ -1010,7 +1010,16 @@ export class SyncClient {
     this.reviewBuffer = this.reviewBuffer.filter((e) => e.dependsOnSeq > this.version);
     for (const env of ready) {
       const op = soundReviewOp(env.op);
-      if (op) this.opts.editor.applyRemoteReviewOp(mapReviewOpAnchors(op, ...this.since(env.dependsOnSeq)));
+      if (!op) continue;
+      const { editor } = this.opts;
+      editor.applyRemoteReviewOp(mapReviewOpAnchors(op, ...this.since(env.dependsOnSeq)));
+      if (!("threadId" in op)) continue;
+      // What we have said there and isn't stored yet comes after it for everybody else.
+      for (const { env: { op: own } } of this.outboundReview.values()) {
+        if (!("threadId" in own) || own.threadId !== op.threadId) continue;
+        if (own.type === "addComment") editor.applyRemoteReviewOp({ type: "removeComment", threadId: own.threadId, commentId: own.c.id });
+        editor.applyRemoteReviewOp(own);
+      }
     }
   }
 
@@ -1029,6 +1038,11 @@ export class SyncClient {
       if (this.ws === ws && version > this.version) await this.catchUp();
       if (this.ws !== ws || version > this.version) return;
       layer = mapReviewAnchorsAll(soundReview(layer), this.since(version));
+      // Resolved before a reply that is in it: applied once more, that would last, since the reply
+      // doesn't open the thread a second time.
+      const has = new Set(layer.threads.flatMap((t) => t.comments.map((c) => c.id)));
+      this.reviewBuffer = this.reviewBuffer.filter(({ op }, i, all) => op.type !== "setThreadStatus"
+        || !all.slice(i + 1).some(({ op: later }) => later.type === "addComment" && later.threadId === op.threadId && has.has(later.c.id)));
       for (const { env, after } of [...this.storedWhileLoading, ...this.outboundReview.values()]) {
         const since = after === "confirmed" ? this.since(env.dependsOnSeq)
           : after === "inflight" ? mappersOn(applyOps(this.confirmed, opsOf(this.inflight?.edits)), opsOf(this.buffer)).mappers : [];

@@ -15,7 +15,7 @@ const math: { [T in MathNode["type"]]: Required<Extract<MathNode, { type: T }>> 
   frac: { type: "frac", num: say("n"), den: say("d"), bevelled: false, thickness: "normal" }, script: { type: "script", base: say("x"), sub: say("i"), sup: say("j") },
   radical: { type: "radical", radicand: say("r"), index: say("3") }, fenced: { type: "fenced", open: "(", close: ")", separators: ",", child: say("f") },
   limit: { type: "limit", base: say("lim"), under: say("0"), over: say("1"), accent: false, accentUnder: false },
-  nary: { type: "nary", op: "\u2211", sub: say("i"), sup: say("n"), body: say("i"), hideOp: false }, matrix: { type: "matrix", rows: [[say("m"), say("o")]], colAlign: ["left", "right"], equations: "aligned" },
+  nary: { type: "nary", op: "\u2211", sub: say("i"), sup: say("n"), body: say("i"), hideOp: false, around: false }, matrix: { type: "matrix", rows: [[say("m"), say("o")]], colAlign: ["left", "right"], equations: "aligned" },
   phantom: { type: "phantom", child: say("p") }, unknown: { type: "unknown", omml: "<m:r/>", mathml: "<mi/>" },
 };
 const equation: MathEquation = { root: { type: "row", children: Object.values(math) }, display: false };

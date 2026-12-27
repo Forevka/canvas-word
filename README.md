@@ -387,6 +387,9 @@ vector PDF path.
   (`cjk.fallbackFont` / `fonts`); each fallback is a single
   Regular face (no bold/italic outlines). DOCX export embeds no fonts: it keeps
   the document's own family names and relies on the reader (Word) having them.
+- A copied picture keeps its alignment, crop and rotation in another tab only while the
+  tab it was copied in is open, on the same site; otherwise it is pasted as other
+  programs see it.
 - **Math equations are a focused subset** — Presentation MathML, STIX Two Math
   typesetting, OMML round-trip (inline + display), MathML/LaTeX input (common
   command set, no AsciiMath). Stretchy delimiters use glyph size-scaling, not

@@ -141,6 +141,9 @@ export interface MathNary {
   sup?: MathNode;
   body: MathNode;
   hideOp?: boolean;
+  /** In a line of its own: the limits below and above the sign (true) or beside it (false).
+   *  Without it a sum has them around it and an integral beside it. */
+  around?: boolean;
 }
 
 /** Matrix / array / cases (MathML `mtable`, OMML `m:m`). Row-major. */
@@ -307,9 +310,10 @@ export function mathToPlainText(n: MathNode): string {
   switch (n.type) {
     case "ident":
     case "number":
-    case "op":
     case "text":
       return n.text;
+    case "op":
+      return n.text === "\u2061" ? "" : n.text; // between a function and what it is of
     case "space":
       return " ";
     case "frac":

@@ -380,7 +380,7 @@ describe("formulas", () => {
     const word = (xml: string): string => `<!--[if gte msEquation 12]>${xml}<![endif]-->${picture}`;
     const html = `<html xmlns:m="http://schemas.microsoft.com/office/2004/12/omml"><body><p class="MsoNormal">Let ${word(`<m:oMath>${formula}</m:oMath>`)} be</p><p class="MsoNormal">${word(`<m:oMathPara><m:oMath>${r("y")}</m:oMath></m:oMathPara>`)}</p></body></html>`;
     const p = read(html);
-    expect(said(p)).toEqual(["Let $\\sum_{i}^{n} \\alpha_{i} + \\frac{a}{2} + \\mathrm{sin} x$ be", "y"]);
+    expect(said(p)).toEqual(["Let $\\sum_{i}^{n} \\alpha_{i} + \\frac{a}{2} + \\sin x$ be", "y"]);
     expect(p.missingImages).toBe(0);
     // Without a picture after it, the text goes on.
     expect(said(read(`<p>a <!--[if gte msEquation 12]><m:oMath>${r("y")}</m:oMath><![endif]--> and b</p><p>c</p>`))).toEqual(["a $y$ and b", "c"]);

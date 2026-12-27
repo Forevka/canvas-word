@@ -6,7 +6,7 @@ import { isBibliography } from "./citations/derive";
 import { definitionsFor } from "./definitions";
 import { freshId } from "./ids";
 import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "./model/defaults";
-import type { Block, Document, Paragraph, Run, TableBlock } from "./model/document";
+import { BAND_CONTAINERS, type Block, type Document, type Paragraph, type Run, type TableBlock } from "./model/document";
 import { containerBlocks, sliceRuns, type Container, type Op } from "./model/ops";
 import type { DocPosition } from "./model/position";
 import { buildTableGrid, normalizeRect, type GridRect } from "./model/tableGrid";
@@ -178,6 +178,25 @@ export function excerptOfCells(doc: Document, review: ReviewLayer, table: TableB
   const total = widths?.reduce((a, b) => a + b, 0);
   const part: TableBlock = all ? table : { ...table, rows, ...(widths && total ? { colFractions: widths.map((w) => w / total) } : {}) };
   return withAll(doc, withoutTables(review, new Set(all ? [] : [table.id])), [part], new Map());
+}
+
+/** These blocks, wherever they are: objects that are selected, such as pictures. A control around one that has
+ *  more in it stays behind. */
+export function excerptOfObjects(doc: Document, review: ReviewLayer, ids: ReadonlySet<string>): Excerpt {
+  const objects: Block[] = [];
+  const controls = new Set<string>();
+  const look = (b: Block): void => {
+    if (ids.has(b.id)) return void objects.push(b);
+    b.sdtPath?.forEach((id) => controls.add(id));
+    if (b.kind === "paragraph") b.runs.forEach((r) => r.style.sdtPath?.forEach((id) => controls.add(id)));
+    if (b.kind === "table") b.rows.forEach((r) => r.cells.forEach((c) => c.blocks.forEach(look)));
+  };
+  for (const where of ["body", ...BAND_CONTAINERS] as const) containerBlocks(doc, where).forEach(look);
+  const alone = objects.map(({ sdtPath, ...b }): Block => {
+    const own = sdtPath?.filter((id) => !controls.has(id)) ?? [];
+    return own.length > 0 ? { ...b, sdtPath: own } : b;
+  });
+  return withAll(doc, review, alone, new Map());
 }
 
 /** The page, without its headers and footers. */

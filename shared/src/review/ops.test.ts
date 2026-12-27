@@ -122,6 +122,19 @@ describe("applyReviewOp — apply + inverse round-trip", () => {
     expect(r.threads[0]!.comments).toHaveLength(2);
   });
 
+  it("a reply opens a resolved thread again", () => {
+    const said: ReviewOp[] = [
+      { type: "addThread", t: thread("t1", cmt("c1", "first")) },
+      { type: "setThreadStatus", threadId: "t1", status: "resolved" },
+      { type: "addComment", threadId: "t1", c: cmt("c2", "reply") },
+    ];
+    expect(applyReviewOps(emptyReview("d"), said).threads[0]).toMatchObject({ status: "open", comments: [{ id: "c1" }, { id: "c2" }] });
+    expect(said.reduce((r, op) => applyReviewOp(r, op).layer, emptyReview("d")).threads[0]!.status).toBe("open");
+    const again: ReviewOp[] = [...said, said[1]!, said[2]!]; // resolved after the reply, which comes a second time
+    expect(applyReviewOps(emptyReview("d"), again).threads[0]).toMatchObject({ status: "resolved", comments: [{ id: "c1" }, { id: "c2" }] });
+    expect(again.reduce((r, op) => applyReviewOp(r, op).layer, emptyReview("d")).threads[0]!.status).toBe("resolved");
+  });
+
   it("setThreadStatus inverts to the previous status", () => {
     const r1 = applyReviewOp(emptyReview("d"), { type: "addThread", t: thread("t1", cmt("c1", "x")) }).layer;
     roundtrip(r1, { type: "setThreadStatus", threadId: "t1", status: "resolved" });

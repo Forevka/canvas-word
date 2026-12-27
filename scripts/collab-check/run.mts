@@ -223,6 +223,24 @@ try {
     return (await fetch(`${origin}/api/doc-token?as=${who}&doc=${docId}`)).text();
   }
 
+  await step("two people begin the same header at once, and what both wrote stays", async () => {
+    const header = (p: Page): Promise<string[]> => p.evaluate(() => ((window as any).__cw.editor.getDocument().section.header ?? []).map((b: any) => b.runs.map((r: any) => r.text).join("")));
+    for (const p of [ada, cy]) {
+      const sheet = p.locator('#editor .cw-app [data-page="0"]');
+      await sheet.evaluate((e) => e.scrollIntoView());
+      await p.waitForTimeout(200);
+      const r = (await sheet.boundingBox())!;
+      await p.mouse.dblclick(r.x + r.width * 0.4, r.y + r.height * 0.05);
+    }
+    assert.deepEqual([await header(ada), await header(cy)], [[], []], "looking at a header made one");
+    await Promise.all([ada.keyboard.type("ADAHEAD"), cy.keyboard.type("CYHEAD")]);
+    await until("both in both", async () => {
+      const [a, c] = await Promise.all([header(ada), header(cy)]);
+      return a.join() === c.join() && [...a].sort().join() === "ADAHEAD,CYHEAD";
+    });
+    for (const p of [ada, cy]) await p.keyboard.press("Escape");
+  });
+
   await step("a reader sees edits live and cannot make any", async () => {
     const vi = await open("vi", docId);
     await type(vi, "NOPE");

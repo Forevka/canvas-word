@@ -105,6 +105,9 @@ export const ICONS = {
   pageBreak: svg(
     `<path d="M3 2.5h10v4H3z"/><path d="M3 13.5h10v-4H3z" /><path d="M2 8h2.4M6 8h1.6M9.6 8h1.6M13 8h1"/>`,
   ),
+  header: svg(`<rect x="3" y="1.5" width="10" height="13" rx="1"/><path d="M5 4h6" stroke-width="2"/><path d="M5 8h6M5 10.5h6" opacity=".45"/>`),
+  footer: svg(`<rect x="3" y="1.5" width="10" height="13" rx="1"/><path d="M5 12h6" stroke-width="2"/><path d="M5 5.5h6M5 8h6" opacity=".45"/>`),
+  pageNumber: svg(`<rect x="3" y="1.5" width="10" height="13" rx="1"/><path d="M6.8 5.2 7.2 11M9.2 5.2 8.8 11M5.6 7h5M5.4 9.2h5"/>`),
   sectionBreak: svg(
     `<path d="M3 4h10"/><path d="M3 12h10"/><path d="M2 8h2.4M6 8h1.6M9.6 8h1.6M13 8h1"/><path d="M6 1.5h4M6 14.5h4"/>`,
   ),

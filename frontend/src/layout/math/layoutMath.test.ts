@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from "vitest";
 import { parseMathml } from "../../mathml/parse";
-import { defaultMathConstants, type MathFont } from "./mathFont";
+import type { MathFont } from "./mathFont";
 import { layoutMathRow, type MathLayoutCtx } from "./layoutMath";
 import { boxHeight } from "./mathBox";
 import { styledMathText } from "./mathAlpha";
@@ -24,9 +24,8 @@ const stubFont: MathFont = {
     width: [...text].length * sizePx * 0.5,
     ascent: sizePx * 0.7,
     descent: sizePx * 0.2,
-    italicCorrection: 0,
+    drawn: [...text].length * sizePx * 0.5,
   }),
-  constants: defaultMathConstants,
 };
 
 const ctx: MathLayoutCtx = { font: stubFont, style: { sizePx: SIZE, cramped: false } };
@@ -52,7 +51,7 @@ describe("atoms and rows", () => {
 
   it("treats a leading minus as unary (no leading space)", () => {
     const unary = layout("<math><mo>-</mo><mi>x</mi></math>");
-    const minus = glyph(unary, "-")!;
+    const minus = glyph(unary, "−")!; // the sign that Word shows for it
     expect(minus.x).toBeCloseTo(0);
   });
 });
@@ -98,9 +97,11 @@ describe("scripts", () => {
     const layoutD = (m: string) => layoutMathRow(parseMathml(m).root.children, dctx);
     const intg = layoutD("<math><msubsup><mo>∫</mo><mn>0</mn><mn>1</mn></msubsup></math>");
     const sum = layoutD("<math><msubsup><mo>∑</mo><mn>0</mn><mn>1</mn></msubsup></math>");
-    // The integral's lower bound stays a subscript (to the RIGHT of the operator);
-    // the sum's lower bound is a limit, centered under it (further left).
-    expect(glyph(intg, "0")!.x).toBeGreaterThan(glyph(sum, "0")!.x);
+    // The integral's bounds stand at its right, the upper one further out as it leans;
+    // the sum's lower bound is a limit, centered under it.
+    expect(glyph(intg, "1")!.x).toBeGreaterThan(glyph(intg, "0")!.x);
+    expect(glyph(sum, "0")!.x).toBeCloseTo(glyph(sum, "1")!.x);
+    expect(glyph(sum, "0")!.y).toBeGreaterThan(SIZE);
   });
 });
 
@@ -160,26 +161,31 @@ describe("bars and accents", () => {
         expect(x.rules).toHaveLength(1);
         expect(x.rules[0]).toMatchObject({ x: 0, w: x.width });
         const bottom = -(x.rules[0]!.y + x.rules[0]!.h);
-        expect(bottom).toBeGreaterThan(0.48 * SIZE);
-        expect(bottom).toBeLessThan(0.65 * SIZE);
+        expect(bottom).toBeCloseTo((0.7 + 0.1685) * SIZE); // above what is drawn, as in Word
       }
     }
-    const [x, X, long] = [over("<mi>x</mi>", "‾"), over("<mi>X</mi>", "‾"), over("<mi>A</mi><mi>B</mi>", "‾")];
-    expect(X.rules[0]!.y).toBeLessThan(x.rules[0]!.y);
-    expect(long.rules[0]!.w).toBe(2 * x.width);
+    const [x, long] = [over("<mi>x</mi>", "‾"), over("<mi>A</mi><mi>B</mi>", "‾")];
+    expect(long.rules[0]!.w).toBeCloseTo(x.width + 0.5 * SIZE);
   });
 
   it("draw a bar under it", () => {
     const b = layout('<math><munder><mi>x</mi><mo>_</mo></munder></math>');
     expect(b.rules[0]!.y).toBeGreaterThan(0);
-    expect(b.rules[0]!.y).toBeLessThan(0.2 * SIZE);
+    expect(b.rules[0]!.y).toBeCloseTo((0.2 + 0.1685) * SIZE);
   });
 
   it("put an accent where the font has it, higher over a tall letter", () => {
-    for (const hat of ["^", "\u0302", "ˆ"]) expect(glyph(over("<mi>x</mi>", hat), "ˆ")).toMatchObject({ y: 0, sizePx: SIZE });
-    expect(glyph(over("<mi>X</mi>", "^"), "ˆ")!.y).toBeLessThan(-0.15 * SIZE);
-    expect(boxHeight(over("<mi>x</mi>", "~"))).toBeLessThan(1.05 * SIZE);
+    for (const hat of ["^", "\u0302", "ˆ"]) expect(glyph(over("<mi>x</mi>", hat), "ˆ")!.y).toBeCloseTo((0.4766 - 0.7) * SIZE);
     // Something else over it stands above, as a limit does.
-    expect(glyph(over("<mi>x</mi>", "⏞"), "⏞")!.y).toBeLessThan(-0.7 * SIZE);
+    expect(glyph(over("<mi>x</mi>", "⇀"), "⇀")!.y).toBeLessThan(-0.7 * SIZE);
+  });
+
+  it("make a brace as wide as what it embraces, and set a word over it", () => {
+    const one = over("<mi>x</mi>", "⏞");
+    const long = over("<mi>a</mi><mi>b</mi><mi>c</mi><mi>d</mi>", "⏞");
+    expect(glyph(long, "⏞")!.stretch).toBeGreaterThan(3 * glyph(one, "⏞")!.stretch!);
+    expect(long.ascent).toBeCloseTo(one.ascent);
+    const named = layout("<math><mover><mover><mi>x</mi><mo>⏞</mo></mover><mi>n</mi></mover></math>");
+    expect(glyph(named, mi("n"))!.y).toBeLessThan(-one.ascent);
   });
 });

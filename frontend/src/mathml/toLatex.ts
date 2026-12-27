@@ -5,7 +5,7 @@
 // which the LaTeX parser reads straight back.
 
 import type { MathNode, MathRow, MathVariant } from "@cw/shared";
-import { ACCENTS, BIG, GREEK, OPS } from "./latex";
+import { ACCENTS, BIG, FUNCS, GREEK, OPS } from "./latex";
 
 /** Invert a name→glyph table to glyph→`\name`, keeping the FIRST name as canonical
  *  (table order puts the preferred spelling first, e.g. `leq` before `le`). */
@@ -49,10 +49,11 @@ const ENV_FOR_FENCE: Record<string, string> = {
 function node(n: MathNode): { tex: string; tight: boolean } {
   switch (n.type) {
     case "row": {
-      const parts = n.children.map(node);
+      const parts = n.children.map(node).filter((p) => p.tex !== "");
       return { tex: parts.map((p) => p.tex).join(" "), tight: parts.length <= 1 };
     }
     case "ident": {
+      if (n.variant === "normal" && FUNCS.has(n.text)) return { tex: `\\${n.text}`, tight: true };
       const base = GREEK_R[n.text] ?? n.text;
       if (n.variant && n.variant !== "italic" && VARIANT_CMD[n.variant]) {
         return { tex: `\\${VARIANT_CMD[n.variant]}{${base}}`, tight: true };
@@ -67,6 +68,7 @@ function node(n: MathNode): { tex: string; tight: boolean } {
       return { tex: n.text, tight: [...n.text].length === 1 };
     }
     case "op":
+      if (n.text === "\u2061") return { tex: "", tight: true }; // \sin says it
       return { tex: OPS_R[n.text] ?? BIG_R[n.text] ?? n.text, tight: [...n.text].length === 1 };
     case "text":
       // Special LaTeX chars in ordinary text must be escaped or the output is

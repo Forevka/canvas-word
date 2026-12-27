@@ -28,7 +28,7 @@ import type { CompareResult, EditorHandle, TextFormat, TrackedExport, WordCanvas
 import { buildShell } from "./app/shell";
 import { ensureWordCanvasStyles } from "./ui/styles";
 import { pressedByKey, showContextMenu, type MenuEntry } from "./ui/contextMenu";
-import { columnsMenu, sectionBreakMenu, watermarkMenu } from "./ui/layoutMenus";
+import { columnsMenu, pageNumberMenu, sectionBreakMenu, watermarkMenu } from "./ui/layoutMenus";
 import { caretRect, columnAt } from "./layout/geometry";
 import { createFloatingFormatBar } from "./ui/floatingFormatBar";
 import { createContextToolbarManager } from "./ui/contextToolbar";
@@ -165,7 +165,7 @@ import { outdatedIn, updateOutdatedCmd } from "./editor/outdated";
 import { headingNumberingOf, isHiddenBookmark, listMarkers, shownSuggestions, suggestionCards, struckText } from "@cw/shared";
 import { defaultStylesheet, styleById, styleType, WORD_COMPAT } from "@cw/shared";
 import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
-import { blockById, containerListOf, locateParagraph, withTableLines } from "@cw/shared";
+import { blockById, containerListOf, containerOf, locateParagraph, withTableLines } from "@cw/shared";
 import type { RowProps, TableBlock, TableCell } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import { readRecent, pushRecent } from "./ui/recentList";
@@ -710,6 +710,7 @@ const editorOpts = {
     refreshReviewButtons();
     refreshStatus(); // what is suggested to go isn't counted
     refreshOutline(); // nor among the headings
+    scheduleRefreshContextToolbars(); // the box of a comment goes when somebody resolves it
   },
   onNotice: (message: string, kind?: "info") => void showNotice(message, kind),
   onReply: (threadId: string) => replyTo(threadId),
@@ -1234,7 +1235,22 @@ const exportReviewed = (format: ExportFormat, tracked: TrackedExport = "reject")
 const toolbarExport: TrackedExport = runtime.onSave ? (runtime.saveTracked ?? "reject") : "keep";
 const blobFor = (format: ExportFormat, bytes: Uint8Array): Blob =>
   new Blob([bytes as BlobPart], { type: format === "pdf" ? PDF_MIME : DOCX_MIME });
-const sayWhatIsMissing = (warnings: ExportWarning[]): void => {
+const sayWhatIsMissing = (warnings: ExportWarning[], format: ExportFormat = "pdf"): void => {
+  // Linked images blocked by the host's CORS policy embed as gray placeholder
+  // boxes — raise a visible notice so it isn't a silent surprise (the editor
+  // shows the images fine; only reading their bytes for export is CORS-gated).
+  const extImg = warnings.find((w) => w.code === "image-external-unfetchable");
+  if (extImg) {
+    const n = extImg.count;
+    showNotice(
+      `${n} linked image${n === 1 ? "" : "s"} couldn't be embedded in the ${format.toUpperCase()} — the image host didn't ` +
+        `allow this site to read them (a CORS restriction), so they appear as gray boxes. They still show in the editor.`,
+      "warning",
+    );
+  }
+  if (format === "pdf" && warnings.some((w) => w.code === "image-format-unsupported" || (w.code === "image-unresolved" && !extImg))) {
+    showNotice("One or more pictures couldn't be drawn in the PDF, which has a box in their place. Insert them again as PNG or JPEG.", "warning");
+  }
   const missing = warnings.find((w) => w.code === "character-missing")?.detail?.split(" ");
   if (missing) showNotice(`No font here has these characters, so the PDF shows \u25a1 instead: ${missing.slice(0, 20).join(" ")}${missing.length > 20 ? " \u2026" : ""}`, "warning");
 };
@@ -2409,19 +2425,7 @@ if (toolbar) {
       const { bytes, warnings } = await exportReviewed(format, format === "docx" ? toolbarExport : "reject");
       busy.done();
       if (warnings.length > 0) console.warn(`[export-${format}] warnings`, warnings);
-      // Linked images blocked by the host's CORS policy embed as gray placeholder
-      // boxes — raise a visible notice so it isn't a silent surprise (the editor
-      // shows the images fine; only reading their bytes for export is CORS-gated).
-      const extImg = warnings.find((w) => w.code === "image-external-unfetchable");
-      if (extImg) {
-        const n = extImg.count;
-        showNotice(
-          `${n} linked image${n === 1 ? "" : "s"} couldn't be embedded in the ${format.toUpperCase()} — the image host didn't ` +
-            `allow this site to read them (a CORS restriction), so they appear as gray boxes. They still show in the editor.`,
-          "warning",
-        );
-      }
-      sayWhatIsMissing(warnings);
+      sayWhatIsMissing(warnings, format);
       const blob = blobFor(format, bytes);
       // With an embedder onSave hook, hand off the file instead of downloading;
       // the host routes it to its own pipeline (upload, persist, custom download).
@@ -3017,14 +3021,14 @@ if (toolbar) {
     const id = editor.getSelectedObject();
     if (id) editor.dispatch(caretBehindObject(id));
   };
-  // Before the button's own listener. A `block` is a table, break, drawing or list, which only the
-  // body of the document takes.
+  // Before the button's own listener. A `block` is a table, break, drawing or list, which a
+  // table cell doesn't take.
   const inserts = (button: HTMLButtonElement, block = false): HTMLButtonElement => {
     button.addEventListener("click", (e) => {
       const id = editor.getSelectedObject();
-      if (!id || !block || editor.getDocument().blocks.some((b) => b.id === id)) return behindObject();
+      if (!id || !block || containerOf(editor.getDocument(), id)) return behindObject();
       e.stopImmediatePropagation();
-      showNotice("That can't go into a table cell, a header or a footer. Click in the text where it should go.", "info");
+      showNotice("That can't go into a table cell. Click in the text where it should go.", "info");
     }, { capture: true });
     return button;
   };
@@ -3057,6 +3061,10 @@ if (toolbar) {
     editor.focus();
   }), true);
   const breakBtn = inserts(btn(ICONS.sectionBreak, "Section break", () => menuUnder(breakBtn, sectionBreakMenu(editor)), true), true);
+  group(insert, "Header & Footer");
+  btn(ICONS.header, "Header", () => editor.openHeaderFooter("header"));
+  btn(ICONS.footer, "Footer", () => editor.openHeaderFooter("footer"));
+  const pageNumberBtn = btn(ICONS.pageNumber, "Page number", () => menuUnder(pageNumberBtn, pageNumberMenu(editor)), true);
   group(insert, "Text");
   const dateBtn = inserts(bigBtn(ICONS.sdtDate, "Date", "Today's date (Alt+Shift+D)", () => openDateDialog()));
   enable(dateBtn, () => editor.getMode() !== "view", "the document can't be changed now");
@@ -3456,7 +3464,7 @@ if (toolbar) {
     loadingMailings ??= import("./mailMerge/mailings").then(({ createMailings }) => createMailings({
       root: shell.root, surfaces, editor: () => editor, mount: mountReadonly, document: () => bakeReview(editor.getDocument(), editor.getReview(), "reject"), name: currentDocBaseName,
       openMenu: (items) => menuUnder(mergeFieldBtn, menu(items)),
-      fonts: config.fonts, cjk: config.cjk, notice: (text) => showNotice(text, "info"),
+      fonts: config.fonts, cjk: config.cjk, notice: (text) => showNotice(text, "info"), missing: sayWhatIsMissing,
       save: (letters, name) => { downloadBlob(letters, name); features.used("mailMerge"); },
     })).catch((e: unknown) => {
       loadingMailings = undefined; // another click tries again
@@ -5982,6 +5990,9 @@ if (toolbar) {
         { kind: "item", label: "Table", onClick: () => editor.dispatch(insertTable(3, 3)) },
         { kind: "item", label: "Picture…", onClick: () => pickAndInsertImage() },
         { kind: "item", label: "Page break", onClick: () => editor.dispatch(insertPageBreak()) },
+        { kind: "item", label: "Header", onClick: () => editor.openHeaderFooter("header") },
+        { kind: "item", label: "Footer", onClick: () => editor.openHeaderFooter("footer") },
+        { kind: "submenu", label: "Page number", items: pageNumberMenu(editor) },
         { kind: "item", label: "Table of contents", onClick: insertContents },
         { kind: "item", label: "Footnote", onClick: () => editor.dispatch(insertFootnoteCmd()) },
         { kind: "item", label: "Citation…", feature: "citations", onClick: () => editor.openCitation() },
@@ -6784,13 +6795,19 @@ if (!readonly) {
     }),
   );
 
+  // The box of a comment covers the line above. Whoever writes in the commented text needs to
+  // see that line, so it comes with a click and goes with the next key.
+  let clicked = false;
+  app.addEventListener("pointerdown", () => { clicked = true; }, { capture: true, signal: teardown.signal });
+  for (const type of ["keydown", "beforeinput"]) app.addEventListener(type, () => { clicked = false; }, { capture: true, signal: teardown.signal });
+
   // Review bar (priority 26) — caret inside a comment thread or a suggestion.
   manager.register(
     createReviewContextToolbar({
       review: () => {
         const at = editor.reviewAtCaret();
-        if (!at || editor.getMode() !== "view") return at;
-        return access === "comment" && at.kind === "comment" ? at : null; // accepting changes the text
+        if (editor.getMode() !== "view") return at?.kind === "comment" && !clicked ? null : at;
+        return access === "comment" && at?.kind === "comment" ? at : null; // accepting changes the text
       },
       hasRangeSelection: isRangeSelection,
       anchorRect: () => editor.getSelectionAnchorRect(),
@@ -6804,8 +6821,8 @@ if (!readonly) {
           editor.focus();
         },
         open: (id) => editor.revealReview(id), // navigates to the thread — don't steal focus
-        resolve: (id, resolved) => {
-          editor.resolveThread(id, resolved);
+        resolve: (id) => {
+          editor.resolveThread(id);
           editor.focus();
         },
       },
@@ -6896,6 +6913,9 @@ if (!readonly) {
           { kind: "sep" },
           { kind: "item", label: "Table", onClick: insert(insertTable(3, 3)) },
           { kind: "item", label: "Page break", onClick: insert(insertPageBreak()) },
+          { kind: "item", label: "Header", onClick: () => editor.openHeaderFooter("header") },
+          { kind: "item", label: "Footer", onClick: () => editor.openHeaderFooter("footer") },
+          { kind: "submenu", label: "Page number", items: pageNumberMenu(editor) },
           { kind: "item", label: "Table of contents", onClick: insertContents },
           { kind: "item", label: "Footnote", onClick: insert(insertFootnoteCmd()) },
           { kind: "item", label: "Citation…", feature: "citations", onClick: () => editor.openCitation() },

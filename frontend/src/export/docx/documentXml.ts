@@ -1925,6 +1925,8 @@ export function sectPrXml(
   const band = (blocks: Block[] | undefined, kind: "header" | "footer", type: string): void => {
     if (!blocks) return;
     const marked = ctx.watermark && kind === "header" && !(type === "first" && ctx.watermark.notOnFirst);
+    // Nothing in it, and no section before that has one: what taking back a new header leaves.
+    if (blocks.length === 0 && type === "default" && !marked && !ctx.bandRefs?.has(kind + type)) return;
     const id = addBand(blocks, kind, s, !!marked);
     // One that is the previous section's is left out: Word calls it "linked to previous",
     // and would make a copy of a part that is named twice.

@@ -17,6 +17,8 @@ import { gzipSync } from "node:zlib";
 import { strToU8, zipSync } from "fflate";
 import { build } from "vite-latest";
 import { checkCaretInView } from "./caret.mjs";
+import { checkHeaders } from "./headers.mjs";
+import { checkPictures } from "./pictures.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const frontend = join(here, "../../frontend");
@@ -241,6 +243,7 @@ try {
     assert(docx.size > 1000 && pdf.size > 1000);
   });
 
+  await step("a PDF has transparent PNGs, GIFs and WebPs as they look, and says when a picture is missing", () => checkPictures(page));
   await step("downloads are named after the title the document has now", async () => {
     const name = async (title) => {
       await page.evaluate((t) => a.setDocumentTitle(t), title);
@@ -472,6 +475,63 @@ try {
       assert.equal(await text("b3"), "Let \uFFFC be", name);
     }
     await page.evaluate(() => b3.destroy());
+  });
+
+  await step("a selected picture is copied, also as a PNG, cut and pasted as it was", async () => {
+    await page.evaluate(async () => {
+      window.b3 = new WordCanvas({ container: document.getElementById("b") });
+      window.h3 = await b3.whenReady();
+      const doc = h3.getDocument();
+      const p = doc.blocks.find((b) => b.kind === "paragraph");
+      await b3.setDocument({ ...doc, blocks: [{ ...p, runs: [{ text: "After", style: p.runs[0].style }] }] });
+      // This computer's clipboard stays as it is.
+      window.written = [];
+      Object.defineProperty(navigator.clipboard, "write", { configurable: true, value: async ([item]) => {
+        const all = await Promise.all(item.types.map(async (t) => [t, await item.getType(t)]));
+        written.push(Object.fromEntries(await Promise.all(all.map(async ([t, b]) => [t, t === "image/png" ? await createImageBitmap(b).then((x) => [x.width, x.height]) : await b.text()]))));
+      } });
+      window.clip = (type, data = {}) => {
+        const clipboardData = new DataTransfer();
+        for (const [t, d] of Object.entries(data)) clipboardData.setData(t, d);
+        document.activeElement.dispatchEvent(new ClipboardEvent(type, { clipboardData, bubbles: true, cancelable: true }));
+        return Object.fromEntries([...clipboardData.types].map((t) => [t, clipboardData.getData(t)]));
+      };
+      window.pictures = () => h3.getDocument().blocks.filter((b) => b.kind === "image");
+    });
+    await focus("b");
+    await page.evaluate(() => {
+      const canvas = Object.assign(document.createElement("canvas"), { width: 40, height: 20 });
+      clip("paste", { "text/html": `<img src="${canvas.toDataURL("image/jpeg")}" width="40" height="20" alt="A mark">` });
+    });
+    await page.waitForFunction(() => pictures().length === 1);
+    await page.evaluate(() => {
+      const doc = h3.getDocument();
+      return b3.setDocument({ ...doc, blocks: doc.blocks.map((b) => (b.kind === "image" ? { ...b, align: "right", rotation: 90, crop: { left: 0.5, top: 0, right: 0, bottom: 0 }, widthPx: 20 } : b)) });
+    });
+    await focus("b");
+    await page.keyboard.press("F6");
+    const copied = await page.evaluate(() => clip("copy"));
+    assert.deepEqual(Object.keys(copied).sort(), ["application/x-wordcanvas", "text/html", "text/plain"]);
+    await page.waitForFunction(() => written.length === 1);
+    const [{ "text/html": html, "image/png": size }] = await page.evaluate(() => written);
+    assert.deepEqual(size, [20, 20]);
+    assert.match(html, /^<div data-cw-copy="[^"]+"><img src="data:image\/png;base64,[^"]+" width="20" height="20" alt="A mark"><\/div>$/);
+    // The picture beside it took our own type away.
+    for (const [i, data] of [copied, { "text/html": html }].entries()) {
+      await page.evaluate((data) => void clip("paste", data), data);
+      await page.waitForFunction((n) => pictures().length === n, i + 2);
+    }
+    const looks = await page.evaluate(() => pictures().map(({ align, rotation, crop, widthPx, alt, mediaId }) => JSON.stringify({ align, rotation, crop, widthPx, alt, mediaId })));
+    assert.equal(new Set(looks).size, 1, looks.join());
+    await page.keyboard.press("F6");
+    await page.evaluate(() => void clip("cut"));
+    assert.equal(await page.evaluate(() => pictures().length), 2);
+    await page.keyboard.press("Control+z");
+    assert.equal(await page.evaluate(() => pictures().length), 3);
+    await page.evaluate(() => {
+      delete navigator.clipboard.write;
+      b3.destroy();
+    });
   });
 
   await step("Next goes to deleted rows too, and Accept leaves those alone that are elsewhere", async () => {
@@ -989,7 +1049,7 @@ try {
     await keys("Control+Home", "End", "Enter", "/", "Escape");
     assert.equal((await blocks())[1], "/", "a plain / can't be typed");
     await keys("Backspace", "/", ..."table", "Enter");
-    assert.equal((await blocks())[2], "table", "/table made no table");
+    assert.equal((await blocks())[1], "table", "/table made no table in place of the empty line");
     const caretIn = () => page.evaluate(() => {
       const { blockId } = h.getSelection().focus;
       return h.getDocument().blocks.some((x) => x.kind === "table" && x.rows[0].cells[0].blocks[0].id === blockId) ? "first cell" : blockId;
@@ -1083,6 +1143,39 @@ try {
     await keys("Shift+F10", ..."edit h", "Enter", ..."Qhead", "Escape", ..."Qb");
     assert(await page.evaluate(() => JSON.stringify(h.getDocument().section.header).includes("Qhead")), "the menu key didn't open the header");
     assert.match((await blocks())[0], /Qb/, "Escape didn't lead back to the text");
+    await page.evaluate(() => b.destroy());
+  });
+
+  await step("the box of a comment comes with a click, and is gone while somebody types", async () => {
+    await page.evaluate(async () => {
+      window.b = new WordCanvas({ container: document.getElementById("b") });
+      window.h = await b.whenReady();
+    });
+    const box = page.getByRole("toolbar", { name: "Review" });
+    const click = async () => {
+      const at = await page.evaluate(() => { const r = __cw.editor.getSelectionAnchorRect(); return [r.left + r.width / 2, r.top + r.height / 2]; });
+      await page.mouse.click(...at);
+      await page.waitForTimeout(600); // the next one isn't a double click
+    };
+    await page.locator("#b").getByLabel("Document editor").focus();
+    const inField = (yes) => page.waitForFunction((y) => (document.activeElement?.tagName === "TEXTAREA") === y, yes);
+    for (const k of ["Control+Home", "Shift+End", "Control+Alt+m"]) await page.keyboard.press(k);
+    await inField(true);
+    for (const k of [..."Why", "Control+Enter"]) await page.keyboard.press(k);
+    await inField(false);
+    for (const k of ["Control+Home", "Shift+End"]) await page.keyboard.press(k);
+    await click();
+    await box.waitFor();
+    await page.keyboard.type("Qa");
+    await box.waitFor({ state: "hidden" });
+    await page.keyboard.press("ArrowLeft");
+    await page.waitForTimeout(100);
+    assert(!(await box.isVisible()), "an arrow brought the box back");
+    await page.keyboard.press("Shift+End");
+    await click();
+    await box.getByText("Resolve").click();
+    await box.waitFor({ state: "hidden" });
+    assert.equal(await page.evaluate(() => h.getReview().threads[0].status), "resolved");
     await page.evaluate(() => b.destroy());
   });
 
@@ -1442,6 +1535,7 @@ try {
   await reading.goto(origin);
   await reading.waitForFunction(() => window.loaded);
   await checkCaretInView(reading, step);
+  await checkHeaders(reading, step);
   await reading.close();
 
   await step("nothing left the page's origin, and nothing threw", () => {
