@@ -109,6 +109,17 @@ export async function checkHeaders(page, step) {
     await keyboard.type("High");
     assert.equal(await read("header"), "High");
     await keyboard.press("Escape");
+
+    await load();
+    await mouse.click(...(await at(0, 0.2)));
+    await keyboard.press("End");
+    await keyboard.press("Enter");
+    await keyboard.press("/");
+    await choose("Footer");
+    await keyboard.type("Slash");
+    assert.equal(await read("footer"), "Slash");
+    assert.equal(await body(), "one//two/three");
+    await keyboard.press("Escape");
   });
 
   await step("pictures and tables go into a header, and what can't says so", async () => {

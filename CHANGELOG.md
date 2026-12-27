@@ -27,7 +27,7 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   imports BibTeX, RIS and CSL-JSON. A citation whose source is gone is underlined in red, and "Sources" lets you
   choose another for it. In a .docx they are Word's own sources, citations and bibliography, both ways.
 - **Headers and footers in a document that has none.** A double-click in the top or bottom margin begins one, and so do
-  Insert ▸ Header and Footer and the menu of the right button or the menu key; Escape goes back to the text. One that nothing was put
+  Insert ▸ Header and Footer, the "/" menu, and the menu of the right button or the menu key; Escape goes back to the text. One that nothing was put
   into doesn't stay. Insert ▸ Page Number puts the number into the header, the footer or the text. Hosts have
   `openHeaderFooter()` and `insertPageNumber()` on the editor.
 - **Pictures, shapes and tables in headers and footers** can be inserted there, chosen with a click, made larger and deleted. Until

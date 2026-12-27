@@ -28,7 +28,7 @@ import type { CompareResult, EditorHandle, TextFormat, TrackedExport, WordCanvas
 import { buildShell } from "./app/shell";
 import { ensureWordCanvasStyles } from "./ui/styles";
 import { pressedByKey, showContextMenu, type MenuEntry } from "./ui/contextMenu";
-import { columnsMenu, sectionBreakMenu, watermarkMenu } from "./ui/layoutMenus";
+import { columnsMenu, pageNumberMenu, sectionBreakMenu, watermarkMenu } from "./ui/layoutMenus";
 import { caretRect, columnAt } from "./layout/geometry";
 import { createFloatingFormatBar } from "./ui/floatingFormatBar";
 import { createContextToolbarManager } from "./ui/contextToolbar";
@@ -2953,12 +2953,7 @@ if (toolbar) {
   group(insert, "Header & Footer");
   btn(ICONS.header, "Header", () => editor.openHeaderFooter("header"));
   btn(ICONS.footer, "Footer", () => editor.openHeaderFooter("footer"));
-  const pageNumberMenu = (): MenuEntry[] => [
-    { kind: "item", label: "In the Header", onClick: () => editor.insertPageNumber("header") },
-    { kind: "item", label: "In the Footer", onClick: () => editor.insertPageNumber("footer") },
-    { kind: "item", label: "At the Caret", onClick: () => { editor.insertPageNumber("caret"); editor.focus(); } },
-  ];
-  const pageNumberBtn = btn(ICONS.pageNumber, "Page number", () => menuUnder(pageNumberBtn, pageNumberMenu()), true);
+  const pageNumberBtn = btn(ICONS.pageNumber, "Page number", () => menuUnder(pageNumberBtn, pageNumberMenu(editor)), true);
   group(insert, "Tables");
   const insTableBtn = btn(ICONS.table, "Insert table", () => {}, true);
   insTableBtn.addEventListener("click", () => tableGridPopover(insTableBtn));
@@ -5860,7 +5855,7 @@ if (toolbar) {
         { kind: "item", label: "Page break", onClick: () => editor.dispatch(insertPageBreak()) },
         { kind: "item", label: "Header", onClick: () => editor.openHeaderFooter("header") },
         { kind: "item", label: "Footer", onClick: () => editor.openHeaderFooter("footer") },
-        { kind: "submenu", label: "Page number", items: pageNumberMenu() },
+        { kind: "submenu", label: "Page number", items: pageNumberMenu(editor) },
         { kind: "item", label: "Table of contents", onClick: () => editor.dispatch(insertTocCmd()) },
         { kind: "item", label: "Footnote", onClick: () => editor.dispatch(insertFootnoteCmd()) },
         { kind: "item", label: "Citation…", feature: "citations", onClick: () => editor.openCitation() },
@@ -6776,6 +6771,9 @@ if (!readonly) {
           { kind: "sep" },
           { kind: "item", label: "Table", onClick: insert(insertTable(3, 3)) },
           { kind: "item", label: "Page break", onClick: insert(insertPageBreak()) },
+          { kind: "item", label: "Header", onClick: () => editor.openHeaderFooter("header") },
+          { kind: "item", label: "Footer", onClick: () => editor.openHeaderFooter("footer") },
+          { kind: "submenu", label: "Page number", items: pageNumberMenu(editor) },
           { kind: "item", label: "Table of contents", onClick: insert(insertTocCmd()) },
           { kind: "item", label: "Footnote", onClick: insert(insertFootnoteCmd()) },
           { kind: "item", label: "Citation…", feature: "citations", onClick: () => editor.openCitation() },
