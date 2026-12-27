@@ -245,6 +245,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     `head`, and what is done to a suggestion while a version is being restored
 
 ### Fixed
+- **A picture in a line of text no longer divides its paragraph in the saved file.** A letterhead with a logo beside its text came back
+  as two or three paragraphs, which moved the pages. It is written as one again, with the line breaks beside the picture, as long as the
+  picture and the text stay side by side and look alike. On the page the picture still has a line of its own.
 - **EMF, WMF and TIFF pictures of a .docx were left out, and gone in the file that was saved.** They stay in the document now, with a box
   that says what they are, and are there again in Word.
 - **Formulas of MathType and other embedded objects of a .docx were left out, and gone in the file that was saved.** They stay

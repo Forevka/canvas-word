@@ -64,6 +64,11 @@ export const HOLDS = "w:p";
  *  "before" it, though it is kept there here: Word must not be told. */
 export const LOOSE = "w:keepNext";
 
+/** In `carried` of a paragraph, picture or shape that is one paragraph in the file with the block
+ *  "before" or "after" it: a picture in a line of text is a block of its own here. With a "line"
+ *  break in front of it. The two are written as one again if both say so. */
+export const PIECE = "w:r";
+
 /** In `carried` of a table style with the name of Word's own: it isn't the default. */
 export const NOT_DEFAULT = "w:default";
 

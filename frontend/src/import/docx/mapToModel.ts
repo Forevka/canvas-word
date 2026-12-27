@@ -49,7 +49,7 @@ import { isEastAsianFamily } from "../../fonts/naturalHeights";
 import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, isHiddenParagraph, normalizeRuns, objectSpacing, textOfRuns } from "@cw/shared";
 import { cellBordersFromIR, mergeBorders, paraBordersFromIR, resolveCellBorders, runBorderFromIR, tableBordersFromIR, type BorderSources, type CellPosition } from "./borders";
 import { carriedAnchor } from "./anchor";
-import { HOLDS, indentXml, listPlace, LOOSE, NOT_DEFAULT, SYMBOL_BULLETS } from "./carry";
+import { HOLDS, indentXml, listPlace, LOOSE, NOT_DEFAULT, PIECE, SYMBOL_BULLETS } from "./carry";
 import type { MediaStore } from "./media";
 import type { NumberingData } from "./numbering";
 import { carriedGrid, columnsOfCells } from "./tableWidth";
@@ -485,6 +485,9 @@ export function createMapper(
     // Whether there is something on the line that we are in. A block of its own ends that
     // line, so a line break beside one isn't another line.
     let lineOpen = false;
+    // A line break beside a block of its own isn't in the text: what comes behind it says so.
+    let broken = false;
+    const behindBreak = new Set<Block>();
     // Set by a page/column break; consumed by the NEXT emitted paragraph — what
     // follows the break starts a new page (or newspaper column).
     let pendingPageBreak = false;
@@ -509,6 +512,8 @@ export function createMapper(
         style: paraStyle,
       };
       if (isHiddenParagraph(para) && markChar.hidden !== true) paraStyle.markShown = true;
+      if (broken) behindBreak.add(para);
+      broken = false;
       return para;
     };
     const flushPara = (): void => {
@@ -527,8 +532,10 @@ export function createMapper(
         return;
       }
       const last = runs.at(-1);
-      if (last?.text.endsWith("\v")) runs[runs.length - 1] = { ...last, text: last.text.slice(0, -1) };
+      const ended = last?.text.endsWith("\v") === true;
+      if (ended) runs[runs.length - 1] = { ...last!, text: last!.text.slice(0, -1) };
       flushPara();
+      if (ended) broken = true;
       // It can't carry a page/column break — give the break a carrier.
       if (pendingPageBreak || pendingColumnBreak) {
         blocks.push(paraOf([]));
@@ -537,6 +544,8 @@ export function createMapper(
       const own = { ...block, ...inResult(inline) };
       blocks.push(own);
       if (!ownLine) return;
+      if (broken) behindBreak.add(own);
+      broken = false;
       // Word before 2013 takes the paragraph mark's, not that of the object's run.
       const line = block.kind === "equation" ? undefined : runSetsLine && "props" in inline && inline.props ? mapCharStyle(resolver.run(ir.props.styleId, inline.props)) : markChar;
       const effect = "effectEmu" in inline ? inline.effectEmu : undefined;
@@ -609,7 +618,9 @@ export function createMapper(
           // Hidden text (w:vanish) is PRESERVED with style.hidden (set via
           // applyRunProps) — never displayed, never caret-reachable, protected
           // from deletion — so a round-trip re-emits it instead of losing it.
-          const text = lineOpen && runs.length === 0 && inline.text.startsWith("\v") ? inline.text.slice(1) : inline.text;
+          const follows = lineOpen && runs.length === 0 && inline.text.startsWith("\v");
+          const text = follows ? inline.text.slice(1) : inline.text;
+          if (follows) broken = true;
           trailingBreak = inline.text.endsWith("\v");
           lineOpen = !trailingBreak;
           if (text || !inline.text) runs.push(mapRun(text, effective, resolveLink, inline.sdtPath, inline.fieldId));
@@ -682,6 +693,7 @@ export function createMapper(
         p.style.indentLeftPx = round2(p.style.indentLeftPx + listLevelIndentPx);
       }
     });
+    notePieces(parts, behindBreak);
     // w14:paraId/textId belong to the source <w:p> — give them to its FIRST model
     // paragraph; a split leaves continuation pieces without an id.
     if (paragraphs[0]) {
@@ -1277,6 +1289,23 @@ function objectPPr({ keepWithNext, keepLinesTogether, ...indent }: ParaStyle): C
     ...(indentLeftPx || indentRightPx || indentFirstLinePx ? { "w:ind": indentXml({ indentLeftPx, indentRightPx: indentRightPx ?? 0, indentFirstLinePx }) } : {}),
   };
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** Notes which of the blocks that a paragraph was divided into have a picture or shape between them, and no page or column break. */
+function notePieces(blocks: readonly Block[], behindBreak: ReadonlySet<Block>): void {
+  const say = (b: Block, what: string): void => {
+    const to = b.kind === "paragraph" ? b.style : b.kind === "image" || b.kind === "shape" ? b : undefined;
+    if (to) to.carried = { ...to.carried, [PIECE]: to.carried?.[PIECE] ? `${to.carried[PIECE]} ${what}` : what };
+  };
+  const inLine = (b: Block): boolean => b.kind === "image" || b.kind === "shape";
+  blocks.slice(1).forEach((b, i) => {
+    const before = blocks[i]!;
+    if (!(inLine(b) || inLine(before)) || !(inLine(b) || b.kind === "paragraph") || !(inLine(before) || before.kind === "paragraph")) return;
+    if (b.kind === "paragraph" && (b.style.pageBreakBefore || b.style.columnBreakBefore)) return;
+    if (before.kind === "paragraph" && before.style.carried?.[HOLDS] && textOfRuns(before.runs) === "") return; // only a break
+    say(before, "after");
+    say(b, behindBreak.has(b) ? "before line" : "before");
+  });
 }
 
 /** Notes where the page breaks of a paragraph were in it. `broken`: it begins on a new page itself. */

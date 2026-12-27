@@ -33,13 +33,13 @@ import type { BibliographyData, CarriedObject, CitationItem, DerivedCitations, D
 import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, gridColumnCount, inRange, isAddinField, isBibliography, isForeignField, isFormField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, normSdtPath, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox, mathToPlainText } from "@cw/shared";
 import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
-import { HOLDS, indentXml, listPlace, LOOSE, PLAIN, xmlOf } from "../../import/docx/carry";
+import { HOLDS, indentXml, listPlace, LOOSE, PIECE, PLAIN, xmlOf } from "../../import/docx/carry";
 import { CITED_ONLY } from "../../import/docx/sources";
 import { round2, twipsToPx } from "../../import/docx/units";
 import { children, el as childOf, els, numAttr, parseXml, rootEl, type XmlNode } from "../../import/docx/xml";
 import { pxToEighthPoints, pxToEmu, pxToHalfPoints, pxToTwips } from "../units";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
-import { isTextMark } from "../../review/ooxml/xml";
+import { isReviewMark, isTextMark } from "../../review/ooxml/xml";
 import { borderEdgeXml, hexColor as hex } from "./mappings";
 import { MediaManager } from "./mediaPack";
 import { REL, RelManager } from "./relationships";
@@ -518,14 +518,15 @@ const bookmarkEl = (m: ExportBookmarkMark): string =>
 const COLUMN_BREAK = el("w:r", undefined, el("w:br", { "w:type": "column" }));
 const PAGE_BREAK = el("w:r", undefined, el("w:br", { "w:type": "page" }));
 
+/** The mark of a paragraph whose text is hidden is hidden too, or Word gives it a line. */
+const markRunOf = (p: Paragraph): CharStyle | undefined => (isEmptyParagraph(p) || (isHiddenParagraph(p) && !p.style.markShown)) && p.runs[0] ? p.runs[0].style : undefined;
+
 const isEmptyParagraph = (p: Paragraph): boolean => p.runs.every((r) => r.text.length === 0) && !p.runs.some((r) => r.style.footnoteRef);
 
 function paragraphXml(p: Paragraph, ctx: PartCtx): string {
   const isEmpty = isEmptyParagraph(p);
-  // The mark of a paragraph whose text is hidden is hidden too, or Word gives it a line.
-  const markRun = (isEmpty || (isHiddenParagraph(p) && !p.style.markShown)) && p.runs[0] ? p.runs[0].style : undefined;
   const breakOnly = isEmpty && isPageBreakOnly(p);
-  const pPr = pPrXml(p.style, ctx, markRun, breakOnly) + (breakOnly ? PAGE_BREAK : "") + (ctx.lead?.blockId === p.id ? ctx.lead.xml : "") + (p.style.columnBreakBefore ? COLUMN_BREAK : "");
+  const pPr = pPrXml(p.style, ctx, markRunOf(p), breakOnly) + (breakOnly ? PAGE_BREAK : "") + (ctx.lead?.blockId === p.id ? ctx.lead.xml : "") + (p.style.columnBreakBefore ? COLUMN_BREAK : "");
   const runs = withEdges(isEmpty ? [] : withoutForms(p.runs, ctx), ctx.edges?.get(p), ctx);
   const marks = ctx.bookmarksByBlock.get(p.id);
   const pAttrs = paraIdAttrs(p, ctx);
@@ -1048,6 +1049,12 @@ function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
   const parts: string[] = [];
   /** What the next paragraph begins with. */
   let lead = "";
+  /** The blocks that are in the last paragraph, while more can follow. */
+  let pieces: Piece[] = [];
+  const close = (): void => {
+    if (pieces.length > 1) parts[parts.length - 1] = joinedXml(pieces, ctx);
+    pieces = [];
+  };
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i]!;
     const p = b.kind === "paragraph" ? b : undefined;
@@ -1056,6 +1063,7 @@ function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
       const { tocId } = b.style.tocEntry!;
       while (i < blocks.length && isTocEntry(blocks[i]!) && (blocks[i] as Paragraph).style.tocEntry!.tocId === tocId) group.push(blocks[i++] as Paragraph);
       i--;
+      close();
       parts.push(tocFieldXml(group, ctx));
     } else {
       const next = blocks[i + 1];
@@ -1068,12 +1076,13 @@ function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
         lead += PAGE_BREAK;
         continue;
       }
-      if (floats(b) && !ctx.edges?.get(b) && next && (floats(next) || (next.kind === "paragraph" && !isTocEntry(next))) && !ctx.edges?.get(next)) {
+      if (floats(b) && !ctx.edges?.get(b) && next && (floats(next) || (next.kind === "paragraph" && !isTocEntry(next)) || saysOf(next).includes("before")) && !ctx.edges?.get(next)) {
         lead += blockXml(b, ctx).slice("<w:p>".length, -"</w:p>".length);
         continue;
       }
       const before = blocks[i - 1];
       if (holds === "before" && lead === "" && (p!.style.pageBreakBefore || p!.style.sectionBreak) && before && before.kind !== "table" && !isTocEntry(before) && !ctx.edges?.get(before)) {
+        close();
         const joined = atEnd(parts.at(-1), p!.style.pageBreakBefore ? PAGE_BREAK : "", () => (p!.style.sectionBreak && ctx.sectPr ? ctx.sectPr(p!.style.sectionBreak) : ""));
         if (joined) {
           // The space after a paragraph went to the last of what it was divided into.
@@ -1092,13 +1101,94 @@ function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
         const xmls = (edges ?? []).filter((e) => !!e.end === end).map((e) => e.xml);
         return xmls.length > 0 ? el("w:p", undefined, xmls.join("")) : "";
       };
-      parts.push(own(false) + xml + own(true));
+      const [begun, ended] = [own(false), own(true)];
+      const piece = begun || ended || b === ctx.emptyToc ? undefined : pieceOf(b, before, xml, breaksInside === true, captioned, ctx);
+      if (piece && belongsTo(pieces, b, ctx)) pieces.push(piece);
+      else {
+        close();
+        parts.push(begun + xml + ended);
+        if (piece) pieces = [piece];
+      }
     }
   }
+  close();
   return parts.join("");
 }
 
 const PARAGRAPH = /^(<w:p(?: [^>]*[^/>])?>)(<w:pPr\/>|<w:pPr>.*?<\/w:pPr>)?/s;
+
+/** A block that was only a part of its paragraph in the file, see PIECE. */
+interface Piece {
+  block: Block;
+  /** Its paragraph as it would be alone. */
+  tag: string;
+  pPr: string;
+  body: string;
+  /** It has its page break in it. */
+  breaksInside: boolean;
+  keptWithNext: boolean;
+}
+
+const saysOf = (b: Block): string[] => String((b.kind === "paragraph" ? b.style.carried : b.kind === "image" || b.kind === "shape" ? b.carried : undefined)?.[PIECE] ?? "").split(" ");
+const spaceOf = (b: Block): Pick<ParaStyle, "spaceBeforePx" | "spaceAfterPx"> => (b.kind === "paragraph" ? b.style : { spaceBeforePx: 0, spaceAfterPx: 0, ...("spacing" in b ? b.spacing : {}) });
+
+function pieceOf(block: Block, before: Block | undefined, xml: string, breaksInside: boolean, keptWithNext: boolean, ctx: PartCtx): Piece | undefined {
+  const paragraph = saysOf(block).some((x) => x === "before" || x === "after") && !floats(block) && xml.endsWith("</w:p>") ? PARAGRAPH.exec(xml) : null;
+  if (!paragraph || (block.kind === "paragraph" && isPageBreakOnly(block))) return undefined;
+  // A tracked change of a whole paragraph is one of this part only: with the others in it, they
+  // would come or go too. That of a picture is said in the paragraph in front of it.
+  const tracked = (b: Block | undefined): boolean => {
+    const marks = (b?.kind === "paragraph" && ctx.bookmarksByBlock.get(b.id)) || [];
+    const points = new Set(marks.filter((m) => m.point).map((m) => m.id)); // said at their ends
+    return marks.some((m) => points.has(m.id) && isReviewMark(m.name));
+  };
+  if (tracked(block) || (block.kind !== "paragraph" && tracked(before))) return undefined;
+  const [all, tag, pPr = ""] = paragraph;
+  return { block, tag: tag!, pPr, body: xml.slice(all.length, -"</w:p>".length), breaksInside, keptWithNext };
+}
+
+/** Whether a block goes on with the paragraph of those before it: nobody put anything between
+ *  them or made it look unlike them. One paragraph can't show that. */
+function belongsTo(pieces: readonly Piece[], b: Block, ctx: PartCtx): boolean {
+  const before = pieces.at(-1)?.block;
+  if (!before || !saysOf(before).includes("after") || !saysOf(b).includes("before")) return false;
+  if (b.kind === "paragraph" && (before.kind === "paragraph" || b.style.pageBreakBefore || b.style.columnBreakBefore)) return false;
+  if ((before.kind === "paragraph" && before.style.sectionBreak) || spaceOf(before).spaceAfterPx !== 0 || spaceOf(b).spaceBeforePx !== 0) return false;
+  const base = pieces.find((p) => p.block.kind === "paragraph")?.block as Paragraph | undefined;
+  if (b.kind !== "paragraph") return alignOf(b) === alignOf(base ?? pieces[0]!.block);
+  return base ? lookOf(b, base, ctx) === lookOf(base, base, ctx) : pieces.every((p) => alignOf(p.block) === alignOf(b));
+}
+
+/** Where a picture in a paragraph with this alignment is. */
+const alignOf = (b: Block): string => {
+  const align = b.kind === "paragraph" ? b.style.align : "align" in b ? b.align : undefined;
+  return align === "center" || align === "right" ? align : "left";
+};
+/** What two parts of a paragraph have in common. Only the first is numbered, the others are as far in as its text. */
+const lookOf = ({ style }: Paragraph, base: Paragraph, ctx: PartCtx): string => {
+  const { sectionBreak: _s, pageBreakBefore: _p, keepWithNext: _k, carried: _c, list: _l, spaceBeforeAuto: _b, spaceAfterAuto: _a, ...look } = style;
+  return pPrXml({ ...look, spaceBeforePx: 0, spaceAfterPx: 0, ...(base.style.list ? { indentLeftPx: 0 } : {}) }, ctx);
+};
+
+/** The one paragraph of all of them. */
+function joinedXml(pieces: readonly Piece[], ctx: PartCtx): string {
+  const [first, last] = [pieces[0]!, pieces.at(-1)!];
+  const base = pieces.find((p) => p.block.kind === "paragraph");
+  const { spaceBeforePx } = spaceOf(first.block);
+  const { spaceAfterPx } = spaceOf(last.block);
+  let pPr: string;
+  if (base) {
+    const p = base.block as Paragraph;
+    const { sectionBreak: _, ...style } = (base.breaksInside ? broken(p) : p).style;
+    pPr = pPrXml({ ...style, spaceBeforePx, spaceAfterPx, ...(last.keptWithNext ? { keepWithNext: true, carried: { ...style.carried, [LOOSE]: "" } } : {}) }, ctx, markRunOf(p));
+  } else {
+    pPr = first.pPr.replace(/ w:after="\d+"/, ` w:after="${pxToTwips(spaceAfterPx)}"`);
+    if (last.keptWithNext && !pPr.includes("<w:keepNext")) pPr = pPr.replace("<w:pPr>", `<w:pPr>${el("w:keepNext")}`);
+  }
+  const sectPr = /<w:sectPr\b.*<\/w:sectPr>/s.exec(last.pPr)?.[0] ?? "";
+  const body = pieces.map((p, i) => (i > 0 && saysOf(p.block).includes("line") ? el("w:r", undefined, el("w:br")) : "") + p.body).join("");
+  return atEnd(`${(base ?? first).tag}${pPr}${body}</w:p>`, "", () => sectPr)!;
+}
 
 /** Puts runs at the start of a paragraph, or in one of their own if it isn't one. */
 function atStart(xml: string, runs: string): string {
