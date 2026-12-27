@@ -2,6 +2,7 @@
 // saving it or taking it out as a file. EVERY_PLACE=all goes through all of them (some
 // minutes), otherwise a part is.
 import "./layout/test-canvas-setup";
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   bakeSuggestions, blankDocument, collectMediaIds, compareDocuments, documentText, fillDocument, generateTocIntoDoc, mergeDocuments, resolveReferences, serializeDocument, soundDocument, soundReview,
@@ -42,7 +43,7 @@ async function problems<T>(whole: T, sound: (v: T) => T, part: number, steps: Re
       const malformed = withAt(whole, at, v);
       const name = `${at.join(".")} = ${JSON.stringify(v)}`;
       const good = sound(malformed);
-      const same = JSON.stringify(good);
+      const same = createHash("sha1").update(JSON.stringify(good)).digest("base64"); // all of them as text don't fit in memory
       if (seen.has(same)) continue;
       seen.add(same);
       if (sound(good) !== good) found.push(`${name}: not put right at once`);

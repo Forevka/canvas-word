@@ -8,8 +8,8 @@ import type { BookmarkRange, DocPosition, DocSelection, GridRect, GridSlot } fro
 import { insertedSpacing, isCollapsed, BAND_CONTAINERS } from "@cw/shared";
 import type { ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
 import { applyOp, sliceRuns, applyStylePatchToRuns, mapTextInRuns, splitRunsAt, normalizeRuns, ptToPx, pxToPt, containerOf, containerBlocks, containerListOf, locateImage, locateEquation, locateShape, locateBlock, tableById, freshId } from "@cw/shared";
-import { inSdt, innermostSdtId, pushSdt, removeSdt, ancestryThrough } from "@cw/shared";
-import { buildTableGrid, cellsInRect, gridOriginOfCell, lineOpFor, linesOf, mergeRows, normalizeRect, rebuildRows, unmergeRows } from "@cw/shared";
+import { inSdt, innermostSdtId, isFormField, pushSdt, removeSdt, ancestryThrough, FORM_BLANK } from "@cw/shared";
+import { buildTableGrid, cellsInRect, gridOriginOfCell, lineOpFor, linesOf, mergeRows, normalizeRect, rebuildRows, unmergeRows, withTableLines } from "@cw/shared";
 import type { CellSelection } from "./state";
 import {
   blockById,
@@ -115,11 +115,136 @@ function wholeFieldAround(doc: EditorState["doc"], at: DocPosition): { start: nu
   return range ?? null;
 }
 
+/** A place in a list of blocks that isn't the text, a header or a footer itself: those of a
+ *  cell, a text box or a note. */
+interface Inner {
+  blocks: readonly Block[];
+  /** The index in there. */
+  at: number;
+  table?: TableBlock;
+}
+
+function innerOf(doc: EditorState["doc"], blockId: string): Inner | null {
+  const loc = locateParagraph(doc, blockId);
+  if (loc?.kind === "footnote" || loc?.kind === "endnote") return { blocks: (loc.kind === "footnote" ? doc.footnotes : doc.endnotes)![loc.noteId]!, at: loc.pi };
+  if (loc?.kind !== "cell" && loc?.kind !== "shape") return null;
+  const host = containerBlocks(doc, loc.where)[loc.bi]!;
+  if (loc.kind === "shape") return { blocks: (host as ShapeBlock).text!.blocks, at: loc.pi };
+  const table = host as TableBlock;
+  return { blocks: table.rows[loc.ri]!.cells[loc.ci]!.blocks, at: loc.pi, table };
+}
+
+/** Ops that delete from a place in the paragraph at `fi` up to one in that at `ti`, and join
+ *  the two. A picture in between goes to `objects`, for `withoutObjects`. */
+function joinInside(state: EditorState, blocks: readonly Block[], fi: number, start: number, ti: number, end: number, objects: Set<Block>): Op[] {
+  const ops: Op[] = [];
+  let into: string | null = null;
+  for (let i = fi; i <= ti; i++) {
+    const b = blocks[i]!;
+    if (b.kind !== "paragraph") {
+      if (state.review) into = null;
+      objects.add(b);
+      continue;
+    }
+    if (i > fi && i < ti && isHiddenParagraph(b)) {
+      into = null;
+      continue;
+    }
+    const [from, to] = [i === fi ? start : 0, i === ti ? end : textOfRuns(b.runs).length];
+    if (from < to) ops.push({ type: "deleteRange", blockId: b.id, start: from, end: to });
+    if (into === null) into = b.id;
+    else ops.push({ type: "mergeParagraphs", firstBlockId: into });
+  }
+  return ops;
+}
+
+/** Where the first and the last paragraph are. */
+const endsOf = (blocks: readonly Block[]): [number, number] => {
+  const at = blocks.flatMap((b, i) => (b.kind === "paragraph" ? [i] : []));
+  return [at[0] ?? -1, at.at(-1) ?? -1];
+};
+
+/** Ops that empty a cell, but for its first paragraph. */
+function emptyCell(state: EditorState, { blocks }: TableCell, objects: Set<Block>): Op[] {
+  const [first, last] = endsOf(blocks);
+  if (first < 0) return [];
+  for (const b of blocks) if (b.kind !== "paragraph") objects.add(b);
+  return joinInside(state, blocks, first, 0, last, textOfRuns((blocks[last] as Paragraph).runs).length, objects);
+}
+
+/** `ops`, and before them those that take the objects out of the cells of a table. That can't be
+ *  suggested, so while suggesting they stay. */
+function withoutObjects(state: EditorState, table: TableBlock | undefined, objects: ReadonlySet<Block>, ops: Op[]): Op[] {
+  if (!table || state.review || objects.size === 0) return ops;
+  const rows = table.rows.flatMap((row, rowIndex): Op[] => {
+    if (!row.cells.some((c) => c.blocks.some((b) => objects.has(b)))) return [];
+    return [{ type: "setTableRow", tableId: table.id, rowIndex, row: { ...row, cells: row.cells.map((c) => ({ ...c, blocks: c.blocks.filter((b) => !objects.has(b)) })) } }];
+  });
+  return [...rows, ...ops];
+}
+
+/** From one cell to another, or from the text into a table: what is selected goes, and the cells
+ *  stay, so there is nothing to join. */
+function clearAcross(state: EditorState, from: DocPosition, to: DocPosition): Op[] | null {
+  const [a, z] = [locateParagraph(state.doc, from.blockId), locateParagraph(state.doc, to.blockId)];
+  const storyOf = (loc: typeof a): "body" | (typeof BAND_CONTAINERS)[number] | null => (loc?.kind === "top" ? "body" : loc?.kind === "band" ? loc.band : loc?.kind === "cell" ? loc.where : null);
+  const where = storyOf(a);
+  if (!a || !z || where === null || where !== storyOf(z) || !("bi" in a) || !("bi" in z)) return null;
+  const blocks = containerBlocks(state.doc, where);
+  const ops: Op[] = [];
+  for (let bi = a.bi; bi <= z.bi; bi++) {
+    const b = blocks[bi]!;
+    const [first, last] = [bi === a.bi, bi === z.bi];
+    if (b.kind === "paragraph") {
+      const [start, end] = [first ? from.offset : 0, last ? to.offset : textOfRuns(b.runs).length];
+      if (!first && !last && !isHiddenParagraph(b) && !b.style.sectionBreak) ops.push({ type: "removeBlock", blockId: b.id });
+      else if (start < end && !(isHiddenParagraph(b) && !first && !last)) ops.push({ type: "deleteRange", blockId: b.id, start, end });
+      continue;
+    }
+    if (b.kind !== "table" || (!first && !last)) {
+      ops.push({ type: "removeBlock", blockId: b.id });
+      continue;
+    }
+    const inside: Op[] = [];
+    const objects = new Set<Block>();
+    b.rows.forEach((row, ri) => row.cells.forEach((cell, ci) => {
+      const past = (loc: typeof a): number => (loc.kind === "cell" ? ri - loc.ri || ci - loc.ci : 0);
+      if ((first && past(a) < 0) || (last && past(z) > 0)) return;
+      const [head, tail] = endsOf(cell.blocks);
+      if (first && a.kind === "cell" && past(a) === 0) inside.push(...joinInside(state, cell.blocks, a.pi, from.offset, tail, textOfRuns((cell.blocks[tail] as Paragraph).runs).length, objects));
+      else if (last && z.kind === "cell" && past(z) === 0) inside.push(...joinInside(state, cell.blocks, head, 0, z.pi, to.offset, objects));
+      else inside.push(...emptyCell(state, cell, objects));
+    }));
+    ops.push(...withoutObjects(state, b, objects, inside));
+  }
+  return ops;
+}
+
+/** Ops that empty the selected cells, or as typing does, only the first of them, and where the
+ *  caret is then. */
+function cellsEmptied(state: EditorState, onlyFirst: boolean): { ops: Op[]; at: DocPosition } | null {
+  const range = cellRangeFromState(state);
+  if (!range) return null;
+  const grid = buildTableGrid(range.table);
+  const cells = cellsInRect(grid, normalizeRect(grid, range.rect));
+  const first = cells[0]?.cell.blocks.find((b) => b.kind === "paragraph");
+  if (!first) return null;
+  const own = new Set((onlyFirst ? cells.slice(0, 1) : cells).map((s) => s.cell));
+  const objects = new Set<Block>();
+  const ops = [...own].flatMap((c) => emptyCell(state, c, objects));
+  return { ops: withoutObjects(state, range.table, objects, ops), at: { blockId: first.id, offset: 0 } };
+}
+
+/** What Backspace, Delete and cutting do with a selection. */
+function deleteSelected(state: EditorState): Transaction | null {
+  const base = state.cellSelection ? cellsEmptied(state, false) : withSelectionDeleted(state);
+  return base && tr(base.ops, caret(base.at.blockId, base.at.offset), "typing");
+}
+
 /** Ops that remove the selected range. Cross-block: trim first tail, trim last
  *  head, drop middles (ANY top-level block kind, images and tables included),
  *  merge first+last. Caret lands at the range start.
- *  Returns null for unsupported shapes: ranges that cross a table-cell
- *  boundary cannot be structurally merged. */
+ *  Returns null for a range that isn't in one story. */
 function deleteRangeOps(state: EditorState, from: DocPosition, to: DocPosition): Op[] | null {
   // Part of such a field can't go: the whole field does.
   if (from.blockId !== to.blockId || from.offset !== to.offset) {
@@ -130,8 +255,14 @@ function deleteRangeOps(state: EditorState, from: DocPosition, to: DocPosition):
     if (from.offset === to.offset) return [];
     return [{ type: "deleteRange", blockId: from.blockId, start: from.offset, end: to.offset }];
   }
-  // Cross-paragraph: both ends must be top-level blocks of the SAME container
-  // (body, or one band story) — no merging across cell/story boundaries.
+  // Cross-paragraph: only what is in the same list of blocks is joined, not across cells.
+  const [a, z] = [innerOf(state.doc, from.blockId), innerOf(state.doc, to.blockId)];
+  if (a && z && a.blocks === z.blocks) {
+    const objects = new Set<Block>();
+    const ops = joinInside(state, a.blocks, a.at, from.offset, z.at, to.offset, objects);
+    return withoutObjects(state, a.table, objects, ops);
+  }
+  if (a || z) return clearAcross(state, from, to);
   const fromC = containerOf(state.doc, from.blockId);
   const toC = containerOf(state.doc, to.blockId);
   if (!fromC || !toC || fromC.where !== toC.where) return null;
@@ -166,9 +297,16 @@ function deleteRangeOps(state: EditorState, from: DocPosition, to: DocPosition):
   return ops;
 }
 
+/** The selection before something is written with an input method, which is as typing over it. */
+export const deleteToType = (): Command => (state) => {
+  const base = withSelectionDeleted(state);
+  return base && tr(base.ops, caret(base.at.blockId, base.at.offset), "typing");
+};
+
 export function withSelectionDeleted(
   state: EditorState,
 ): { ops: Op[]; at: DocPosition } | null {
+  if (state.cellSelection) return cellsEmptied(state, true);
   const sel = state.selection;
   if (!sel) return null;
   if (isCollapsed(sel)) {
@@ -201,12 +339,69 @@ export function insertText(text: string, origin: TransactionOrigin = "typing"): 
     const op: Op = { type: "insertText", at: base.at, text };
     // A pending toggle at a collapsed caret styles the next typed text.
     const block = blockById(state.doc, base.at.blockId);
-    const inherited = block ? typingStyleAt(block.runs, base.at.offset) : undefined;
+    const inherited = block ? besideForm(state.doc, block, typingStyleAt(block.runs, base.at.offset)) : undefined;
     if (inherited && (state.pendingStyle || styleAtRuns(block!.runs, base.at.offset) !== inherited)) {
       op.style = { ...inherited, ...state.pendingStyle };
     }
     base.ops.push(op);
     return tr(base.ops, caret(base.at.blockId, base.at.offset + text.length), origin);
+  };
+}
+
+/** What is typed right beside a box or a choice of a form isn't in it, nor is what is typed in a
+ *  new paragraph after a text field. */
+function besideForm(doc: EditorState["doc"], p: Paragraph, style: CharStyle | undefined): CharStyle | undefined {
+  const id = style && innermostSdtId(style);
+  const props = id !== undefined ? doc.sdts?.[id] : undefined;
+  if (!isFormField(props) || (props!.type === "plainText" && textOfRuns(p.runs))) return style;
+  return { ...style!, sdtPath: removeSdt(style!.sdtPath, id!) };
+}
+
+/** Whether a place is right before or after a box or a choice of a form, and not in it. */
+export function besideFormChoice(doc: EditorState["doc"], pos: DocPosition): boolean {
+  const id = inlineSdtAtPosition(doc, pos);
+  const props = id ? doc.sdts?.[id] : undefined;
+  if (!isFormField(props) || props!.type === "plainText") return false;
+  return findSdtRanges(doc, id!).some((r) => r.blockId === pos.blockId && (r.start === pos.offset || r.end === pos.offset));
+}
+
+/** The text field of a form that is selected whole: what is typed then goes into it. */
+export function selectedFormField(state: Pick<EditorState, "doc" | "selection">): string | null {
+  const { doc, selection } = state;
+  if (!selection || selection.anchor.blockId !== selection.focus.blockId) return null;
+  const [start, end] = [Math.min(selection.anchor.offset, selection.focus.offset), Math.max(selection.anchor.offset, selection.focus.offset)];
+  const style = styleOfCharAt(blockById(doc, selection.focus.blockId)?.runs ?? [], start);
+  const id = style && innermostSdtId(style);
+  const props = id !== undefined ? doc.sdts?.[id] : undefined;
+  if (!isFormField(props) || props!.type !== "plainText" || props!.lockContent) return null;
+  const ranges = findSdtRanges(doc, id!);
+  return ranges.length === 1 && ranges[0]!.start === start && ranges[0]!.end === end ? id! : null;
+}
+
+/** Enter in a form. A text field can have several paragraphs, as in Word. After one that nobody
+ *  has filled in, and beside a box or a choice, the next paragraph begins. Null: not here. */
+export function splitAtFormField(doc: EditorState["doc"], pos: DocPosition): Command | null {
+  const id = inlineSdtAtPosition(doc, pos);
+  const props = id ? doc.sdts?.[id] : undefined;
+  if (!isFormField(props) || props!.lockContent) return null;
+  if (props!.type !== "plainText") return besideFormChoice(doc, pos) ? splitParagraph() : null;
+  const blank = props!.placeholder ? findSdtRanges(doc, id!).find((r) => r.blockId === pos.blockId) : undefined;
+  return blank ? (state) => splitParagraph()({ ...state, selection: caret(blank.blockId, blank.end) }) : splitParagraph();
+}
+
+/** As `command`, but a text field of a form that would lose all its text is empty then, as in
+ *  Word, and isn't gone. */
+export function keepingFormField(command: Command): Command {
+  return (state) => {
+    const done = command(state);
+    const [op] = done?.ops.length === 1 ? done.ops : [];
+    if (op?.type !== "deleteRange") return done;
+    const style = styleOfCharAt(blockById(state.doc, op.blockId)?.runs ?? [], op.start);
+    const id = style && innermostSdtId(style);
+    if (id === undefined || !isFormField(state.doc.sdts?.[id]) || state.doc.sdts![id]!.type !== "plainText") return done;
+    const [all, more] = findSdtRanges(state.doc, id);
+    if (more || all?.start !== op.start || all.end !== op.end) return done;
+    return setSdtContent(id, FORM_BLANK, { placeholder: true })(state);
   };
 }
 
@@ -296,11 +491,8 @@ function wordBeside(text: string, offset: number, forward: boolean): number {
 export function deleteBackward(by: "letter" | "word" = "letter"): Command {
   return (state) => {
     const sel = state.selection;
+    if (state.cellSelection || (sel && !isCollapsed(sel))) return deleteSelected(state);
     if (!sel) return null;
-    if (!isCollapsed(sel)) {
-      const base = withSelectionDeleted(state)!;
-      return tr(base.ops, caret(base.at.blockId, base.at.offset), "typing");
-    }
     const { blockId } = sel.focus;
     const { offset, limit } = besideStruck(state, sel.focus, false);
     if (offset > 0 && by === "word") {
@@ -403,11 +595,8 @@ export function deleteBackward(by: "letter" | "word" = "letter"): Command {
 export function deleteForward(by: "letter" | "word" = "letter"): Command {
   return (state) => {
     const sel = state.selection;
+    if (state.cellSelection || (sel && !isCollapsed(sel))) return deleteSelected(state);
     if (!sel) return null;
-    if (!isCollapsed(sel)) {
-      const base = withSelectionDeleted(state)!;
-      return tr(base.ops, caret(base.at.blockId, base.at.offset), "typing");
-    }
     const { blockId } = sel.focus;
     const { offset, limit } = besideStruck(state, sel.focus, true);
     const text = textOfBlock(state.doc, blockId);
@@ -1505,9 +1694,9 @@ export function setSdtContent(id: string, text: string, patch: Partial<SdtProps>
         type: "insertText",
         at: { blockId: range.blockId, offset: range.start },
         text,
-        style: { ...base, color: props.placeholder ? "#202124" : base.color, sdtPath: path },
+        style: { ...base, color: props.placeholder && !isFormField(props) ? "#202124" : base.color, sdtPath: path },
       },
-      { type: "setSdtProps", id, props: { ...props, ...patch, placeholder: false } },
+      { type: "setSdtProps", id, props: { ...props, placeholder: false, ...patch } },
     ];
     return tr(ops, caret(range.blockId, range.start + text.length), "command");
   };
@@ -2263,14 +2452,16 @@ export function insertTable(rows: number, cols: number): Command {
         indentLeftPx: 0,
       },
     });
-    return insertBlockAtCaret(state, () => ({
-      kind: "table",
-      id: freshBlockId(),
-      revision: 0,
-      rows: Array.from({ length: rows }, () => ({
-        cells: Array.from({ length: cols }, () => ({ id: freshBlockId(), blocks: [cellPara()] })),
-      })),
-    }));
+    return insertBlockAtCaret(state, () =>
+      withTableLines({
+        kind: "table",
+        id: freshBlockId(),
+        revision: 0,
+        rows: Array.from({ length: rows }, () => ({
+          cells: Array.from({ length: cols }, () => ({ id: freshBlockId(), blocks: [cellPara()] })),
+        })),
+      }),
+    );
   };
 }
 
@@ -2596,6 +2787,13 @@ export interface BorderEdgeFlags {
   insideV?: boolean;
 }
 
+/** Without what a file said of the continued cells of its merged ones: lines set here are for all of them. */
+function withoutContinued(row: TableRow): TableRow {
+  if (row.props?.carried?.["w:tr"] === undefined) return row;
+  const { "w:tr": _, ...carried } = row.props.carried;
+  return { ...row, props: { ...row.props, carried } };
+}
+
 /** Apply (spec) or clear (spec=null) borders on the targeted edges of every cell
  *  in the range. Each cell's physical edge is an OUTER edge when it lies on the
  *  selection perimeter and an INTERIOR edge otherwise, so the same flag set drives
@@ -2605,7 +2803,7 @@ export function setCellsBordersCmd(spec: CellBorder | null, edges: BorderEdgeFla
   return (state) => {
     const found = cellRangeFromState(state, range);
     if (!found) return null;
-    const grid = buildTableGrid(found.table);
+    const grid = buildTableGrid(withTableLines(found.table));
     const rect = normalizeRect(grid, found.rect);
     let changed = false;
     const rows = rebuildRows(grid, (cell, s) => {
@@ -2633,7 +2831,7 @@ export function setCellsBordersCmd(spec: CellBorder | null, edges: BorderEdgeFla
       return { ...cell, borders };
     });
     if (!changed) return null;
-    return tr([structureOp(found.table, rows)], state.selection, "command");
+    return tr([structureOp(found.table, rows.map(withoutContinued))], state.selection, "command");
   };
 }
 
@@ -3413,7 +3611,21 @@ export function setTablePropsAtSelectionCmd(patch: TablePropsPatch): Command {
     if (Object.keys(patch).length === 0) return null;
     const table = tableForPropsEdit(state);
     if (!table) return null;
-    return tr([{ type: "setTableProps", blockId: table.id, patch }], state.selection, "command");
+    if (patch.defaultBorders === undefined) return tr([{ type: "setTableProps", blockId: table.id, patch }], state.selection, "command");
+    // The lines of the whole table are those of its cells too, which are what is shown. A cell
+    // without any says so: one that says nothing may get the grid of a table from before.
+    const of = patch.defaultBorders ?? {};
+    const grid = buildTableGrid(table);
+    const rows = rebuildRows(grid, (cell, s) => {
+      const edges = {
+        top: s.originRow === 0 ? of.top : of.insideH,
+        bottom: s.originRow + s.rowSpan >= grid.rows ? of.bottom : of.insideH,
+        left: s.originCol === 0 ? of.left : of.insideV,
+        right: s.originCol + s.colSpan >= grid.cols ? of.right : of.insideV,
+      };
+      return { ...cell, borders: Object.fromEntries(Object.entries(edges).filter(([, line]) => line)) };
+    });
+    return tr([{ type: "setTableProps", blockId: table.id, patch }, structureOp(table, rows.map(withoutContinued))], state.selection, "command");
   };
 }
 

@@ -7,7 +7,9 @@
 //     charStyleToFont also emits verbatim for a registered custom family).
 // Call (and await) before the first layout.
 
-import { ARABIC_FONT_FAMILY, ARABIC_FONT_FILE, CJK_FONT_FAMILY, CJK_FONT_FILE, CLONE_FAMILIES, FONT_STYLES, HEBREW_FONT_FAMILY, HEBREW_FONT_FILE, KERNED, MATH_FONT_FAMILY, MATH_FONT_FILE, SYMBOL_FONT_FAMILY, SYMBOL_FONT_FILE } from "../../fonts/clones";
+import { cjkText } from "../../layout/prepareCache";
+import { charactersOf, lacksCjk } from "../../fonts/cjkMore";
+import { ARABIC_FONT_FAMILY, ARABIC_FONT_FILE, CJK_FONT_FAMILY, CJK_FONT_FILE, CJK_MORE_FONT_FAMILY, CJK_MORE_FONT_FILE, CLONE_FAMILIES, FONT_STYLES, HEBREW_FONT_FAMILY, HEBREW_FONT_FILE, KERNED, MATH_FONT_FAMILY, MATH_FONT_FILE, SYMBOL_FONT_FAMILY, SYMBOL_FONT_FILE } from "../../fonts/clones";
 import { KERNED_ONLY, PLAIN, withoutFeatures } from "../../fonts/features";
 import {
   CUSTOM_FONT_STYLES,
@@ -104,6 +106,34 @@ export function loadCjkFallbackFont(): Promise<boolean> {
     }
   })();
   return cjkStarted;
+}
+
+const moreArrived = new Set<() => void>();
+let firstCjk: Promise<Set<number>> | undefined;
+let moreCjk: Promise<void> | undefined;
+
+/** Fetch the second CJK font (NotoSansSCMore) once text is laid out that the first one lacks
+ *  characters of, and call `arrived`. Returns what ends the watching. */
+export function watchForMoreCjk(arrived: () => void): () => void {
+  if (typeof document === "undefined" || !("fonts" in document)) return () => {};
+  moreArrived.add(arrived);
+  cjkText.seen ??= (text) => {
+    if (moreCjk || !lacksCjk(text, () => false)) return;
+    void (firstCjk ??= loadBundledFont(CJK_FONT_FILE).then(charactersOf))
+      .then((has) => {
+        if (!lacksCjk(text, (c) => has.has(c))) return;
+        moreCjk ??= loadBundledFont(CJK_MORE_FONT_FILE).then(async (buf) => {
+          const faces = Object.values(STYLE_ATTRS).map((a) => new FontFace(CJK_MORE_FONT_FAMILY, buf, a));
+          await Promise.all(faces.map((f) => f.load()));
+          for (const f of faces) (document as Document & { fonts: FontFaceSet }).fonts.add(f);
+          for (const f of moreArrived) f();
+        });
+        return moreCjk;
+      })
+      // The browser draws them with a font of the system; the export fetches for itself.
+      .catch((e) => console.warn(`[wordcanvas] failed to load the second CJK font (${CJK_MORE_FONT_FAMILY})`, e));
+  };
+  return () => void moreArrived.delete(arrived);
 }
 
 let arabicStarted: Promise<boolean> | null = null;

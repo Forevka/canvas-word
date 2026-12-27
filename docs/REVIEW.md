@@ -318,6 +318,12 @@ column at the moment somebody deletes it doesn't come back when that deletion is
 somebody divides a paragraph on a page whose move was only suggested, rejecting the move leaves
 the second half at the new place.
 
+**Known limits of moves.** One rejected move goes back to its place, and so do several, all at once or
+from the newest to the oldest. Where they are about the same paragraphs, rejecting them in another
+order can leave a paragraph elsewhere: its neighbours then are at their old places, and no longer next
+to each other. No text is lost. When a section at the end of the document was moved away, accepting
+that in Word leaves an empty paragraph, as Word can't do without the last one.
+
 **Page layout.** Enter at the end of a section divides the paragraph and moves the break to
 the second half, so only all of it together makes sense: `settledWith` accepts and rejects
 the structural records of such a group as one, and the Review pane shows them as one, "Page
@@ -376,7 +382,8 @@ paint.setReviewDecorations(decorate(review, tree, scope()));
 - **insertion** → colored underline on covered fragments (author color);
 - **deletion** → colored strikethrough on covered fragments;
 - **comment** → highlight band under the span + a margin gutter pin;
-- **change bar** → a vertical rule in the margin for any line a suggestion touches.
+- **change bar** → a vertical rule in the margin for any line a suggestion touches;
+- **new table or table row** → a bar beside it, its text underlined, and an underlined "¶" in its empty cells.
 
 These are **paint-only** and metric-neutral (underline/strike/highlight don't
 change line breaking), so a suggestion triggers repaint, not relayout — like
@@ -394,7 +401,10 @@ struck through where they were, so that nothing moves when they are deleted (`re
   suggestion) read `page.struck`.
 - `getLayoutTree()` is what is on the screen. `getDocumentPages()` is the layout without deleted blocks, for page
   numbers in a table of contents, in exports and in Organize pages.
-- A deleted list item has no number, and a deleted column isn't shown.
+- A deleted list item has the number it had before the suggestions, struck through, as in Word, and those
+  after it are numbered as if it were gone. A deleted column isn't shown. Nor are deleted blocks in headers,
+  footers, notes and text boxes, and paragraphs that were joined there aren't shown divided.
+- Records of other people's changes come one by one, and are drawn together (`review/together.ts`).
 
 ### 5.4 Sync — a second, independent channel
 Core ops sync via `SyncClient` (Jupiter/ShareDB). ReviewOps ride a parallel

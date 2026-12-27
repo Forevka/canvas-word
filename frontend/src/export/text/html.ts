@@ -2,10 +2,10 @@
 // are in it. Headers, footers and page breaks belong to paper and are left out.
 
 import type { Block, CharStyle, Document, ImageBlock, ListNumberFormat, ParaStyle, Paragraph, Run, TableBlock } from "@cw/shared";
-import { bytesToBase64, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, resolveStyle, type CellBorder, type Stylesheet } from "@cw/shared";
+import { bytesToBase64, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, resolveStyle, withTableLines, type Stylesheet } from "@cw/shared";
 import { headingLevelOf } from "../../a11y/mirror";
 import { serializeMathml } from "../../mathml/serialize";
-import { byLink, isContents, isRule, read, shapeText, visibleRuns, withoutPageNumber, type Marker, type Reading } from "./common";
+import { border, byLink, cellCss, color, isContents, isRule, px, read, shapeText, visibleRuns, withoutPageNumber, type Marker, type Reading } from "./common";
 
 export interface HtmlOptions {
   title: string;
@@ -21,11 +21,7 @@ interface Base {
 type Tag = "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "h1.title";
 
 const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-const px = (n: number): string => `${Math.round(n * 100) / 100}px`;
-/** Values come from files, so only what can't leave the declaration gets through. */
-const color = (c: string): string => (/^[#\w]+$|^(rgb|hsl)a?\([\d.,%\s/]+\)$/.test(c) ? c : "inherit");
 const font = (f: string): string => (/^[\p{L}\p{N}\s"',._-]+$/u.test(f) ? f : "inherit");
-const border = (b: CellBorder | undefined): string => (b ? `${px(Math.max(0.5, b.widthPx))} ${{ single: "solid", double: "double", dashed: "dashed", dotted: "dotted" }[b.style ?? "single"]} ${color(b.color)}` : "none");
 
 export function documentToHtml(doc: Document, options: HtmlOptions): string {
   return new Page(doc, options).write();
@@ -72,7 +68,7 @@ class Page {
       "ul,ol{margin:0;padding-left:2em}",
       `li{${paraCss({ ...base.para, indentLeftPx: 0, indentFirstLinePx: 0 }).join(";")}}`,
       "table{border-collapse:collapse;margin:8px 0;max-width:100%}",
-      "td,th{padding:4px 8px;vertical-align:top;text-align:left;font-weight:normal;border:1px solid #bfbfbf}",
+      "td,th{padding:4px 8px;vertical-align:top;text-align:left;font-weight:normal}",
       "td>p,th>p{margin:0}",
       "img{max-width:100%;height:auto}",
       "figure{margin:8px 0}",
@@ -223,17 +219,14 @@ ${body}${this.notes()}
     return `<figure${styleAttr(css)}><img src="data:${imageType(bytes)};base64,${bytesToBase64(bytes)}" width="${Math.round(b.widthPx)}" height="${Math.round(b.heightPx)}" alt="${esc(b.alt ?? "")}"${turned}></figure>\n`;
   }
 
-  private table(t: TableBlock): string {
+  private table(source: TableBlock): string {
+    const t = withTableLines(source);
     const heads = t.rows.findIndex((r) => !r.props?.repeatHeader);
     const headCount = heads < 0 ? 0 : heads;
     const row = (r: TableBlock["rows"][number], tag: "td" | "th"): string => {
       const cells = r.cells.map((c) => {
-        const css: string[] = [];
-        if (c.shading) css.push(`background:${color(c.shading)}`);
-        if (c.vAlign && c.vAlign !== "top") css.push(`vertical-align:${c.vAlign === "center" ? "middle" : "bottom"}`);
-        if (c.borders) for (const side of ["top", "right", "bottom", "left"] as const) css.push(`border-${side}:${border(c.borders[side])}`);
         const span = `${(c.colSpan ?? 1) > 1 ? ` colspan="${c.colSpan}"` : ""}${(c.rowSpan ?? 1) > 1 ? ` rowspan="${c.rowSpan}"` : ""}`;
-        return `<${tag}${span}${tag === "th" ? ' scope="col"' : ""}${styleAttr(css)}>${this.blocks(c.blocks).trimEnd()}</${tag}>`;
+        return `<${tag}${span}${tag === "th" ? ' scope="col"' : ""}${styleAttr(cellCss(c))}>${this.blocks(c.blocks).trimEnd()}</${tag}>`;
       });
       return `<tr>${cells.join("")}</tr>\n`;
     };

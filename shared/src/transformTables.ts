@@ -7,7 +7,7 @@
 // get the text of both.
 
 import type { Block, Document, Paragraph, TableBlock, TableCell, TableRow } from "./model/document";
-import { applyOp, effectiveFractions, type CellPatch, type Op, type TableChange } from "./model/ops";
+import { applyOp, effectiveFractions, gridColumnCount, type CellPatch, type Op, type TableChange } from "./model/ops";
 import { joinOf, missingCell, rowChange, tableChange } from "./model/tableChange";
 import { buildTableGrid, type TableGrid } from "./model/tableGrid";
 import { emptyLike, linesOf, withLine, withoutLine, type Axis, type Line } from "./model/tableLines";
@@ -50,7 +50,7 @@ function editedRows(tableId: string, { rows, colFractions }: Rows, ops: readonly
 
 /** `op` without what it would put back into a table that has it: it had been deleted, but
  *  somebody else had merged its cell into another one, which has its text. */
-function besides(op: Op, rows: readonly TableRow[]): Op {
+export function besides(op: Op, rows: readonly TableRow[]): Op {
   if (op.type !== "insertTableRow" && op.type !== "insertTableColumn") return op;
   const there = new Set(rows.flatMap((r) => r.cells.flatMap((c) => [c.id, ...c.blocks.map((b) => b.id)])));
   const own = op.type === "insertTableRow" ? op.row.cells : op.cells;
@@ -445,7 +445,7 @@ function workedIn(a: Op, b: Op, side: Side): Op[] | null {
     return past.length === 1 && past[0] === a ? null : past;
   }
   if (a.type === "setTableStructure") {
-    if (b.type === "removeBlock" && b.blockId === a.tableId) return b.moved ? [a] : [];
+    if (b.type === "removeBlock" && b.blockId === a.tableId) return [a]; // it can come back
     const by = pastStructure(b, a, otherSide(side));
     const now = by.reduce<Rows>((rows, op) => {
       const fits = isLineOp(op) && op.tableId === a.tableId ? lineOpFor({ ...rows, id: a.tableId }, besides(op, rows.rows) as LineOp) : op;
@@ -469,6 +469,8 @@ function workedIn(a: Op, b: Op, side: Side): Op[] | null {
     if (tableOf(b) !== null && tableOf(b) !== a.tableId) return null;
     let by: Op[] = [b];
     if (a.type === "insertTableRow" && "rowIndex" in b) return null;
+    // Nothing is left of the row as it was here. It can be a row with other columns by now.
+    if (a.type === "setTableRow" && b.type === "removeTableColumn" && gridColumnCount({ rows: [a.row] } as TableBlock) === 1) return [];
     if (b.type === "insertTableColumn") by = [{ ...b, cells: a.type === "setTableRow" ? b.cells.slice(a.rowIndex, a.rowIndex + 1) : [missingCell(a.row, b.colIndex, b.cells)] }];
     else if (a.type === "setTableRow") by = forRow(by, a.rowIndex);
     const row = editedRows(a.tableId, { rows: [a.row] }, by).rows[0]!;
@@ -489,9 +491,9 @@ const isEven = (fractions: readonly number[]): boolean => fractions.every((f) =>
 
 /** What takes back an old change of the rows or columns (`inverse` is from when it was made): the
  *  row or column goes from the table as it is now, or comes back to it, and all else stays. Null
- *  if that is so already. */
-export function lineTakenBack(table: TableBlock, op: OpOf<"insertTableColumn" | "removeTableColumn"> | Structure, inverse: Structure): Op | null {
-  const made = op.type === "setTableStructure" ? lineOp(op) : op;
+ *  if that is so already. `place` is for a line whose neighbours are gone, too. */
+export function lineTakenBack(table: TableBlock, op: OpOf<"insertTableColumn" | "removeTableColumn"> | Structure, inverse: Structure, place?: number): Op | null {
+  const made = op.type === "setTableStructure" ? lineOp(sound(op) as Structure) : op;
   if (!made) return null;
   const [axis, was] = [axisOf(made), indexOf(made)];
   const lines = linesOf(table.rows, axis);
@@ -518,7 +520,11 @@ export function lineTakenBack(table: TableBlock, op: OpOf<"insertTableColumn" | 
   const now = idsOf(table.rows);
   const old = linesOf(inverse.rows, axis);
   const alone = new Set((old[was] ?? []).filter((c): c is TableCell => !!c && !old[was - 1]?.includes(c) && !old[was + 1]?.includes(c)));
-  if (!old[was] || [...alone].some((c) => now.has(c.id))) return null;
+  if (!old[was]) return null;
+  // One of its cells can be there without it: a merged one that came back with another line.
+  const names = new Set([...alone].map((c) => c.id));
+  const at = lines.flatMap((l, i) => (has(l, names) ? [i] : []));
+  if (at.length > 0 && ([...names].every((id) => now.has(id)) || at.every((i) => lines[i]!.every((c) => !c || names.has(c.id))))) return null;
   if (alone.size === 0 && old.length === lines.length) return null; // only merged cells went through it
   // Next to what it was next to.
   const beside = (from: number, step: 1 | -1): number => {
@@ -530,19 +536,28 @@ export function lineTakenBack(table: TableBlock, op: OpOf<"insertTableColumn" | 
     return -1;
   };
   const [after, before] = [beside(was - 1, -1), beside(was + 1, 1)];
-  const index = after >= 0 ? after : before >= 0 ? before : Math.min(was, lines.length);
+  let index = at.length > 0 ? at.at(-1)! + 1 : after >= 0 ? after : before >= 0 ? before : Math.min(place ?? was, lines.length);
   // Its cells, for the rows or columns that there are the other way by now.
   const across: Axis = axis === "row" ? "column" : "row";
   const [then, today] = [linesOf(inverse.rows, across), linesOf(table.rows, across)];
   const taken = new Set<number>();
-  const line = today.map((l): Line[number] => {
+  const from = today.map((l): number => {
     const ids = new Set(l.map((c) => c?.id));
     const shared = then.map((t, i) => (taken.has(i) ? 0 : t.filter((c) => c && ids.has(c.id)).length));
     const best = shared.indexOf(Math.max(0, ...shared));
-    if (!shared[best]) return undefined;
+    if (!shared[best]) return -1;
     taken.add(best);
-    return then[best]![was];
+    return best;
   });
+  // Others may only be unknown because the lines beside this one are gone, but for a merged
+  // cell: then they are in the same order. Better in another place than lost.
+  const left = then.flatMap((_, i) => (taken.has(i) ? [] : [i]));
+  const known = idsOf(inverse.rows);
+  const unsure = left.length >= taken.size || !table.rows.some((r) => r.cells.some((c) => known.has(c.id) && !isMerged(c)));
+  if (unsure && left.length === from.filter((i) => i < 0).length) from.forEach((i, n) => i < 0 && (from[n] = left.shift()!));
+  const line = from.map((i): Line[number] => then[i]?.[was]);
+  // Not within a merged cell that has the place of one of its own.
+  while (line.some((c, i) => c && !now.has(c.id) && lines[index]?.[i] && lines[index]![i] === lines[index - 1]?.[i])) index++;
   const id = [...alone][0]?.id ?? line.find((c) => c)?.id ?? "";
   const rows = withLine(table.rows, axis, index, besidesLine(line, table.rows), id || `${was}`, axis === "row" ? inverse.rows[was]?.props : undefined);
   if (axis === "row") return whole({ ...table, rows }, { row: { index, back: true } });

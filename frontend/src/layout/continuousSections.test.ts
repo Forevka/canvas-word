@@ -27,7 +27,7 @@ const section = (blocks: Block[], props: SectionPatch = {}, type: SectionBreakTy
   return [...blocks.slice(0, -1), { ...last, style: { ...last.style, sectionBreak: { type, props } } }];
 };
 const table = (rows: number, cols = 2, rowSpan?: number): TableBlock => ({
-  kind: "table", id: `c${n++}`, revision: 0, colFractions: Array.from({ length: cols }, () => 1 / cols),
+  kind: "table", id: `c${n++}`, revision: 0, defaultBorders: {}, colFractions: Array.from({ length: cols }, () => 1 / cols),
   rows: Array.from({ length: rows }, (_, r) => ({ cells: Array.from({ length: cols }, (_c, c) => ({ id: `c${n++}`, blocks: [para(`r${r}c${c}`)], ...(rowSpan && r === 0 && c === 0 ? { rowSpan } : {}) })) })),
 });
 const image = (heightPx: number, extra: Partial<ImageBlock> = {}): ImageBlock => ({ kind: "image", id: `c${n++}`, revision: 0, src: "x", widthPx: 100, heightPx, align: "left", ...extra });

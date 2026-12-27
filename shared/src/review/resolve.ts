@@ -110,7 +110,7 @@ function rowBack(table: TableBlock, inverse: Extract<Op, { type: "insertTableRow
   const { above, below } = beside;
   const like = (ids: string[] | undefined): TableRow[] => (ids ? [{ cells: ids.map((id) => ({ id, blocks: [] })) }] : []);
   const then = { type: "setTableStructure" as const, tableId: table.id, rows: [...like(above), inverse.row, ...like(below)] };
-  const back = lineTakenBack(table, { ...then, change: { row: { index: above ? 1 : 0, back: false } } }, then);
+  const back = lineTakenBack(table, { ...then, change: { row: { index: above ? 1 : 0, back: false } } }, then, inverse.rowIndex);
   if (back?.type !== "setTableStructure" || !back.change?.row) return [];
   const rowIndex = back.change.row.index;
   const op = lineOpFor(table, { type: "insertTableRow", tableId: table.id, rowIndex, row: back.rows[rowIndex]! });
@@ -141,8 +141,8 @@ export function structuralRejectOps(doc: Document, s: Suggestion, was = doc, onT
   let ops: Op[] = pageLayoutRejectOps(doc, s) ?? [inverse];
   if (op.type === "mergeParagraphs" && inverse.type === "splitParagraph") {
     // Divide it where it was joined, even if the text before that has changed.
-    // It may have been joined with one before it, too, or divided before that place.
-    const moved = s.anchor.start.offset > 0 && blockIndexOf(doc, s.anchor.start.blockId) > blockIndexOf(doc, inverse.at.blockId);
+    // It may have been joined with one before it, too, or divided before that place or right there.
+    const moved = blockIndexOf(doc, s.anchor.start.blockId) > blockIndexOf(doc, inverse.at.blockId);
     const split = seam && (moved || s.anchor.start.blockId === inverse.at.blockId) ? { ...inverse, at: s.anchor.start } : inverse;
     // The section that ended with the second one looks as it does by now: joining them gave
     // its end to the first.
@@ -338,7 +338,7 @@ export const madeAt = (s: Suggestion): number => s.structural?.order ?? s.create
 export const newestFirst = (suggestions: readonly Suggestion[]): Suggestion[] =>
   suggestions.filter((s) => s.kind === "structural" && s.structural).reverse().sort((a, b) => madeAt(b) - madeAt(a));
 
-function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[], one: SettleOne, after?: (id: string, doc: Document, left: ReviewLayer) => void): Resolution & { doc: Document; left: ReviewLayer } {
+function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[], one: SettleOne, after?: (id: string, doc: Document, left: ReviewLayer) => void, toShow = false): Resolution & { doc: Document; left: ReviewLayer } {
   // STRUCTURAL records first, newest-first: each structural op was applied on the
   // post-state of the previous (a paste = split then insert), so its inverse must
   // unwind in reverse creation order — exactly like undo. Doing them before the
@@ -389,7 +389,7 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
     reviewOps.push(...r.reviewOps);
     after?.(id, runDoc, runReview);
   }
-  for (const op of renumberedNotes(doc, runDoc)) {
+  for (const op of toShow ? [] : renumberedNotes(doc, runDoc)) {
     const res = applyOp(runDoc, op);
     runDoc = res.doc;
     runReview = rebaseReview(runReview, res.mapPosition);
@@ -420,9 +420,10 @@ export function rowTakenFrom({ structural }: Suggestion): string | undefined {
   return op?.type === "removeTableRow" || (op?.type === "setTableStructure" && op.change?.row?.back === false) ? op.tableId : undefined;
 }
 
-/** The document with that in it again, each where rejecting it would put it back. For showing it. */
+/** The document with that in it again, each where rejecting it would put it back. For showing it:
+ *  notes keep the number they had. */
 export const withDeleted = (doc: Document, review: ReviewLayer, deletions: readonly Suggestion[]): Document =>
-  settle(doc, { ...review, suggestions: [...deletions], threads: [] }, deletions, rejectOne).doc;
+  settle(doc, { ...review, suggestions: [...deletions], threads: [] }, deletions, rejectOne, undefined, true).doc;
 
 export const acceptAllSuggestions = (doc: Document, review: ReviewLayer): Resolution => {
   const { ops, reviewOps } = settle(doc, review, review.suggestions, acceptOne);

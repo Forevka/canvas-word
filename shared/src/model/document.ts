@@ -801,9 +801,9 @@ export interface TableCell {
    *  returning. Painted as no fill; ignored when `shading` is set. A table-style
    *  (re-)apply replaces it, like any direct cell shading (Word). */
   shadingCleared?: boolean;
-  /** Resolved per-edge borders. Absent = renderer's default light grid (so
-   *  native/unstyled tables keep a visible grid); present = draw exactly these
-   *  edges, where an omitted edge means "no border on that side". */
+  /** Resolved per-edge borders: draw exactly these edges, where an omitted edge means
+   *  "no border on that side". Absent = none (the screen marks the cell with a dotted
+   *  helping grid), except in a table from before with no lines said: `withTableLines`. */
   borders?: CellBorders;
   /** Resolved inner padding (px) from the w:tcMar/w:tblCellMar cascade. Absent =
    *  engine default (Word's 0 vertical, ~7.2px horizontal). */
@@ -1332,10 +1332,10 @@ export interface Document {
   /** The space after a paragraph and the space before the next are added up (settings.xml
    *  w:doNotUseHTMLParagraphAutoSpacing). Absent = the larger of the two counts. */
   sumParagraphSpacing?: boolean;
-  /** Persistent document identity GUID (OOXML settings.xml w15:docId, e.g.
-   *  "{2E7A3C41-...}"). Word writes it once and keeps it stable across edits; some
-   *  co-authoring/merge features key off it. Preserved verbatim from import and
-   *  re-emitted (declaring the w15 namespace) so a Word→edit→Word cycle keeps it.
+  /** Persistent document identity (OOXML settings.xml): the GUID of w15:docId, e.g.
+   *  "{2E7A3C41-...}", or the 8 hex digits of w14:docId. Word writes it once and keeps
+   *  it stable across edits; some co-authoring/merge features key off it. Preserved
+   *  verbatim from import and re-emitted in the element that its form belongs to.
    *  Absent = the document had none (we don't mint one). */
   docId?: string;
   /** How many words the document should get, shown next to its word count. A document

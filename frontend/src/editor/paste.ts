@@ -27,6 +27,7 @@ import {
   type CustomBlock,
   type DocPosition,
   type Document,
+  type GridSlot,
   type ImageBlock,
   type ListDefinition,
   type Op,
@@ -36,7 +37,9 @@ import {
   type Stylesheet,
   type TableBlock,
   type TableCell,
+  type TableGrid,
   insertedSpacing,
+  withTableLines,
 } from "@cw/shared";
 import { struckIn, unstruck } from "../review/struck";
 import type { Pasted, PastedBlock, PastedImage, PastedLevel, PastedTable, PastedText } from "../input/pasteHtml";
@@ -76,6 +79,23 @@ const asLines = (t: PastedTable): PastedText[] =>
       ...c.blocks.flatMap((b, k) => (b.kind === "text" ? [...(k > 0 ? [{ text: " ", style: {} }] : []), ...b.runs] : [])),
     ]),
   }));
+
+/** How wide the columns are, from cells that may cover several; null if that leaves one open. */
+function columnWidths(grid: TableGrid, width: (s: GridSlot) => number | undefined): number[] | null {
+  const edges: number[] = [0];
+  // A row may only make sense with the ones below it.
+  for (let pass = 0; pass < 3; pass++) {
+    for (const s of grid.slots.flat()) {
+      const w = s && width(s);
+      if (!w) continue;
+      const [from, to] = [s.originCol, s.originCol + s.colSpan];
+      if (edges[from] !== undefined) edges[to] ??= edges[from] + w;
+      else if (edges[to] !== undefined) edges[from] = edges[to] - w;
+    }
+  }
+  const widths = Array.from({ length: grid.cols }, (_, i) => edges[i + 1]! - edges[i]!);
+  return widths.every((w) => w > 0) ? widths : null;
+}
 
 /** Whether a table is nearly all gaps, which would be filled with empty cells: one row of
  *  thousands of cells above thousands of rows with one makes millions. */
@@ -294,23 +314,29 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
             ...(c.rowSpan ? { rowSpan: c.rowSpan } : {}),
             ...(c.shading ? { shading: c.shading } : {}),
             ...(c.vAlign ? { vAlign: c.vAlign } : {}),
+            ...(c.borders ? { borders: c.borders } : {}),
           };
         }),
       }));
-      const out: TableBlock = { kind: "table", id: freshId(), revision: 0, rows: built };
+      const out: TableBlock = { kind: "table", id: freshId(), revision: 0, rows: built, ...(t.align ? { align: t.align } : {}) };
       const grid = buildTableGrid(out);
+      const widths = t.widthsPx?.length === grid.cols ? t.widthsPx : columnWidths(grid, (s) => t.rows[s.ri]![s.ci]![t.percent ? "widthPercent" : "widthPx"]);
+      const lined = t.rows.some((r) => r.some((c) => c.borders));
+      // Without lines on purpose.
+      if (lined && t.rows.every((r) => r.every((c) => !c.borders || Object.keys(c.borders).length === 0))) out.defaultBorders = {};
       // Rows of different lengths get empty cells at their end.
       grid.slots.forEach((row, ri) => {
         for (let ci = 0; ci < grid.cols; ci++) {
-          if (!row[ci]) built[ri]!.cells.push({ id: freshId(), blocks: [paragraph({ kind: "text", runs: [{ text: "", style: {} }], para: {} }, true)] });
+          if (!row[ci]) built[ri]!.cells.push({ id: freshId(), blocks: [paragraph({ kind: "text", runs: [{ text: "", style: {} }], para: {} }, true)], ...(lined ? { borders: {} } : {}) });
         }
       });
-      const total = t.widthsPx?.reduce((a, b) => a + b, 0);
-      if (t.widthsPx?.length === grid.cols && total) {
-        out.colFractions = t.widthsPx.map((w) => w / total);
-        if (total < width) out.preferredWidth = { type: "px", value: Math.round(total) };
+      if (widths) {
+        const total = widths.reduce((a, b) => a + b, 0);
+        out.colFractions = widths.map((w) => w / total);
+        if (t.percent) out.preferredWidth = { type: "pct", value: t.percent };
+        else if (total < width) out.preferredWidth = { type: "px", value: Math.max(1, Math.round(total)) };
       }
-      return out;
+      return withTableLines(out);
     };
 
     // Only the text itself, a header and a footer hold tables and pictures.
@@ -392,6 +418,9 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
 /** Cells of a spreadsheet pasted into a table go into its cells, from the caret on, with
  *  rows added at the end as needed. Null if they don't fit. */
 function fillCells(state: EditorState, from: PastedTable, fieldOps: Op[]): ReturnType<Command> {
+  // Over selected cells, from the first of them on.
+  const first = state.cellSelection && withSelectionDeleted(state)?.at;
+  if (first) state = { ...state, cellSelection: null, selection: { anchor: first, focus: first } };
   const sel = state.selection;
   const loc = sel ? locateParagraph(state.doc, sel.focus.blockId) : null;
   if (!sel || loc?.kind !== "cell" || (!isCollapsed(sel) && sel.anchor.blockId !== sel.focus.blockId)) return null;

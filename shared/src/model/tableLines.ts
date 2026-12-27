@@ -4,6 +4,7 @@
 
 import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "./defaults";
 import type { Paragraph, TableBlock, TableCell, TableRow } from "./document";
+import { besideMark } from "./marks";
 import { buildTableGrid } from "./tableGrid";
 
 export type Axis = "row" | "column";
@@ -50,7 +51,10 @@ export function withoutLine(rows: readonly TableRow[], axis: Axis, index: number
 export function emptyLike(near: TableCell | undefined, id: string): TableCell {
   const { colSpan: _c, rowSpan: _r, preferredWidth: _w, blocks = [], ...look } = near ?? ({} as Partial<TableCell>);
   const like = blocks.find((b): b is Paragraph => b.kind === "paragraph");
-  const empty: Paragraph = { kind: "paragraph", id: `${id}+p`, revision: 0, runs: [{ text: "", style: like?.runs[0]?.style ?? DEFAULT_CHAR_STYLE }], style: like?.style ?? DEFAULT_PARA_STYLE };
+  const first = like?.runs[0]?.style;
+  // As text looks there: not the number of a note, nor part of a citation.
+  const { fieldId: _f, sdtPath: _s, ...style } = first ? besideMark(first, like.runs, 0) : DEFAULT_CHAR_STYLE;
+  const empty: Paragraph = { kind: "paragraph", id: `${id}+p`, revision: 0, runs: [{ text: "", style }], style: like?.style ?? DEFAULT_PARA_STYLE };
   return { ...look, id, blocks: [empty] };
 }
 

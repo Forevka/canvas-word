@@ -1,5 +1,5 @@
 // Every character of the text is drawn, in each of our fonts, and nothing overlaps.
-import type { CharStyle, Document, Run } from "@cw/shared";
+import type { CharStyle, Document, Paragraph, Run } from "@cw/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import { CLONE_FAMILIES, metricsFor, standInsFor } from "../../fonts/clones";
 import { charStyleToFont, fontMetrics } from "../../layout/metrics";
@@ -100,14 +100,16 @@ describe("as the browser draws it", () => {
 
 describe("in the PDF", () => {
   /** Where pdfkit was told to put each piece of text, and how wide it is there. */
-  const pieces = async (doc: Document): Promise<{ text: string; from: number; to: number }[]> => {
+  const pieces = async (doc: Document): Promise<{ text: string; from: number; to: number; seen: number }[]> => {
     const { default: PDFDocument } = await import("pdfkit");
-    const out: { text: string; from: number; to: number }[] = [];
-    const proto = PDFDocument.prototype as unknown as { text: (this: PDFKit.PDFDocument, text: string, x: number, ...rest: unknown[]) => unknown };
+    const out: { text: string; from: number; to: number; seen: number }[] = [];
+    const proto = PDFDocument.prototype as unknown as { text: (this: PDFKit.PDFDocument, text: string, x: number, y: number, options?: { wordSpacing?: number }) => unknown };
     const original = proto.text;
-    proto.text = function (text, x, ...rest) {
-      out.push({ text, from: x, to: x + this.widthOfString(text) });
-      return original.call(this, text, x, ...rest);
+    proto.text = function (text, x, y, options) {
+      const wordSpacing = options?.wordSpacing ?? 0;
+      const end = (t: string): number => x + this.widthOfString(t) + (t.split(" ").length - 1) * wordSpacing;
+      out.push({ text, from: x, to: end(text), seen: end(text.trimEnd()) });
+      return original.call(this, text, x, y, options);
     };
     try {
       await renderPdf(doc);
@@ -122,6 +124,23 @@ describe("in the PDF", () => {
     const line = await pieces(docOf([{ text, style: style(family) }]));
     for (let i = 1; i < line.length; i++) expect(Math.abs(line[i]!.from - line[i - 1]!.to), line[i]!.text).toBeLessThan(0.01);
     expect(line.map((p) => p.text).join("")).toBe(text.replace("\u20bf", "\u25a1"));
+  });
+
+  const LINES: (string | { kerned: string })[] = [
+    "\u2705 12\u202f500 \u20b4, 30% \u2192 two  spaces \u274c and words ",
+    // Not widened, also where the font has none of its own, as Calibri.
+    "\u2705\u00a0a tick, 5\u00a0kg \u274c\u00a0and\u2003words ",
+    { kerned: "To Vera, 5 of 7 Tables. A V, Your Text " },
+  ];
+  it.each(FONTS.flatMap((family) => LINES.map((part) => ({ family, part }))))("$family: a justified line ends at the margin, whatever spaces are in it: $part", async ({ family, part }) => {
+    const text = (typeof part === "string" ? part : part.kerned).repeat(40).trim();
+    const doc = docOf([{ text, style: { ...style(family), ...(typeof part === "string" ? {} : { kerningMinPx: 1 }) } }]);
+    (doc.blocks[0] as Paragraph).style.align = "justify";
+    const drawn = (await pieces(doc)).filter((p) => p.text.trim() !== "");
+    expect(drawn.map((p) => p.text).join("").replace(/\s/g, "")).toBe(text.replace(/\s/g, ""));
+    const ends = drawn.filter((p, i) => drawn[i + 1] && drawn[i + 1]!.from < p.from).map((p) => p.seen);
+    expect(ends.length).toBeGreaterThan(1);
+    for (const end of ends) expect(Math.abs(end - 2950)).toBeLessThan(0.05);
   });
 
   it("says which characters no font has, once each", async () => {

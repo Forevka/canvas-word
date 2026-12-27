@@ -3,7 +3,7 @@
 // each w:* element into a patch field, so absent elements stay absent.
 
 import { carriedXml } from "./carry";
-import { paraBorderSpacePx, type CellBorders, type CharStyle, type ObjectSpacing, type ParaStyle, type TableCond, type TableCondProps, type TableStyle, type TabStop } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, paraBorderSpacePx, type CellBorders, type CharStyle, type ObjectSpacing, type ParaStyle, type TableCond, type TableCondProps, type TableStyle, type TabStop } from "@cw/shared";
 import { multiplierToLine, pxToHalfPoints, pxToTwips } from "../units";
 import { borderEdgeXml, HIGHLIGHT_NAME, hexColor as hex, JC, TAB_LEADER, TAB_VAL } from "./mappings";
 import { orderChildren, PPR_ORDER, RPR_ORDER, STYLE_ORDER, TBLPR_ORDER } from "./schemaOrder";
@@ -128,6 +128,15 @@ export function runPropsXml(s: CharStyle): string {
   return el("w:rPr", undefined, orderChildren(children, RPR_ORDER).join(""));
 }
 
+/** Whether automatic spacing counts for nothing in the document that is written, so that a space beside
+ *  it is no sign that somebody changed it. */
+let autoIgnored = false;
+export const setAutoIgnored = (on: boolean): void => {
+  autoIgnored = on;
+};
+/** As in the layout, a space that was changed since is no longer automatic. */
+const isAuto = (on: boolean, px: number | undefined): string => (on && (autoIgnored || px === undefined || px === AUTO_PARA_SPACING_PX) ? "1" : "0");
+
 /** w:spacing of a paragraph. */
 function spacingXml(style: ParaStyle | (ObjectSpacing & { lineHeight: number })): string {
   // Fixed (exact/atLeast) spacing emits w:line in twips, but only with a height —
@@ -141,9 +150,10 @@ function spacingXml(style: ParaStyle | (ObjectSpacing & { lineHeight: number }))
     "w:lineRule": fixed ? style.lineRule! : "auto",
   };
   // Auto-spacing (issue #160): re-emit the autospacing attributes; Word ignores the
-  // explicit before/after when these are on, but we emit both (as Word does).
-  if (style.spaceBeforeAuto) attrs["w:beforeAutospacing"] = "1";
-  if (style.spaceAfterAuto) attrs["w:afterAutospacing"] = "1";
+  // explicit before/after when these are on, but we emit both (as Word does). Off is said
+  // too, or the paragraph has it from its style.
+  if (style.spaceBeforeAuto !== undefined) attrs["w:beforeAutospacing"] = isAuto(style.spaceBeforeAuto, style.spaceBeforePx);
+  if (style.spaceAfterAuto !== undefined) attrs["w:afterAutospacing"] = isAuto(style.spaceAfterAuto, style.spaceAfterPx);
   return el("w:spacing", attrs);
 }
 
@@ -206,12 +216,16 @@ function tabXml(t: TabStop): string {
   });
 }
 
-export function partialRPrXml(c: Partial<CharStyle>, more: string[] = []): string {
-  const out: string[] = [...more];
-  if (c.fontFamily || c.fontFamilyComplexScript || c.fontFamilyEastAsia) {
-    const rFonts = rFontsXml(c.fontFamily, c.fontFamilyComplexScript, c.fontFamilyEastAsia);
-    if (rFonts) out.push(rFonts);
-  }
+/** `kept`: the style's own w:rFonts, where the file names no font for its Latin text. */
+export function partialRPrXml(c: Partial<CharStyle>, kept: string[] = []): string {
+  const out: string[] = [];
+  const rFonts = rFontsXml(c.fontFamily, c.fontFamilyComplexScript, c.fontFamilyEastAsia);
+  // There may only be one.
+  if (rFonts && kept.length > 0) {
+    const own = rFonts.slice("<w:rFonts".length, -"/>".length);
+    const said = [...own.matchAll(/ (w:\w+)=/g)].flatMap(([, name]) => [name, name === "w:cs" ? "w:cstheme" : `${name}Theme`]);
+    out.push(...kept.map((x) => (x.startsWith("<w:rFonts") ? x.replace(/ (w:\w+)="[^"]*"/g, (at, name: string) => (said.includes(name) ? "" : at)).replace(/\s*\/>$/, () => `${own}/>`) : x)));
+  } else out.push(...kept, ...(rFonts ? [rFonts] : []));
   if (c.bold !== undefined) for (const tag of ["w:b", "w:bCs"]) out.push(el(tag, { "w:val": c.bold ? "1" : "0" }));
   if (c.italic !== undefined) for (const tag of ["w:i", "w:iCs"]) out.push(el(tag, { "w:val": c.italic ? "1" : "0" }));
   if (c.caps !== undefined) out.push(el("w:caps", { "w:val": c.caps ? "1" : "0" }));
@@ -224,10 +238,7 @@ export function partialRPrXml(c: Partial<CharStyle>, more: string[] = []): strin
     out.push(el("w:szCs", { "w:val": sz }));
   }
   if (c.underline !== undefined) out.push(el("w:u", underlineAttrs(c as Pick<CharStyle, "underline" | "underlineStyle" | "underlineColor">)));
-  if (c.highlightColor) {
-    const name = HIGHLIGHT_NAME[c.highlightColor.toLowerCase()];
-    out.push(name ? el("w:highlight", { "w:val": name }) : shdFillXml(c.highlightColor));
-  }
+  if (c.highlightColor) out.push(shdFillXml(c.highlightColor)); // w:highlight is only for runs
   if (c.verticalAlign) out.push(el("w:vertAlign", { "w:val": c.verticalAlign === "super" ? "superscript" : "subscript" }));
   out.push(...runEffectsXml(c));
   return out.length > 0 ? el("w:rPr", undefined, orderChildren(out, RPR_ORDER).join("")) : "";
@@ -255,8 +266,8 @@ export function partialPPrXml(p: Partial<ParaStyle>, list?: StyleList): string {
   const sp: Record<string, number | string> = {};
   if (p.spaceBeforePx !== undefined) sp["w:before"] = pxToTwips(p.spaceBeforePx);
   if (p.spaceAfterPx !== undefined) sp["w:after"] = pxToTwips(p.spaceAfterPx);
-  if (p.spaceBeforeAuto) sp["w:beforeAutospacing"] = "1"; // issue #160
-  if (p.spaceAfterAuto) sp["w:afterAutospacing"] = "1";
+  if (p.spaceBeforeAuto !== undefined) sp["w:beforeAutospacing"] = isAuto(p.spaceBeforeAuto, p.spaceBeforePx); // issue #160
+  if (p.spaceAfterAuto !== undefined) sp["w:afterAutospacing"] = isAuto(p.spaceAfterAuto, p.spaceAfterPx);
   if (p.lineRule !== undefined && p.lineHeightPx !== undefined) {
     sp["w:line"] = pxToTwips(p.lineHeightPx);
     sp["w:lineRule"] = p.lineRule;
@@ -332,7 +343,7 @@ function tblStylePrXml(cond: TableCond, props: TableCondProps): string {
   if (props.borders) tc.push(condBordersXml("w:tcBorders", props.borders));
   if (props.shading) tc.push(shdFillXml(props.shading));
   const tcPr = tc.length > 0 ? el("w:tcPr", undefined, tc.join("")) : "";
-  return el("w:tblStylePr", { "w:type": cond }, partialRPrXml(props.char ?? {}) + partialPPrXml(props.para ?? {}) + tcPr);
+  return el("w:tblStylePr", { "w:type": cond }, partialPPrXml(props.para ?? {}) + partialRPrXml(props.char ?? {}) + tcPr);
 }
 
 /** One table style. Base (wholeTable) → rPr/pPr + tblPr(borders/shd/band sizes);

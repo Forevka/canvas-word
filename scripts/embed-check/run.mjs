@@ -40,6 +40,34 @@ if (!built.every((f) => existsSync(f) && statSync(f).mtimeMs >= newest)) {
 const project = mkdtempSync(join(tmpdir(), "wordcanvas-embed-"));
 let server;
 let browser;
+/** Chromium can lose track of a promise that a script waits for while an editor loads ("Promise
+ *  was collected"), and Playwright then says that the page has navigated. So the page keeps the
+ *  answer, and is asked for it again and again. */
+const askOften = (page) => {
+  const evaluate = page.evaluate.bind(page);
+  let asked = 0;
+  page.evaluate = async (fn, arg) => {
+    const id = ++asked;
+    await evaluate(([id, fn, arg]) => {
+      const answers = (window.answers ??= {});
+      answers[id] = {};
+      answers[id].work = (async () => (0, eval)(`(${fn})`)(arg))().then(
+        (value) => (answers[id].done = { value }),
+        (e) => (answers[id].done = { error: String(e?.stack ?? e) }),
+      );
+    }, [id, String(fn), arg]);
+    for (const end = Date.now() + 60_000; ; await new Promise((r) => setTimeout(r, 20))) {
+      const done = await evaluate((id) => {
+        const { done } = window.answers[id];
+        if (done) delete window.answers[id];
+        return done;
+      }, id);
+      if (done?.error) throw new Error(done.error);
+      if (done) return done.value;
+      if (Date.now() > end) throw new Error(`nothing after 60 s from: ${String(fn).replace(/\s+/g, " ").slice(0, 160)}`);
+    }
+  };
+};
 const step = async (name, fn) => {
   const t = Date.now();
   await fn();
@@ -71,7 +99,7 @@ try {
     const js = readdirSync(dist).filter((f) => f.endsWith(".js"));
     // Each bundled font sits base64-encoded in a module of its own.
     const fonts = js.filter((f) => /^[A-Z]\w+-(Regular|Bold|Italic|BoldItalic)-/.test(f));
-    assert.equal(fonts.length, 29, "one module per font");
+    assert.equal(fonts.length, 30, "one module per font");
     const editor = js.find((f) => f.startsWith("editorApp-"));
     const workers = readdirSync(join(dist, "assets")).filter((f) => f.startsWith("worker-"));
     assert.equal(workers.length, 4, "each worker is a single file, because bundlers don't split workers by default");
@@ -103,6 +131,7 @@ try {
   const errors = [];
   // For every page, so that the bundled app below is held to the same.
   const watch = async (p) => {
+    askOften(p);
     await p.route("**/*", (route) => {
       const url = route.request().url();
       if (url.startsWith(origin) || /^(data|blob):/.test(url)) return route.continue();
@@ -271,6 +300,69 @@ try {
       return [text, new DOMParser().parseFromString(html, "text/html").body.textContent];
     });
     assert.deepEqual(copied, ["The new text", "The new text"]);
+  });
+
+  await step("cutting hidden text says that it isn't copied", async () => {
+    await page.evaluate(async () => {
+      window.b3 = new WordCanvas({ container: document.getElementById("b") });
+      const doc = (await b3.whenReady()).getDocument();
+      const [p] = doc.blocks;
+      const { style } = p.runs[0];
+      await b3.setDocument({ ...doc, blocks: [{ ...p, runs: [{ text: "Text ", style }, { text: "secret ", style: { ...style, hidden: true } }, { text: "here", style }] }] });
+    });
+    await focus("b");
+    await page.keyboard.press("Control+a");
+    const clip = (type) => page.evaluate((type) => {
+      const clipboardData = new DataTransfer();
+      document.activeElement.dispatchEvent(new ClipboardEvent(type, { clipboardData, bubbles: true, cancelable: true }));
+      return clipboardData.getData("text/plain");
+    }, type);
+    const told = page.getByText("Hidden text was cut as well");
+    assert.equal(await clip("copy"), "Text here");
+    assert.equal(await told.count(), 0);
+    assert.equal(await clip("cut"), "Text here");
+    await told.click(); // it stays for 8 seconds, and a later step wants the page clean
+    assert.equal(await told.count(), 0);
+    assert.equal(await text("b3"), "");
+    await page.evaluate(() => b3.destroy());
+  });
+
+  await step("Next goes to deleted rows too, and Accept leaves those alone that are elsewhere", async () => {
+    await page.evaluate(async () => {
+      window.b4 = new WordCanvas({ container: document.getElementById("b") });
+      const h = await b4.whenReady();
+      const doc = h.getDocument();
+      const like = doc.blocks.find((b) => b.kind === "paragraph" && b.runs.length > 0);
+      const p = (id, text) => ({ ...like, id, revision: 0, runs: [{ ...like.runs[0], text }], style: { ...like.style, tocEntry: undefined, list: undefined } });
+      const rows = ["one", "two", "three", "four"].map((name) => ({ cells: [{ id: `c-${name}`, blocks: [p(name, name)] }] }));
+      await b4.setDocument({ ...doc, blocks: [p("first", "Start"), { kind: "table", id: "t", revision: 0, colFractions: [1], rows }, p("last", "End")] });
+      h.setMode("suggest");
+    });
+    const left = () => page.evaluate(async () => (await b4.whenReady()).getReview().suggestions.map((s) => s.structural.inverse.row.cells[0].blocks[0].id).sort().join());
+    const button = async (tab, name) => {
+      await page.locator(`#b [data-ribbon-tab=${tab}]`).click();
+      await page.locator(`#b button[title="${name}"]`).locator("visible=true").first().click();
+    };
+    await clickInto("b");
+    const toStart = async (down) => {
+      await focus("b");
+      await page.keyboard.press("Control+Home");
+      for (let i = 0; i < down; i++) await page.keyboard.press("ArrowDown");
+    };
+    for (const down of [3, 1]) {
+      await toStart(down);
+      await button("table", "Delete row");
+    }
+    assert.equal(await left(), "one,three");
+    await toStart(0);
+    await button("review", "Accept and go to the next suggestion");
+    assert.equal(await left(), "one,three", "a row is nowhere near the caret, so it only goes there");
+    await button("review", "Next suggestion");
+    await button("review", "Accept and go to the next suggestion");
+    assert.equal(await left(), "one", "the second row was gone to");
+    await button("review", "Accept and go to the next suggestion");
+    assert.equal(await left(), "", "it went on to the other one");
+    await page.evaluate(() => b4.destroy());
   });
 
   await step("suggestions can't be accepted or rejected while viewing", async () => {
@@ -498,6 +590,50 @@ try {
       await a.whenReady();
     });
     assert((await page.locator("#a canvas").count()) > 0);
+  });
+
+  await step("nothing keeps an editor in memory that is destroyed", async () => {
+    await page.evaluate(async () => {
+      const host = document.getElementById("b");
+      const w = new WordCanvas({ container: host });
+      await w.whenReady();
+      await w.insertText("Hello");
+      window.gone = new WeakRef(host.querySelector(".cw-app"));
+      w.destroy();
+    });
+    let kept = true;
+    for (let i = 0; i < 20 && kept; i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      await page.requestGC();
+      kept = await page.evaluate(() => window.gone.deref() !== undefined);
+    }
+    assert(!kept, "the editor is still in memory");
+  });
+
+  await step("nor a document that is replaced", async () => {
+    const styles = await page.evaluate(async () => {
+      const host = document.getElementById("b");
+      window.replaced = new WordCanvas({ container: host });
+      await window.replaced.whenReady();
+      await window.replaced.insertText("Hello");
+      while (!host.querySelector(".cw-app canvas")) await new Promise((r) => setTimeout(r, 50));
+      window.gone = new WeakRef(host.querySelector(".cw-app canvas"));
+      host.querySelector(".cw-nav-tab[title=Styles]").click();
+      const next = structuredClone(__cw.editor.getDocument());
+      next.stylesheet.styles.push({ ...next.stylesheet.styles[0], id: "Own", name: "Own style" });
+      await window.replaced.setDocument(next);
+      return [".style-card .name", ".cw-style-name"].map((s) => [...host.querySelectorAll(s)].map((n) => n.textContent));
+    });
+    assert(styles[0].includes("Own style"), "the gallery shows the styles of the document before");
+    assert(styles[1].includes("Own style"), "the side panel shows the styles of the document before");
+    let kept = true;
+    for (let i = 0; i < 20 && kept; i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      await page.requestGC();
+      kept = await page.evaluate(() => window.gone.deref() !== undefined);
+    }
+    await page.evaluate(() => window.replaced.destroy());
+    assert(!kept, "its pages are still in memory");
   });
 
   await step("a narrow pane fits the page and shows the start of the document", async () => {
@@ -1037,6 +1173,7 @@ try {
   await step("the version history offers to compare only if the host wants that", async () => {
     // A server that has one document with one version.
     const online = await browser.newPage();
+    askOften(online);
     online.on("pageerror", (e) => errors.push(String(e)));
     await online.goto(origin);
     await online.waitForFunction(() => window.loaded);

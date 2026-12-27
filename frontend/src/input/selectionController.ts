@@ -64,7 +64,7 @@ export interface SelectionControllerDeps {
   getSelection(): DocSelection | null;
   setSelection(sel: DocSelection | null): void;
   /** What copying the selection puts on the clipboard, or null if nothing is selected. */
-  getClipboard(): { html: string; text: string } | null;
+  getClipboard(cut: boolean): { html: string; text: string } | null;
   /** Set (or clear) the rectangular table-cell selection during a cross-cell drag. */
   setCellSelection(sel: CellSelection | null): void;
   clientToPage(clientX: number, clientY: number): PagePoint | null;
@@ -131,7 +131,7 @@ export interface SelectionControllerDeps {
   /** Single click landed on a content control. Return true to CONSUME the
    *  press (checkbox toggle); false lets the caret place normally (dropdown /
    *  date popups open beside the caret). */
-  onSdtPress(pos: DocPosition): boolean;
+  onSdtPress(pos: DocPosition, at: { pageIndex: number; x: number; y: number }): boolean;
 
   // ---- shape text box editing (issue #219) ------------------------------
   /** The drawing shape whose text box body is being caret-edited, or null. */
@@ -550,7 +550,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     }
     // Content controls intercept single clicks (checkbox toggles consume the
     // press; dropdown/date open beside the normally-placed caret).
-    if (ev.detail === 1 && deps.onSdtPress(pos)) {
+    if (ev.detail === 1 && deps.onSdtPress(pos, pt)) {
       ev.preventDefault();
       return;
     }
@@ -930,8 +930,8 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
 
   // ---- copy / cut (text/html + text/plain flavors) -------------------------
 
-  const writeSelectionToClipboard = (ev: ClipboardEvent): boolean => {
-    const copied = deps.getClipboard();
+  const writeSelectionToClipboard = (ev: ClipboardEvent, cut = false): boolean => {
+    const copied = deps.getClipboard(cut);
     if (!copied) return false;
     ev.clipboardData?.setData("text/html", copied.html);
     ev.clipboardData?.setData("text/plain", copied.text);
@@ -944,7 +944,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
   };
 
   const onCut = (ev: ClipboardEvent): void => {
-    if (!inField(ev) && writeSelectionToClipboard(ev)) deps.onDeleteSelection();
+    if (!inField(ev) && writeSelectionToClipboard(ev, true)) deps.onDeleteSelection();
   };
 
   container.addEventListener("mousedown", onMouseDown);

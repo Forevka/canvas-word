@@ -26,24 +26,25 @@ export interface A11yMirror {
 
 // sr-only: present for assistive tech, invisible and layout-neutral. Pinned to
 // the origin at 1px + clip (the broadly-supported idiom) so it never adds scroll
-// height. `user-select:none` keeps it out of mouse selections.
+// height. `user-select:none` keeps it out of mouse selections. `nowrap`: 1px wide, every
+// word would be a line of its own, which in a long document takes 70 ms after each Enter.
 const SR_ONLY =
   "position:absolute;top:0;left:0;width:1px;height:1px;margin:0;padding:0;overflow:hidden;" +
-  "clip:rect(0,0,0,0);white-space:normal;pointer-events:none;user-select:none;color:#000;";
+  "clip:rect(0,0,0,0);white-space:nowrap;pointer-events:none;user-select:none;color:#000;";
 
 const SYNC_AFTER_MS = 120;
 const NAME_CAP = 80; // cap a selection announcement so it isn't a paragraph long
 
 let mirrorSeq = 0;
 
-/** "Heading 3" / "heading3" → 3; "Title" → 0; else null. Mirrors editorApp's
+/** "Heading 3" / "heading3" → 3; "Heading" → 1; "Title" → 0; else null, also for "Table heading 1". Mirrors editorApp's
  *  labelLevel so the mirror's heading roles match the outline. */
 function labelLevel(label: string | undefined): number | null {
   if (!label) return null;
-  const m = /(?:^|\s)heading\s*([1-9])/i.exec(label);
+  const m = /^\s*heading\s*([1-9])/i.exec(label);
   if (m) return Number(m[1]);
   if (/^\s*title\s*$/i.test(label)) return 0;
-  if (/(?:^|\s)heading(?:\s|$)/i.test(label)) return 1;
+  if (/^\s*heading\s*$/i.test(label)) return 1;
   return null;
 }
 
