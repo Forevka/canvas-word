@@ -9,7 +9,7 @@ import type { CharStyle, DocPosition, DocSelection } from "@cw/shared";
 import type { InlineFragment, LayoutTree, LineBox, PageRegion, PlacedBlock, PlacedTableCell } from "./layoutTree";
 import { charStyleToFont } from "./metrics";
 import { JOINED_SCRIPT } from "./bidi";
-import { justifiedWidth, widthScale } from "../paint/paintStyle";
+import { innerSpacingPx, justifiedWidth, widthScale } from "../paint/paintStyle";
 
 export interface CaretRect {
   pageIndex: number;
@@ -377,8 +377,8 @@ function clustersOf(frag: InlineFragment): ClusterInfo {
   advCtx.font = charStyleToFont(frag.style);
   // letter/wordSpacing are supported in all evergreen canvases; must match paint.
   const ctx2 = advCtx as CanvasRenderingContext2D & { letterSpacing: string };
-  ctx2.letterSpacing = `${frag.style.letterSpacingPx ?? 0}px`;
-  const measure = (text: string): number => justifiedWidth(advCtx, text, frag.wordSpacingPx ?? 0);
+  ctx2.letterSpacing = `${innerSpacingPx(frag.style)}px`;
+  const measure = (text: string): number => justifiedWidth(advCtx, text, (frag.wordSpacingPx ?? 0) / widthScale(frag.style));
   const boundaries: number[] = [0];
   const advances: number[] = [0];
   // Character width scaling (w:w): the painted glyphs are stretched horizontally,
@@ -733,8 +733,14 @@ export function hitTest(
     const e = idx.entries[i]!;
     if (targetCell && e.cell !== targetCell) continue; // pinned to the clicked cell
     if (pinned && !pinned.has(e)) continue;
-    const top = e.block.y + e.line.y;
-    const bottom = top + e.line.height;
+    let top = e.block.y + e.line.y;
+    let bottom = top + e.line.height;
+    // A row of exact height cuts off what doesn't fit: only what is seen of it takes a click.
+    if (e.cell && !e.cell.rotation) {
+      top = Math.max(top, e.cell.y);
+      bottom = Math.min(bottom, e.cell.y + e.cell.height);
+      if (top >= bottom) continue;
+    }
     if (y >= top && y < bottom) {
       if (containing === null || xDistance(e) < xDistance(containing)) containing = e;
     } else if (bottom <= y) {

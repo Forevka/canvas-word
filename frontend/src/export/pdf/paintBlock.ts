@@ -17,7 +17,6 @@ import {
   cellBorderDash,
   cellBorderWidth,
   decorationThickness,
-  DEFAULT_GRID_COLOR,
   doubleBorderGap,
   IMAGE_PLACEHOLDER_COLOR,
   leaderDash,
@@ -36,6 +35,7 @@ import {
   underlineWavePoints,
   runVerticalShift,
   widthScale,
+  innerSpacingPx,
   doubleStrikeOffsets,
   bulletShapeFor,
   paraDecorBox,
@@ -488,10 +488,10 @@ function paintLine(ctx: PaintCtx, block: PlacedBlock, line: LineBox, baselineY: 
     // Character width scaling (w:w): the fragment box already reserves the scaled
     // advance, so stretch the glyphs horizontally about the fragment's left edge.
     const wScale = widthScale(s);
-    const spaced = s.letterSpacingPx ? { px: s.letterSpacingPx, width: frag.width / wScale, hang: frag.hang ?? 0 } : undefined;
+    const spaced = s.letterSpacingPx ? { px: innerSpacingPx(s), width: frag.width / wScale, hang: frag.hang ?? 0 } : undefined;
 
     if (wScale !== 1) doc.save().scale(wScale, 1, { origin: [x, baselineY + vShift] });
-    drawText(ctx, frag.text, drawnFamily(s), s, sizePx, rp.color, x, baselineY + vShift, frag.wordSpacingPx ?? 0, frag.level, spaced);
+    drawText(ctx, frag.text, drawnFamily(s), s, sizePx, rp.color, x, baselineY + vShift, (frag.wordSpacingPx ?? 0) / wScale, frag.level, spaced);
     if (wScale !== 1) doc.restore();
 
     const th = decorationThickness(s.fontSizePx);
@@ -725,14 +725,9 @@ function jpegColorSpace(b: Uint8Array): string | undefined {
 }
 
 function paintCellBorders(ctx: PaintCtx, cell: PlacedTableCell): void {
-  const { doc } = ctx;
   const { x, y, width: w, height: h } = cell;
-  if (cell.borders === undefined) {
-    doc.undash().lineWidth(1).strokeColor(DEFAULT_GRID_COLOR);
-    doc.rect(x + 0.5, y + 0.5, w, h).stroke();
-    return;
-  }
   const b = cell.borders;
+  if (b === undefined) return; // no lines: the helping grid of the screen isn't printed
   strokeCellEdge(ctx, b.top, x, y, x + w, y, 0, 1);
   strokeCellEdge(ctx, b.bottom, x, y + h, x + w, y + h, 0, -1);
   strokeCellEdge(ctx, b.left, x, y, x, y + h, 1, 0);

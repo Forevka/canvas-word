@@ -26,6 +26,7 @@ export * from "./model/merge";
 export * from "./model/sdt";
 export * from "./model/math";
 export * from "./model/tableGrid";
+export * from "./model/tableBorders";
 export { linesOf } from "./model/tableLines";
 export * from "./model/highlight";
 

@@ -73,7 +73,7 @@ import { downloadMedia, fetchChanges, loadCollabDocument, loadCollabReview, loca
 import { attachMentionAutocomplete } from "./review/mentions";
 import { showBusy } from "./app/busyOverlay";
 import { forgetPrinted, printPdf } from "./app/printPdf";
-import { showNotice } from "./app/notice";
+import { noticesOf } from "./app/notice";
 import { downloadBlob } from "./app/download";
 import { pageOfBlockMap } from "./recalc/recalcToc";
 import type { Version } from "./compare/openComparison";
@@ -158,7 +158,7 @@ import { setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd } f
 import { headingNumberingOf, isHiddenBookmark, listMarkers, shownSuggestions, suggestionCards } from "@cw/shared";
 import { defaultStylesheet, styleById, styleType, WORD_COMPAT } from "@cw/shared";
 import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
-import { blockById, containerListOf, locateParagraph } from "@cw/shared";
+import { blockById, containerListOf, locateParagraph, withTableLines } from "@cw/shared";
 import type { RowProps, TableBlock, TableCell } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import { readRecent, pushRecent } from "./ui/recentList";
@@ -256,6 +256,7 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
   // page-setup, the colour <input>) are tracked in `detachables` — destroy()
   // aborts the signal and removes them, so nothing leaks outside shell.root.
   const teardown = new AbortController();
+  const showNotice = noticesOf(teardown.signal);
   // This instance's dialogs/overlays and its Escape handling (never shared with
   // another editor on the page). Also decides which editor owns a page-level key.
   const surfaces = createSurfaceManager(shell.root, () => editor.focus());
@@ -5273,8 +5274,9 @@ if (toolbar) {
       const cell: TableCell | undefined = row?.cells[loc.ci];
       const rowCount = table.rows.length;
       const colCount = table.rows.reduce((m, r) => Math.max(m, r.cells.length), 0);
-      const hasBorders = !!table.defaultBorders ||
-        table.rows.some((r) => r.cells.some((c) => { const b = c.borders; return !!b && !!(b.top || b.bottom || b.left || b.right); }));
+      const lined = withTableLines(table);
+      const hasBorders = !!lined.defaultBorders?.top ||
+        lined.rows.some((r) => r.cells.some((c) => { const b = c.borders; return !!b && !!(b.top || b.bottom || b.left || b.right); }));
       const expanded = isExpanded("Table");
       const sec = insSection("Table", `${rowCount}×${colCount} · ${hasBorders ? "Grid" : "No borders"}`, expanded);
       if (!expanded) return;
