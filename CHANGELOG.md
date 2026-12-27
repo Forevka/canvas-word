@@ -330,7 +330,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   saving. Nor does one whose automatic space was changed here.
 - What Word reads in spite of its own schema is written as that says: one `w:rFonts` in a style, and the order in
   table styles, compatibility settings and bracketed equations.
-- The highlight of a character style shows in Word, too. It is written as shading: Word leaves out the other there.
+- The highlight of a character style shows in Word, too. It is written as shading: Word leaves out the other there. (In paragraph
+  styles and the document's defaults it does draw one.) A character style that has both looks as in Word, which draws the shading.
 - The page numbers in a table of contents stay those of Word when the file is saved, until something that moves them is
   written before them. Before, they became those of our pages. A table of contents that isn't filled yet stays one.
 - New documents open in today's Word, not in the compatibility mode of 2007. An opened file keeps the mode it has.

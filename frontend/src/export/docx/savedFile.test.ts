@@ -208,8 +208,8 @@ describe("what Word refused or showed otherwise", () => {
     });
   });
 
-  it("the switches for older versions, in their order", () => {
-    const settings = `<w:settings ${W}><w:compat><w:noLeading/><w:doNotUseHTMLParagraphAutoSpacing/><w:growAutofit/><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="12"/></w:compat></w:settings>`;
+  it.each(["", ' w:rsid="1"'])("the switches for older versions, in their order%s", (attribute) => {
+    const settings = `<w:settings ${W}><w:compat${attribute}><w:noLeading/><w:doNotUseHTMLParagraphAutoSpacing/><w:growAutofit/><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="12"/></w:compat></w:settings>`;
     const saved = again(withParts({ "word/settings.xml": settings }, [{ id: "rId1", type: REL_TYPES.settings, target: "settings.xml" }]));
     expect([...xmlOf(saved, "word/settings.xml").match(/<w:compat>.*<\/w:compat>/)![0].matchAll(/<(w:\w+)/g)].map((m) => m[1])).toEqual(["w:compat", "w:noLeading", "w:doNotUseHTMLParagraphAutoSpacing", "w:growAutofit", "w:compatSetting"]);
   });
