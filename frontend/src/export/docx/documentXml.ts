@@ -767,16 +767,6 @@ function rowPrXml(props: RowProps | undefined, gaps: Gaps): string {
   return pr.length > 0 ? el("w:trPr", undefined, pr.join("")) : "";
 }
 
-/** Whether a style of tables, or one that it is based on, has any lines. */
-function drawsLines(id: string | undefined, styles: Document["tableStyles"]): boolean {
-  const seen = new Set<string>();
-  for (let style = styles?.[id ?? ""]; style && !seen.has(style.id); style = styles?.[style.basedOn ?? ""]) {
-    seen.add(style.id);
-    if (style.carried?.["w:insideH"] || style.carried?.["w:insideV"] || Object.values(style.conds).some((c) => c.borders)) return true;
-  }
-  return false;
-}
-
 /** Build per-row cells, re-synthesizing the w:vMerge "continue" cells the
  *  importer dropped: a rowSpan=N owner needs N-1 continue cells stacked below it
  *  in the following rows. A continue cell carries the owner's gridSpan (so a
@@ -793,14 +783,12 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
   const widthAt = (col: number, span: number): number | undefined =>
     mode === "fixed" && !asRead ? widths.slice(col, col + span).reduce((a, b) => a + b, 0) : undefined;
 
-  // A cell's lines are all it has here. In Word it has those of the table or of its style where
-  // it says nothing.
-  const lined = drawsLines(table.styleId, ctx.citing.doc.tableStyles);
+  // A cell's lines are all it has here. In Word it has those of the table where it says nothing.
   const none = ({ borders }: TableCell, row: number, rows: number, col: number, span: number): Side[] => {
-    const of = table.defaultBorders ?? {};
-    if (!borders) return [];
+    const of = table.defaultBorders;
+    if (!borders || !of) return [];
     const theirs = { top: row === 0 ? of.top : of.insideH, bottom: row + rows >= table.rows.length ? of.bottom : of.insideH, left: col === 0 ? of.left : of.insideV, right: col + span >= colCount ? of.right : of.insideV };
-    return (["top", "left", "bottom", "right"] as const).filter((e) => !borders[e] && (lined || theirs[e]));
+    return (["top", "left", "bottom", "right"] as const).filter((e) => !borders[e] && theirs[e]);
   };
 
   // Active vertical merges, indexed by their START column (covered columns stay
