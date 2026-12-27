@@ -31,7 +31,7 @@ import { bandRefs, decodeLineNumbering, decodeParaProps, decodeRunProps, pageNum
 import { decodeTableIndent } from "./styles";
 import { DRAWING_NS, keepAnchor, parseAnchorProps } from "./anchor";
 import { formField, formKind } from "./formFields";
-import { attr, children, el, els, findDeep, numAttr, onOff, parseXml, rootEl, textOf, val, type XmlNode } from "./xml";
+import { attr, children, el, els, findDeep, isOff, numAttr, onOff, parseXml, rootEl, textOf, val, type XmlNode } from "./xml";
 import { CITED_ONLY } from "./sources";
 import { carriedGrid, tableSize } from "./tableWidth";
 import { ommlToMathml } from "../../mathml/fromOmml";
@@ -45,6 +45,8 @@ interface ParseCtx {
   warnings: WarningSink;
   /** Declared for the whole part. */
   namespaces: Namespaces;
+  /** In a note, until its number has come. */
+  awaitsNumber?: boolean;
   /** Header/footer mode: PAGE / NUMPAGES fields become live {page}/{pages}
    *  tokens (the layout substitutes them per page), and every other field is kept
    *  (keptField). In the body, fields keep their cached result text — a TOC's
@@ -440,6 +442,7 @@ function parseParagraph(p: XmlNode, ctx: ParseCtx): IRParagraph {
     } else letGo(field.kept, inlines, ctx);
   }
   goOn(field.forms, inlines, ctx);
+  if (field.forms.some((f) => tagLink(f.instr, inlines, f.start, ctx))) ctx.warnings.add("link-over-paragraphs", "A link that goes on over several paragraphs is only on the first.");
   ctx.currentBookmarks = null;
   ctx.currentMarkers = null;
   const para: IRParagraph = { kind: "paragraph", props, inlines };
@@ -655,6 +658,19 @@ function anchorFromInstr(instr: string): string | undefined {
   return m ? m[1]!.replace(/^"|"$/g, "") : undefined;
 }
 
+/** A link can be a field with its address: ` HYPERLINK "https://example.com" \l "place" `. Whether it is one. */
+function tagLink(instr: string, out: IRInline[], start: number | undefined, ctx: ParseCtx): boolean {
+  const { name, args } = parseFieldInstruction(instr);
+  if (ctx.fieldTokens || start === undefined || name !== "HYPERLINK" || !args[0] || args[0].startsWith("\\")) return false;
+  const place = args[args.findIndex((a) => /^\\l$/i.test(a)) + 1];
+  const linkUrl = args[0] + (place && place !== args[0] ? `#${place}` : "");
+  for (const x of out.slice(start)) {
+    if (x.kind !== "run" && x.kind !== "mathInline" && x.kind !== "mathPara") continue;
+    if (x.props?.linkRelId === undefined && x.props?.linkUrl === undefined) x.props = { ...x.props, linkUrl };
+  }
+  return true;
+}
+
 function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: FieldState): void {
   for (const node of nodes) {
     switch (node.tagName) {
@@ -705,7 +721,11 @@ function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: Fi
         const sdtId = `sdt${ctx.nextSdt.n++}`;
         ctx.sdts[sdtId] = props;
         ctx.inlineSdtStack.push(sdtId);
+        const start = out.length;
         walkInlines(children(content), out, ctx, field);
+        if (out.slice(start).every((x) => x.kind === "run" && !x.text && x.props.footnoteId === undefined && x.props.endnoteId === undefined)) {
+          out.splice(start, out.length, { kind: "run", text: " ", props: { ...firstRunProps(content), vanish: true }, sdtPath: [...ctx.inlineSdtStack], ...(field.resultFieldId ? { fieldId: field.resultFieldId } : {}) }); // see holdsEmptySdt
+        }
         ctx.inlineSdtStack.pop();
         break;
       }
@@ -724,8 +744,12 @@ function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: Fi
         if (merge ?? inline ?? kept) field.resultFieldId = merge ?? (inline ?? kept)!.id;
         const start = out.length;
         walkInlines(children(node), out, ctx, field); // cached result runs
-        if (merge) showMergeField(merge, out, start, firstRunProps(node), ctx);
+        if (merge) {
+          showMergeField(merge, out, start, firstRunProps(node), ctx);
+          spaceBefore(merge, out, start, ctx);
+        }
         if (kept) closeKept(kept, out, start, firstRunProps(node), ctx);
+        tagLink(instr, out, start, ctx);
         field.resultFieldId = outer;
         break;
       }
@@ -806,7 +830,8 @@ function firstRunProps(container: XmlNode): IRRunProps {
  *  and emit a break marker. */
 function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState): void {
   const rPr = el(r, "w:rPr");
-  const props = rPr ? decodeRunProps(rPr) : {};
+  const base = rPr ? decodeRunProps(rPr) : {};
+  let props = base;
   // Snapshot the open inline-control ancestry onto every run this w:r produces.
   const startIdx = out.length;
   const sdtPath = ctx.inlineSdtStack.length ? [...ctx.inlineSdtStack] : undefined;
@@ -823,6 +848,19 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
     }
     text = "";
   };
+  /** A note's number, or the mark of its own that the rest of the run is, up to another note or a page break. */
+  const noteMark = (note: Pick<IRRunProps, "footnoteId" | "endnoteId">, node: XmlNode, behind: XmlNode[]): void => {
+    const own = attr(node, "w:customMarkFollows");
+    const end = behind.findIndex((n) => /^w:(?:foot|end)noteReference$/.test(n.tagName) || startsPage(n));
+    const mark = behind.slice(0, end < 0 ? undefined : end);
+    const has = mark.some((n) => n.tagName === "w:sym" || (n.tagName === "w:t" && textOf(n).trim() !== ""));
+    if (own !== undefined && !isOff(own) && has) props = { ...base, ...note, noteMark: true };
+    else {
+      props = base;
+      out.push({ kind: "run", text: "", props: { ...base, ...note } });
+    }
+  };
+  const startsPage = (n: XmlNode): boolean => n.tagName === "w:br" && /^(?:page|column)$/.test(attr(n, "w:type") ?? "");
   const walkContent = (nodes: XmlNode[]): void => {
     for (const node of nodes) {
       switch (node.tagName) {
@@ -836,6 +874,7 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
           const brType = attr(node, "w:type");
           if (brType === "page" || brType === "column") {
             flush();
+            props = base;
             out.push({ kind: "break", [brType]: true });
           } else if (!field.suppressResult) text += "\v";
           break;
@@ -935,7 +974,7 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
           const fnId = attr(node, "w:id");
           if (fnId !== undefined) {
             flush();
-            out.push({ kind: "run", text: "", props: { ...props, footnoteId: fnId } });
+            noteMark({ footnoteId: fnId }, node, nodes.slice(nodes.indexOf(node) + 1));
           }
           break;
         }
@@ -944,13 +983,17 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
           const enId = attr(node, "w:id");
           if (enId !== undefined) {
             flush();
-            out.push({ kind: "run", text: "", props: { ...props, endnoteId: enId } });
+            noteMark({ endnoteId: enId }, node, nodes.slice(nodes.indexOf(node) + 1));
           }
           break;
         }
         case "w:footnoteRef":
         case "w:endnoteRef":
-          break; // the auto-number placeholder inside a note BODY — engine paints it
+          // The auto-number placeholder inside a note BODY — engine paints it, behind what stands before it here.
+          flush();
+          if (ctx.awaitsNumber) for (const x of out) if (x.kind === "run" && x.text) x.props = { ...x.props, noteMark: true };
+          ctx.awaitsNumber = false;
+          break;
         default:
           break; // w:rPr, w:lastRenderedPageBreak, …
       }
@@ -987,6 +1030,15 @@ function mergeField(instruction: string, ctx: ParseCtx): string | undefined {
   const id = `field${ctx.fieldTrack.next.n++}`;
   ctx.fieldTrack.registry[id] = { id, instruction, name: parsed.name, kind: "builtin", ...(spec ? { spec } : {}) };
   return id;
+}
+
+/** Word puts the space before a citation into it. What a citation says is worked out here, so that is text before it. */
+function spaceBefore(id: string, out: IRInline[], start: number, ctx: ParseCtx): void {
+  const first = out[start];
+  const space = first?.kind === "run" && ctx.fieldTrack.registry[id]!.spec?.type === "CITATION" ? /^\s+(?=\S)/.exec(first.text)?.[0] : undefined;
+  if (first?.kind !== "run" || space === undefined) return;
+  const { fieldId: _, ...text } = first;
+  out.splice(start, 1, { ...text, text: space }, { ...first, text: first.text.slice(space.length) });
 }
 
 /** A merge field, or a condition with one, that shows nothing yet shows its name. */
@@ -1109,7 +1161,10 @@ function handleFldChar(
         }
         const merge = field.separated ? field.resultFieldId : mergeField(field.instr, ctx);
         const start = field.separated ? field.resultStart! : out.length;
-        if (merge) showMergeField(merge, out, start, runProps, ctx);
+        if (merge) {
+          showMergeField(merge, out, start, runProps, ctx);
+          spaceBefore(merge, out, start, ctx);
+        }
         const button = /^\s*MACROBUTTON\s+\S+\s+(.*\S)/i.exec(field.instr)?.[1];
         if (out.length === start && !field.suppressResult && !merge) {
           if (button) out.push({ kind: "run", text: button, props: runProps });
@@ -1130,7 +1185,10 @@ function handleFldChar(
       }
       {
         const form = field.forms.pop();
-        if (form) closeForm(form, out, ctx, field);
+        if (form) {
+          tagLink(form.instr, out, form.start, ctx);
+          closeForm(form, out, ctx, field);
+        }
       }
       break;
   }
@@ -2300,6 +2358,7 @@ export function parseFootnotesXml(
     if (fnId === undefined) continue;
     const type = attr(note, "w:type"); // "separator" | "continuationSeparator" | …
     if (type) continue; // pseudo-notes, not real footnotes
+    ctx.awaitsNumber = true;
     out.set(fnId, walkStory(children(note), ctx));
   }
   return out;
@@ -2343,6 +2402,7 @@ export function parseEndnotesXml(
     if (enId === undefined) continue;
     const type = attr(note, "w:type"); // "separator" | "continuationSeparator" | …
     if (type) continue; // pseudo-notes, not real endnotes
+    ctx.awaitsNumber = true;
     out.set(enId, walkStory(children(note), ctx));
   }
   return out;

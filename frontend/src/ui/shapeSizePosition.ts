@@ -14,7 +14,7 @@ import { setShapeProps } from "../editor/commands";
 import { normalizeDeg } from "../input/objectController";
 import { createDialogShell } from "./dialogShell";
 import type { SurfaceManager } from "./surfaceManager";
-import { formatUnit, unitToPx, type LengthUnit } from "./units";
+import { formatUnit, lengthUnit, parseLength, setLengthUnit, type LengthUnit } from "./units";
 
 /** The slice of the editor the dialog needs (the full Editor satisfies it). */
 export interface ShapeSizePositionEditor {
@@ -105,7 +105,7 @@ export function showShapeSizePosition(opts: ShapeSizePositionOptions): ShapeSize
   const shapeId = shape.id;
   const anchored = !!shape.anchor;
 
-  let unit: LengthUnit = "in";
+  let unit: LengthUnit = lengthUnit();
   const numFields: NumField[] = [];
   const makeNum = (px0: number, min = 0, disabled = false): NumField => {
     let px = px0;
@@ -115,8 +115,8 @@ export function showShapeSizePosition(opts: ShapeSizePositionOptions): ShapeSize
     input.value = formatUnit(px, unit);
     input.disabled = disabled;
     input.addEventListener("input", () => {
-      const v = Number(input.value);
-      if (Number.isFinite(v)) px = Math.max(min, unitToPx(v, unit));
+      const v = parseLength(input.value, unit);
+      if (v !== undefined) px = Math.max(min, v);
     });
     const nf: NumField = {
       input,
@@ -133,6 +133,7 @@ export function showShapeSizePosition(opts: ShapeSizePositionOptions): ShapeSize
   const unitWrap = el("div", "cw-sp-unit");
   const unitSel = el("select");
   unitSel.append(option("in", "inches"), option("cm", "cm"));
+  unitSel.value = unit;
   unitWrap.append(el("span", undefined, "Units"), unitSel);
 
   const shell = createDialogShell({
@@ -175,6 +176,7 @@ export function showShapeSizePosition(opts: ShapeSizePositionOptions): ShapeSize
   // ---- unit toggle ----------------------------------------------------------
   unitSel.addEventListener("change", () => {
     unit = unitSel.value as LengthUnit;
+    setLengthUnit(unit);
     for (const nf of numFields) nf.refreshUnit();
   });
 

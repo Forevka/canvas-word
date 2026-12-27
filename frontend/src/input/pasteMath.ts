@@ -39,10 +39,13 @@ function plainOmml(n: TNode, inRun = false): (TNode | string)[] {
 
 /** What Word puts in a comment for itself; for others a picture of it follows. */
 export function fromWord(comment: string): MathEquation | null {
-  const [xml, tag] = /<m:(oMathPara|oMath)\b[^]*<\/m:\1>/.exec(comment) ?? [];
-  if (!xml) return null;
+  const begin = /<m:(oMathPara|oMath)\b/.exec(comment);
+  if (!begin) return null;
+  const [tag, close] = [begin[1], `</m:${begin[1]}>`];
+  const end = comment.lastIndexOf(close);
+  if (end < begin.index) return null;
   try {
-    const found = parse(xml, { keepWhitespace: true, decodeEntities: true }).filter(isElementNode)[0];
+    const found = parse(comment.slice(begin.index, end + close.length), { keepWhitespace: true, decodeEntities: true }).filter(isElementNode)[0];
     const [math] = found ? plainOmml(found) : [];
     return math && typeof math !== "string" ? filled(ommlToMathml(math), tag === "oMathPara") : null;
   } catch {

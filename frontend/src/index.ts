@@ -2,6 +2,7 @@
 // One-way data flow: input -> command -> transaction -> applyOp* -> new state
 // -> incremental layout -> paint + caret + proxy reposition (same frame).
 
+import { ownLocale } from "./ui/dateForms";
 import { namesEastAsianFont } from "./fonts/naturalHeights";
 import { describeCaretMove, type CaretPlace } from "./a11y/caret";
 import { createSpelling, withoutDeleted, type SpellcheckOptions, type Word } from "./spellcheck/spellcheck";
@@ -188,6 +189,7 @@ import {
   setTablePropsAtSelectionCmd,
   besideFormChoice,
   keepingFormField,
+  overPlaceholder,
   selectedFormField,
   splitAtFormField,
 } from "./editor/commands";
@@ -2489,7 +2491,7 @@ export function createEditor(
   };
 
   const dispatch = (cmd: Command): void => {
-    const trn = cmd(state());
+    const trn = overPlaceholder(cmd)(state());
     if (trn) commit(trn);
   };
 
@@ -3113,12 +3115,12 @@ export function createEditor(
     onInsertText: (text) => insertWithAutoCorrect(text),
     onDeleteBackward: (by) => {
       if (sdtBlocksEdit()) return;
-      dispatch(keepingFormField(deleteBackward(by)));
+      dispatch(keepingFormField(deleteBackward(by), mode === "suggest"));
       followCaret(); // it may stay where it is, as after Delete
     },
     onDeleteForward: (by) => {
       if (sdtBlocksEdit()) return;
-      dispatch(keepingFormField(deleteForward(by)));
+      dispatch(keepingFormField(deleteForward(by), mode === "suggest"));
       followCaret();
     },
     onSplitParagraph: () => {
@@ -3167,7 +3169,7 @@ export function createEditor(
     isSnapToGrid: () => paint.getSnapToGrid(),
     focusProxy: () => proxy.focus(),
     onDeleteSelection: () => {
-      dispatch(keepingFormField(deleteBackward()));
+      dispatch(keepingFormField(deleteBackward(), mode === "suggest"));
       followCaret();
     },
     getStory: () => activeStory,
@@ -4217,7 +4219,7 @@ export function createEditor(
             baseStyle: caretStyle(focus),
             references: features.on("captions"),
             onApply: (s) => {
-              const insert = (): void => dispatch(insertFieldCmd(s, crossRefResolvers()));
+              const insert = (): void => dispatch(insertFieldCmd(s, crossRefResolvers(), s.type === "DATE" ? ownLocale() : undefined));
               if (isReference(s.type)) features.using("captions", () => doc, insert);
               else insert();
             },
