@@ -5,7 +5,7 @@ import { textOfRuns } from "../model/text";
 import type { UserInfo } from "../change";
 import type { ReviewLayer, StructuralChange, Suggestion } from "./model";
 import { emptyReview } from "./model";
-import { acceptSuggestion, rejectSuggestion, rejectAllSuggestions } from "./resolve";
+import { acceptSuggestion, rejectSuggestion, rejectAllSuggestions, shownSuggestions } from "./resolve";
 
 const section = (): SectionProps => ({ pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } });
 const CHAR = { fontFamily: "Georgia", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000" };
@@ -39,6 +39,19 @@ describe("resolve — text in a block that comes back as it was", () => {
     const { ops, reviewOps } = rejectAllSuggestions(doc, review);
     expect(bodyText(applyAll(doc, ops))).toEqual(["cell11 text"]);
     expect(reviewOps).toHaveLength(3);
+  });
+});
+
+describe("the suggestions to show", () => {
+  it("are found by going through the document once, however many there are", () => {
+    let read = 0;
+    const counted = Object.defineProperty(para("p", "text"), "id", { enumerable: true, get: () => (read++, "p") });
+    const names = Array.from({ length: 50 }, (_, i) => `n${i}`);
+    const doc = docOf(counted, ...names.slice(1).map((id) => para(id, id)));
+    const suggestions = names.flatMap((id) => trackStructural(docOf(para("p", "text")), { type: "splitParagraph", at: { blockId: "p", offset: 2 }, newBlockId: id }, id, id).review.suggestions);
+    // The first one's paragraph is gone.
+    expect(shownSuggestions(doc, { ...emptyReview("d"), suggestions }).map((s) => s.id)).toEqual(names.slice(1));
+    expect(read).toBe(1);
   });
 });
 
