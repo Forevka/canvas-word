@@ -33,9 +33,9 @@ function ensureHost(): HTMLDivElement {
 /** Show a toast that auto-dismisses after `timeoutMs` (0 = sticky until clicked).
  *  `keep` is something of the user's that is nowhere else now: it is shown, with buttons
  *  to copy it and to close the toast, which a click elsewhere doesn't do then. The first
- *  of the two calls `onSettled`.
+ *  of the two calls `onSettled`. Or it is what can be done about it, by the labels of the buttons.
  *  Returns a dismiss function. */
-export function showNotice(message: string, kind: NoticeKind = "warning", timeoutMs = 8000, keep?: string, onSettled?: () => void): () => void {
+export function showNotice(message: string, kind: NoticeKind = "warning", timeoutMs = 8000, keep?: string | Record<string, () => void>, onSettled?: () => void): () => void {
   const c = COLORS[kind];
   const card = document.createElement("div");
   Object.assign(card.style, {
@@ -79,10 +79,25 @@ export function showNotice(message: string, kind: NoticeKind = "warning", timeou
     }
   };
   if (keep === undefined) card.addEventListener("click", dismiss);
-  else text.append(...keptText(keep, () => (onSettled?.(), dismiss()), onSettled));
+  else if (typeof keep === "string") text.append(...keptText(keep, () => (onSettled?.(), dismiss()), onSettled));
+  else {
+    const row = document.createElement("div");
+    row.style.marginTop = "8px";
+    row.append(...Object.entries(keep).map(([label, run]) => button(label, run)));
+    text.append(row);
+  }
   if (timeoutMs > 0) setTimeout(dismiss, timeoutMs);
   return dismiss;
 }
+
+const button = (label: string, onClick: () => void): HTMLButtonElement => {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = label;
+  b.style.cssText = "font:inherit;color:inherit;background:transparent;border:1px solid #6b7486;border-radius:4px;padding:3px 10px;margin-right:8px;cursor:pointer;";
+  b.addEventListener("click", onClick);
+  return b;
+};
 
 function keptText(kept: string, close: () => void, onCopied?: () => void): HTMLElement[] {
   const quote = document.createElement("div");
@@ -98,14 +113,6 @@ function keptText(kept: string, close: () => void, onCopied?: () => void): HTMLE
     background: "rgba(255,255,255,0.08)",
     borderRadius: "4px",
   } satisfies Partial<CSSStyleDeclaration>);
-  const button = (label: string, onClick: () => void): HTMLButtonElement => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.textContent = label;
-    b.style.cssText = "font:inherit;color:inherit;background:transparent;border:1px solid #6b7486;border-radius:4px;padding:3px 10px;margin-right:8px;cursor:pointer;";
-    b.addEventListener("click", onClick);
-    return b;
-  };
   const copy = button("Copy text", () => {
     // Not every page may use the clipboard; selected, the text is one key away.
     const select = (): void => getSelection()?.selectAllChildren(quote);

@@ -1150,7 +1150,8 @@ const OBJECTS: Record<string, string> = { chart: "Chart", chartex: "Chart", diag
 function standalone(node: XmlNode, namespaces: Namespaces): string | undefined {
   const found = xmlOf(node, new Set([...DRAWING_NS, ...namespaces.keys()]));
   const needed = found ? [...namespaces].filter(([prefix]) => !DRAWING_NS.has(prefix) && new RegExp(`[<\\s]${prefix.replace(/[.-]/g, "\\$&")}:`).test(found)) : [];
-  return found?.replace(`<${node.tagName}`, `<${node.tagName}${needed.map(([prefix, uri]) => ` xmlns:${prefix}="${uri.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"`).join("")}`);
+  // A function: in a replacement string a "$" of the document would be read as a pattern.
+  return found?.replace(`<${node.tagName}`, () => `<${node.tagName}${needed.map(([prefix, uri]) => ` xmlns:${prefix}="${uri.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"`).join("")}`);
 }
 
 /** The program of an object by its ProgID, such as Equation.DSMT4. */

@@ -356,15 +356,23 @@ function bibliographyXml(block: CustomBlock, ctx: PartCtx): string {
 
 export const CONTROL_OPENED = ["control-as-rich-text", "Content controls that hold more than Word allows in their kind, such as several paragraphs in one for plain text, were written as rich text."] as const;
 
+/** Whether a bookmark ends behind some of the text of `content`, wherever it began. One that only
+ *  starts there, or ends before all the text, is fine (measured in Word). Those of _cwrev are ours
+ *  alone: they stand for changes, and go again. */
+function endsBookmarkBehindText(content: string): boolean {
+  const text = content.search(/<w:r[ >/]/);
+  if (text < 0) return false;
+  const standIns = new Set([...content.matchAll(/<w:bookmarkStart w:id="(\d+)" w:name="_cwrev/g)].map((m) => m[1]));
+  return [...content.slice(text).matchAll(/<w:bookmarkEnd w:id="(\d+)"/g)].some((m) => !standIns.has(m[1]));
+}
+
 /** Word doesn't open a file in which a control for a line of text, a choice, a date or a box to
  *  tick, or one bound to data, holds more than that (measured in Word, as is what counts as more).
  *  Such a control is written as one for any content. While it shows its placeholder it may hold anything. */
 function controlXml(props: SdtProps | undefined, content: string, ctx: PartCtx): string {
   if (props && (props.type !== "richText" || props.carried?.["w:dataBinding"]) && !props.placeholder) {
     const more = props.type === "checkbox" ? /<w:(?:sdt|drawing|pict|object|footnoteReference|endnoteReference)\b/ : /<w:(?:sdt|drawing|pict|object|footnoteReference|endnoteReference|hyperlink|fldSimple|fldChar|sym|ptab)\b|<m:oMath/;
-    // A bookmark around some of its text, but none of ours: those stand for changes, and go again.
-    const marked = /<w:bookmarkStart (?![^>]*w:name="_cwrev)[^>]*>(?!<w:bookmarkEnd )/;
-    if (more.test(content) || marked.test(content) || (content.match(/<w:p[ >/]/g)?.length ?? 0) > 1) {
+    if (more.test(content) || endsBookmarkBehindText(content) || (content.match(/<w:p[ >/]/g)?.length ?? 0) > 1) {
       const { "w:dataBinding": _, ...carried } = props.carried ?? {};
       props = { ...props, type: "richText", carried };
       ctx.warn(...CONTROL_OPENED);

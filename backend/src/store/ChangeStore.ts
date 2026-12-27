@@ -8,7 +8,7 @@
 // The interface is narrow so the Postgres impl below can later be swapped for a
 // different store without touching the server.
 
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { PROTOCOL_VERSION, SNAPSHOT_VERSION, transformOps, type Change, type Op, type ReviewLayer, type ReviewOpEnvelope, type SerializedDocument, type UserInfo } from "@cw/shared";
 import type { ResolvedFontsConfig } from "@forevka/wordcanvas/export";
 import { mediaKey, type MediaStorage } from "../media/MediaStorage";
@@ -313,6 +313,16 @@ export interface ChangeStore {
   /** Append a change: assign the next canonical seq, bump head_version, return
    *  the change with its seq. Idempotent on change.id (re-submits are no-ops). */
   appendChange(docId: string, change: Change): Promise<Change>;
+  /** Append a change together with what it does to comments and suggestions, and name the
+   *  version before it, unless that has a name already: all of it or nothing. `before` is the
+   *  id of that named version. Null, and nothing is stored, if there is a newer version than
+   *  the one the change was made on, or a review op after `seen`. */
+  appendWithReview(
+    docId: string, change: Change, review: ReviewOpEnvelope[], seen: number, keep: { name: string; createdBy?: string },
+  ): Promise<{ change: Change; before: string } | null>;
+  /** Do something while no other process can store an edit, a comment or a suggestion in the
+   *  document. Only `appendWithReview` of the store that `work` is given can. */
+  held<T>(docId: string, work: (store: ChangeStore) => Promise<T>): Promise<T>;
   /** Latest version (number of accepted changes), or null if no such document. */
   getHead(docId: string): Promise<number | null>;
   /** Upsert a caller-supplied user (id + names) for attribution. */
@@ -337,8 +347,9 @@ export interface ChangeStore {
   /** Append a review op to the document's review log (separate from changes).
    *  Idempotent on env.id: false means it was stored before. With `seen`, the serial of the
    *  last one the caller knows of, null means that there are newer ones, and that it was not
-   *  stored: another process may just have deleted the thread that this one replies to. */
-  appendReviewOp(docId: string, env: ReviewOpEnvelope, seen?: number): Promise<boolean | null>;
+   *  stored: another process may just have deleted the thread that this one replies to. With
+   *  `head` the same goes for a version restored since that one. */
+  appendReviewOp(docId: string, env: ReviewOpEnvelope, seen?: number, head?: number): Promise<boolean | null>;
   /** The review op log in append order — fold through applyReviewOp to rebuild
    *  the overlay (a late joiner then fast-forwards anchors to head). `after` skips
    *  the ones up to that serial. */
@@ -356,6 +367,9 @@ export interface ChangeStore {
   // ---- named versions -------------------------------------------------------
   /** Newest first. */
   listVersions(docId: string): Promise<VersionRecord[]>;
+  /** A named version, with the serial of the last review op there was when it was named, or
+   *  null if the document has none of that id and number. */
+  getNamedVersion(docId: string, id: string, version: number): Promise<{ name: string; lastOp: number } | null>;
   createVersion(docId: string, input: { version: number; name: string; createdBy?: string }): Promise<VersionRecord>;
 }
 
@@ -370,6 +384,10 @@ export interface PgStoreOptions {
   media?: MediaStorage;
 }
 
+/** For a connection that is lost while nothing is asked of it. Without this the process would
+ *  end; the next query says it too. */
+const lost = (): void => {};
+
 export class PgChangeStore implements ChangeStore {
   private readonly namespace: string;
   private readonly media: MediaStorage | undefined;
@@ -377,6 +395,8 @@ export class PgChangeStore implements ChangeStore {
   constructor(
     private readonly pool: Pool,
     opts: PgStoreOptions = {},
+    /** The connection that holds a document, in `held`. */
+    private readonly holder?: PoolClient,
   ) {
     this.namespace = opts.namespace ?? DEFAULT_NAMESPACE;
     this.media = opts.media;
@@ -497,30 +517,99 @@ export class PgChangeStore implements ChangeStore {
         ops = withStored(() => transformOps(change.ops, against, "right"), () => transformOps(change.ops, change.ops, "right"));
       }
 
-      await client.query(
-        `INSERT INTO changes (doc_id, ${CHANGE_COLS})
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-        [
-          docId,
-          seq,
-          change.id,
-          change.baseVersion,
-          change.siteId,
-          change.userId ?? null,
-          change.origin,
-          change.ts,
-          toJson(ops),
-          change.selectionAfter != null ? toJson(change.selectionAfter) : null,
-        ],
-      );
-      await client.query("UPDATE documents SET head_version = $1, updated_at = now() WHERE id = $2", [seq + 1, docId]);
+      const stored = { ...change, ops, seq };
+      await this.insertChange(client, docId, stored);
       await client.query("COMMIT");
-      return { ...change, ops, seq };
+      return stored;
     } catch (e) {
       await client.query("ROLLBACK");
       throw e;
     } finally {
       client.release();
+    }
+  }
+
+  private async insertChange(client: PoolClient, docId: string, change: Change & { seq: number }): Promise<void> {
+    await client.query(
+      `INSERT INTO changes (doc_id, ${CHANGE_COLS})
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      [
+        docId,
+        change.seq,
+        change.id,
+        change.baseVersion,
+        change.siteId,
+        change.userId ?? null,
+        change.origin,
+        change.ts,
+        toJson(change.ops),
+        change.selectionAfter != null ? toJson(change.selectionAfter) : null,
+      ],
+    );
+    await client.query("UPDATE documents SET head_version = $1, updated_at = now() WHERE id = $2", [change.seq + 1, docId]);
+  }
+
+  async appendWithReview(
+    docId: string, change: Change, review: ReviewOpEnvelope[], seen: number, keep: { name: string; createdBy?: string },
+  ): Promise<{ change: Change; before: string } | null> {
+    const append = async (client: PoolClient): Promise<{ change: Change; before: string } | null> => {
+      const doc = await client.query<{ head_version: string }>(
+        "SELECT head_version FROM documents WHERE id = $1 AND namespace = $2 AND deleted_at IS NULL FOR UPDATE",
+        [docId, this.namespace],
+      );
+      if (!doc.rows[0]) throw new RefusedError(404, "document not found");
+      const seq = Number(doc.rows[0].head_version);
+      const newer = await client.query("SELECT 1 FROM review_ops WHERE doc_id = $1 AND id > $2 LIMIT 1", [docId, seen]);
+      if (seq !== change.baseVersion || newer.rows.length > 0) return null;
+      const named = await client.query<{ id: string }>("SELECT id FROM document_versions WHERE doc_id = $1 AND version = $2 AND last_op = $3 LIMIT 1", [docId, seq, seen]);
+      const kept = named.rows[0] ?? (await client.query<{ id: string }>(
+        "INSERT INTO document_versions (doc_id, version, name, created_by, last_op) VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        [docId, seq, keep.name, keep.createdBy ?? null, seen],
+      )).rows[0]!;
+      const stored = { ...change, seq };
+      await this.insertChange(client, docId, stored);
+      await client.query(
+        `INSERT INTO review_ops (doc_id, op, depends_on_seq, author_id, op_id)
+         SELECT $1, e->'op', (e->>'dependsOnSeq')::bigint, e->'author'->>'id', e->>'id' FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS t(e, n) ORDER BY n`,
+        [docId, toJson(review)],
+      );
+      return { change: stored, before: kept.id };
+    };
+    return this.holder ? append(this.holder) : this.transaction(append);
+  }
+
+  async held<T>(docId: string, work: (store: ChangeStore) => Promise<T>): Promise<T> {
+    // For all that `work` does besides. Taken before the row is locked: those who wait for the
+    // row then could have every other connection, and would never give one back.
+    const own = await this.pool.connect();
+    own.on("error", lost);
+    try {
+      return await this.transaction(async (client) => {
+        // Not FOR UPDATE: what refers to the document, such as a checkpoint, can still be stored.
+        await client.query("SELECT 1 FROM documents WHERE id = $1 AND namespace = $2 FOR NO KEY UPDATE", [docId, this.namespace]);
+        const only = { query: own.query.bind(own), connect: () => Promise.reject(new Error("no further connection while a document is held")) } as unknown as Pool;
+        return work(new PgChangeStore(only, { namespace: this.namespace, ...(this.media ? { media: this.media } : {}) }, client));
+      });
+    } finally {
+      own.release();
+      own.off("error", lost);
+    }
+  }
+
+  private async transaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    client.on("error", lost);
+    try {
+      await client.query("BEGIN");
+      const result = await work(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (e) {
+      await client.query("ROLLBACK");
+      throw e;
+    } finally {
+      client.release();
+      client.off("error", lost);
     }
   }
 
@@ -679,7 +768,7 @@ export class PgChangeStore implements ChangeStore {
     return { documents: Number(r.documents), mediaBytes: Number(r.media), contentBytes: Number(r.content) };
   }
 
-  async appendReviewOp(docId: string, env: ReviewOpEnvelope, seen?: number): Promise<boolean | null> {
+  async appendReviewOp(docId: string, env: ReviewOpEnvelope, seen?: number, head?: number): Promise<boolean | null> {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
@@ -696,6 +785,13 @@ export class PgChangeStore implements ChangeStore {
       if (seen !== undefined && res.rows[0]) {
         const newer = await client.query("SELECT 1 FROM review_ops WHERE doc_id = $1 AND id > $2 AND id < $3 LIMIT 1", [docId, seen, res.rows[0].id]);
         if (newer.rows.length > 0) {
+          await client.query("ROLLBACK");
+          return null;
+        }
+      }
+      if (head !== undefined && res.rows[0]) {
+        const restored = await client.query("SELECT 1 FROM changes WHERE doc_id = $1 AND seq >= $2 AND site_id = 'server' LIMIT 1", [docId, head]);
+        if (restored.rows.length > 0) {
           await client.query("ROLLBACK");
           return null;
         }
@@ -796,11 +892,21 @@ export class PgChangeStore implements ChangeStore {
     return res.rows.map(rowToVersion);
   }
 
+  async getNamedVersion(docId: string, id: string, version: number): Promise<{ name: string; lastOp: number } | null> {
+    const res = await this.pool.query<{ name: string; last_op: string }>(
+      `SELECT v.name, coalesce(v.last_op, (SELECT max(r.id) FROM review_ops r WHERE r.doc_id = v.doc_id AND r.created_at <= v.created_at), 0) AS last_op
+         FROM document_versions v JOIN documents d ON d.id = v.doc_id
+        WHERE v.doc_id = $1 AND d.namespace = $2 AND v.id = $3 AND v.version = $4`,
+      [docId, this.namespace, id, version],
+    );
+    return res.rows[0] ? { name: res.rows[0].name, lastOp: Number(res.rows[0].last_op) } : null;
+  }
+
   async createVersion(docId: string, input: { version: number; name: string; createdBy?: string }): Promise<VersionRecord> {
     const res = await this.pool.query<VersionRow>(
       `WITH v AS (
-         INSERT INTO document_versions (doc_id, version, name, created_by)
-         SELECT id, $3, $4, $5 FROM documents WHERE id = $1 AND namespace = $2 RETURNING *)
+         INSERT INTO document_versions (doc_id, version, name, created_by, last_op)
+         SELECT id, $3, $4, $5, coalesce((SELECT max(r.id) FROM review_ops r WHERE r.doc_id = documents.id), 0) FROM documents WHERE id = $1 AND namespace = $2 RETURNING *)
        SELECT ${VERSION_COLS} FROM v LEFT JOIN users u ON u.id = v.created_by AND u.namespace = $2`,
       [docId, this.namespace, input.version, input.name, input.createdBy ?? null],
     );

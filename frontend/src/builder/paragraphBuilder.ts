@@ -53,8 +53,8 @@ export interface IndentOptions {
  *  sdtPath/runBorder compare by reference — builder-authored neighbors share
  *  them via the charPatch spread, and a content-equal-but-distinct object just
  *  skips the merge, which is harmless). Deliberately STRICTER than the editor's
- *  styleEq, which skips fields (charStyleId, rtl, endnoteRef, theme metadata)
- *  that must still keep author-time runs apart. */
+ *  styleEq, which looks into borders and languages and takes an absent flag for an
+ *  off one where Word does. */
 function identicalStyles(a: CharStyle, b: CharStyle): boolean {
   const ka = Object.keys(a);
   if (ka.length !== Object.keys(b).length) return false;

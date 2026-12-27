@@ -1223,6 +1223,8 @@ function paragraphLevels(p: Paragraph): Int8Array | null {
   return levels;
 }
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
 /** Split a fragment whose model range spans more than one embedding level into
  *  per-level sub-fragments (each becomes a single-direction fillText). Skips the
  *  collapsed-whitespace case (offsetMap present), tagging the whole fragment with
@@ -1233,6 +1235,8 @@ function splitFragByLevel(rf: RawFrag, levels: Int8Array): RawFrag[] {
   const s = frag.startOffset;
   const e = frag.endOffset;
   const startLevel = levels[s] ?? 0;
+  const hang = rf.spaces < countSpaces(frag.text) ? frag.text.length - frag.text.trimEnd().length : 0;
+  if (hang) frag.hang = hang;
   // Keep collapsed-whitespace fragments and field results (PAGE/{page} tokens are
   // resolved as ONE fragment by a later post-pass — splitting "{page}" across the
   // brace/letter level boundary would stop the token from ever matching) atomic.
@@ -1249,17 +1253,20 @@ function splitFragByLevel(rf: RawFrag, levels: Int8Array): RawFrag[] {
   }
   bounds.push(e - s);
   const font = charStyleToFont(frag.style);
-  const fullW = measureTextWidth(frag.text, font) || frag.width;
+  // Letter spacing is counted per character, as pretext does; the measure alone omits it.
+  const spacing = frag.style.letterSpacingPx ?? 0;
+  const natural = (text: string): number => measureTextWidth(text, font) + (spacing && spacing * [...graphemes.segment(text)].length);
+  const shown = frag.text.length - hang;
+  const fullW = natural(frag.text.slice(0, shown)) || frag.width;
   const out: RawFrag[] = [];
   let spaces = rf.spaces;
   for (let k = 0; k < bounds.length - 1; k++) {
     const a = bounds[k]!;
     const b = bounds[k + 1]!;
     const sub = frag.text.slice(a, b);
-    // Proportional width keeps the sub-pieces summing to the fragment's measured
-    // width (pretext's occupiedWidth includes letter-spacing this measure omits).
+    // Proportional width keeps the sub-pieces summing to the fragment's measured width.
     // Guard fullW===0 (zero-width control/combining runs) so we never emit NaN.
-    const w = fullW > 0 ? (measureTextWidth(sub, font) / fullW) * frag.width : 0;
+    const w = fullW > 0 ? (natural(frag.text.slice(a, Math.min(b, shown))) / fullW) * frag.width : 0;
     const own = Math.min(spaces, countSpaces(sub));
     spaces -= own;
     out.push({
@@ -1273,6 +1280,7 @@ function splitFragByLevel(rf: RawFrag, levels: Int8Array): RawFrag[] {
         endOffset: s + b,
         width: w,
         level: levels[s + a] ?? startLevel,
+        ...(hang ? { hang: Math.max(0, b - Math.max(a, shown)) } : {}),
       },
     });
   }
@@ -1281,17 +1289,35 @@ function splitFragByLevel(rf: RawFrag, levels: Int8Array): RawFrag[] {
 
 /** Reorder a line's fragments into VISUAL (left-to-right) order per UAX#9 L2 and
  *  rebuild their line-local x. Returns the reordered frags and the new line width.
- *  Pure-LTR lines never reach here (paragraphLevels returns null). */
+ *  Pure-LTR lines never reach here (paragraphLevels returns null). The space before
+ *  a fragment is ordered as a character of its own, with its own level: reordered,
+ *  it needn't be to that fragment's left. */
 function bidiReorderLine(frags: RawFrag[], levels: Int8Array): { frags: RawFrag[]; width: number } {
-  const split: RawFrag[] = [];
-  for (const rf of frags) split.push(...splitFragByLevel(rf, levels));
-  const order = visualOrder(split.map((rf) => rf.frag.level ?? 0));
-  const visual = order.map((i) => split[i]!);
+  const items: { level: number; rf?: RawFrag; gap: number }[] = [];
+  for (const whole of frags) {
+    for (const rf of splitFragByLevel(whole, levels)) {
+      if (rf.gap > 0) items.push({ level: levels[rf.frag.startOffset - 1] ?? 0, gap: rf.gap });
+      items.push({ level: rf.frag.level ?? 0, rf, gap: 0 });
+    }
+  }
+  const visual: RawFrag[] = [];
   let x = 0;
-  for (const rf of visual) {
-    x += rf.gap;
+  let gap = 0;
+  for (const i of visualOrder(items.map((item) => item.level))) {
+    const item = items[i]!;
+    const rf = item.rf;
+    if (!rf) {
+      gap += item.gap;
+      x += item.gap;
+      continue;
+    }
+    // From here on the gap is the one to the fragment's left, as justifying needs it.
+    rf.gap = gap;
+    rf.hadGap = gap > 0;
+    gap = 0;
     rf.frag.x = x;
     x += rf.frag.width;
+    visual.push(rf);
   }
   return { frags: visual, width: x };
 }
@@ -3487,7 +3513,12 @@ function blockTexts(blocks: Block[]): string[] {
     for (const b of bs) {
       if (b.kind === "paragraph") for (const r of b.runs) out.push(r.text);
       else if (b.kind === "table") for (const row of b.rows) for (const cell of row.cells) visit(cell.blocks);
+      else if (b.kind === "shape") visitShape(b);
     }
+  };
+  const visitShape = (s: ShapeBlock): void => {
+    if (s.text) visit(s.text.blocks);
+    for (const child of s.group?.children ?? []) visitShape(child.shape);
   };
   visit(blocks);
   return out;
@@ -3506,14 +3537,22 @@ function substituteBlock(b: Block, page: PageNumber, pages: number, sectionPages
       runs: p.runs.map((r) => ({ ...r, text: substituteTokens(r.style.fieldId ? fullPageToken(r.text, fields?.[r.style.fieldId]?.spec) : r.text, page, pages, sectionPages) })),
     };
   };
+  const sub = (inner: Block): Block => substituteBlock(inner, page, pages, sectionPages, fields);
+  // The text of a text box is on the page as much as the text around it.
+  const subShape = (s: ShapeBlock): ShapeBlock => ({
+    ...s,
+    ...(s.text ? { text: { ...s.text, blocks: s.text.blocks.map(sub) as Paragraph[] } } : {}),
+    ...(s.group ? { group: { ...s.group, children: s.group.children.map((c) => ({ ...c, shape: subShape(c.shape) })) } } : {}),
+  });
   if (b.kind === "paragraph") return subPara(b);
+  if (b.kind === "shape") return subShape(b);
   if (b.kind === "table") {
     return {
       ...b,
       rows: b.rows.map((row) => ({
         cells: row.cells.map((cell) => ({
           ...cell,
-          blocks: cell.blocks.map((cb) => (cb.kind === "paragraph" ? subPara(cb) : cb)),
+          blocks: cell.blocks.map(sub),
         })),
       })),
     };

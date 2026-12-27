@@ -1,6 +1,7 @@
 import { bakeReview, rejectSuggestion, acceptSuggestion, shownSuggestions, applyOp, applyReviewOp, parseReview, rebaseReview, serializeReview, textOfRuns, type Block, type Document, type Paragraph, type ReviewLayer } from "@cw/shared";
 import { describe, expect, it } from "vitest";
 import { documentXml, makeDocx, CONTENT_TYPES_XML, relsXml } from "../../import/docx/fixture";
+import { runExport } from "./exportReview";
 import { runImport } from "./importReview";
 import { box, by, CASES, del, ins, MARK_DEL, MARK_INS, p, r, row, table, wordText } from "./word";
 
@@ -68,6 +69,22 @@ describe("tracked changes from Word", () => {
     }
     // Only what it shows was changed, or something in front of it.
     expect(open(p(ins("a") + begin + char("separate") + del("old") + ins("new") + char("end"))).warnings).toEqual([]);
+  });
+
+  it.each(["PAGE", "NUMPAGES"])("have a %s field that came or went without a warning, also in the file that we save", async (code) => {
+    const char = (type: string): string => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+    const [begin, separate, end] = [`${char("begin")}<w:r><w:instrText xml:space="preserve"> ${code} </w:instrText></w:r>`, char("separate"), char("end")];
+    for (const change of [added, removed]) {
+      let bytes = makeDocx({ "[Content_Types].xml": CONTENT_TYPES_XML, "word/document.xml": documentXml(p(r("a ") + change(begin + separate + r("1") + end) + r(" z"))) });
+      for (let i = 0; i < 3; i++) {
+        const { doc, review, warnings } = runImport(bytes, undefined, { tracked: true });
+        expect([review!.suggestions.map((s) => s.kind), warnings]).toEqual([[change === added ? "insert" : "delete"], []]);
+        bytes = (await runExport(doc, "docx", {}, undefined, undefined, review)).bytes;
+      }
+      // Not where what it shows, or would show, wasn't changed.
+      expect(open(p(change(begin) + separate + r("1") + change(end))).warnings).toEqual(["review-fields"]);
+      expect(open(p(change(begin) + separate + change(end))).warnings).toEqual(["review-fields"]);
+    }
   });
 
   it("keep both of two comments with the same id, which only a damaged file has", () => {

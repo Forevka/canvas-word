@@ -3,6 +3,7 @@ import { describe, it, expect } from "vitest";
 import { blankDocument, defaultListDefinition, defaultStylesheet, emptyReview, multilevelListDefinition, numberListDefinition, type Block, type CharStyle, type Document, type ParaStyle, type Paragraph, type TableBlock, type TableCell } from "@cw/shared";
 import { deleteBackward, insertText } from "../editor/commands";
 import type { Command } from "../editor/state";
+import { registerMediaBytes } from "../media/store";
 import { Suggesting } from "../review/test-suggesting";
 import { copyCells, copyRange, rangeToClipboard, tableRectToClipboard } from "./clipboard";
 import { readPasted } from "./pasteHtml";
@@ -151,7 +152,7 @@ describe("what others read", () => {
     expect(copy(doc, one, two).text).toBe("One\nTwo");
   });
 
-  it("lets nothing from the document out of an attribute, and no link that runs something", () => {
+  it("lets nothing from the document out of an attribute, and no link that runs something", async () => {
     const evil = 'x"><img src=x onerror=alert(1)>';
     const odd = (text: string, style: Partial<CharStyle>, p: Partial<ParaStyle> = {}): Paragraph => ({ ...styled(text, p), runs: [{ text, style: { ...CHAR, ...style } }] });
     const first = odd("a", { fontFamily: evil, color: evil, highlightColor: evil }, { align: evil as never });
@@ -160,6 +161,9 @@ describe("what others read", () => {
     const doc = docOf([first, ...links, last]);
     for (const { html } of [copy(doc, first, last), copy(doc, first, first)]) expect(html).not.toMatch(/<img|style="[^"]*"[^ >]/);
     expect(copy(doc, first, last).html.match(/href="[^"]*"/g)).toEqual(['href="https://example.com/?a=&quot;b&quot;"']);
+    const image: Block = { kind: "image", id: "i", revision: 0, src: "", mediaId: await registerMediaBytes(new Uint8Array([1]), "image/png"), widthPx: evil as never, heightPx: evil as never, align: "left" };
+    const pictures = docOf([first, image, { ...table([[cell("a"), cell("b")]]), align: evil as never }, last]);
+    expect(copy(pictures, first, last).html.match(/<(img|div)[^>]*>/g)).toEqual([expect.stringMatching(/^<img src="[^"]*" width="[^"]*" height="[^"]*" alt="">$/), expect.stringMatching(/^<div align="[^"]*">$/)]);
     const named = odd("e", { fontFamily: '"Segoe UI", serif' });
     expect(copy(docOf([named]), named, named).html).toContain("font-family:&quot;Segoe UI&quot;, serif;font-size");
   });

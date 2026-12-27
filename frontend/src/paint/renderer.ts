@@ -19,6 +19,7 @@ import { oldPicture } from "../media/oldPictures";
 import type { CellBorder, CharStyle, SectionBreakType } from "@cw/shared";
 import { DEFAULT_CHAR_STYLE } from "@cw/shared";
 import { charStyleToFont } from "../layout/metrics";
+import { JOINED_SCRIPT } from "../layout/bidi";
 import { paintMathBoxCanvas, paintMathBoxCanvasRaw } from "./paintMath";
 import { MATH_FONT_FAMILY } from "../fonts/clones";
 import { setActiveFontRegistry, type CustomFontRegistry } from "../fonts/customRegistry";
@@ -46,6 +47,8 @@ import {
   bulletShapeFor,
   paraDecorBox,
   resolveShapePaint,
+  justifiedWidth,
+  fillInColors,
 } from "./paintStyle";
 import type { RunPaint, BulletShape } from "./paintStyle";
 import type { UnderlineStyle } from "@cw/shared";
@@ -1576,9 +1579,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         paintBulletShape(ctx, shape, block.marker.style.color);
       } else {
         setFont(charStyleToFont(block.marker.style));
-        ctx.fillStyle = block.marker.style.color;
         (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = "0px";
-        ctx.fillText(block.marker.text, block.marker.x, markerBaseline);
+        fillInColors(ctx, block.marker.text, block.marker.x, markerBaseline, block.marker.style.color);
       }
       if (block.marker.struck) strikeMarker(ctx, block, block.marker.struck);
     }
@@ -1626,6 +1628,10 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
           ctx.restore();
         }
       }
+      let spacing = 0;
+      const letterSpacing = (px: number): void => {
+        if (px !== spacing) (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = `${(spacing = px)}px`;
+      };
       for (const frag of line.fragments) {
         const s = frag.style;
         const x = block.x + frag.x;
@@ -1642,6 +1648,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         if (frag.equation) {
           ctx.direction = "ltr";
           ctx.textAlign = "left";
+          letterSpacing(0);
           // Honor the run's color/decorations: a hyperlinked or underlined/struck
           // inline equation paints in the link color with the rule(s) drawn over
           // its box (highlight was already filled above, with the other frags).
@@ -1660,8 +1667,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         // paragraph text like Word (handled by runPaint's link normalization).
         const rp = runPaintFor(s);
         ctx.fillStyle = rp.color;
-        (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing =
-          `${frag.wordSpacingPx ?? 0}px`;
+        const wordSpacing = frag.wordSpacingPx ?? 0;
+        (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = `${wordSpacing}px`;
         // RTL fragment: anchor at its RIGHT edge with an RTL base so the canvas
         // shapes/orders the glyphs correctly (matters for Arabic joining and for
         // neutrals at the run edges). LTR uses the default left anchor.
@@ -1672,7 +1679,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         // advance, so stretch the glyphs horizontally about the fragment's left
         // edge to fill it. RTL anchors at the NATURAL right edge so the post-scale
         // right edge lands at x + frag.width.
-        const wScale = widthScale(s);
+        letterSpacing(s.letterSpacingPx ?? 0);
+        const wScale = spacing && JOINED_SCRIPT.test(frag.text) ? frag.width / (justifiedWidth(ctx, frag.hang ? frag.text.slice(0, -frag.hang) : frag.text, wordSpacing) || frag.width) : widthScale(s);
         const anchorX = rtl ? x + frag.width / wScale : x;
         if (wScale !== 1) {
           ctx.save();
@@ -1680,7 +1688,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
           ctx.scale(wScale, 1);
           ctx.translate(-x, 0);
         }
-        ctx.fillText(frag.text, anchorX, baselineY + vShift);
+        fillInColors(ctx, frag.text, anchorX, baselineY + vShift, rp.color, rtl, wordSpacing);
         if (wScale !== 1) ctx.restore();
 
         const th = decorationThickness(s.fontSizePx);
@@ -1699,6 +1707,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
           }
         }
       }
+      letterSpacing(0);
       // Reset the text-direction state RTL fragments may have left, so markers,
       // the next block, and overlays draw with the default left anchor.
       ctx.direction = "ltr";

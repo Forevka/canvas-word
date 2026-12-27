@@ -117,6 +117,73 @@ td {padding-top:1px; color:black; font-size:11.0pt; font-family:Calibri, sans-se
   });
 });
 
+describe("the lines and widths of a table", () => {
+  const tableOf = (html: string): PastedTable => read(html).blocks[0] as PastedTable;
+  const lines = (html: string): string[] =>
+    tableOf(html).rows.flat().map((c) => (c.borders ? (["top", "right", "bottom", "left"] as const).map((s) => {
+      const b = c.borders![s];
+      return b ? `${b.style ?? "single"} ${Math.round(b.widthPx * 75) / 100} ${b.color}` : "-";
+    }).join(", ") : "?"));
+  const word = (cells: string, name = "MsoTableGrid"): string => `<html xmlns:o="urn:schemas-microsoft-com:office:office"><body><table class="${name}" border="1" style="border-collapse:collapse;border:none;mso-border-alt:solid windowtext .5pt">${cells}</table></body></html>`;
+
+  it("reads what Word says to itself: how thin a line is, and that the cell beside has it too", () => {
+    const html = word(`<tr>
+      <td width="76" style="width:2.0cm;border:solid windowtext 1.0pt;mso-border-alt:solid windowtext .5pt">a</td>
+      <td width="189" style="width:5.0cm;border:none;border-bottom:double blue 1.5pt;mso-border-left-alt:solid windowtext .5pt">b</td>
+      <td width="113" style="width:3.0cm;border-top:dashed #00AA00 1.0pt;border-right:dot-dash red 2.25pt">c</td></tr>`);
+    const thin = "single 0.5 #000000";
+    expect(lines(html)).toEqual([[thin, thin, thin, thin].join(", "), `-, -, double 0.5 #0000ff, ${thin}`, "dashed 1 #00aa00, dashed 2.25 #ff0000, -, -"]);
+  });
+
+  it("knows that a table of Word's has no lines when it says nothing, and leaves it open for others", () => {
+    const cells = `<tr><td width="60">a</td><td width="60">b</td></tr>`;
+    expect(lines(word(cells, "MsoNormalTable"))).toEqual(["-, -, -, -", "-, -, -, -"]);
+    expect(lines(`<table>${cells}</table>`)).toEqual(["?", "?"]);
+    expect(lines(`<table><tr><td style="border:none">a</td><td>b</td></tr></table>`)).toEqual(["-, -, -, -", "-, -, -, -"]);
+  });
+
+  it("reads lines as browsers, Google Docs, LibreOffice and Excel write them", () => {
+    const two = (css: string): string => `<table><tr><td style="${css}">a</td><td>b</td></tr></table>`;
+    expect(lines(two("border-width: 0px 0px 1px; border-style: solid; border-color: rgb(1, 2, 3) rgb(4, 5, 6); border-image: initial"))[0]).toBe("-, -, single 0.75 #010203, -");
+    expect(lines(two("border-left:solid #000000 1pt;border-right:solid #ff0000 1pt;border-bottom:dotted #000000 1pt;border-top:solid #000000 1pt"))[0]).toBe("single 1 #000000, single 1 #ff0000, dotted 1 #000000, single 1 #000000");
+    expect(lines(two("border: 1px solid transparent; border-left: thin solid rgba(0, 0, 0, 0.5); border-right: 90pt solid #123"))[0]).toBe("-, single 6 #112233, -, single 0.75 #000000");
+    expect(lines(two("border-width: 0px; border-style: solid; border-image: none"))).toEqual(["?", "?"]);
+    const excel = `<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><style>td {border:none;} .xl65 {border:.5pt solid windowtext; border-left:none;}</style></head><body><table><tr><td class="xl65">a</td><td>b</td></tr></table></body></html>`;
+    expect(lines(excel)).toEqual(["single 0.5 #000000, single 0.5 #000000, single 0.5 #000000, -", "-, -, -, -"]);
+    expect(lines(excel.replace("xl65", "xl66").replace('class="xl65"', ""))).toEqual(["?", "?"]);
+  });
+
+  it("takes the widths of cells that don't line up from the row that Word adds for them", () => {
+    const t = tableOf(word(`<tr><td width="200" colspan="2">a</td><td width="100">b</td></tr><tr><td width="80">c</td><td width="220" colspan="2">d</td></tr>
+      <tr height="0"><td width="80" style="border:none"></td><td width="120" style="border:none"></td><td width="100" style="border:none"></td></tr>`));
+    expect(t.rows).toHaveLength(2);
+    expect(t.widthsPx).toEqual([80, 120, 100]);
+  });
+
+  it("reads where a table stands from its margins and from what is around it, but not from centred text", () => {
+    const table = (attrs = ""): string => `<table ${attrs}><tr><td>a</td><td>b</td></tr></table>`;
+    const align = (html: string): string | undefined => tableOf(html).align;
+    expect(align(`<div align="center">${table()}</div>`)).toBe("center");
+    expect(align(`<div align="right"><div>${table()}</div></div>`)).toBe("right");
+    expect(align(`<center>${table()}</center>`)).toBe("center");
+    expect(align(`<div style="text-align: -webkit-center">${table()}</div>`)).toBe("center");
+    expect(align(table('align="center"'))).toBe("center");
+    for (const margin of ["margin: 0 auto", "margin: 1em auto 2em", "margin-left: auto; margin-right: auto", "margin: 0; margin-left: auto; margin-right: auto"]) expect(align(table(`style="${margin}"`)), margin).toBe("center");
+    for (const margin of ["margin-left: auto", "margin: 0 0 0 auto"]) expect(align(table(`style="${margin}"`)), margin).toBe("right");
+    for (const left of [table(), table('style="margin-right: auto"'), `<div style="text-align: center">${table()}</div>`, `<div align="center"><div align="left">${table()}</div></div>`]) expect(align(left), left).toBeUndefined();
+    expect((read(`<div align="center">a</div>${table()}`).blocks[1] as PastedTable).align).toBeUndefined();
+  });
+
+  it("reads widths in percent, if all are", () => {
+    const cells = `<tr><td width="30%" style="width:30.0%">a</td><td style="width:70.0%">b</td></tr>`;
+    expect(tableOf(word(cells).replace("<table", '<table width="80%"'))).toMatchObject({ percent: 80, rows: [[{ widthPercent: 30 }, { widthPercent: 70 }]] });
+    expect(tableOf(word(cells)).percent).toBe(100);
+    const mixed = tableOf(word(cells.replace("70.0%", "70pt")));
+    expect(mixed.percent).toBeUndefined();
+    expect(mixed.rows[0]!.map((c) => c.widthPx && Math.round(c.widthPx))).toEqual([undefined, 93]);
+  });
+});
+
 describe("web pages", () => {
   it("takes a piece of a line as a piece of a line", () => {
     const p = read(`<span style="color: rgb(32, 33, 34); font-family: sans-serif; font-size: 16px; background-color: rgb(255, 255, 255); display: inline !important;">a <b>word</b></span>`);

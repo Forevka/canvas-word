@@ -109,9 +109,9 @@ the machine can't have that, set a memory limit on the container too.
 
 ## Documents with very many edits
 
-Known limit: in a document with tens of thousands of edits, a few rare requests stop the server for seconds, for everybody. With
-40,000 edits in 2,000 paragraphs, a comment written long ago and sent only now took 14 s, once, and a tab that came
-back with 200 edits 5 s. Opening, typing and exporting stayed under 0.3 s.
+Known limit: in a document with tens of thousands of edits, a rare request stops the server for seconds, for everybody. With
+40,000 edits in 2,000 paragraphs, a tab that came back with 200 edits took 5 to 6 s. Opening, typing and exporting
+kept others waiting for less than 0.3 s, though the PDF itself took 6 s.
 
 ## Going back to an earlier server version
 
@@ -121,10 +121,12 @@ writes fail, and it ignores permissions. So before upgrading, back up the databa
 (`pg_dump`). To go back, stop the new server and restore that backup along with the old
 version; edits made in between are lost, so export anything you need first.
 
-Migrations V10 to V12 only add: a table, `review_batches`, a column that says when a webhook is
-tried again, and one that says which version of the protocol a snapshot was written with. A server
+Migrations V10 to V13 only add: a table, `review_batches`, a column that says when a webhook is
+tried again, one that says which version of the protocol a snapshot was written with, and one that
+says which suggestions there were when a version was named. A server
 from 0.13 runs on that database too, so going back to it needs no backup, and both can run during an
-upgrade. It leaves out what it doesn't know: watermarks, word goals, sources, the citation style and
+upgrade. V13 waits for a backup that is running, and whoever opens a list of versions waits for V13,
+so don't make one during the update. A server from 0.13 leaves out what it doesn't know: watermarks, word goals, sources, the citation style and
 what a list of figures collects. Whoever opens a document through it doesn't see those, but they
 stay in the history, and the new server shows them again. Two things keep only what the old server
 knew, so do them again on the new one: a copy of a document, and going back to an earlier version.
@@ -139,7 +141,8 @@ SELECT doc_id FROM snapshots WHERE version = 0 AND protocol IS NULL;
 ### Closing tabs with an old editor
 
 A tab that was opened before the upgrade keeps its old editor until somebody reloads it. It
-can go on working, but when several people change the same table or move the same page, words
+can go on working, and the server gives it the whole document anew when somebody uses what it doesn't
+know, such as sources or new styles. But when several people change the same table or move the same page, words
 can get lost while one of them has a 0.13 editor. To end that:
 
 1. Upgrade the server.

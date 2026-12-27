@@ -4,7 +4,7 @@ import {
   acceptSuggestion, applyEdit, applyReviewOps, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, rebaseReview, rejectSuggestion, settledWith, shownSuggestions, textOfRuns,
   type Block, type Document, type Op, type Paragraph, type ReviewLayer, type TableBlock,
 } from "@cw/shared";
-import { deleteBackward, insertTable, insertText } from "../editor/commands";
+import { deleteBackward, insertTable, insertText, splitParagraph } from "../editor/commands";
 import type { Command } from "../editor/state";
 import { intercept } from "./intercept";
 
@@ -38,6 +38,17 @@ const START = "Alpha one/Beta two/<table>/Gamma three/Delta four";
 const across = (s = five()): State => suggest(s, deleteBackward(), ["a", 5], ["d", 5]);
 /** As it was stored when the records of one step had only their time in common. */
 const before = (s: State): State => ({ ...s, review: { ...s.review, suggestions: s.review.suggestions.map(({ groupId: _, ...x }) => x) } });
+
+describe("paragraphs that are joined", () => {
+  it("and divided right there again come apart there, whatever was typed before that", () => {
+    const joined = suggest(five(), deleteBackward(), ["b", 0]);
+    const divided = suggest(joined, splitParagraph(), ["a", 9], ["a", 9], "ann", 2000);
+    const s = suggest(divided, insertText("typed"), ["a", 2], ["a", 2], "ann", 3000);
+    const no = settle(s, rejectSuggestion, joined.review.suggestions[0]!.id);
+    expect(said(no.doc.blocks)).toBe("Altypedpha one//Beta two/<table>/Gamma three/Delta four");
+    expect(no.doc.blocks[2]!.id).toBe("b");
+  });
+});
 
 describe("a deletion over several paragraphs", () => {
   it.each([["as it is stored now", across()], ["as it was stored before", before(across())]])("is one suggestion, whichever record one takes, %s", (_name, s) => {

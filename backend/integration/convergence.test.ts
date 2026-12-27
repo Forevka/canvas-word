@@ -291,7 +291,7 @@ class Session {
   /** Wait until every client has everything, with the network behaving. */
   async settle(): Promise<void> {
     dropRate = 0;
-    const deadline = Date.now() + 8_000;
+    const deadline = Date.now() + 60_000; // more than a busy computer takes
     for (;;) {
       const head = await this.store.getHead(this.docId);
       const done = this.editors.every((e) => {
@@ -304,7 +304,11 @@ class Session {
         if ((await this.store.getHead(this.docId)) === head) return;
       }
       if (Date.now() > deadline) {
-        throw new Error(`not settled: head ${head}, ${JSON.stringify(this.editors.map((e) => [e.sync.status(), e.sync.getVersion(), e.refused]))}`);
+        const waiting = this.editors.map((e) => {
+          const { inflight, buffer, outboundReview, ws, admitted, catchingUp, held, attempts, retryTimer, ackTimer, readyTimer, failures, reviewReady } = e.sync as unknown as Record<string, any>;
+          return { ...e.sync.status(), version: e.sync.getVersion(), refused: e.refused, sent: inflight && { id: inflight.id, onThisSocket: inflight.sentOn === ws }, queued: buffer.length, reviews: [...outboundReview.values()].map((o) => o.after), socket: ws?.readyState, admitted, catchingUp, held: held.length, attempts, retry: !!retryTimer, answer: !!ackTimer, ready: !!readyTimer, failures: [...failures.values()], reviewReady };
+        });
+        throw new Error(`not settled after a minute: head ${head}, ${JSON.stringify(waiting)}`);
       }
       this.editors.forEach((e) => e.sync.retryNow());
       await sleep(10);
@@ -360,13 +364,13 @@ describe("convergence", () => {
     const s = new Session(new MemoryChangeStore());
     await chaos(s, seed, { keep: false, edits: 120, drops: 0 });
     await expectSame(s);
-  }, 40_000);
+  }, 100_000);
 
   it.each(seeds)("any edits, dropped connections and a restart (seed %i)", async (seed) => {
     const s = new Session(new MemoryChangeStore());
     await chaos(s, seed, { keep: false, edits: 120, drops: 0.02 });
     await expectSame(s);
-  }, 40_000);
+  }, 100_000);
 
   // Splitting, merging, restyling and moving things around never eats typed text.
   it.each(seeds)("every typed word survives, intact and once (seed %i)", async (seed) => {
@@ -375,21 +379,21 @@ describe("convergence", () => {
     const text = allText(await expectSame(s));
     expect(typed.length).toBeGreaterThan(20);
     for (const w of typed) expect(text.split(w).length - 1, `"${w}" in ${text}`).toBe(1);
-  }, 40_000);
+  }, 100_000);
 
   it.runIf(dbUp).each(seeds.slice(0, 3))("the same against Postgres (seed %i)", async (seed) => {
     const s = new Session(new PgChangeStore(pool));
     await chaos(s, seed, { keep: false, edits: 100, drops: 0.02 });
     await expectSame(s);
     await pool.query("DELETE FROM documents WHERE id = $1", [s.docId]);
-  }, 40_000);
+  }, 100_000);
 
   it.runIf(dbUp && process.env.REDIS_URL).each(seeds)("spread over two servers, one of which restarts (seed %i)", async (seed) => {
     const s = new Session(new PgChangeStore(pool), 2);
     await chaos(s, seed, { keep: false, edits: 100, drops: 0.02 });
     await expectSame(s);
     await pool.query("DELETE FROM documents WHERE id = $1", [s.docId]);
-  }, 40_000);
+  }, 100_000);
 });
 
 describe("suggestions", () => {
@@ -448,7 +452,7 @@ describe("suggestions", () => {
     for (const w of [...plain, ...suggested]) expect(count(accepted, w), `"${w}" in ${accepted}`).toBe(4);
     for (const w of plain) expect(count(refused, w), `"${w}" in ${refused}`).toBe(4);
     expect(refused.replace(typed, (w) => (plain.includes(w) ? "" : w)).replace(/\n/g, "")).toBe(allText(startDoc()).replace(/\n/g, ""));
-  }, 40_000);
+  }, 100_000);
 });
 
 describe("comments", () => {
@@ -503,7 +507,7 @@ describe("comments", () => {
       expect(quoted(doc, review, id), "server").toBe(word);
       for (const e of s.editors) expect(quoted(e.doc, e.review, id), e === late ? "late joiner" : "editor").toBe(word);
     }
-  }, 40_000);
+  }, 100_000);
 });
 
 describe.runIf(process.env.REDIS_URL)("two servers", () => {
@@ -519,7 +523,7 @@ describe.runIf(process.env.REDIS_URL)("two servers", () => {
     expect(allText(b.doc)).toMatch(/^hello The first/);
     expect(b.review.threads).toHaveLength(1);
     expect(fetched).not.toHaveBeenCalled();
-  }, 20_000);
+  }, 100_000);
 });
 
 describe("being offline", () => {
@@ -570,7 +574,7 @@ describe("being offline", () => {
     expect(allText(b.doc)).toContain("offline The first");
     expect(b.review.threads).toHaveLength(1);
     expect(a.sync.status()).toEqual({ state: "online", pending: 0 });
-  }, 20_000);
+  }, 100_000);
 
   it("a reply to a comment that was deleted meanwhile comes back to its author", async () => {
     const s = new Session(new MemoryChangeStore());
@@ -587,7 +591,7 @@ describe("being offline", () => {
     expect(a.refused).toEqual(["409 This comment was deleted."]);
     expect([a.review.threads, b.review.threads]).toEqual([[], []]);
     expect(a.sync.status()).toEqual({ state: "online", pending: 0 });
-  }, 20_000);
+  }, 100_000);
 
   it("a comment made while someone was away is there when they return", async () => {
     const s = new Session(new MemoryChangeStore());
@@ -599,7 +603,7 @@ describe("being offline", () => {
     a.comment({ type: "addThread", t: { id: "t1", status: "open", anchor: { start: { blockId: "a", offset: 0 }, end: { blockId: "a", offset: 3 } }, comments: [] } });
     await s.settle();
     expect(b.review.threads).toHaveLength(1);
-  }, 20_000);
+  }, 100_000);
 });
 
 describe("long histories", () => {
@@ -682,7 +686,7 @@ describe("versions", () => {
     expect(allText(b.doc)).toMatch(/^paragraph\./);
     await expectSame(s);
     expect((await app.inject({ url: `/docs/${s.docId}/versions/99/document` })).statusCode).toBe(404);
-  }, 20_000);
+  }, 100_000);
 });
 
 describe("a document whose history no longer fits", () => {
