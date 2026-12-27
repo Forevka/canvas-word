@@ -73,6 +73,9 @@ export interface MergeOptions {
   /** Rename a source bookmark whose name already exists in the destination instead
    *  of dropping it. Default true. */
   renameBookmarksOnCollision?: boolean;
+  /** Lists, fields, notes and so on all get a new id. Others may join the same with the same document
+   *  at the same moment, and would arrive at the same names. */
+  freshIds?: boolean;
 }
 
 /** old→new id per space, for every SOURCE id that changed or was repointed. */
@@ -86,6 +89,7 @@ export interface MergeIdMap {
   footnotes: Record<string, string>;
   endnotes: Record<string, string>;
   bookmarks: Record<string, string>;
+  tocs: Record<string, string>;
 }
 
 export interface MergeWarning {
@@ -413,12 +417,14 @@ function mergeKeyed<T>(
   dest: Record<string, T> | undefined,
   source: Record<string, T> | undefined,
   map: Map<string, string>,
+  fresh = false,
 ): Record<string, T> {
   const out: Record<string, T> = { ...(dest ?? {}) };
   const taken = new Set(Object.keys(out));
   for (const key of Object.keys(source ?? {})) {
     let newKey = key;
-    if (taken.has(newKey)) newKey = uniqueKey(key, taken);
+    if (fresh) newKey = freshId();
+    else if (taken.has(newKey)) newKey = uniqueKey(key, taken);
     taken.add(newKey);
     map.set(key, newKey);
   }
@@ -428,7 +434,7 @@ function mergeKeyed<T>(
 // ---------------------------------------------------------------------------
 
 function emptyIdMap(): MergeIdMap {
-  return { blocks: {}, styles: {}, lists: {}, tableStyles: {}, sdts: {}, fields: {}, footnotes: {}, endnotes: {}, bookmarks: {} };
+  return { blocks: {}, styles: {}, lists: {}, tableStyles: {}, sdts: {}, fields: {}, footnotes: {}, endnotes: {}, bookmarks: {}, tocs: {} };
 }
 
 /** The result of reconciling `source`'s registries + id spaces INTO `dest`: the
@@ -479,7 +485,7 @@ export function reconcileSource(dest: Document, source: Document, opts: MergeOpt
   const stylesheet = mergeStylesheets(dest.stylesheet, source.stylesheet, mode, styleIdMap, warnings);
 
   const listIdMap = new Map<string, string>();
-  const mergedLists = mergeKeyed(dest.lists, source.lists, listIdMap);
+  const mergedLists = mergeKeyed(dest.lists, source.lists, listIdMap, opts.freshIds);
   for (const [oldId, newId] of listIdMap) mergedLists[newId] = { ...source.lists![oldId]!, id: newId };
   // Styles that came along number their paragraphs by the list as it is called now.
   const cameAlong = new Set([...styleIdMap.values()].filter((id) => !dest.stylesheet?.styles.some((s) => s.id === id)));
@@ -491,25 +497,25 @@ export function reconcileSource(dest: Document, source: Document, opts: MergeOpt
   const mergedTableStyles = mergeTableStyles(dest.tableStyles, source.tableStyles, mode, tableStyleIdMap, warnings);
 
   const sdtIdMap = new Map<string, string>();
-  const mergedSdts = mergeKeyed(dest.sdts, source.sdts, sdtIdMap);
+  const mergedSdts = mergeKeyed(dest.sdts, source.sdts, sdtIdMap, opts.freshIds);
   for (const [oldId, newId] of sdtIdMap) mergedSdts[newId] = { ...source.sdts![oldId]! };
 
   const fieldIdMap = new Map<string, string>();
-  mergeKeyed(dest.fields, source.fields, fieldIdMap); // allocate keys only; bodies cloned below
+  mergeKeyed(dest.fields, source.fields, fieldIdMap, opts.freshIds); // allocate keys only; bodies cloned below
 
   const footnoteIdMap = new Map<string, string>();
   const mergedFootnotes: Record<string, Paragraph[]> = { ...(dest.footnotes ?? {}) };
-  mergeKeyed(dest.footnotes, source.footnotes, footnoteIdMap);
+  mergeKeyed(dest.footnotes, source.footnotes, footnoteIdMap, opts.freshIds);
 
   const endnoteIdMap = new Map<string, string>();
   const mergedEndnotes: Record<string, Paragraph[]> = { ...(dest.endnotes ?? {}) };
-  mergeKeyed(dest.endnotes, source.endnotes, endnoteIdMap);
+  mergeKeyed(dest.endnotes, source.endnotes, endnoteIdMap, opts.freshIds);
 
   const sourceTagMap = new Map<string, string>();
   const mergedSources = mergeSourceLists(dest, source, sourceTagMap);
 
   const tocIdMap = new Map<string, string>();
-  const mergedTocs = mergeKeyed(dest.tocs, source.tocs, tocIdMap);
+  const mergedTocs = mergeKeyed(dest.tocs, source.tocs, tocIdMap, opts.freshIds);
   for (const [oldId, newId] of tocIdMap) mergedTocs[newId] = source.tocs![oldId]!;
 
   const bookmarkNameMap = new Map<string, string>();
@@ -572,6 +578,7 @@ export function reconcileSource(dest: Document, source: Document, opts: MergeOpt
       footnotes: asRecord(footnoteIdMap),
       endnotes: asRecord(endnoteIdMap),
       bookmarks: asRecord(bookmarkNameMap),
+      tocs: asRecord(tocIdMap),
     },
     warnings,
   };

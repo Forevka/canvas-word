@@ -22,7 +22,7 @@ import { charStyleToFont, measureTextWidth } from "./metrics";
 import { firstFamilyToken, KERNED, MATH_FONT_FAMILY, CJK_FONT_FAMILY } from "../fonts/clones";
 import { EAST_ASIAN_FAMILY, isEastAsianFamily } from "../fonts/naturalHeights";
 import { clearEquationBoxes, equationBox } from "./math/equationLayout";
-import { SMALL_CAPS_SCALE, widthScale } from "../paint/paintStyle";
+import { innerSpacingPx, SMALL_CAPS_SCALE, widthScale } from "../paint/paintStyle";
 
 // ---------------------------------------------------------------------------
 // Script-fallback tuning (CJK + Arabic). The fallback families are RE-ASSERTED by
@@ -278,7 +278,7 @@ function toItems(runs: Run[]): RichInlineItem[] {
       return { text: run.text, font, break: "never", extraWidth: box.width - sentinelW };
     }
     const item: RichInlineItem = { text: run.style.hidden ? "" : run.text, font: charStyleToFont(run.style) };
-    if (!run.style.hidden && run.style.letterSpacingPx !== undefined) item.letterSpacing = run.style.letterSpacingPx;
+    if (!run.style.hidden && run.style.letterSpacingPx !== undefined) item.letterSpacing = innerSpacingPx(run.style);
     return item;
   });
 }
@@ -363,7 +363,52 @@ function kernSpaces(items: RichInlineItem[], prepared: PreparedRichInline): void
 }
 
 /** What pretext has of the runs. Its types don't tell; the version is pinned (see /pretext-patch). */
-interface Flow { items: { sourceItemIndex: number; gapBefore: number; break: string; naturalWidth: number; extraWidth: number; prepared: { segments: string[]; kinds: string[]; widths: number[]; lineEndFitAdvances: number[] } }[] }
+interface Flow { items: { sourceItemIndex: number; gapBefore: number; break: string; naturalWidth: number; extraWidth: number; prepared: Measured }[] }
+interface Measured {
+  segments: string[];
+  kinds: string[];
+  widths: number[];
+  lineEndFitAdvances: number[];
+  lineEndPaintAdvances: number[];
+  breakableFitAdvances: (number[] | null)[];
+  letterSpacing: number;
+  discretionaryHyphenWidth: number;
+  tabStopAdvance: number;
+}
+
+/** Character scaling (w:w): make what pretext measured as wide as it is drawn, before it breaks
+ *  lines. Letter spacing went in divided by the scale (innerSpacingPx), so it comes out as it was. */
+function scaleWidths(runs: Run[], items: RichInlineItem[], prepared: PreparedRichInline): void {
+  if (runs.every((r) => widthScale(r.style) === 1)) return;
+  const scaleOf = (run: number): number => widthScale(runs[run]!.style);
+  let previous = -1;
+  for (const item of (prepared as unknown as Flow).items) {
+    const own = item.sourceItemIndex;
+    if (item.gapBefore > 0) {
+      // The space before an item is the one of the run that it was typed in.
+      let from = previous >= 0 && /[ \t\n\f\r]$/.test(items[previous]!.text) ? previous : own;
+      if (from === own) {
+        const blank = items.findIndex((it, i) => i > previous && i < own && SPACE.test(it.text));
+        if (blank >= 0) from = blank;
+      }
+      item.gapBefore *= scaleOf(from);
+    }
+    previous = own;
+    const scale = scaleOf(own);
+    if (scale === 1 || item.break === "never") continue;
+    const scaled = (w: number): number => w * scale;
+    const m = item.prepared;
+    item.naturalWidth *= scale;
+    m.widths = m.widths.map(scaled);
+    m.lineEndFitAdvances = m.lineEndFitAdvances.map(scaled);
+    m.lineEndPaintAdvances = m.lineEndPaintAdvances.map(scaled);
+    // pretext keeps these for the next text in the same font: don't change them in place.
+    m.breakableFitAdvances = m.breakableFitAdvances.map((a) => a && a.map(scaled));
+    m.letterSpacing *= scale;
+    m.discretionaryHyphenWidth *= scale;
+    m.tabStopAdvance *= scale;
+  }
+}
 
 /** Whether a line that ends at `end` would divide a word that Word doesn't. */
 export function dividesWord({ prepared, joined }: PreparedSegment, end: RichInlineCursor): boolean {
@@ -380,16 +425,15 @@ export function dividesWord({ prepared, joined }: PreparedSegment, end: RichInli
 export function longestWord(seg: PreparedSegment): number {
   let longest = 0;
   let word = 0;
-  (seg.prepared as unknown as Flow).items.forEach(({ sourceItemIndex, gapBefore, prepared, ...item }, itemIndex) => {
+  (seg.prepared as unknown as Flow).items.forEach(({ gapBefore, prepared, ...item }, itemIndex) => {
     const goesOn = (segmentIndex: number): boolean => dividesWord(seg, { itemIndex, segmentIndex, graphemeIndex: 0 });
     word = goesOn(0) ? word + gapBefore : 0;
     if (item.break === "never") word += item.naturalWidth + item.extraWidth;
     else {
-      const scale = widthScale(seg.runs[sourceItemIndex]!.style);
       const { kinds, lineEndFitAdvances } = prepared;
       kinds.forEach((kind, i) => {
         if (i > 0 && kind !== "glue" && kinds[i - 1] !== "glue" && !goesOn(i)) word = 0;
-        word += lineEndFitAdvances[i]! * scale;
+        word += lineEndFitAdvances[i]!;
         longest = Math.max(longest, word);
       });
     }
@@ -414,7 +458,7 @@ function keepSpaces(runs: DisplayRun[], items: RichInlineItem[], prepared: Prepa
   };
   const measured = (): Spaces[] => before.map((s) => {
     const { style } = runs[s.run]!;
-    const width = (measureTextWidth(" ", items[s.run]!.font) + (style.letterSpacingPx ?? 0)) * widthScale(style);
+    const width = measureTextWidth(" ", items[s.run]!.font) * widthScale(style) + (style.letterSpacingPx ?? 0);
     return { ...s, width: width * (s.end - s.start) };
   });
   items.forEach(({ text }, run) => {
@@ -530,6 +574,7 @@ export function prepareRunSegment(runs: Run[]): Omit<PreparedSegment, "startOffs
   });
   const prepared = prepareRichInline(items);
   kernSpaces(items, prepared);
+  scaleWidths(split, items, prepared);
   return { prepared, runs: split, ...(joined ? { joined } : {}), ...keepSpaces(split, items, prepared) };
 }
 

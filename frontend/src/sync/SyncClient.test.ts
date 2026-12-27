@@ -180,6 +180,36 @@ describe("losing the connection", () => {
     expect(client.status().state).toBe("online");
   });
 
+  it("is noticed when an edit gets no answer, though the old connection is slow to close", async () => {
+    start();
+    const first = await admit();
+    first.close = () => {}; // a browser waits for the other side's goodbye
+    client.localEdit([type("x")]);
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(client.status()).toEqual({ state: "reconnecting", pending: 1 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    const next = await admit();
+    expect(next.of("submit")[0]!.change).toMatchObject({ id: (first.of("submit")[0]!.change as Change).id });
+    first.onclose?.({ code: 1006, reason: "" });
+    expect(client.status().state).toBe("online");
+  });
+
+  it("for longer than the token lasts costs no further wait: a new one is asked for at once", async () => {
+    const asked: boolean[] = [];
+    start({ getToken: async (renew) => (asked.push(renew), "t") });
+    (await admit()).close(1006);
+    for (let i = 0; i < 7; i++) {
+      await vi.advanceTimersByTimeAsync(30_000);
+      FakeWS.last.close(1006);
+    }
+    await vi.advanceTimersByTimeAsync(30_000);
+    FakeWS.last.close(4401);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(asked.at(-1)).toBe(true);
+    await admit();
+    expect(client.status().state).toBe("online");
+  });
+
   it("resends an unconfirmed edit under the same id", async () => {
     start();
     const first = await admit();
@@ -653,7 +683,12 @@ describe("a database that can be read but not written", () => {
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     expect(server.tries).toHaveLength(1);
     expect(ann.sync.status()).toEqual({ state: "offline", pending: 1, unsaved: "long" });
-    server.closed = server.down = false;
+    server.closed = false; // let in again, and refused again: it isn't unsaved only briefly now
+    const from = ann.said.length;
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(server.tries.length).toBeGreaterThan(1);
+    expect(ann.said.slice(from).map((s) => s.unsaved)).not.toContain("briefly");
+    server.down = false;
     await vi.advanceTimersByTimeAsync(31_000);
     expect(ann.sync.status()).toEqual({ state: "online", pending: 0 });
     expect(ann.said.at(-1)).toEqual({ state: "online", pending: 0 }); // which takes the message away

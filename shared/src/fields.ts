@@ -35,7 +35,7 @@ const BUILTIN_FIELDS = new Set([
   "DOCPROPERTY", "DOCVARIABLE", "MERGEFIELD", "ADDRESSBLOCK", "GREETINGLINE",
   "FILLIN", "ASK", "SET", "GOTOBUTTON", "MACROBUTTON", "EQ", "LISTNUM",
   "BIBLIOGRAPHY", "CITATION", "SECTION", "SECTIONPAGES", "AUTONUM", "AUTONUMLGL",
-  "AUTONUMOUT", "INCLUDETEXT", "INCLUDEPICTURE", "LINK", "NOTEREF",
+  "AUTONUMOUT", "NOTEREF",
 ]);
 
 /** Is `name` one of Word's built-in field types (so NOT a custom field)? */
@@ -130,7 +130,7 @@ export function isCustomFieldInstruction(instr: string): boolean {
  *  programs like Zotero, Mendeley and EndNote find their citations again. */
 const NOT_THE_HOSTS = new Set([
   "ADDIN", "ADVANCE", "AUTOTEXT", "AUTOTEXTLIST", "BARCODE", "BIDIOUTLINE", "COMPARE", "CONTROL", "DATABASE", "DDE", "DDEAUTO",
-  "DISPLAYBARCODE", "EMBED", "GLOSSARY", "HTMLACTIVEX", "INCLUDE", "INFO", "MERGEBARCODE", "MERGEREC", "MERGESEQ", "NEXT", "NEXTIF",
+  "DISPLAYBARCODE", "EMBED", "GLOSSARY", "HTMLACTIVEX", "INCLUDE", "INCLUDEPICTURE", "INCLUDETEXT", "INFO", "LINK", "MERGEBARCODE", "MERGEREC", "MERGESEQ", "NEXT", "NEXTIF",
   "PRINT", "PRIVATE", "REVNUM", "SHAPE", "SKIPIF", "TEMPLATE", "USERADDRESS", "USERINITIALS", "USERNAME",
 ]);
 
@@ -142,6 +142,37 @@ export function isHostField(instr: string): boolean {
 
 /** Is it a field that is only kept? What it says is written by the program it belongs to. */
 export const isForeignField = (def: FieldDef | undefined): boolean => !!def && !def.spec && typeof def.instruction === "string" && isCustomFieldInstruction(def.instruction.slice(0, 100));
+
+const [AT_ONCE, PICTURE] = ["DDE|DDEAUTO|HTMLACTIVEX", "INCLUDEPICTURE|IMPORT"];
+const REACHING = `${AT_ONCE}|${PICTURE}|INCLUDE|INCLUDETEXT|LINK|DATABASE|RD`;
+const begins = (names: string): RegExp => new RegExp(`(?:^|\\{)[\\s"]*(?:${names})(?![\\p{L}\\d_])`, "iu");
+const says = (names: string): RegExp => new RegExp(`(?<![\\p{L}\\d_])(?:${names})(?![\\p{L}\\d_])`, "iu");
+const [BEGINS, SAYS] = [begins, says].map((made) => ({ reaching: made(REACHING), atOnce: made(AT_ONCE), picture: made(PICTURE) })) as [Named, Named];
+type Named = Record<"reaching" | "atOnce" | "picture", RegExp>;
+/** An address on another computer, or one that another field works out. */
+const AWAY = /(?<![a-z\d+.-])(?!file:\/{3}[a-z]:)[a-z][a-z\d+.-]+:|(?:^|[\s"“”])(?:[\\/]{2}|\{(?!\s*MERGEFIELD\s))/iu;
+const plain = (instr: string): string => instr.replace(/[^\P{C}\t\n\r]/gu, "");
+function acts(instr: string, named: Named): boolean {
+  const picture = named.picture.exec(instr);
+  return named.atOnce.test(instr) || (!!picture && AWAY.test(instr.slice(picture.index + picture[0].length)));
+}
+// What an add-in says is its own data, often JSON, and only other ADDIN fields are written inside it.
+const isReal = (instr: unknown): instr is string => typeof instr === "string" && !/^\s*ADDIN\s/i.test(instr);
+
+/** Whether a field, or one inside it, has Word start a program or fetch something from outside
+ *  the file. None is pasted from another document. */
+export const reachesOut = (instr: unknown): boolean => isReal(instr) && BEGINS.reaching.test(plain(instr));
+/** Whether it does so when the file is opened, without asking. No file gets such a field from
+ *  here, wherever the model has it from. For LINK Word asks, and the others wait for F9. */
+export const actsOnOpening = (instr: unknown): boolean => isReal(instr) && acts(plain(instr), BEGINS);
+
+/** XML of Word's without its fields, but with what they show, if one of them acts on opening.
+ *  `pasted`, by anybody: if one of them reaches out at all, or hides what it says. */
+export function withoutActingFields(xml: string, pasted = false): string {
+  const said = plain([...xml.matchAll(/<(?:[^\s<>/:]+:)?(?:instrText|delInstrText)\b[^>]*>([^<]*)|\s(?:[^\s<>/:=]+:)?instr="([^"]*)"/g)].map((m) => m[1] ?? ` ${m[2]} `).join(""));
+  if (!(pasted ? SAYS.reaching.test(said) || /&#|<!/.test(xml) : acts(said, SAYS))) return xml;
+  return xml.replace(/<((?:[^\s<>/:]+:)?(?:fldChar|instrText|delInstrText))\b[^>]*?(?:\/>|>[^]*?<\/\1>)|<\/?(?:[^\s<>/:]+:)?fldSimple\b[^>]*>/g, "");
+}
 
 /** One of those that Zotero, Mendeley, EndNote or another add-in of Word put in. */
 export const isAddinField = (def: FieldDef): boolean => !def.spec && typeof def.instruction === "string" && /^\s*ADDIN\s/i.test(def.instruction);

@@ -302,7 +302,10 @@ const geometry = shape<ShapeBlock["geometry"]>(
   { preset: word, adjust: map(size), custom: shape<ShapePath>({ segments: list(segment) }, { segments: always([]) }) },
   { preset: always("rect") },
 );
-const shapeText = shape<NonNullable<ShapeBlock["text"]>>({ blocks: paragraphs }, { blocks: broken(always([])) });
+const shapeText = shape<NonNullable<ShapeBlock["text"]>>(
+  { blocks: paragraphs, insetsPx: shape<NonNullable<NonNullable<ShapeBlock["text"]>["insetsPx"]>>({ left: size, top: size, right: size, bottom: size }, {}), anchor: word },
+  { blocks: broken(always([])) },
+);
 const shapeBlock: Rule<ShapeBlock> = (v, found) => shapes(v, found);
 const group: Rule<ShapeGroup> = shape<ShapeGroup>(
   {
@@ -567,7 +570,7 @@ const nobody = always<UserInfo>({ id: "", firstName: "", lastName: "" });
 const range = shape<ReviewAnchor>({ start: position, end: position }, { start: always({ blockId: "", offset: 0 }), end: always({ blockId: "", offset: 0 }) });
 const nowhere = always<ReviewAnchor>({ start: { blockId: "", offset: 0 }, end: { blockId: "", offset: 0 } });
 const structural = complete(shape<StructuralChange>({ op, inverse: op, blockId: text, order: number, seam: flag, was: word, beside: shape<NonNullable<StructuralChange["beside"]>>({ above: list(text), below: list(text) }, {}), ends: list(text) }, { op: missing, inverse: missing, blockId: missing }));
-const comment = shape<Comment>({ id: text, author: user, body: runs, createdAt: number, editedAt: number, mentions: list(user) }, { id: none, author: nobody, body: always([]), createdAt: zero });
+const comment = shape<Comment>({ id: text, author: user, body: runs, createdAt: number, editedAt: number, mentions: list(user), copyOf: text }, { id: none, author: nobody, body: always([]), createdAt: zero });
 const thread = shape<CommentThread>({ id: text, anchor: range, lost, status: word, comments: list(comment) }, { id: none, anchor: nowhere, status: always("open"), comments: always([]) });
 const suggestions = shape<Suggestion>(
   {

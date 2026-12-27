@@ -7,7 +7,7 @@
 import type {
   Block, BookmarkRange, CellBorder, CellMargin, CharStyle, CitationItem, Document, EquationBlock, FieldDef, FieldSpec, ImageBlock, ParaStyle, Paragraph, RowProps, Run, SdtProps, ShapeBlock, ShapeFill, ShapePath, ShapePreset, ShapeStroke, Source, TableBlock, TableCell,
 } from "@cw/shared";
-import { BIBLIOGRAPHY_BLOCK, buildInstruction, buildTocParagraphs, captionNumberSpec, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, evaluateIf, formatFieldDate, numberedEquation, resolveStyle, withCaptionStyle, WORD_COMPAT } from "@cw/shared";
+import { BIBLIOGRAPHY_BLOCK, buildInstruction, buildTocParagraphs, captionNumberSpec, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, evaluateIf, formatFieldDate, numberedEquation, resolveStyle, withCaptionStyle, withTableLines, WORD_COMPAT } from "@cw/shared";
 import { defaultListDefinition, DEFAULT_BULLET_LIST_ID, DEFAULT_NUMBER_LIST_ID } from "@cw/shared";
 import { parseMathml } from "../mathml/parse";
 
@@ -971,7 +971,7 @@ export function sampleDoc(): Document {
       header: [para([run("canvas-word", { fontFamily: "Arial, sans-serif", fontSizePx: 11, bold: true, color: "#5f6368" }), run("  ·  feature showcase  ·  ", { fontFamily: "Arial, sans-serif", fontSizePx: 11, color: "#9aa0a6" }), fieldRun({ type: "STYLEREF", level: 1 }, "Fields", { fontFamily: "Arial, sans-serif", fontSizePx: 11, color: "#9aa0a6" })], { spaceAfterPx: 0 })],
       footer: [para([run("Page {page} of {pages}", { fontFamily: "Arial, sans-serif", fontSizePx: 11, color: "#9aa0a6" })], { align: "center", spaceAfterPx: 0 })],
     },
-    blocks,
+    blocks: blocks.map((b) => (b.kind === "table" ? withTableLines(b) : b)),
     fields,
     sources,
     citationSettings: { style: "apa" },

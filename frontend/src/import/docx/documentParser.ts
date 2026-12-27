@@ -6,8 +6,8 @@
 // IR; mapToModel decides what the model can hold.
 
 import { carry, CARRY, carryContinued, carryExceptions, carryParagraph, carrySection, xmlOf } from "./carry";
-import type { CharStyle, FieldDef, FieldSpec, MathRow, ShapePath, ShapePathSegment } from "@cw/shared";
-import { evaluateIf, FORM_BLANK, isCustomFieldInstruction, isHostField, mergeFieldLabel, pageToken, parseFieldInstruction, parseFieldSpec, splitMergeFields, textOfRuns } from "@cw/shared";
+import type { CharStyle, FieldDef, FieldSpec, MathRow, ShapePath, ShapePathSegment, ShapeTextBody } from "@cw/shared";
+import { evaluateIf, FORM_BLANK, isCustomFieldInstruction, isHostField, mergeFieldLabel, pageToken, parseFieldInstruction, parseFieldSpec, splitMergeFields, textOfRuns, actsOnOpening } from "@cw/shared";
 import { EMBEDDED_SKIPPED, ImportError, WarningSink } from "./types";
 import type {
   BookmarkMarker,
@@ -518,13 +518,18 @@ const isForeign = (def: FieldDef): boolean => isCustomFieldInstruction(def.instr
  *  aren't such fields, nor are those that have more to them than their instruction. */
 function keptField(instr: string, ctx: ParseCtx, data: readonly string[] = []): FieldDef | undefined {
   if (isCustomFieldInstruction(instr)) {
+    // Its picture is all that a file of ours may have of it.
+    if (/^(INCLUDEPICTURE|IMPORT)$/.test(parseFieldInstruction(instr).name) && actsOnOpening(instr)) {
+      ctx.warnings.add("field-as-text", "Pictures that Word would load from another computer stay as it showed them last.");
+      return undefined;
+    }
     const def = addField(instr, parseFieldInstruction(instr).name, undefined, ctx);
     if (data.some(Boolean)) def.data = [...data];
     return def;
   }
   if (!ctx.fieldTokens) return undefined;
   const { name, args } = parseFieldInstruction(instr);
-  if (!name || /^(TOC|INCLUDEPICTURE|FORM\w+)$/.test(name) || (name === "HYPERLINK" && args.some((a) => /^\\l$/i.test(a)))) return undefined;
+  if (!name || /^(TOC|FORM\w+)$/.test(name) || (name === "HYPERLINK" && args.some((a) => /^\\l$/i.test(a)))) return undefined;
   // The numbers of captions are those of the text. What has other fields in it isn't worked out.
   const spec = name === "SEQ" || instr.includes("{") ? undefined : parseFieldSpec(parseFieldInstruction(instr), FIELD_SPEC_STYLE);
   return addField(instr, name, spec, ctx);
@@ -1426,7 +1431,23 @@ interface WspCore {
   fill?: { color: string } | { none: true };
   stroke?: { color: string; widthPt: number; dash?: string } | { none: true };
   text?: IRBlock[];
+  body?: TextBodyProps;
 }
+
+type TextBodyProps = Pick<ShapeTextBody, "insetsPx" | "anchor">;
+const INSET_SIDES = ["left", "top", "right", "bottom"] as const;
+
+/** Margins and vertical place of a text box, from the four margins as EMU (undefined = the file
+ *  says nothing). A margin is at most as wide as Word's largest page. */
+function textBodyProps(emu: (number | undefined)[], anchor: ShapeTextBody["anchor"]): TextBodyProps {
+  const insetsPx: NonNullable<ShapeTextBody["insetsPx"]> = {};
+  INSET_SIDES.forEach((side, i) => {
+    const v = emu[i];
+    if (v !== undefined && Number.isFinite(v)) insetsPx[side] = Math.max(-20_116_800, Math.min(20_116_800, v)) / 9525;
+  });
+  return { ...(Object.keys(insetsPx).length > 0 ? { insetsPx } : {}), ...(anchor ? { anchor } : {}) };
+}
+
 function parseWspCore(wsp: XmlNode, ctx: ParseCtx): WspCore | undefined {
   const spPr = el(wsp, "wps:spPr");
   const prstGeom = spPr && el(spPr, "a:prstGeom");
@@ -1497,7 +1518,15 @@ function parseWspCore(wsp: XmlNode, ctx: ParseCtx): WspCore | undefined {
     const blocks = walkStory(children(txbxContent), ctx);
     ctx.blockSdtStack = savedBlockStack;
     ctx.trackFields = savedTrackFields;
-    if (blocks.length > 0) core.text = blocks;
+    if (blocks.length > 0) {
+      core.text = blocks;
+      const bodyPr = el(wsp, "wps:bodyPr");
+      const anchor = bodyPr && attr(bodyPr, "anchor");
+      core.body = textBodyProps(
+        ["lIns", "tIns", "rIns", "bIns"].map((name) => numAttr(bodyPr, name)),
+        anchor === "ctr" || anchor === "b" || anchor === "just" || anchor === "dist" ? anchor : "t",
+      );
+    }
   }
   return core;
 }
@@ -1896,7 +1925,17 @@ function parseVmlShape(pict: XmlNode, ctx: ParseCtx): Extract<IRInline, { kind: 
     const blocks = walkStory(children(txbxContent), ctx);
     ctx.blockSdtStack = savedBlockStack;
     ctx.trackFields = savedTrackFields;
-    if (blocks.length > 0) shape.text = blocks;
+    if (blocks.length > 0) {
+      shape.text = blocks;
+      // v:textbox@inset is "left,top,right,bottom"; an empty one is Word's own.
+      const textbox = findDeep(node, "v:textbox") ?? findDeep(pict, "v:textbox");
+      const inset = (textbox && attr(textbox, "inset"))?.split(",") ?? [];
+      const place = style["v-text-anchor"] ?? "";
+      shape.body = textBodyProps(
+        [0, 1, 2, 3].map((i) => vmlLengthToEmu(inset[i]?.trim() || undefined)),
+        place.startsWith("middle") ? "ctr" : place.startsWith("bottom") ? "b" : "t",
+      );
+    }
   } else if (attr(findDeep(node, "v:textpath") ?? node, "string")) ctx.warnings.add("wordart-text", "The text of WordArt can't be shown.");
   return shape;
 }
@@ -1976,10 +2015,8 @@ function parseTable(tbl: XmlNode, ctx: ParseCtx): IRTable {
   if (carried) table.carried = carried;
   const tblGrid = el(tbl, "w:tblGrid");
   if (tblGrid) {
-    const widths = els(tblGrid, "w:gridCol")
-      .map((col) => numAttr(col, "w:w"))
-      .filter((w): w is number => w !== undefined && w > 0);
-    if (widths.length > 0) {
+    const widths = els(tblGrid, "w:gridCol").map((col) => Math.max(0, numAttr(col, "w:w") ?? 0));
+    if (widths.some((w) => w > 0)) {
       table.colWidthsTwips = widths;
       table.carried = { ...table.carried, ...carriedGrid(widths), "w:tblLayout": "<w:tblLayout/>", ...carry(el(tbl, "w:tblPr"), CARRY.tableSize) };
     }

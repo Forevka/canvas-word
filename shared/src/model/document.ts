@@ -629,6 +629,12 @@ export interface ShapePath {
  *  editable caret-in-box editing is a later shape PR. */
 export interface ShapeTextBody {
   blocks: Paragraph[];
+  /** Space between the box and its text (wps:bodyPr lIns/tIns/rIns/bIns). An absent side is Word's:
+   *  9.6 px left and right, 4.8 px above and below. */
+  insetsPx?: { left?: number; top?: number; right?: number; bottom?: number };
+  /** Where the text stands from top to bottom (wps:bodyPr anchor). Absent = in the middle, as in a box
+   *  made here; a box from a file says it, "t" where the file says nothing. */
+  anchor?: "t" | "ctr" | "b" | "just" | "dist";
 }
 
 /** Shape fill (a:solidFill / a:noFill). `{ color }` is a solid CSS hex fill;
@@ -807,9 +813,9 @@ export interface TableCell {
    *  returning. Painted as no fill; ignored when `shading` is set. A table-style
    *  (re-)apply replaces it, like any direct cell shading (Word). */
   shadingCleared?: boolean;
-  /** Resolved per-edge borders. Absent = renderer's default light grid (so
-   *  native/unstyled tables keep a visible grid); present = draw exactly these
-   *  edges, where an omitted edge means "no border on that side". */
+  /** Resolved per-edge borders: draw exactly these edges, where an omitted edge means
+   *  "no border on that side". Absent = none (the screen marks the cell with a dotted
+   *  helping grid), except in a table from before with no lines said: `withTableLines`. */
   borders?: CellBorders;
   /** Resolved inner padding (px) from the w:tcMar/w:tblCellMar cascade. Absent =
    *  engine default (Word's 0 vertical, ~7.2px horizontal). */

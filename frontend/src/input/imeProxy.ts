@@ -11,17 +11,22 @@
 //   as TRANSIENT model edits outside the undo stack and commits the final text
 //   as one real insert on compositionend.
 
+import { OWN_TYPE } from "./ownClipboard";
+
 /** What a paste or a drop brings. */
 export interface Clip {
   html: string | null;
   text: string | null;
   files: File[];
+  /** A part of a document, from an editor like this one (ownClipboard.ts). */
+  own?: string | null;
 }
 
 export const clipOf = (data: DataTransfer | null): Clip => ({
   html: data?.getData("text/html") || null,
   text: data?.getData("text/plain") || null,
   files: [...(data?.files ?? [])],
+  own: data?.getData(OWN_TYPE) || null,
 });
 
 export interface ImeProxyDeps {

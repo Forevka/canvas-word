@@ -11,8 +11,11 @@ Upgrading a server needs `migrate`, which only adds a table and columns: a 0.13 
 It doesn't show what is new in documents, such as watermarks and sources, and a copy that it makes lacks them ([DEPLOY.md](docs/DEPLOY.md#going-back-to-an-earlier-server-version)).
 
 ### Added
+- **`focus()`** puts the keyboard into the text, so people can type as soon as a document is open.
+- **`setDocumentTitle()`** tells the editor that the document has another name. Downloads kept the name from the time it was opened.
 - **Japanese and Traditional Chinese are no longer boxes in a PDF.** A second part of Noto Sans SC (6,603 characters,
-  about 1.5 MB compressed) is fetched only for a document that has one of them; other documents fetch nothing more.
+  about 1.5 MB compressed) is fetched only for a document that has one of them (in the editor, once it has stood for a second); other documents
+  fetch nothing more.
   Japanese is drawn with the Chinese shapes of its characters. Korean still needs a font of yours, and is warned about.
   The package is 3.2 MB larger for it (the font once for the browser, once for Node), 18.8 MB in all.
 - **Sources, citations and bibliographies.** Under **References**, "Citation" (Ctrl+Alt+C) finds a source by a word or
@@ -124,6 +127,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   the boxes and lists were missing without a word, and what was filled in was only text.
 
 ### Changed
+- **Tables made here have lines.** A new table has Word's "Table Grid" (half a point, all sides), and so do pasted
+  rows, tables from the builder (`borders: {}` for none) and the example document. Before, the screen showed a light
+  grid and the saved .docx had no lines. Tables made before get the lines too, on screen, in the PDF and when saved.
+- **A table without lines prints without any.** The PDF and print drew light grey ones round its cells. The screen marks
+  such cells with a dotted grid (`theme.grid`, `"transparent"` to hide it).
 - **The editor is about 30 kB smaller to download** (gzipped). The example document, which only an editor with no
   `docId` shows, and the Font, Paragraph, Settings, keyboard shortcuts, Size & Position, contents options and content
   control windows and the command palette are loaded apart from it; the windows as soon as the browser is idle.
@@ -259,6 +267,13 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     `head`, and what is done to a suggestion while a version is being restored
 
 ### Fixed
+- **A saved .docx lost the margins of its text boxes, and their text moved to the middle.** Both are written back as they came, also from
+  older (VML) text boxes. The page here still draws every box with the usual margins and its text in the middle.
+- Text with character scaling is broken into lines at the width it is drawn with, no longer at its unscaled width. The
+  scaling widens or narrows the letters but not the letter spacing, as in Word, on screen, at the caret and in PDF.
+- **Lines switched off in a table of a table style stay off.** A table with "Table Grid" and no lines got the full
+  black grid after one save. What the table, a cell or the style's header row, total row, columns and stripes say
+  of lines is now read as Word reads it, and written as "none" where the style would draw one.
 - **EMF, WMF and TIFF pictures of a .docx were left out, and gone in the file that was saved.** They stay in the document now, with a box
   that says what they are, and are there again in Word.
 - **Formulas of MathType and other embedded objects of a .docx were left out, and gone in the file that was saved.** They stay
@@ -351,6 +366,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - A cell that Word shows by itself, because no merged cell of its width is right above it, is no longer merged with the one above,
   which lost its text. The line below a merged cell is that of its last row, as in Word.
 - The rows of a table that have lines or padding of their own in a Word file are shown with them.
+- A table in a Word file that doesn't say how wide its columns are, or says it of fewer or more than it has, is as wide as in Word.
+  Its columns were all alike and filled the page. A row that leaves out more columns than there are no longer makes the others narrow.
+- A Word file with a picture or a table in a field that we don't know no longer gets two empty lines more with every save.
 - Word files that don't say which paragraph style is the default, such as those of OnlyOffice, get the style named "Normal" for
   it, as in Word. Their text had the wrong font, line spacing and paragraph spacing.
 - **Sections, page setup and breaks can be suggested.** While suggesting, these were changed right away: rejecting an Enter at
@@ -376,6 +394,12 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   one suggestion.
 - **Replace got stuck on the first match while suggesting**, so "Buyer" became "ClientClient". Find and Replace now pass over text
   that is suggested as deleted, and Replace goes on behind what it has put in.
+- **The page follows the caret.** After Ctrl+End, the arrow keys or typing somewhere else than you had scrolled to, the caret was
+  out of view. Whatever moves it by keyboard now brings it into view, also where the page around the editor scrolls,
+  and above a phone's keyboard. Page Up and Page Down take the caret along, and select with Shift. What somebody else
+  writes no longer scrolls your page.
+- A click below a table went into the table if a row of exact height cut off some of its text.
+- `destroy()` takes the editor's messages away at once. They stayed on the page for up to 8 seconds.
 - Ctrl+Delete and Ctrl+Backspace delete a word. They did nothing.
 - **Paragraphs and sections moved while suggesting were gone in Word**, whether the change was accepted or rejected there, and opened
   here again the text was doubled. A saved .docx now has them at both places, as Word's own moves where it can show them so, and
@@ -587,11 +611,23 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   `acceptSuggestion` and the like. The server refused it anyway.
 - Undoing a rejected insertion, or an accepted deletion, brings back the suggestion, not only its text.
 - Text copied from a PDF's table of contents had each page number before its entry.
+- **Cut and paste keeps notes, comments and suggestions.** Text that was cut and pasted elsewhere lost its footnotes, its
+  comments, and who had suggested what. Now they move with it, copies bring them along, also into another document or tab,
+  and one undo takes a paste back. On a server that knows its users, a suggestion that you copy is yours where you paste it; nobody
+  is told of a copied comment, or mentioned again. While suggesting, what you paste is a suggestion like any other. Other programs get
+  none of it: no comments, and no text that somebody suggested to delete.
+- **Tables and texts that are linked in Word stay linked.** A linked Excel table, or text from another file, lost its link when the
+  document was opened (the fields LINK and INCLUDETEXT, INCLUDEPICTURE with a file on the computer, and DATABASE around a table).
+- **No field that acts by itself when Word opens the file gets into one**: DDE and DDEAUTO are saved as the text they show, and
+  INCLUDEPICTURE with an address on another computer as its picture, with the warning `field-as-text`.
+  What is pasted brings only fields that the editor makes itself, those of add-ins such as Zotero, and those the document has.
+- A field of the host around a table alone got an empty paragraph above and below it with each time the document was saved.
 - **Copied text has suggestions as made.** A price that somebody suggested to change from 1500 to 1800 was copied as "15001800".
 - **Copied text is in Word what it is here.** Selecting all of a document with a footnote lost every heading, list and table; now footnotes and endnotes come along, and Word takes them for notes. Numbered headings stay headings with their numbers, a list goes on with the right one, "1.1" and "a)" stay as they are, and a list that begins at a deeper level has no empty items above. A table of contents has its page numbers. Headings and lists in table cells are kept, and so are tables that a selection begins or ends in. Hidden text isn't copied. As plain text, lists have their numbers, too.
 - Text that is selected from within a table, or into one, is copied without the cells that aren't marked. They came along with their whole row. A selection from note to note no longer brings a note that was deleted.
 - **Copied text can't carry code from a document along**: a font name with a quotation mark could, and so could a link that begins with `javascript:`. Fonts with a space in their name arrive, too.
-- Cutting text says so if there was hidden text in it, which isn't copied.
+- Cutting text says so if there was hidden text in it that isn't copied, not even for pasting it
+  in the editor, as from one cell to another.
 - **Copied tables keep their looks in Word**: lines, shading, column widths, row heights, cell margins, and where the table and its text stand.
 - **Pasted tables keep their lines, shading and column widths, and stay centred or on the right**, from Word, Google Docs, Excel and other documents here. A table without lines in Word has none here either, columns under merged cells are as wide as they were, and widths in percent stay in percent. A row of empty cells no longer appears below a table whose cells don't line up.
 - Double lines of a table are as thick in Word when copied, and double on a web page that is saved.
@@ -622,6 +658,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   very old version made the document slow to open for everybody, and more than some 125,000 steps in one change kept its
   comments from loading at all. Snapshots are also written after 2,000 steps, and a comment that comes late is stored
   where its text is by then. If that text is gone, the answer is 409.
+- A connection that gave no answer while somebody was writing was shown as "Saving…" for about 40 seconds; it is given up after 15.
+  Back after more time away than a token lasts, the editor waited up to half a minute more before it connected.
+- When a shared document couldn't be opened, the message went away after eight seconds and an empty page stayed. It stays too now, says when
+  reloading may help, and leaves `?collab` in the address then. After a loss of access the message no longer speaks of a token.
 - An edit by somebody else at the moment a document was opened could stop the connection until the page was loaded again.
 - Text with a NUL character or half an emoji could not be stored in Postgres, and the editor sent it again without end. Such
   characters are replaced now.

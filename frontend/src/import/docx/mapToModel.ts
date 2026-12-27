@@ -33,7 +33,7 @@ import type {
   ShapeDash,
   ShapePath,
   ShapePreset,
-  ShapeStroke,
+  ShapeStroke, ShapeTextBody,
   TabAlign,
   TableBlock,
   TableCell,
@@ -49,7 +49,7 @@ import { isEastAsianFamily } from "../../fonts/naturalHeights";
 import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, holdsEmptySdt, isHiddenParagraph, normalizeRuns, objectSpacing, textOfRuns } from "@cw/shared";
 import { cellBordersFromIR, mergeBorders, paraBordersFromIR, resolveCellBorders, runBorderFromIR, tableBordersFromIR, type BorderSources, type CellPosition } from "./borders";
 import { carriedAnchor } from "./anchor";
-import { HOLDS, indentXml, listPlace, LOOSE, NOT_DEFAULT, SYMBOL_BULLETS } from "./carry";
+import { HOLDS, indentXml, listPlace, LOOSE, NOT_DEFAULT, SYMBOL_BULLETS, LINES_READ } from "./carry";
 import type { MediaStore } from "./media";
 import type { NumberingData } from "./numbering";
 import { carriedGrid, columnsOfCells } from "./tableWidth";
@@ -839,6 +839,7 @@ export function createMapper(
     fill?: { color: string } | { none: true };
     stroke?: { color: string; widthPt: number; dash?: string } | { none: true };
     text?: IRBlock[];
+    body?: Pick<ShapeTextBody, "insetsPx" | "anchor">;
     group?: IRShapeGroup;
   }
 
@@ -899,7 +900,7 @@ export function createMapper(
       if (paras.length < mapped.length) {
         warnings.add("shape-text-nonpara-dropped", "A text box contained non-paragraph content (e.g. a picture) that was dropped — only paragraphs are supported.");
       }
-      if (paras.length > 0) shape.text = { blocks: paras };
+      if (paras.length > 0) shape.text = { blocks: paras, ...parts.body };
     }
     // Group container (wpg:wgp): map the child coordinate space + members recursively.
     // A member without an explicit a:xfrm/a:ext has a zero-size rect — skip it (with a
@@ -1045,6 +1046,7 @@ export function createMapper(
     hasBorderInfo: boolean,
     width: number,
     rowCount: number,
+    conds: ReadonlyMap<TableCell, TableLayer["lines"]>,
   ): void {
     const rowSpan = p.cell.rowSpan ?? 1;
     const pos: CellPosition = {
@@ -1063,7 +1065,7 @@ export function createMapper(
     if (hasBorderInfo) {
       const { bottom: _, ...borders } = p.ir?.borders ?? {};
       const bottom = (p.last ?? p.ir)?.borders?.bottom;
-      const src: BorderSources = { cell: { ...borders, ...(bottom ? { bottom } : {}) }, table: mergeBorders(ir.borders, ir.rows[p.startRow]?.borders), style: styled.borders };
+      const src: BorderSources = { conds: conds.get(p.cell), cell: { ...borders, ...(bottom ? { bottom } : {}) }, table: mergeBorders(ir.borders, ir.rows[p.startRow]?.borders), style: styled.borders };
       p.cell.borders = resolveCellBorders(src, pos);
     }
   }
@@ -1074,9 +1076,13 @@ export function createMapper(
   function mapTable(ir: IRTable, media: MediaStore, resolveLink: LinkResolver): TableBlock {
     // Column count: the widest row by grid columns. Merge-continuation cells are
     // still present in their rows (each covered row carries a w:vMerge cell), so
-    // every row sums to the full width before we drop them.
-    const width = ir.rows.reduce((most, r) => Math.max(most, r.cells.reduce((s, c) => s + Math.max(1, c.gridSpan), (r.gapBefore ?? 0) + (r.gapAfter ?? 0))), 1);
+    // every row sums to the full width before we drop them. What a row leaves out beyond
+    // the grid and all cells isn't there.
+    const ends = ir.rows.map((r) => r.cells.reduce((s, c) => s + Math.max(1, c.gridSpan), r.gapBefore ?? 0));
+    const last = ends.reduce((a, b) => Math.max(a, b), Math.max(1, ir.colWidthsTwips?.length ?? 0));
+    const width = ends.reduce((most, end, i) => Math.max(most, Math.min(last, end + (ir.rows[i]!.gapAfter ?? 0))), 1);
 
+    const conds = new Map<TableCell, TableLayer["lines"]>();
     const buildCell = (irCell: IRTableCell, row: number, col: number): TableCell => {
       const around = inCell;
       const layer = (inCell = tableLayers(ir.styleId, ir.look, row, col, ir.rows.length, width));
@@ -1090,10 +1096,12 @@ export function createMapper(
               : [mapTable(b, media, resolveLink)]; // nested table — model renders one level
         // Block-level control inside a cell: stamp every produced model block.
         if (b.sdtPath) for (const mb of mapped) mb.sdtPath = b.sdtPath;
+        if (b.fieldId) for (const mb of mapped) mb.fieldId = b.fieldId;
         for (const m of mapped) blocks.push(m);
       }
       inCell = around;
       const cell: TableCell = { id: id(), blocks: blocks.length > 0 ? blocks : [emptyParagraph()] };
+      if (layer.lines.length > 0) conds.set(cell, layer.lines);
       if (irCell.gridSpan > 1) cell.colSpan = irCell.gridSpan;
       // Cell-margin cascade: this cell's w:tcMar over the table's w:tblCellMar
       // over that of its style and Word's defaults, resolved per side (a cell may set only top/bottom).
@@ -1159,8 +1167,9 @@ export function createMapper(
       !!styled.borders ||
       !!ir.borders ||
       !!ir.bordersSpecified ||
+      placedRows.some((row) => row.some((p) => conds.has(p.cell))) ||
       ir.rows.some((r) => r.borders || r.cells.some((c) => c.borders || c.bordersSpecified));
-    for (const row of placedRows) for (const p of row) if (!p.gap) styleCell(p, ir, styled, hasBorderInfo, width, ir.rows.length);
+    for (const row of placedRows) for (const p of row) if (!p.gap) styleCell(p, ir, styled, hasBorderInfo, width, ir.rows.length, conds);
 
     const rows: TableRow[] = placedRows.map((row, ri) => {
       const out: TableRow = { cells: row.map((p) => p.cell) };
@@ -1182,6 +1191,7 @@ export function createMapper(
     // Document.tableStyles via buildTableStyles; cells are baked above).
     if (ir.styleId) table.styleId = ir.styleId;
     if (ir.carried) table.carried = ir.carried;
+    if (ir.styleId) table.carried = { ...table.carried, [LINES_READ]: "" };
     if (ir.look) table.condOverrides = { ...ir.look };
     // Always emit colFractions of the true width: dropped continuation cells mean
     // a row's cell count no longer equals the column count, so the layout engine
@@ -1381,7 +1391,7 @@ function mapTabStops(raw: NonNullable<IRParaProps["tabStops"]>): TabStop[] {
  *  the column count, else equal columns. The last cell absorbs rounding. */
 function columnFractions(widthsTwips: number[] | undefined, width: number): number[] {
   const fractions =
-    widthsTwips && widthsTwips.length === width && widthsTwips.reduce((s, w) => s + w, 0) > 0
+    widthsTwips && widthsTwips.length === width && widthsTwips.every((w) => w > 0)
       ? (() => {
           const total = widthsTwips.reduce((s, x) => s + x, 0);
           return widthsTwips.map((w) => Math.round((w / total) * 10000) / 10000);
