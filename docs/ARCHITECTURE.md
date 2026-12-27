@@ -207,7 +207,10 @@ IME candidate windows pop up in the right place).
   document, comments and suggestions move and keep their ids. A copied comment stays its author's and says of which it is
   a copy (`copyOf`): the server takes its words from there, and tells nobody. A copied suggestion is the paster's. Fields
   are limited to those the editor makes, those of add-ins and those the document has (`fieldHere`); the export writes none
-  that `actsOnOpening`. Where the excerpt can't stand, the HTML is taken.
+  that `actsOnOpening`, and nothing that has Word read another file into the text (`w:altChunk`). An object of another program
+  (MathType) comes back only where the document has the same one (`embeddedHere`), and is its name anywhere else. Where the
+  excerpt can't stand, the HTML is taken.
+  `editor/pasteEverything.test.ts` cuts and pastes everything that `everyPlace` has: a new kind of thing is in it by itself.
   Only a copy event can write the type and only a paste or drop event can read it, so the menu's Paste knows
   it just for what was copied on the same page.
 - **Paste:** sanitize incoming HTML → whitelist-map to runs/paragraph styles → insert as a
