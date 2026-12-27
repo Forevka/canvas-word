@@ -267,6 +267,7 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     `head`, and what is done to a suggestion while a version is being restored
 
 ### Fixed
+- Letters as files are named after a column that differs in every row, or numbered, not after whatever column comes first.
 - **A saved .docx lost the margins of its text boxes, and their text moved to the middle.** Both are written back as they came, also from
   older (VML) text boxes. The page here still draws every box with the usual margins and its text in the middle.
 - **"Insert image" and the other Insert commands did nothing while a picture or drawing was selected.** A new picture now takes the
