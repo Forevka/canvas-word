@@ -14,7 +14,7 @@ import { CONTROL_OPENED } from "../../export/docx/documentXml";
 import { runExport as exportPlain, type CjkExportConfig } from "../../export/pipeline";
 import type { ExportFormat, ExportResult, ExportWarning, ImageBytes } from "../../export/types";
 import type { CustomFontPayload } from "../../fonts/customRegistry";
-import { prepareCompared, stand, type Compared } from "./compared";
+import { firstParagraph, inRow, prepareCompared, stand, type Compared } from "./compared";
 // For headless use, next to the export: what can take long on a large document.
 export { bakeSuggestions, documentText, generateTocIntoDoc } from "@cw/shared";
 import { attrOf, child, elsOf, find, freePrefix, has, isEl, make, parsePart, without, writePart, type XmlChild, type XmlEl } from "./xml";
@@ -60,12 +60,6 @@ function* lists(blocks: Block[]): Generator<Block[]> {
   yield blocks;
   for (const b of blocks) if (b.kind === "table") for (const r of b.rows) for (const c of r.cells) yield* lists(c.blocks);
 }
-/** A paragraph that is in this row whatever comes and goes. A cell merged over several rows moves on
- *  to the next when its first is deleted. */
-const inRow = (row: TableRow | undefined): Paragraph | undefined =>
-  row && [...row.cells].sort((a, b) => (a.rowSpan ?? 1) - (b.rowSpan ?? 1)).flatMap((c) => c.blocks).map(firstParagraph).find((p) => p);
-const firstParagraph = (b: Block): Paragraph | undefined =>
-  b.kind === "paragraph" ? b : b.kind === "table" ? b.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks)).map(firstParagraph).find((p) => p) : undefined;
 
 /** Pictures, text boxes and equations are a paragraph of their own in Word, which can come and go.
  *  Others can be anything, and so can what is around one in a content control or a field. */

@@ -48,7 +48,7 @@ import type { TableCond, TableCondProps, TableStyle } from "@cw/shared";
 import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, isHiddenParagraph, normalizeRuns, objectSpacing, textOfRuns } from "@cw/shared";
 import { cellBordersFromIR, mergeBorders, paraBordersFromIR, resolveCellBorders, runBorderFromIR, tableBordersFromIR, type BorderSources, type CellPosition } from "./borders";
 import { carriedAnchor } from "./anchor";
-import { HOLDS, indentXml, listPlace, LOOSE, NOT_DEFAULT, SYMBOL_BULLETS } from "./carry";
+import { HOLDS, indentXml, listPlace, LOOSE, NOT_DEFAULT, SYMBOL_BULLETS, LINES_READ } from "./carry";
 import type { MediaStore } from "./media";
 import type { NumberingData } from "./numbering";
 import { carriedGrid, columnsOfCells } from "./tableWidth";
@@ -1147,6 +1147,7 @@ export function createMapper(
     // Document.tableStyles via buildTableStyles; cells are baked above).
     if (ir.styleId) table.styleId = ir.styleId;
     if (ir.carried) table.carried = ir.carried;
+    if (ir.styleId) table.carried = { ...table.carried, [LINES_READ]: "" };
     if (ir.look) table.condOverrides = { ...ir.look };
     // Always emit colFractions of the true width: dropped continuation cells mean
     // a row's cell count no longer equals the column count, so the layout engine

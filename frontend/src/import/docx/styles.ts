@@ -14,7 +14,7 @@
 // Theme indirections (w:asciiTheme, w:themeColor) are translated to concrete
 // values here, after merging — any layer may carry the reference.
 
-import { activeConds, cellCondFlags, type Carried, type TableCond } from "@cw/shared";
+import { activeConds, cellCondFlags, type Carried, type TableCond, type TableCondOverrides } from "@cw/shared";
 import { carry, CARRY } from "./carry";
 import { decodeBorders, decodeCellMargin, decodeShdFill, mergeBorders } from "./borders";
 import { decodeParaProps, decodeRunProps } from "./props";
@@ -208,7 +208,11 @@ export function createTableLayers(data: StylesData): TableLayers {
     const chain = styleChain(data, styleId !== undefined && data.styles.has(styleId) ? styleId : data.defaultTableStyleId);
     const size = (k: "rowBandSize" | "colBandSize"): number => chain.reduce((n, s) => s[k] ?? n, 1);
     const flags = cellCondFlags(row, col, rows, cols, { ...(look ?? DEFAULT_LOOK), rowBandSize: size("rowBandSize"), colBandSize: size("colBandSize") });
-    const key = `${chain.at(-1)?.id ?? ""} ${JSON.stringify(flags)}`;
+    // For its lines a last row or column has the stripes too, where the style says nothing of its own.
+    const says = (cond: TableCond): boolean => chain.some((s) => s.tblStylePr?.[cond]);
+    const on: TableCondOverrides = look ?? DEFAULT_LOOK;
+    const drawn = cellCondFlags(row, col, rows, cols, { ...on, lastRow: !!on.lastRow && says("lastRow"), lastCol: !!on.lastCol && says("lastCol"), rowBandSize: size("rowBandSize"), colBandSize: size("colBandSize") });
+    const key = `${chain.at(-1)?.id ?? ""} ${JSON.stringify(flags)} ${JSON.stringify(drawn)}`;
     const known = layers.get(key);
     if (known) return known;
     const own = data.styles.get(data.defaultTableStyleId ?? "")?.name?.toLowerCase() === "normal table";
@@ -221,14 +225,10 @@ export function createTableLayers(data: StylesData): TableLayers {
     };
     // Word doesn't heed what its own default style says about padding.
     for (const s of chain) add(own && s.id === data.defaultTableStyleId ? { rPr: s.rPr, pPr: s.pPr } : s);
-    for (const cond of activeConds(flags)) {
+    for (const cond of activeConds(flags)) for (const s of chain) if (s.tblStylePr?.[cond]) add(s.tblStylePr[cond]);
+    for (const cond of activeConds(drawn)) {
       let lines: IRBorders | undefined;
-      for (const s of chain) {
-        const said = s.tblStylePr?.[cond];
-        if (!said) continue;
-        add(said);
-        lines = mergeBorders(lines, said.borders);
-      }
+      for (const s of chain) lines = mergeBorders(lines, s.tblStylePr?.[cond]?.borders);
       // Word draws no stripes for a style that doesn't say how wide they are.
       const stripe = cond.endsWith("Horz") ? "rowBandSize" : cond.endsWith("Vert") ? "colBandSize" : undefined;
       if (lines && cond !== "wholeTable" && (!stripe || chain.some((s) => s[stripe]))) layer.lines.push({ cond, borders: lines });

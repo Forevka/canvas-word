@@ -63,6 +63,18 @@ describe("a Word document", () => {
     expect(cells(short!)).toEqual([4, 2]);
   });
 
+  it("may have rows that are very wide together, without losing a cell", () => {
+    const wide = (text: string, columns = 1e9): string => `<w:tc><w:tcPr><w:gridSpan w:val="${columns}"/></w:tcPr><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
+    const many = Array.from({ length: 1200 }, (_, i) => `t${i}`);
+    const [table] = read(`<w:tbl>
+      <w:tr>${wide("a")}${wide("b")}${wide("c")}</w:tr>
+      <w:tr><w:trPr><w:gridBefore w:val="1000000000"/><w:gridAfter w:val="1000000000"/></w:trPr>${wide("d")}${wide("e", 1)}</w:tr>
+      <w:tr>${many.map((t) => wide(t, 1)).join("")}</w:tr></w:tbl><w:p/>`) as [TableBlock];
+    const texts = table.rows.map((r) => r.cells.flatMap((c) => c.blocks).flatMap((b) => (b.kind === "paragraph" ? b.runs.map((x) => x.text) : [])).filter(Boolean));
+    expect(texts).toEqual([["a", "b", "c"], ["d", "e"], many]);
+    expect(table.rows.map((r) => r.cells.reduce((n, c) => n + (c.colSpan ?? 1), 0))).toEqual([1000, 1000, 1000]);
+  });
+
   it("may have very many blocks, and empty sections", () => {
     expect(read(`<w:p><w:r>${"<w:br/>".repeat(200_000)}</w:r></w:p>`).length).toBeGreaterThan(0);
     expect(read("<w:p><w:pPr><w:sectPr/></w:pPr></w:p>".repeat(40_000))).toHaveLength(40_000);

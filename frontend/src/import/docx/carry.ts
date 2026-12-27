@@ -65,6 +65,10 @@ export const LOOSE = "w:keepNext";
 /** In `carried` of a table style with the name of Word's own: it isn't the default. */
 export const NOT_DEFAULT = "w:default";
 
+/** In `carried` of a table with a style: its cells were read with every line they have, also those of
+ *  the style's conditions, so that one they haven't is off. */
+export const LINES_READ = "w:tcBorders";
+
 /** The document variable that holds `Document.wordGoal`. */
 export const WORD_GOAL_VAR = "WordCanvas.WordGoal";
 

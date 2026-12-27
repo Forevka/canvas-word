@@ -96,3 +96,44 @@ describe("a merged cell with a line switched off beside one of its rows only", (
     expect(below(t.ops.reduce((x, op) => applyOp(x, op).doc, d))).toContain('<w:left w:val="single"');
   });
 });
+
+describe("a document stored before lines of a style's conditions were read", () => {
+  it("leaves those unsaid, so that Word draws them, and says what the style's whole table would", () => {
+    const d = doc("BarsOnTop");
+    const table = d.blocks[0] as TableBlock;
+    // As stored then: the cells lack what only the condition draws, and here the style's left line too.
+    delete table.carried;
+    for (const cell of table.rows.flatMap((r) => r.cells)) delete cell.borders!.left;
+    const written = xml(d);
+    expect(written).toContain('<w:left w:val="nil"/>');
+    const bare = firstRow("Under", edges("double", ["bottom"])).replace(edges("single", ALL), edges("single", SIDES));
+    const other = runImport(
+      makeDocx({
+        "[Content_Types].xml": CONTENT_TYPES_XML,
+        "word/document.xml": documentXml(`<w:tbl><w:tblPr><w:tblStyle w:val="Under"/><w:tblLook w:firstRow="1"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>`),
+        "word/styles.xml": STYLES.replace("</w:styles>", `${bare}</w:styles>`),
+        "word/_rels/document.xml.rels": relsXml([{ id: "rId1", type: REL_TYPES.styles, target: "styles.xml" }]),
+      }),
+    ).doc;
+    const stored = other.blocks[0] as TableBlock;
+    expect(stored.rows[0]!.cells[0]!.borders!.bottom!.style).toBe("double");
+    expect(xml(other)).not.toContain('<w:bottom w:val="nil"/>');
+    delete stored.carried;
+    delete stored.rows[0]!.cells[0]!.borders!.bottom;
+    expect(xml(other)).not.toContain('<w:bottom w:val="nil"/>');
+  });
+
+  it("has the stripes on a last row that the style says nothing of", () => {
+    const stripes = `<w:style w:type="table" w:styleId="Stripes"><w:name w:val="Stripes"/><w:tblPr><w:tblStyleRowBandSize w:val="1"/></w:tblPr><w:tblStylePr w:type="band1Horz"><w:tcPr><w:tcBorders>${edges("single", ["top"])}</w:tcBorders></w:tcPr></w:tblStylePr></w:style>`;
+    const row = "<w:tr><w:tc><w:p/></w:tc></w:tr>";
+    const d = runImport(
+      makeDocx({
+        "[Content_Types].xml": CONTENT_TYPES_XML,
+        "word/document.xml": documentXml(`<w:tbl><w:tblPr><w:tblStyle w:val="Stripes"/><w:tblLook w:firstRow="0" w:lastRow="1" w:noHBand="0"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>${row}${row}${row}</w:tbl><w:p/>`),
+        "word/styles.xml": STYLES.replace("</w:styles>", `${stripes}</w:styles>`),
+        "word/_rels/document.xml.rels": relsXml([{ id: "rId1", type: REL_TYPES.styles, target: "styles.xml" }]),
+      }),
+    ).doc;
+    expect(lines(d)).toEqual(["t", "", "t"]);
+  });
+});

@@ -1722,6 +1722,8 @@ function parseTable(tbl: XmlNode, ctx: ParseCtx): IRTable {
     for (const { part: tc, controls } of partsOf(tr, "w:tc")) {
       cells.push(parseCell(tc, ctx, controls));
     }
+    // What is beyond the last column stays, in the last cell.
+    if (cells.length > MAX_COLUMNS) cells[MAX_COLUMNS - 1]!.blocks = cells.splice(MAX_COLUMNS - 1, Infinity, cells[MAX_COLUMNS - 1]!).flatMap((c) => c.blocks);
     const row: IRTableRow = { cells };
     const props = parseRowProps(el(tr, "w:trPr"));
     const exceptions = el(tr, "w:tblPrEx");
@@ -1731,9 +1733,19 @@ function parseTable(tbl: XmlNode, ctx: ParseCtx): IRTable {
     if (borders) row.borders = borders;
     const padding = decodeCellMargin(exceptions && el(exceptions, "w:tblCellMar"));
     if (padding) row.cellMarginTwips = padding;
-    const gap = (tag: string): number => Math.max(0, Math.min(numAttr(el(el(tr, "w:trPr") ?? tr, tag), "w:val") ?? 0, MAX_SPAN));
-    if (gap("w:gridBefore")) row.gapBefore = gap("w:gridBefore");
-    if (gap("w:gridAfter")) row.gapAfter = gap("w:gridAfter");
+    // Each cell gets a column, and the rest goes to those that ask for more, from the left.
+    let left = MAX_COLUMNS - cells.length;
+    const grant = (columns: number): number => {
+      const got = Math.max(0, Math.min(columns, left));
+      left -= got;
+      return got;
+    };
+    const gap = (tag: string): number => grant(numAttr(el(el(tr, "w:trPr") ?? tr, tag), "w:val") ?? 0);
+    const before = gap("w:gridBefore");
+    if (before) row.gapBefore = before;
+    for (const cell of cells) cell.gridSpan = 1 + grant(cell.gridSpan - 1);
+    const after = gap("w:gridAfter");
+    if (after) row.gapAfter = after;
     rows.push(row);
   }
   const table: IRTable = { kind: "table", rows };
@@ -1801,14 +1813,15 @@ function parseTable(tbl: XmlNode, ctx: ParseCtx): IRTable {
   return table;
 }
 
-/** Word's tables have at most 63 columns. A file can say anything, and gets a cell for each. */
-const MAX_SPAN = 1000;
+/** Word's tables have at most 63 columns, others have more. A file can say anything, and every
+ *  row costs memory for each column. */
+const MAX_COLUMNS = 1000;
 
 /** Cell content is a full block story (paragraphs, images, nested tables) —
  *  same walk as the body. */
 function parseCell(tc: XmlNode, ctx: ParseCtx, controls: XmlNode[]): IRTableCell {
   const tcPr = el(tc, "w:tcPr");
-  const gridSpan = Math.min((tcPr && numAttr(el(tcPr, "w:gridSpan"), "w:val")) ?? 1, MAX_SPAN);
+  const gridSpan = (tcPr && numAttr(el(tcPr, "w:gridSpan"), "w:val")) ?? 1;
   const vMerge = tcPr && el(tcPr, "w:vMerge");
 
   // Cell content is a fresh block container: any block-level control wrapping the
