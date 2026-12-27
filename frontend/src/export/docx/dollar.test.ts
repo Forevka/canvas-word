@@ -10,7 +10,7 @@ const NAME = "A$&B$'C$`D$$E";
 describe('a "$" in the text of a document', () => {
   it("stays in a font name that is added to a style's own fonts", () => {
     const xml = partialRPrXml({ fontFamily: NAME }, ['<w:rFonts w:cs="Arial"/>']);
-    expect(xml).toContain(`w:ascii="A$&amp;B$&apos;C$\`D$$E"`);
+    expect(xml).toContain(`w:ascii="A$&amp;B$'C$\`D$$E"`);
     expect(xml.match(/<w:rFonts/g)).toHaveLength(1);
   });
 
