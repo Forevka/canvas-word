@@ -123,13 +123,14 @@ describe("exported OOXML is in strict schema order (issue #180)", () => {
     expect(xml.indexOf("<w:defaultTabStop")).toBeLessThan(xml.indexOf("<w:evenAndOddHeaders"));
   });
 
-  it("w:sectPr: endnotes are counted 1, 2, 3 as here in every section, unless a file came without a format, which is i, ii, iii in Word", () => {
+  it("w:sectPr: endnotes are counted 1, 2, 3 as here in every section, unless they are from a file without a format, which is i, ii, iii in Word", () => {
     const ended = para("x", { sectionBreak: { type: "continuous", props: { columns: { count: 2, gapPx: 24 } } } });
     const noted: Document = { section: SECTION, blocks: [ended, para("y")], endnotes: { n: [para("note")] } };
     const formats = (doc: Document): string[] => [...exportedXml(doc).matchAll(/<w:sectPr>.*?<\/w:sectPr>/g)].map(([s]) => /<w:endnotePr>.*<\/w:endnotePr>/.exec(s)?.[0] ?? "");
     const decimal = '<w:endnotePr><w:numFmt w:val="decimal"/></w:endnotePr>';
     expect(formats(noted)).toEqual([decimal, decimal]);
-    expect(formats({ ...noted, carried: { "w:zoom": '<w:zoom w:percent="100"/>' } })).toEqual(["", ""]);
+    expect(formats({ ...noted, carried: { "w:zoom": '<w:zoom w:percent="100"/>' } })).toEqual([decimal, decimal]);
+    expect(formats({ ...noted, endnotes: { en1: [para("note")], n: [para("note")] } })).toEqual(["", ""]);
     expect(formats({ ...noted, endnotes: {} })).toEqual(["", ""]);
   });
 

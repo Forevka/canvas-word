@@ -74,7 +74,7 @@ export interface PartCtx {
   bandRefs?: Map<string, string>;
   /** Even pages have headers and footers of their own somewhere, and so everywhere in Word. */
   evenAndOdd?: boolean;
-  /** There are endnotes, and no other file they came from. */
+  /** There are endnotes, and all of them were made here. */
   ownEndnotes?: boolean;
   /** The document has a watermark, which every section's headers must hold; `even`: even
    *  pages have headers of their own. */

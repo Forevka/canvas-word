@@ -41,6 +41,18 @@ describe("a footnote", () => {
     expect([noteLines(tree), textLines(tree)]).toEqual([[0, 4], [40, 10]]);
   });
 
+  it("has a space behind its number if it was made here, and what the file has there if not", () => {
+    const gap = (id: string, text: string): number => {
+      const placed = layout([para("p", "1", {}, { footnoteRef: id })], { footnotes: { [id]: [para("note", text)] } }).pages[0]!.blocks.find((b) => b.blockId === "note")!;
+      return Math.min(...placed.lines[0]!.fragments.map((f) => f.x)) + placed.x - placed.marker!.x;
+    };
+    const none = gap("fn2", "Note");
+    expect(none).toBeGreaterThan(0);
+    expect(gap("fn_a", "Note")).toBeGreaterThan(none);
+    for (const text of [" Note", ". Note"]) expect(gap("fn2", text)).toBe(none);
+    expect(gap("fn_a", " Note")).toBe(none);
+  });
+
   it("has its number where the line begins if a tab comes after it, and else right before the text", () => {
     const marked = (text: string, style: Partial<ParaStyle>): { mark: number; first: number } => {
       const placed = layout([para("p", "x", {}, { footnoteRef: "n" })], { footnotes: { n: [para("note", text, style)] } }).pages[0]!.blocks.find((b) => b.blockId === "note")!;

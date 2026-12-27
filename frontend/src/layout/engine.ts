@@ -13,7 +13,7 @@ import {
 } from "@chenglou/pretext/rich-inline";
 import type { Block, CellBorder, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, ObjectSpacing, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
-import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, resolveSections, sameSheet, sliceRuns, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, resolveStyle, textOfRuns, turnedBox } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, noteFromFile, resolveSections, sameSheet, sliceRuns, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, resolveStyle, textOfRuns, turnedBox } from "@cw/shared";
 import { displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type DisplayDocument, type References, type ShownRange } from "@cw/shared";
 import { pagedBands, type PagedBands } from "./pageReferences";
 import { placeLists } from "./derivedText";
@@ -368,7 +368,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
     return atWidth(linesCache, p, mark ? `${width} ${mark.width}` : width, widthsKept, () => paragraphLines(p, width, prepCache, mark));
   }, {
     longestWord: longestWordIn(prepCache),
-    noteMark: (text: string, p: Paragraph) => atWidth(marksCache, p, text, 1, () => noteMark(text, p)),
+    noteMark: (text: string, p: Paragraph, id: string) => atWidth(marksCache, p, `${text} ${id}`, 1, () => noteMark(text, p, id)),
   });
 
   // Memoized top-level table measurement (body flow only; nested/band tables stay
@@ -698,7 +698,8 @@ function markerExtent(p: Paragraph): Extent {
   return style ? { ...NO_EXTENT, above: textExtent(p.style, style).above } : NO_EXTENT;
 }
 
-/** The number of a footnote or an endnote. As in Word it is raised, and the note's first line goes on right after it and a space. */
+/** The number of a footnote or an endnote. As in Word it is raised, and the note's first line goes on right after it, and
+ *  after a space if the note was made here. The text of one from a file has its own, if there is any. */
 interface NoteMark {
   text: string;
   style: CharStyle;
@@ -706,11 +707,11 @@ interface NoteMark {
   width: number;
 }
 
-function noteMark(text: string, p: Paragraph): NoteMark {
+function noteMark(text: string, p: Paragraph, id: string): NoteMark {
   const { fontFamily, fontSizePx, color, kerningMinPx } = p.runs[0]?.style ?? DEFAULT_CHAR_STYLE;
   const own: CharStyle = { fontFamily, fontSizePx, color, bold: false, italic: false, underline: false, strikethrough: false, ...(kerningMinPx === undefined ? {} : { kerningMinPx }) };
   const style: CharStyle = { ...own, verticalAlign: "super" };
-  const space = /^\s/.test(textOfRuns(p.runs)) ? 0 : measureTextWidth(" ", charStyleToFont(own));
+  const space = noteFromFile(id) || /^\s/.test(textOfRuns(p.runs)) ? 0 : measureTextWidth(" ", charStyleToFont(own));
   return { text, style, width: measureTextWidth(text, charStyleToFont(style)) + space };
 }
 
@@ -1927,7 +1928,7 @@ function layoutDocument(
   const noteMeasure = (id: string, numText: string, width = noteWidth): NoteMeasure | null => {
     const paras = fns[id];
     if (!paras || paras.length === 0) return null;
-    const mark = getLines.noteMark(numText, paras[0]!);
+    const mark = getLines.noteMark(numText, paras[0]!, id);
     spaceParagraphs(paras);
     const out = paras.map((p, i) => {
       const lines = getLines(p, noteWidthOf(p, width), i === 0 ? mark : undefined);
@@ -3406,7 +3407,7 @@ function layoutDocument(
       let begun = false; // the separator is on the page
       spaceParagraphs(enRefs.flatMap(([id]) => ens[id]!));
       for (const [id, numText] of enRefs) {
-        const mark = getLines.noteMark(numText, ens[id]![0]!);
+        const mark = getLines.noteMark(numText, ens[id]![0]!, id);
         for (const p of ens[id]!) {
           const first = p === ens[id]![0];
           const lines = getLines(p, noteWidthOf(p), first ? mark : undefined);
@@ -4008,7 +4009,7 @@ const FIT = 0.01;
 interface GetLines {
   (p: Paragraph, width: number, mark?: NoteMark): LineBox[];
   longestWord(p: Paragraph): number;
-  noteMark(text: string, p: Paragraph): NoteMark;
+  noteMark(text: string, p: Paragraph, id: string): NoteMark;
 }
 const longestWordIn = (cache: PrepareCache) => (p: Paragraph): number => Math.max(0, ...cache.get(p).map(longestWord)) + FIT;
 

@@ -50,8 +50,6 @@ interface ParseCtx {
    *  (keptField). In the body, fields keep their cached result text — a TOC's
    *  "page 5" should stay "5". */
   fieldTokens: boolean;
-  /** The text comes right after a note's own number. */
-  afterNoteNumber?: boolean;
   /** Content-control registry filled as w:sdt elements are parsed; shared
    *  across body and band parts so ids never collide. */
   sdts: Record<string, IRSdtProps>;
@@ -824,11 +822,9 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
     for (const node of nodes) {
       switch (node.tagName) {
         case "w:t":
-          if (!field.suppressResult) text += ctx.afterNoteNumber ? textOf(node).replace(/^ /, "") : textOf(node);
-          ctx.afterNoteNumber = false;
+          if (!field.suppressResult) text += textOf(node);
           break;
         case "w:tab":
-          ctx.afterNoteNumber = false;
           if (!field.suppressResult) text += "\t"; // policy (fixed spaces) applied in mapToModel
           break;
         case "w:br": {
@@ -949,8 +945,7 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
         }
         case "w:footnoteRef":
         case "w:endnoteRef":
-          ctx.afterNoteNumber = true;
-          break; // the auto-number placeholder inside a note BODY — engine paints it, and the space after it
+          break; // the auto-number placeholder inside a note BODY — engine paints it
         default:
           break; // w:rPr, w:lastRenderedPageBreak, …
       }

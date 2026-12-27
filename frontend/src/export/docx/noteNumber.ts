@@ -1,10 +1,12 @@
-/** Put a note's own number in front of its text, raised, in the text's font and size, and a space after it. The
- *  importer leaves both out, since the editor draws them itself; without it Word shows a note that has no number.
- *  A tab takes the place of the space. */
-export function numbered(body: string, ref: "w:footnoteRef" | "w:endnoteRef"): string {
-  const text = /<w:r(?: [^>]*)?>(?:<w:rPr>(.*?)<\/w:rPr>)?(<w:tab\/>)?/s.exec(body);
+import { noteFromFile } from "@cw/shared";
+
+/** Put a note's own number in front of its text, raised, in the text's font and size. The importer leaves
+ *  it out, since the editor draws it itself; without it Word shows a note that has no number. A space
+ *  goes after it if the note was made here and doesn't begin with a space or a tab. */
+export function numbered(body: string, ref: "w:footnoteRef" | "w:endnoteRef", id: string): string {
+  const text = /<w:r(?: [^>]*)?>(?:<w:rPr>(.*?)<\/w:rPr>)?(<w:tab\/>|<w:t(?: [^>]*)?>\s)?/s.exec(body);
   const look = (text?.[1]?.match(/<w:(?:rFonts|color|kern|sz|szCs)(?: [^>]*)?\/>/g) ?? []).join("");
-  const space = text?.[2] ? "" : `<w:r>${look ? `<w:rPr>${look}</w:rPr>` : ""}<w:t xml:space="preserve"> </w:t></w:r>`;
+  const space = text?.[2] || noteFromFile(id) ? "" : `<w:r>${look ? `<w:rPr>${look}</w:rPr>` : ""}<w:t xml:space="preserve"> </w:t></w:r>`;
   const mark = `<w:r><w:rPr>${look}<w:vertAlign w:val="superscript"/></w:rPr><${ref}/></w:r>${space}`;
   // The first paragraph, which may be inside a content control.
   const p = /<w:p(?: [^>]*?)?(\/?)>(?:<w:pPr\/>|<w:pPr>.*?<\/w:pPr>)?/s.exec(body);

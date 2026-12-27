@@ -833,11 +833,11 @@ describe("engine — endnotes", () => {
       revision: 0,
       runs: [
         { text: "body text", style: { ...CHAR } },
-        { text: "1", style: { ...CHAR, endnoteRef: "en1", verticalAlign: "super" } },
+        { text: "1", style: { ...CHAR, endnoteRef: "en_a", verticalAlign: "super" } },
       ],
       style: { ...PARA },
     };
-    const d: Document = { ...doc([refPara]), endnotes: { en1: [note] } };
+    const d: Document = { ...doc([refPara]), endnotes: { en_a: [note] } };
     const tree = layout(d);
     // The note body is placed somewhere…
     const placedNote = placedOf(tree, note.id)!;
@@ -859,8 +859,8 @@ describe("engine — endnotes", () => {
     const text = "word ".repeat(200).trim();
     for (const style of [{}, { direction: "rtl" as const }, { indentLeftPx: 20, indentFirstLinePx: 10 }, { align: "center" as const }]) {
       const note = para(text, style);
-      const d: Document = { ...doc([para("text")]), endnotes: { en1: [note] } };
-      (d.blocks[0] as Paragraph).runs.push({ text: "12", style: { ...CHAR, endnoteRef: "en1", verticalAlign: "super" } });
+      const d: Document = { ...doc([para("text")]), endnotes: { en_a: [note] } };
+      (d.blocks[0] as Paragraph).runs.push({ text: "12", style: { ...CHAR, endnoteRef: "en_a", verticalAlign: "super" } });
       const { pb } = placedOf(layout(d), note.id)!;
       const width = measureTextWidth("12", charStyleToFont(pb.marker!.style));
       const ends = pb.lines.map((l) => [Math.min(...l.fragments.map((f) => f.x)), Math.max(...l.fragments.map((f) => f.x + f.width))] as const);
@@ -879,8 +879,8 @@ describe("engine — endnotes", () => {
 
   it("an empty note has its caret after the number", () => {
     const note = para("");
-    const d: Document = { ...doc([para("text")]), footnotes: { fn1: [note] } };
-    (d.blocks[0] as Paragraph).runs.push({ text: "1", style: { ...CHAR, footnoteRef: "fn1", verticalAlign: "super" } });
+    const d: Document = { ...doc([para("text")]), footnotes: { fn_a: [note] } };
+    (d.blocks[0] as Paragraph).runs.push({ text: "1", style: { ...CHAR, footnoteRef: "fn_a", verticalAlign: "super" } });
     const { pb } = placedOf(layout(d), note.id)!;
     expect(pb.marker!.x).toBe(pb.x);
     expect(pb.lines[0]!.trail?.[0]?.x ?? 0).toBeGreaterThan(8);
@@ -897,14 +897,14 @@ describe("engine — endnotes", () => {
           revision: 0,
           runs: [
             { text: "cell text", style: { ...CHAR } },
-            { text: "1", style: { ...CHAR, endnoteRef: "en1", verticalAlign: "super" } },
+            { text: "1", style: { ...CHAR, endnoteRef: "en_a", verticalAlign: "super" } },
           ],
           style: { ...PARA },
         },
       ],
     };
     const t = table([[refCell, cell("other")]]);
-    const d: Document = { ...doc([t]), endnotes: { en1: [note] } };
+    const d: Document = { ...doc([t]), endnotes: { en_a: [note] } };
     const tree = layout(d);
     const placedNote = placedOf(tree, note.id)!;
     expect(placedNote).not.toBeNull();
