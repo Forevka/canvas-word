@@ -14,7 +14,7 @@ export async function checkPlaceholders(page, step) {
       c.setDocument({
         section: { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } },
         sdts: { s0: control, s1: control, s2: control },
-        blocks: [{ kind: "table", id: "t", revision: 0, columnFractions: [0.4, 0.6], rows: [row(0, "Date", "[Day month year]"), row(1, "Chair", "[Name]"), row(2, "Minutes", "[Name]"), row(3, "Guests", "")] }, P("after", "")],
+        blocks: [{ kind: "table", id: "t", revision: 0, rows: [row(0, "Date", "[Day month year]"), row(1, "Chair", "[Name]"), row(2, "Minutes", "[Name]"), row(3, "Guests", "")] }, P("after", "")],
       });
       window.values = () => h.getDocument().blocks[0].rows.map((r) => r.cells.map((x) => x.blocks.map((b) => b.runs.map((q) => q.text).join("")).join("/")).join(": "));
     });
@@ -25,7 +25,7 @@ export async function checkPlaceholders(page, step) {
     // Down the second column until the caret is in that cell.
     const click = async (id) => {
       for (let down = 100; down < 260; down += 6) {
-        await page.mouse.click(x + 96 + 265, y + down);
+        await page.mouse.click(x + 96 + 360, y + down);
         if ((await page.evaluate(() => h.getSelection()?.focus.blockId)) === id) return;
         await page.waitForTimeout(20);
       }
