@@ -31,6 +31,8 @@ export const CARRY = {
   /** Only how wide the gutter is. */
   pgMar: ["w:pgMar"],
   sdtPr: ["w:id", "w:temporary", "w:dataBinding"],
+  /** Of a control that is a form field: what the field begins with, and its instruction. */
+  formField: ["w:fldChar", "w:instrText"],
   /** Of a table style, and of its borders. */
   tableStyle: ["w:tblInd", "w:tblCellMar", "w:tblW", "w:jc", "w:tblCellSpacing", "w:tblLayout"],
   tableStyleBorders: ["w:insideH", "w:insideV"],
@@ -211,6 +213,27 @@ export class PartReader {
       this.dropped = true;
     }
     return part;
+  }
+
+  /** What an object's XML refers to, by relationship id. The XML is kept with it, so it takes room too. */
+  readFor(xml: string, rels: Relationships): Record<string, CarriedPart> | undefined {
+    const before = this.left;
+    this.left -= xml.length;
+    const parts: Record<string, CarriedPart> = {};
+    let whole = this.left >= 0;
+    for (const [, id] of whole ? xml.matchAll(/\br:[a-z]+="([^"]+)"/gi) : []) {
+      const rel = rels.get(id!);
+      const part = rel && !rel.external ? this.read(rel.target, rel.type) : undefined;
+      if (part) parts[id!] = part;
+      else {
+        whole = false;
+        break;
+      }
+    }
+    if (whole) return parts;
+    this.left = before;
+    this.dropped = true;
+    return undefined;
   }
 
   private part(path: string, relType: string, inside: readonly string[]): CarriedPart | undefined {

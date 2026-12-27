@@ -9,6 +9,7 @@ import { DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { LineBox, Page, PlacedBlock, PlacedShape, PlacedTableCell, PlacedWatermark } from "../../layout/layoutTree";
 import type { MathBox } from "../../layout/math/mathBox";
 import { isHuge } from "../../media/imageSize";
+import { oldPicture } from "../../media/oldPictures";
 import { checkPng } from "./png";
 import { drawnFamily, MATH_FONT_FAMILY } from "../../fonts/clones";
 import { JOINED_SCRIPT, levelsFor, visualOrder } from "../../layout/bidi";
@@ -41,7 +42,7 @@ import {
   inColors,
 } from "../../paint/paintStyle";
 import type { RunPaint, BulletShape } from "../../paint/paintStyle";
-import { getBlockType } from "../../blockRegistry";
+import { boxFor, getBlockType } from "../../blockRegistry";
 import { renderCustomBlockPdf } from "./canvasToPdf";
 
 /** Stroke a run's underline into the PDF. "single" keeps the historical filled
@@ -266,7 +267,10 @@ export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
         }
       } catch {
         ctx.warn("image-format-unsupported", block.image.src);
-        placeholderBox(ctx, block.x, block.y, width, height);
+        const old = oldPicture(bytes);
+        const { image: _picture, ...place } = block;
+        if (old) paintBlock(ctx, { ...place, custom: boxFor(old.label, width, height) });
+        else placeholderBox(ctx, block.x, block.y, width, height);
       }
     } else {
       placeholderBox(ctx, block.x, block.y, width, height);

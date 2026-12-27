@@ -175,11 +175,16 @@ import {
   setRowHeightAtSelectionCmd,
   setRowPropsCmd,
   setTablePropsAtSelectionCmd,
+  besideFormChoice,
+  keepingFormField,
+  selectedFormField,
+  splitAtFormField,
 } from "./editor/commands";
 import { citationAtPosition, citationsWithoutSource, citingNow, insertBibliographyCmd, keepingCited, onlyOwnEdits, outsideCitations, removeCitationCmd, setBibliographyCmd, withStyle } from "./editor/citations";
 import type { CitedAtCaret } from "./ui/citationContextToolbar";
 import { firstStyle, type CitationEnv, type CitationsOptions } from "./ui/citations/host";
 import type { SdtType } from "@cw/shared";
+import { mathToPlainText } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import type { CellSelection, Command, EditMode, EditorState, Transaction } from "./editor/state";
 import { UndoManager, type UndoEntry } from "./editor/undo";
@@ -2791,13 +2796,16 @@ export function createEditor(
     if (sdt) {
       const { id, props } = sdt;
       // Not text-editable: locked content, pure dropdowns, checkboxes.
-      if (props.lockContent || props.type === "dropDown" || props.type === "checkbox") return;
+      const beside = selection && isCollapsed(selection) && besideFormChoice(doc, selection.focus);
+      if (!beside && (props.lockContent || props.type === "dropDown" || props.type === "checkbox")) return;
       if (props.placeholder) {
         // First keystroke replaces the gray prompt with real content.
         dispatch(setSdtContent(id, data));
         return;
       }
     }
+    const field = selectedFormField({ doc, selection });
+    if (field) return dispatch(setSdtContent(field, data));
     const typing = data.length === 1 && selection && isCollapsed(selection) && !cellSelection;
     dispatch(insertText(data));
     if (typing && selection) dispatch(autoformat(data, selection.focus, (rule) => isAutoformatOn(rule) && (!sdt || !STRUCTURAL.has(rule))));
@@ -3031,11 +3039,11 @@ export function createEditor(
     onInsertText: (text) => insertWithAutoCorrect(text),
     onDeleteBackward: (by) => {
       if (sdtBlocksEdit()) return;
-      dispatch(deleteBackward(by));
+      dispatch(keepingFormField(deleteBackward(by)));
     },
     onDeleteForward: (by) => {
       if (sdtBlocksEdit()) return;
-      dispatch(deleteForward(by));
+      dispatch(keepingFormField(deleteForward(by)));
     },
     onSplitParagraph: () => {
       // Only INLINE controls block Enter (they can't span a paragraph break).
@@ -3043,7 +3051,11 @@ export function createEditor(
       // paragraphs (Word's behaviour), so Enter splits and the new paragraph
       // stays inside the control — see splitParagraph / the splitParagraph op.
       const focus = selection?.focus;
-      if (focus && inlineSdtAtPosition(doc, focus)) return;
+      if (focus && inlineSdtAtPosition(doc, focus)) {
+        const split = splitAtFormField(doc, focus);
+        if (split) dispatch(split);
+        return;
+      }
       const at = selection && isCollapsed(selection) ? selection.focus : null;
       dispatch(splitParagraph());
       if (at) dispatch(autoformat("\n", at, isAutoformatOn));
@@ -3077,7 +3089,7 @@ export function createEditor(
     getGridSpacing: () => paint.getGridSpacing(),
     isSnapToGrid: () => paint.getSnapToGrid(),
     focusProxy: () => proxy.focus(),
-    onDeleteSelection: () => dispatch(deleteBackward()),
+    onDeleteSelection: () => dispatch(keepingFormField(deleteBackward())),
     getStory: () => activeStory,
     setStory,
     decorationAt: (x, y) => paint.decorationAt(x, y),
@@ -4117,7 +4129,8 @@ export function createEditor(
         const off = eqInline.start;
         const blockId = eqInline.blockId;
         const equation = eqStyle.equation;
-        entries.push(
+        if (equation.object) entries.push(sep, item(`Delete ${mathToPlainText(equation.root)}`, () => dispatch(removeInlineEquationCmd(blockId, off)), { danger: true }));
+        else entries.push(
           sep,
           item("Edit Equation…", () =>
             withEquationEditor(({ showEquationEditor, equationToMathmlString }) =>

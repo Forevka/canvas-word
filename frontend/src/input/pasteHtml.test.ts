@@ -158,6 +158,8 @@ describe("the lines and widths of a table", () => {
       <tr height="0"><td width="80" style="border:none"></td><td width="120" style="border:none"></td><td width="100" style="border:none"></td></tr>`));
     expect(t.rows).toHaveLength(2);
     expect(t.widthsPx).toEqual([80, 120, 100]);
+    const picture = tableOf(`<table><tr><td>a</td><td>b</td></tr><tr height="0"><td><p><img src="data:image/png;base64,AAAA" width="40"></p></td><td></td></tr></table>`);
+    expect(picture.rows.map((r) => r[0]!.blocks[0]!.kind)).toEqual(["text", "image"]);
   });
 
   it("reads where a table stands from its margins and from what is around it, but not from centred text", () => {

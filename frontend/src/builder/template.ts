@@ -57,7 +57,7 @@ function pruneBodyAnchored(doc: Document): void {
       blockIds.add(b.id);
       for (const id of b.sdtPath ?? []) sdtIds.add(id);
       if (b.kind === "paragraph") {
-        for (const r of b.runs) for (const id of r.style.sdtPath ?? []) sdtIds.add(id);
+        for (const { style } of b.runs) for (const id of [...(style.sdtPath ?? []), style.equation?.object?.objectRef ?? []].flat()) sdtIds.add(id);
       } else if (b.kind === "table") {
         for (const row of b.rows) for (const cell of row.cells) visit(cell.blocks);
       }

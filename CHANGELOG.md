@@ -11,6 +11,10 @@ Upgrading a server needs `migrate`, which only adds a table and columns: a 0.13 
 It doesn't show what is new in documents, such as watermarks and sources, and a copy that it makes lacks them ([DEPLOY.md](docs/DEPLOY.md#going-back-to-an-earlier-server-version)).
 
 ### Added
+- **Japanese and Traditional Chinese are no longer boxes in a PDF.** A second part of Noto Sans SC (6,603 characters,
+  about 1.5 MB compressed) is fetched only for a document that has one of them; other documents fetch nothing more.
+  Japanese is drawn with the Chinese shapes of its characters. Korean still needs a font of yours, and is warned about.
+  The package is 3.2 MB larger for it (the font once for the browser, once for Node), 18.8 MB in all.
 - **Sources, citations and bibliographies.** Under **References**, "Citation" (Ctrl+Alt+C) finds a source by a word or
   two and cites it, with pages, words around it, several sources at once, or without the author. Right beside a
   citation it adds to that one: "(Smith, 2020; Jones, 2021)". "Bibliography" lists
@@ -115,6 +119,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Version history** is under File too, and hosts can open it with `showHistory()`.
 - Server: **`minProtocol`** (`MIN_PROTOCOL`) closes tabs that still have an old editor, with a message to reload. Leave it at
   1 until all of your editors are updated ([DEPLOY.md](docs/DEPLOY.md#closing-tabs-with-an-old-editor)).
+- **Form fields of older Word forms.** Check boxes, text fields and drop-down lists (FORMCHECKBOX, FORMTEXT, FORMDROPDOWN) can be
+  ticked, filled in and chosen from, and are the same fields in the file that is saved, so that Word's form still works. Before,
+  the boxes and lists were missing without a word, and what was filled in was only text.
 
 ### Changed
 - **The editor is about 30 kB smaller to download** (gzipped). The example document, which only an editor with no
@@ -252,6 +259,14 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     `head`, and what is done to a suggestion while a version is being restored
 
 ### Fixed
+- **EMF, WMF and TIFF pictures of a .docx were left out, and gone in the file that was saved.** They stay in the document now, with a box
+  that says what they are, and are there again in Word.
+- **Formulas of MathType and other embedded objects of a .docx were left out, and gone in the file that was saved.** They stay
+  in their line now, as a box of the same size that says what they are, and can be opened in Word again. Together they can have 2 MB in
+  a document; beyond that, and for linked objects, their picture stays, with a warning. ActiveX controls are still left out.
+  A comparison sees when one was replaced by another. Addresses and files outside of the document that an object leads to, such as
+  a picture on a server, are removed when it is opened, with the warning `embedded-address-removed`. What is in the object itself isn't
+  looked at (see [DEPLOY.md](docs/DEPLOY.md#files-from-strangers)).
 - When the connection dropped while comments and suggestions were still loading, they stayed away until the next
   reconnection, or the editor stopped with "the server has an older version of this document".
 - When comments and suggestions couldn't be loaded, though the connection was fine, the review pane said that there were none.
@@ -265,6 +280,17 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   before they heard of a restore is told that it wasn't saved, and none of the text that came back is deleted by it.
 - **Server: a document with tens of thousands of edits no longer uses up the memory** when it is opened for the first time after
   an update of the server, or when an early version of it is restored. Others don't have to wait for it either.
+- Spaced Arabic on a justified line with non-breaking spaces no longer starts outside the margin on screen.
+- Word refused a saved file in which a bookmark ended inside a content control for plain text, a date or a choice, behind
+  some of its text. Such a control is now written as one for rich text. A bookmark that only begins in one leaves it as it is.
+- A run in an East Asian font such as MS PMincho keeps it for its East Asian text when saved; it took the document's
+  default, such as MS Mincho.
+- Page numbers and the other tokens in text boxes of headers and footers were shown as `{page}`, on screen and in the PDF.
+- A `$` in a font name no longer breaks the styles of a saved file, and one in the namespaces of a chart or SmartArt no
+  longer breaks the drawing that is put back.
+- **Saving no longer joins right-to-left text with its neighbours.** Runs that differ only in their direction became one
+  when a document was opened, so Word showed the saved file with the words in another order. The same went for runs
+  that differ only in their character style.
 - **Character spacing is drawn.** Expanded and condensed text took up its spaced width but was drawn without the
   spacing, on screen, in print and in the PDF, so condensed text ran into what followed and underlines and highlights
   stuck out. Arabic and other joined scripts are stretched to their width, so their letters stay joined.
@@ -276,6 +302,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - Spaced Hebrew letters lay over each other in the PDF in fonts that shift letters into place.
 - Non-breaking spaces of justified lines were widened on screen, so those lines ran past the margin. They keep their
   width, as in Word.
+- Undoing a tick, a choice or a date in a content control that somebody else had changed since left both in it, such as two boxes. What
+  the other one has set stays now.
 - **Enter after a page break no longer starts another page.** After Ctrl+Enter every new paragraph had a page break of its own.
   The same goes for a column break, for pasting several lines there, and for a picture or table put into that paragraph.
   "Page break before" isn't repeated either, whether it comes from a Word file or from a style.
@@ -309,6 +337,12 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Backspace, Delete, Enter, typing, cutting and pasting work with every selection in a table.** With several paragraphs
   of a cell, a text box or a footnote selected, or text from outside a table into it, they did nothing. With several
   cells, Delete empties them all, and typing replaces what is in the first, as in Word.
+- **Tables with rows that begin later or end earlier than others keep their form** when a Word file is opened, edited and
+  saved. The cells of such a row moved to the left, and where that left no room, text was lost. New rows and columns leave
+  out the same places as those beside them. When such a row was added or deleted as a tracked change, it stays one in Word.
+  A file whose tables claim to be extremely wide no longer takes much memory. Up to 1,000 columns are kept as they are.
+- A cell that Word shows by itself, because no merged cell of its width is right above it, is no longer merged with the one above,
+  which lost its text. The line below a merged cell is that of its last row, as in Word.
 - The rows of a table that have lines or padding of their own in a Word file are shown with them.
 - Word files that don't say which paragraph style is the default, such as those of OnlyOffice, get the style named "Normal" for
   it, as in Word. Their text had the wrong font, line spacing and paragraph spacing.
@@ -350,7 +384,24 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   wrong look as well; Word gets those wrong on its own, so they are in the .docx as deleted and added. Text whose look was changed
   twice went back to the one in between.
 - **Rejecting a suggested move puts the text back between the same two paragraphs** as before, also when paragraphs in front of it were
-  added, divided or deleted since. It went by the number of its place, so it could end up in the middle of other text.
+  added, divided or deleted since. It went by the number of its place, so it could end up in the middle of other text. Where several
+  moves are about the same paragraphs, rejecting them one by one, other than from the newest to the oldest, can still leave a
+  paragraph in another place. "Reject all" puts everything back.
+- **Tracked changes were lost when a .docx with bookmarks in its headers or notes was opened**, two more each time it was saved and
+  opened again. Deleted words were normal text then, without a warning. All of them stay now, and so do bookmarks that have the
+  same number in the file. What can't be kept as a suggestion is always said in a warning.
+- **A .docx in which only the end of a picture's paragraph was deleted, with changes tracked, couldn't be opened.**
+- **Tracked changes, bookmarks and the ends of comments behind a text box in the same paragraph were lost** when a .docx was opened.
+  Tracked changes inside a text box are accepted, and a warning says so now.
+- **Text that was deleted twice with changes tracked, such as a word and then its sentence, came back in part** in a saved .docx, where
+  it is in a header, a note or a paragraph with a content control.
+- Page breaks that were added or deleted in Word with changes tracked are accepted, and a warning says so. A deleted one came back as
+  normal content. A warning also names fields of which Word tracks only a part. Of two comments with the same id, in a damaged file, both stay.
+- **A paragraph next to a deleted or added one got the style of that one in a saved .docx**, once the change was accepted or rejected in
+  Word, if the file had come from Word with that change. Bookmarks in a deleted heading are on it again, too.
+- **Text deleted while suggesting in a header, a footnote or beside a content control was normal text again in a saved .docx**. Word's
+  tracked changes can't be written there yet, so these changes are saved as accepted, as the warning says.
+- Changed formatting in a table row that was deleted in Word stayed when the deletion was rejected here.
 - A paragraph moved within a suggestion was taken for a new one: when its style was changed after that, rejecting didn't give the old one back.
 - Two rows deleted by two people beside a merged cell came back from Word as one. If a deleted row has the beginning of a cell that is
   merged over more rows, Word deletes the cell's text with it when that is accepted; saving warns about it (`review-merged-cells`).

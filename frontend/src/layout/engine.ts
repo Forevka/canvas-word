@@ -3741,7 +3741,12 @@ function blockTexts(blocks: Block[]): string[] {
     for (const b of bs) {
       if (b.kind === "paragraph") for (const r of b.runs) out.push(r.text);
       else if (b.kind === "table") for (const row of b.rows) for (const cell of row.cells) visit(cell.blocks);
+      else if (b.kind === "shape") visitShape(b);
     }
+  };
+  const visitShape = (s: ShapeBlock): void => {
+    if (s.text) visit(s.text.blocks);
+    for (const child of s.group?.children ?? []) visitShape(child.shape);
   };
   visit(blocks);
   return out;
@@ -3760,14 +3765,22 @@ function substituteBlock(b: Block, page: PageNumber, pages: number, sectionPages
       runs: p.runs.map((r) => ({ ...r, text: substituteTokens(r.style.fieldId ? fullPageToken(r.text, fields?.[r.style.fieldId]?.spec) : r.text, page, pages, sectionPages) })),
     };
   };
+  const sub = (inner: Block): Block => substituteBlock(inner, page, pages, sectionPages, fields);
+  // The text of a text box is on the page as much as the text around it.
+  const subShape = (s: ShapeBlock): ShapeBlock => ({
+    ...s,
+    ...(s.text ? { text: { ...s.text, blocks: s.text.blocks.map(sub) as Paragraph[] } } : {}),
+    ...(s.group ? { group: { ...s.group, children: s.group.children.map((c) => ({ ...c, shape: subShape(c.shape) })) } } : {}),
+  });
   if (b.kind === "paragraph") return subPara(b);
+  if (b.kind === "shape") return subShape(b);
   if (b.kind === "table") {
     return {
       ...b,
       rows: b.rows.map((row) => ({
         cells: row.cells.map((cell) => ({
           ...cell,
-          blocks: cell.blocks.map((cb) => (cb.kind === "paragraph" ? subPara(cb) : cb)),
+          blocks: cell.blocks.map(sub),
         })),
       })),
     };

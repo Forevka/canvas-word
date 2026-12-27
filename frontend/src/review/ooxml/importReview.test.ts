@@ -1,8 +1,9 @@
 import { bakeReview, rejectSuggestion, acceptSuggestion, shownSuggestions, applyOp, applyReviewOp, parseReview, rebaseReview, serializeReview, textOfRuns, type Block, type Document, type Paragraph, type ReviewLayer } from "@cw/shared";
 import { describe, expect, it } from "vitest";
 import { documentXml, makeDocx, CONTENT_TYPES_XML, relsXml } from "../../import/docx/fixture";
+import { runExport } from "./exportReview";
 import { runImport } from "./importReview";
-import { by, CASES, del, ins, MARK_DEL, MARK_INS, p, r, row, table, wordText } from "./word";
+import { box, by, CASES, del, ins, MARK_DEL, MARK_INS, p, r, row, table, wordText } from "./word";
 
 const texts = (blocks: Block[]): string[] => blocks.flatMap((b) => (b.kind === "paragraph" ? [textOfRuns(b.runs)] : b.kind === "table" ? b.rows.flatMap((x) => x.cells.flatMap((c) => texts(c.blocks))) : []));
 const docx = (body: string, more: Record<string, string> = {}): Uint8Array => makeDocx({ "[Content_Types].xml": CONTENT_TYPES_XML, "word/document.xml": documentXml(body), ...more });
@@ -37,6 +38,77 @@ describe("tracked changes from Word", () => {
     expect(o.doc.blocks.map((b) => textOfRuns((b as Paragraph).runs))).toEqual(["a\vb\vcd"]);
     expect(listed(o)).toEqual(['insert "\vb" Ada', 'delete "\vc" Ada']);
   });
+
+  const added = (runs: string): string => `<w:ins ${by()}>${runs}</w:ins>`;
+  const removed = (runs: string): string => `<w:del ${by()}>${runs}</w:del>`;
+  it("say so where a page break came or went, which is accepted", () => {
+    const PAGE = '<w:r><w:br w:type="page"/></w:r>';
+    const came = open(p(r("a") + added(PAGE) + r("b")));
+    expect([came.doc.blocks.length, came.review.suggestions, came.warnings]).toEqual([2, [], ["review-breaks"]]);
+    const went = open(p(r("a") + removed(PAGE) + r("b")));
+    expect([texts(went.doc.blocks), went.review.suggestions, went.warnings]).toEqual([["ab"], [], ["review-breaks"]]);
+    expect(JSON.stringify(went.doc.blocks)).not.toContain("pageBreakBefore");
+    // The words beside it are tracked as ever.
+    const words = open(p(r("a") + removed(r("x") + PAGE + r("y")) + r("b")));
+    expect([listed(words), words.warnings]).toEqual([['delete "xy" Ada'], ["review-breaks"]]);
+    // One that nobody touched, and one for a line.
+    expect(open(p(PAGE + added(r("a") + "<w:r><w:br/></w:r>"))).warnings).toEqual([]);
+  });
+
+  it("say so where a field came or went but not what it shows, as with MERGEFORMAT in Word", () => {
+    const char = (type: string): string => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+    const begin = `${char("begin")}<w:r><w:instrText xml:space="preserve"> REF a \\* MERGEFORMAT </w:instrText></w:r>`;
+    for (const change of [added, removed]) {
+      expect(open(p(change(begin) + char("separate") + r("shown") + change(char("end")))).warnings).toEqual(["review-fields"]);
+      expect(open(p(change(begin + char("separate") + char("end")) + r("text"))).warnings).toEqual(["review-fields"]);
+      // In one piece or several, but all of it.
+      for (const whole of [change(begin + char("separate") + r("shown") + char("end")), change(begin) + change(char("separate")) + change(r("shown")) + change(char("end"))]) {
+        const o = open(p(whole));
+        expect([listed(o), o.warnings]).toEqual([[`${change === added ? "insert" : "delete"} "shown" Ada`], []]);
+      }
+    }
+    // Only what it shows was changed, or something in front of it.
+    expect(open(p(ins("a") + begin + char("separate") + del("old") + ins("new") + char("end"))).warnings).toEqual([]);
+  });
+
+  it.each(["PAGE", "NUMPAGES"])("have a %s field that came or went without a warning, also in the file that we save", async (code) => {
+    const char = (type: string): string => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+    const [begin, separate, end] = [`${char("begin")}<w:r><w:instrText xml:space="preserve"> ${code} </w:instrText></w:r>`, char("separate"), char("end")];
+    for (const change of [added, removed]) {
+      let bytes = makeDocx({ "[Content_Types].xml": CONTENT_TYPES_XML, "word/document.xml": documentXml(p(r("a ") + change(begin + separate + r("1") + end) + r(" z"))) });
+      for (let i = 0; i < 3; i++) {
+        const { doc, review, warnings } = runImport(bytes, undefined, { tracked: true });
+        expect([review!.suggestions.map((s) => s.kind), warnings]).toEqual([[change === added ? "insert" : "delete"], []]);
+        bytes = (await runExport(doc, "docx", {}, undefined, undefined, review)).bytes;
+      }
+      // Not where what it shows, or would show, wasn't changed.
+      expect(open(p(change(begin) + separate + r("1") + change(end))).warnings).toEqual(["review-fields"]);
+      expect(open(p(change(begin) + separate + change(end))).warnings).toEqual(["review-fields"]);
+    }
+  });
+
+  it("keep both of two comments with the same id, which only a damaged file has", () => {
+    const comment = (text: string): string => `<w:comment w:id="1" w:author="Ada">${p(r(text))}</w:comment>`;
+    const about = (text: string): string => `<w:commentRangeStart w:id="1"/>${r(text)}<w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>`;
+    const file = `<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${comment("first")}${comment("second")}</w:comments>`;
+    const said = (body: string): [string[], string[]] => {
+      const o = open(p(body), { "word/comments.xml": file });
+      return [o.review.threads.map((t) => `${textOfRuns(t.comments[0]!.body)} ${t.anchor.start.offset}-${t.anchor.end.offset}`), o.warnings];
+    };
+    expect(said(about("one") + r(" ") + about("two"))).toEqual([["first 0-3", "second 4-7"], []]);
+    expect(said(about("one"))).toEqual([["first 0-3"], ["comments-lost"]]);
+  });
+
+  it("open in no time where thousands of comments have the same id", () => {
+    const n = 5000;
+    const file = `<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${`<w:comment w:id="1" w:author="Ada">${p(r("x"))}</w:comment>`.repeat(n)}</w:comments>`;
+    const place = `<w:commentRangeStart w:id="1"/>${r("a")}<w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>`;
+    for (const [body, threads] of [[p(place), 1], [p(place.repeat(10)).repeat(n / 10), n]] as const) {
+      const began = performance.now();
+      expect(open(body, { "word/comments.xml": file }).review.threads).toHaveLength(threads);
+      expect(performance.now() - began).toBeLessThan(10000);
+    }
+  }, 60000);
 
   describe("of equations, which Word tracks in each piece", () => {
     const piece = (text: string, tag?: "w:ins" | "w:del"): string => `<m:r>${tag ? `<${tag} ${by()}><w:rPr/><m:t>${text}</m:t></${tag}>` : `<m:t>${text}</m:t>`}</m:r>`;
@@ -188,6 +260,48 @@ describe("tracked changes from Word", () => {
     // The title is one change, with its text.
     const shown = shownSuggestions(o.doc, o.review);
     expect(shown.filter((s) => s.anchor.start.blockId === o.doc.blocks[0]!.id)).toHaveLength(1);
+  });
+
+  it("of formatting in a row that went come back with it, as it was", () => {
+    const bold = `<w:r><w:rPr><w:b/><w:rPrChange ${by("Ben")}><w:rPr/></w:rPrChange></w:rPr>`;
+    const o = open(table(row([r("a"), r("b")]), row([`<w:del ${by()}>${bold}<w:delText>c</w:delText></w:r></w:del>`, del("d")], `<w:del ${by()}/>`)) + p(r("after")));
+    const back = bakeReview(o.doc, o.review, "reject").blocks[0] as Extract<Block, { kind: "table" }>;
+    const cell = back.rows[1]!.cells[0]!.blocks[0] as Paragraph;
+    expect([textOfRuns(cell.runs), cell.runs[0]!.style.bold]).toEqual(["c", false]);
+    expect(o.warnings).toContain("review-removed-rows");
+  });
+
+  it("of text whose look had changed before it was replaced go back to the first look", () => {
+    const old = `<w:del ${by()}><w:r><w:rPr><w:b/><w:rPrChange ${by()}><w:rPr/></w:rPrChange></w:rPr><w:delText>word</w:delText></w:r></w:del>`;
+    const o = open(p(old + `<w:ins ${by()}>${r("word", "<w:i/>")}</w:ins>`, "", `<w:jc w:val="center"/><w:pPrChange ${by()}><w:pPr/></w:pPrChange>`));
+    const looks = (how: "accept" | "reject"): unknown[] => (bakeReview(o.doc, o.review, how).blocks[0] as Paragraph).runs.filter((x) => x.text).map((x) => [x.text, x.style.bold, x.style.italic]);
+    expect([looks("reject"), looks("accept")]).toEqual([[["word", false, false]], [["word", false, true]]]);
+  });
+
+  it("open where only the paragraph mark behind a picture was added or deleted, and say so", () => {
+    for (const mark of [MARK_DEL, MARK_INS]) {
+      const o = open(p(r("a")) + p(box(p(r("in it"))), mark) + p(r("b")));
+      expect([o.doc.blocks.map((b) => b.kind), o.review.suggestions, o.warnings]).toEqual([["paragraph", "shape", "paragraph"], [], ["review-paragraph-marks"]]);
+    }
+  });
+
+  it("in a text box are accepted, with a warning", () => {
+    const o = open(p(r("a")) + p(box(p(r("in ") + ins("new ") + del("old")))) + p(r("b")));
+    expect([JSON.stringify(o.doc.blocks[1]).match(/"text":"[^"]*"/g)!.join(), o.review.suggestions, o.warnings]).toEqual(['"text":"in new "', [], ["review-outside-body"]]);
+  });
+
+  it("of formatting that makes no difference here are reported", () => {
+    const change = (now: string, before: string): string => p(`<w:r><w:rPr>${now}<w:rPrChange ${by()}><w:rPr>${before}</w:rPr></w:rPrChange></w:rPr><w:t>word</w:t></w:r>`);
+    const o = open(change("<w:webHidden/>", ""));
+    expect([o.review.suggestions, o.warnings]).toEqual([[], ["review-unseen-format"]]);
+    expect(open(change("<w:b/>", "<w:b/>")).warnings).toEqual([]);
+  });
+
+  it("of pictures aren't taken for a change of how text looks", () => {
+    const picture = (tag: string): string => `<w:${tag} ${by()}><w:r><w:drawing/></w:r></w:${tag}>`;
+    const o = open(p(r("a") + picture("del") + picture("ins"), "", `<w:jc w:val="center"/><w:pPrChange ${by()}><w:pPr/></w:pPrChange>`));
+    expect(o.warnings).toContain("review-images");
+    expect(o.review.suggestions.filter((s) => s.kind === "format")).toEqual([]);
   });
 
   it("that can't be shown are reported, not lost silently", () => {
