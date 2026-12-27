@@ -405,6 +405,9 @@ This version is for people who write long and shared documents: a thesis, a repo
 - **Suggestions and comments stay marked while a header is written.** Before, the first letter in a header or footer took all
   marks from the text until the document was loaded again, and deleted words read as if they were still agreed. What is
   suggested in a header now has its mark outside of editing it, too.
+- **A picture or text box that was dragged to the right in Word is at the right.** With text flowing beside it, it was put at
+  the left, or on a line of its own if its paragraph was centered. The text begins beside it on that side now, on screen and
+  in the PDF. Its exact distance is only kept for Word, as before, and in table cells it still goes to the left.
 - **What a Word file can't mark is said.** Suggestions in headers, footers, notes, text boxes and paragraphs with fields to fill
   in are written into a .docx as if they were accepted. That was only in the browser's console; now there is a message.
 - **A comment for a picture doesn't go somewhere else.** Who may only comment can't select a picture. "New comment" after a click

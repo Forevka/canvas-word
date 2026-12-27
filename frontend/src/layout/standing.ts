@@ -12,7 +12,7 @@ const FROM_H = new Set(["page", "margin", "column", "leftMargin", "rightMargin",
 const FROM_V = new Set(["page", "margin", "paragraph", "line", "topMargin", "bottomMargin"]);
 
 /** What the file says (wp:positionH or V), if the model has kept it. */
-function said(xml: string, tag: "H" | "V"): { from: string; share?: number; offset?: number } | undefined {
+export function said(xml: string, tag: "H" | "V"): { from: string; share?: number; offset?: number } | undefined {
   const [, from, what, value = ""] = new RegExp(`<wp:position${tag}\\b[^>]*?relativeFrom="(\\w+)"[^>]*>\\s*<wp:(align|posOffset)>\\s*([-\\w]+)`).exec(xml) ?? [];
   if (!from) return undefined;
   const known = tag === "H" ? (FROM_H.has(from) ? from : "column") : FROM_V.has(from) ? from : "paragraph";

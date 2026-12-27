@@ -3,6 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
 import type { ImageBlock, Paragraph, TableBlock } from "@cw/shared";
+import { anchorAsRead } from "./anchor";
 import { runImport } from "./pipeline";
 import { writeDocx } from "../../export/docx/writeDocx";
 import {
@@ -91,6 +92,24 @@ describe("images — embedded", () => {
     expect(img.wrap).toBe("square");
     expect(img.align).toBe("right");
     expect(codes(r)).not.toContain("images-anchored"); // faithful float, no warning
+  });
+
+  it.each<[string, string, number, string, "left" | "right"]>([
+    ["dragged to the right", "column", 4_572_000, "", "right"],
+    ["at the left", "column", 0, "", "left"],
+    ["at the left of a line in the middle", "column", 0, '<w:pPr><w:jc w:val="center"/></w:pPr>', "left"],
+    ["at the page's right edge", "page", 6_400_000, "", "right"],
+    ["just left of the middle, from the edge of the page", "page", 3_300_000, "", "left"],
+    ["in the right margin", "rightMargin", 0, "", "right"],
+    ["in the left margin", "leftMargin", 100_000, "", "left"],
+  ])("puts a wrapped picture on the side where Word has it: %s", (_what, from, offset, pPr, side) => {
+    const anchor =
+      `<w:drawing><wp:anchor><wp:positionH relativeFrom="${from}"><wp:posOffset>${offset}</wp:posOffset></wp:positionH>` +
+      `<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="914400" cy="457200"/><wp:wrapSquare wrapText="bothSides"/>` +
+      `<a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rId10"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing>`;
+    const img = image(runImport(docxWithImage(`<w:p>${pPr}<w:r>${anchor}<w:t>wrapped text</w:t></w:r></w:p>`)).doc.blocks[0]);
+    expect([img.wrap, img.align]).toEqual(["square", side]);
+    expect(anchorAsRead(img)).toBeDefined(); // and is saved where it was
   });
 
   it("maps a wrapNone behindDoc anchor to a behind-text background image (not block flow)", () => {

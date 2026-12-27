@@ -49,7 +49,7 @@ import type { TableCond, TableCondProps, TableStyle } from "@cw/shared";
 import { namesEastAsianFont } from "../../fonts/naturalHeights";
 import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, holdsEmptySdt, isHiddenParagraph, normalizeRuns, objectSpacing, PLAIN_LINK, textOfRuns, fontNames } from "@cw/shared";
 import { cellBordersFromIR, mergeBorders, paraBordersFromIR, resolveCellBorders, runBorderFromIR, tableBordersFromIR, type BorderSources, type CellPosition } from "./borders";
-import { carriedAnchor } from "./anchor";
+import { carriedAnchor, toItsSide } from "./anchor";
 import { HOLDS, indentXml, listPlace, LOOSE, NOT_DEFAULT, PIECE, SYMBOL_BULLETS, LINES_READ } from "./carry";
 import type { MediaStore } from "./media";
 import type { NumberingData } from "./numbering";
@@ -377,6 +377,7 @@ export function createMapper(
 
   const mapBlocks = (blocks: IRBlock[], media: MediaStore, resolveLink: LinkResolver = NO_LINKS, body = false): Block[] => {
     const out: Block[] = [];
+    let section = 0;
     for (const irBlock of blocks) {
       const start: Paragraph[] = [];
       const mapped: Block[] =
@@ -388,6 +389,7 @@ export function createMapper(
 
       // Custom-field membership of what doesn't say so itself. What does: see markRegions.
       if (irBlock.fieldId) for (const b of mapped) b.fieldId = irBlock.fieldId;
+      if (body) for (const b of mapped) toItsSide(b, sections[section]!);
 
       // Block-level content-control ancestry: stamp every produced model block.
       if (irBlock.sdtPath) for (const b of mapped) b.sdtPath = irBlock.sdtPath;
@@ -403,6 +405,7 @@ export function createMapper(
 
       const index = irBlock.kind === "paragraph" ? indexOf.get(irBlock.props) : undefined;
       if (irBlock.kind === "paragraph" && index !== undefined) {
+        section = index + 1;
         // OOXML: the w:sectPr of a paragraph, the type of the break included, describes the
         // section that ends there. So does sectionBreak (engine pages at the next block).
         let carrier = lastParagraphOf(mapped);

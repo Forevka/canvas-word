@@ -1,6 +1,7 @@
 // Where a picture or shape stands that isn't in the line of its text (wp:anchor).
 
-import type { Carried, ImageBlock, ShapeBlock } from "@cw/shared";
+import type { Block, Carried, ImageBlock, SectionProps, ShapeBlock } from "@cw/shared";
+import { said } from "../../layout/standing";
 import { xmlOf } from "./carry";
 import type { IRInline } from "./types";
 import { emuToPx, round2 } from "./units";
@@ -54,6 +55,20 @@ const KEPT = /^(?:wp:(?:simplePos|position[HV]|effectExtent|wrap\w+)|mc:Alternat
 
 /** For `carried`: the anchor, and how the block was aligned, which the anchor doesn't always say. */
 export const carriedAnchor = (xml: string, align: ImageBlock["align"]): Carried => ({ "wp:anchor": xml, "wp:align": align });
+
+/** Text only flows beside what stands at the left or right here. In Word it can be dragged anywhere, and
+ *  the file then has a distance: the side is that of the page's half that the middle of it is in. */
+export function toItsSide(b: Block, { pageWidthPx, marginPx, columns }: SectionProps): void {
+  const xml = b.kind === "image" || b.kind === "shape" ? b.carried?.["wp:anchor"] : undefined;
+  if ((b.kind !== "image" && b.kind !== "shape") || b.wrap !== "square" || typeof xml !== "string") return;
+  const { from, offset } = said(xml, "H") ?? {};
+  if (offset === undefined) return;
+  const text = pageWidthPx - marginPx.left - marginPx.right;
+  const room = from !== "column" || !columns ? text : (columns.cols?.[0]?.widthPx ?? (text - columns.gapPx * (columns.count - 1)) / columns.count);
+  const start = { page: -marginPx.left, leftMargin: -marginPx.left, rightMargin: text }[from as string] ?? 0;
+  b.align = start + offset + b.widthPx / 2 > room / 2 ? "right" : "left";
+  b.carried = { ...b.carried, ...carriedAnchor(xml, b.align) };
+}
 
 /** The anchor as it was read, if the block still stands so. */
 export function anchorAsRead(b: ImageBlock | ShapeBlock): XmlNode | undefined {
