@@ -2,6 +2,8 @@
 import { acceptSuggestion, applyOps, applyReviewOp, rejectSuggestion, textOfRuns, type Document, type FieldSpec, type Paragraph, type ReviewLayer, type UserInfo } from "@cw/shared";
 import { describe, expect, it } from "vitest";
 import { DocumentBuilder } from "../builder";
+import { simpleDocx } from "../import/docx/fixture";
+import { runImport } from "../import/docx/pipeline";
 import { intercept } from "../review/intercept";
 import { deleteBackward, insertFieldCmd, insertFragment, insertText, keepingFormField, overPlaceholder, setSdtContent } from "./commands";
 import type { Command, EditorState } from "./state";
@@ -32,6 +34,18 @@ describe("a placeholder", () => {
     expect(emptied.sdts![id]!.placeholder).toBe(true);
     const gone = run(emptied, keepingFormField(deleteBackward()), 3, 14);
     expect(textOfRuns(first(gone).runs)).toBe("By .");
+  });
+
+  it("of a control without content is nothing to show again", () => {
+    const { doc } = runImport(simpleDocx('<w:p><w:r><w:t xml:space="preserve">By </w:t></w:r><w:sdt><w:sdtPr><w:showingPlcHdr/><w:text/></w:sdtPr><w:sdtContent/></w:sdt><w:r><w:t>.</w:t></w:r></w:p>'));
+    const id = Object.keys(doc.sdts!)[0]!;
+    for (const command of [setSdtContent(id, "Ann"), overPlaceholder(insertText("Ann"))]) {
+      const filled = run(doc, command, 3, 4);
+      expect(first(filled).runs.map((r) => [r.text, !!r.style.hidden])).toEqual([["By ", false], ["Ann", false], [".", false]]);
+      expect(filled.sdts![id]!.placeholder).toBe(false);
+      expect(filled.sdts![id]!.prompt).toBeUndefined();
+      expect(textOfRuns(first(run(filled, keepingFormField(deleteBackward()), 3, 6)).runs)).toBe("By .");
+    }
   });
 
   it("is filled by a paste or a field as by typing", () => {
