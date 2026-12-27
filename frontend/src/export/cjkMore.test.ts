@@ -1,10 +1,11 @@
 // The second CJK font: fetched only for text with a character that the small one lacks,
 // and then it draws it, in the PDF too.
 import { readFile } from "node:fs/promises";
-import type { Document } from "@cw/shared";
+import type { Document, Paragraph } from "@cw/shared";
 import * as fontkit from "fontkit";
 import { beforeAll, describe, expect, it } from "vitest";
 import { charactersOf, lacksCjk } from "../fonts/cjkMore";
+import { runImport } from "../import/docx/pipeline";
 import { CJK_FONT_FILE, CJK_MORE_FONT_FILE } from "../fonts/clones";
 import { cjkMoreFor } from "./exportDocument";
 import { renderPdf } from "./pdf/renderPdf";
@@ -51,6 +52,21 @@ describe("the second CJK font", () => {
   it("is not loaded for a document without such characters", async () => {
     await renderPdf(docOf(`${COMMON} and English`), CJK);
     expect(loaded()).toBe(false);
+  });
+
+  it.each(["real-word-basic", "real-word-chapter-headers"])("is not loaded for a Word file with Latin text, whatever its theme names: %s", async (name) => {
+    const { doc } = runImport(new Uint8Array(await readFile(new URL(`../import/docx/__fixtures__/${name}.docx`, import.meta.url))));
+    expect(doc.parts?.some((part) => part.path.includes("theme"))).toBe(true);
+    expect(await cjkMoreFor({ [CJK_FONT_FILE]: await bytesOf(CJK_FONT_FILE) }, [doc])).toEqual({});
+    await renderPdf(doc, CJK);
+    expect(loaded()).toBe(false);
+  });
+
+  it("is not loaded for the name of a font", async () => {
+    const doc = docOf("English");
+    const paragraph = doc.blocks[0] as Paragraph;
+    paragraph.runs[0]!.style.fontFamilyEastAsia = MORE;
+    expect(await cjkMoreFor({ [CJK_FONT_FILE]: await bytesOf(CJK_FONT_FILE) }, [doc])).toEqual({});
   });
 
   it("draws them in the PDF, and what neither font has is still warned about", async () => {

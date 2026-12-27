@@ -3,6 +3,10 @@
 
 const CJK = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u{20000}-\u{3ffff}]/gu;
 
+/** Keys under which a document has nothing that is drawn: what is kept of a Word file for saving it
+ *  (Word's theme names its Asian fonts in their own letters), and the names of fonts. */
+const NOT_DRAWN = /^(parts|carried|fontFamily)/;
+
 /** Whether any string in `value` (text, a document, merge records) has a CJK character that `has` says no to. */
 export function lacksCjk(value: unknown, has: (codePoint: number) => boolean): boolean {
   if (typeof value === "string") {
@@ -10,7 +14,7 @@ export function lacksCjk(value: unknown, has: (codePoint: number) => boolean): b
     return false;
   }
   if (!value || typeof value !== "object" || ArrayBuffer.isView(value)) return false;
-  return Object.values(value).some((v) => lacksCjk(v, has));
+  return Object.entries(value).some(([key, v]) => !NOT_DRAWN.test(key) && lacksCjk(v, has));
 }
 
 /** The code points that a TrueType font draws, from its cmap table: for the page, which has no fontkit. */
