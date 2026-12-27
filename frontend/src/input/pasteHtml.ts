@@ -434,11 +434,12 @@ class Reader {
   }
 
   private children(node: HtmlNode, style: Partial<CharStyle>, pre: boolean): void {
-    let instead = false; // the picture of a formula, for programs that can't read Word's
+    let [taken, instead] = [false, false]; // the picture of a formula, for programs that can't read Word's
     for (const child of Array.from(node.childNodes)) {
       const said = child.nodeType === 8 ? child.textContent ?? "" : "";
       if (instead) instead = !said.startsWith("[endif]");
-      else if (said.startsWith("[if gte msEquation")) instead = this.formula(this.math?.fromWord(said), style);
+      else if (said.startsWith("[if gte msEquation")) taken = this.formula(this.math?.fromWord(said), style);
+      else if (said.startsWith("[if !msEquation")) instead = taken;
       else this.node(child, style, pre);
     }
   }
