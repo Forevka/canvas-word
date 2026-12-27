@@ -304,6 +304,15 @@ Fields that Word doesn't have (isCustomFieldInstruction), wherever they stand:
 ├─ ADDIN (Zotero, Mendeley, EndNote) .... 📦 on exactly the text they held, with `w:fldData` and nested fields;
 │                                            one of several paragraphs (a bibliography) with where it begins and ends
 └─ the host's own (`resolveField`) ...... 📦 likewise; "Update Field" replaces what they hold
+Form fields of Word's older kind (`import/docx/formFields.ts`), wherever they stand. That a document is
+protected for filling in forms stays in the file, but the editor doesn't enforce it:
+├─ FORMCHECKBOX / FORMDROPDOWN .......... ✅ inline content controls that can be ticked and chosen from; saved as
+│                                            the same field, its `w:ffData` kept but for what is ticked or chosen.
+│                                            A list with text that is none of its entries is saved as text, with a
+│                                            warning (`form-field-text`)
+├─ FORMTEXT ............................. ✅ likewise, also over several paragraphs; empty, it shows Word's five blanks.
+│                                            Type, format and greatest length are kept, and not enforced here
+└─ in another field, or around a table .. ⚠️ what it shows, as text, with a warning (`form-fields`)
 Other instructions (AUTHOR, FILENAME, …):
    → in a header or footer it stays a field with its last result, and in the text
      the cached result is imported as static text.  ⚠️ not individually modeled
@@ -540,7 +549,7 @@ webSettings.xml / fontTable.xml ......... 📦 (not with embedded fonts)
 - ¹ **Tracked changes and comments** go through an adapter around the importer and the writer
   (`frontend/src/review/ooxml`), in the body and its tables. In headers, footers and notes changes are accepted, with a
   warning. Images inside a tracked change are accepted too: added ones stay, removed ones go
-  (but not those in a removed table row, which come back with it). On the way out, changes in paragraphs with content controls and in
+  (but not those in a removed table row, which come back with it). On the way out, changes in paragraphs with content controls (other than form fields) and in
   generated tables of contents are left out, with a warning. `importDocx(file)` without `{ tracked: true }` accepts all
   changes and leaves comments out.
 - **Intentionally out of scope** (never imported): OLE

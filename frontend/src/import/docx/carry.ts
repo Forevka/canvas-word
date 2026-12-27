@@ -31,6 +31,8 @@ export const CARRY = {
   /** Only how wide the gutter is. */
   pgMar: ["w:pgMar"],
   sdtPr: ["w:id", "w:temporary", "w:dataBinding"],
+  /** Of a control that is a form field: what the field begins with, and its instruction. */
+  formField: ["w:fldChar", "w:instrText"],
   /** Of a table style, and of its borders. */
   tableStyle: ["w:tblInd", "w:tblCellMar", "w:tblW", "w:jc", "w:tblCellSpacing", "w:tblLayout"],
   tableStyleBorders: ["w:insideH", "w:insideV"],

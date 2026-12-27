@@ -601,8 +601,8 @@ export interface IRTableCell {
   blocks: IRBlock[];
   /** w:gridSpan — columns this cell covers (1 = normal). Maps to TableCell.colSpan. */
   gridSpan: number;
-  /** w:vMerge continuation — this cell is swallowed by the cell above. */
-  vMergeContinue: boolean;
+  /** w:vMerge — it begins a merged cell, or continues the one above. */
+  vMerge?: "restart" | "continue";
   /** w:tcPr/w:tcBorders. */
   borders?: IRBorders;
   /** A w:tcBorders element is present — even if empty (all edges nil/absent), the
