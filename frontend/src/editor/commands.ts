@@ -439,9 +439,11 @@ export function overPlaceholder(command: Command): Command {
     if (more || range?.start !== start || range.end !== end) return done;
     // Only what takes the placeholder's place fills it.
     if (!done.ops.some((op) => op.type === "deleteRange" && op.blockId === sel.focus.blockId && op.start === start && op.end === end)) return done;
+    const had = textOfRuns(block!.runs).slice(start, end);
+    const empty = holdsEmptySdt(had, was!); // it says nothing that could be shown again
     const color = styleColor(state.doc, block!);
     const filled = (style: CharStyle): CharStyle => {
-      const out: CharStyle = { ...style, color: style.color === was!.color ? color : style.color, sdtPath: was!.sdtPath };
+      const out: CharStyle = { ...(empty ? filledSdtStyle(style) : style), color: style.color === was!.color ? color : style.color, sdtPath: was!.sdtPath };
       if (out.charStyleId === "PlaceholderText") delete out.charStyleId;
       return out;
     };
@@ -452,7 +454,7 @@ export function overPlaceholder(command: Command): Command {
       return op.type === "insertText" ? { ...op, style: filled(op.style ?? was!) } : { ...op, runs: op.runs.map((r) => ({ ...r, style: filled(r.style) })) };
     });
     if (!put) return done;
-    ops.push({ type: "setSdtProps", id: id!, props: { ...props, placeholder: false, prompt: textOfRuns(block!.runs).slice(start, end) } });
+    ops.push({ type: "setSdtProps", id: id!, props: { ...props, placeholder: false, ...(empty ? {} : { prompt: had }) } });
     return { ...done, ops };
   };
 }
@@ -1774,7 +1776,9 @@ export function setSdtContent(id: string, text: string, patch: Partial<SdtProps>
     const block = blockById(state.doc, range.blockId);
     if (!block) return null;
     const was = styleAtRuns(block.runs, range.start + 1) ?? DEFAULT_CELL_CHAR;
-    const base = holdsEmptySdt(textOfRuns(block.runs).slice(range.start, range.end), was) ? filledSdtStyle(was) : was;
+    const had = textOfRuns(block.runs).slice(range.start, range.end);
+    const empty = holdsEmptySdt(had, was);
+    const base = empty ? filledSdtStyle(was) : was;
     // Preserve the control's full ancestry up to and including `id`.
     const path = ancestryThrough(base.sdtPath, id) ?? [id];
     // What replaces a placeholder looks like the text of its paragraph; a placeholder is gray.
@@ -1785,7 +1789,7 @@ export function setSdtContent(id: string, text: string, patch: Partial<SdtProps>
     const ops: Op[] = [
       { type: "deleteRange", blockId: range.blockId, start: range.start, end: range.end },
       { type: "insertText", at: { blockId: range.blockId, offset: range.start }, text, style },
-      { type: "setSdtProps", id, props: { ...props, placeholder: false, ...(filling ? { prompt: textOfRuns(block.runs).slice(range.start, range.end) } : {}), ...patch } },
+      { type: "setSdtProps", id, props: { ...props, placeholder: false, ...(filling && !empty ? { prompt: had } : {}), ...patch } },
     ];
     return tr(ops, caret(range.blockId, range.start + text.length), "command");
   };

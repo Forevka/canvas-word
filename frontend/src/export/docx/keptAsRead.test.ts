@@ -141,6 +141,19 @@ describe("what stands before the number of a note", () => {
     }
   });
 
+  it.each([
+    ["in a control for text with the number and more", p(control(r("(") + NUMBER + r(") T")))],
+    ["in a control for text around its paragraph", control(p(r("(") + NUMBER + r(") T")))],
+    ["nothing, in a control for text around its paragraph", control(p(NUMBER + r("T")))],
+  ])("makes the control one for any content, which Word opens: %s", (_, note) => {
+    const { doc, warnings } = runImport(file(note));
+    expect(warnings).toEqual([]);
+    const first = writeDocx(doc);
+    expect(first.warnings.map((w) => w.code)).toContain("control-as-rich-text");
+    const want = note.replace("<w:text/>", "");
+    for (const bytes of [first.bytes, writeDocx(runImport(first.bytes).doc).bytes]) expect(noteOf(bytes)).toBe(want);
+  });
+
   it("goes before it no longer once it is deleted, and what is typed behind the number stays there", () => {
     const { doc } = runImport(file(p(r("("), NUMBER, r(") Text"))));
     const note = Object.values(doc.footnotes!)[0]![0]!;
