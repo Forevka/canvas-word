@@ -224,6 +224,9 @@ export interface SdtProps {
   lockContent?: boolean;
   /** w:lock="sdtLocked" — the control cannot be deleted. */
   lockControl?: boolean;
+  /** Not a control: what a Word file has for an object of another program. The formula that
+   *  stands for it in the text points here (`MathEquation.object`). */
+  object?: { xml: string; parts: Record<string, import("./carried").CarriedPart> };
 }
 
 export interface ParaStyle {

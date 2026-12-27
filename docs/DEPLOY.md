@@ -107,11 +107,16 @@ of text and formatting (`word/document.xml` in the file, unpacked), and a higher
 take that much more: count on `FILE_JOB_MEMORY_MB` plus twice `FILE_MAX_UNPACKED_MB` for each, next to the server. Where
 the machine can't have that, set a memory limit on the container too.
 
+Embedded objects of a .docx (a MathType formula, a spreadsheet, any other file) are kept as they are, up to 2 MB for each
+document, and go back into the .docx that is saved. The server never runs, unpacks or serves them on their own, but a
+stored document can carry a stranger's file this way. A virus scan has to look at the exported .docx: in the database the
+bytes are base64 inside the document's JSON.
+
 ## Documents with very many edits
 
 Known limit: in a document with tens of thousands of edits, a rare request stops the server for seconds, for everybody. With
-40,000 edits in 2,000 paragraphs, a tab that came back with 200 edits took 4 to 5 s. Opening, typing and exporting
-stayed under 0.3 s.
+40,000 edits in 2,000 paragraphs, a tab that came back with 200 edits took 5 to 6 s. Opening, typing and exporting
+kept others waiting for less than 0.3 s, though the PDF itself took 6 s.
 
 ## Going back to an earlier server version
 

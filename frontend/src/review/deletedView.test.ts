@@ -19,6 +19,10 @@ const p = (id: string, text: string, style: Partial<ParaStyle> = {}): Paragraph 
   ({ kind: "paragraph", id, revision: 0, runs: [{ text, style: { ...DEFAULT_CHAR_STYLE } }], style: { ...DEFAULT_PARA_STYLE, ...style } });
 const table = (id: string, cells: Block[][]): TableBlock =>
   ({ kind: "table", id, revision: 0, colFractions: cells.map(() => 1 / cells.length), rows: [{ cells: cells.map((blocks) => ({ colSpan: 1, blocks })) }] }) as unknown as TableBlock;
+const rows = (id: string): TableBlock => ({
+  kind: "table", id, revision: 0, colFractions: [0.5, 0.5],
+  rows: [0, 1, 2].map((r) => ({ cells: [0, 1].map((c) => ({ id: `${id}-${r}${c}`, blocks: [p(`${id}x${r}${c}`, `in ${r}${c}`), p(`${id}y${r}${c}`, `and ${r}${c}`)] })) })),
+}) as unknown as TableBlock;
 const picture = (id: string): Block => ({ kind: "image", id, revision: 0, src: "data:,", widthPx: 80, heightPx: 40, align: "left" }) as unknown as Block;
 const docOf = (blocks: Block[], more: Partial<Document> = {}): Document =>
   ({ section: { pageWidthPx: 600, pageHeightPx: 500, marginPx: { top: 50, right: 50, bottom: 50, left: 50 } }, blocks, ...more }) as Document;
@@ -134,16 +138,16 @@ describe("what suggestions have deleted", () => {
     expect(s.view.changed(s.doc, s.review)).toBe(true);
   });
 
-  it("isn't worked out anew for text far from a paragraph that is divided where it was joined", () => {
-    const s = new Shown(docOf(["a", "b", "c", "d", "e", "f"].map((id) => p(id, `${id} text`)))).cut(["a", 6], ["b", 0]);
-    s.select(["a", 6]).run(splitParagraph());
-    expect(read(s.tree)).toBe("a text//b text/c text/d text/e text/f text");
-    s.select(["f", 0]).run(insertText("far "));
+  it("isn't worked out anew for text far from a joined paragraph in a row that was away", () => {
+    const s = new Shown(docOf([rows("t"), p("a", "a"), p("b", "b"), p("c", "c")])).join("tx21");
+    s.select(["tx21", 0]).run(deleteTableRowCmd());
+    s.settle(s.review.suggestions.find((x) => x.structural?.op.type === "removeTableRow")!.id, rejectSuggestion);
+    void s.tree;
+    s.select(["c", 1]).run(insertText(" far"));
     expect(s.view.changed(s.doc, s.review)).toBe(false);
-    const { id } = s.doc.blocks[1]!;
-    s.select([id, 1]).run(insertText("near"));
+    s.select(["tx21", 2]).run(insertText("ner"));
     expect(s.view.changed(s.doc, s.review)).toBe(true);
-    expect(read(s.tree)).toBe("a text//bnear text/c text/d text/e text/far f text");
+    expect(read(s.tree)).toBe(read(createLayoutEngine().layout(s.doc, undefined, { arrange: createDeletedView().of(s.doc, s.review) })));
   });
 
   it("isn't counted in lists", () => {
@@ -445,10 +449,6 @@ describe("what suggestions have deleted", () => {
     };
     const textsIn = (blocks: readonly Block[]): string =>
       blocks.map((b) => (b.kind === "paragraph" ? textOfRuns(b.runs) : b.kind === "table" ? `<${b.rows.map((r) => r.cells.map((c) => textsIn(c.blocks)).join("|")).join("||")}>` : b.kind)).join("/");
-    const rows = (id: string): TableBlock => ({
-      kind: "table", id, revision: 0, colFractions: [0.5, 0.5],
-      rows: [0, 1, 2].map((r) => ({ cells: [0, 1].map((c) => ({ id: `${id}-${r}${c}`, blocks: [p(`${id}x${r}${c}`, `in ${r}${c}`), p(`${id}y${r}${c}`, `and ${r}${c}`)] })) })),
-    }) as unknown as TableBlock;
     for (let round = 0; round < 80; round++) {
       const s = new Shown(docOf(Array.from({ length: 8 }, (_, i) => (i % 4 === 2 ? rows(`t${i}`) : i === 5 ? picture("i") : p(`p${i}`, i === 7 ? "" : `word${i} text${i}`)))));
       const place = (list: readonly Paragraph[]): [string, number] => {

@@ -5,6 +5,7 @@
 // drifting; the actual draw calls stay separate (canvas vs pdfkit are different
 // APIs). Pure data + math — no DOM, no rendering backend.
 
+import { hasRtlChars } from "../layout/bidi";
 import type { CharStyle, PageBorderEdge, PageBorders, ShapeDash, TabLeader, UnderlineStyle } from "@cw/shared";
 import { ptToPx } from "@cw/shared";
 import type { PlacedShape } from "../layout/layoutTree";
@@ -121,16 +122,20 @@ export function justifiedWidth(ctx: CanvasRenderingContext2D, text: string, word
 /** Draw a fragment of a justified line at its left end, or its right end when read from the right,
  *  leaving non-breaking spaces their own width (see justifiedWidth). */
 export function fillJustified(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, wordSpacingPx: number, rtl: boolean): void {
-  if (!wordSpacingPx || !text.includes("\u00a0")) {
+  // Text of both directions in one piece: only the canvas knows where each part of it goes.
+  if (!wordSpacingPx || !text.includes("\u00a0") || (!rtl && hasRtlChars(text))) {
     ctx.fillText(text, x, y);
     return;
   }
+  let start = 0;
   for (const part of text.split(/(\u00a0)/)) {
-    if (!part) continue;
-    if (part !== "\u00a0") ctx.fillText(part, x, y);
-    const width = justifiedWidth(ctx, part, wordSpacingPx);
-    x += rtl ? -width : width;
+    // Placed by what stands before it: a non-breaking space measured alone is given the letter
+    // spacing, inside Arabic it is not, so widths of the parts add up to more than the whole.
+    const before = start > 0 ? justifiedWidth(ctx, text.slice(0, start), wordSpacingPx) : 0;
+    start += part.length;
+    if (!part || part === "\u00a0") continue;
     (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = `${wordSpacingPx}px`;
+    ctx.fillText(part, rtl ? x - before : x + before, y);
   }
 }
 
