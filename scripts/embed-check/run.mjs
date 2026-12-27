@@ -187,6 +187,13 @@ try {
     assert(ok, `could not focus editor ${id}`);
   };
 
+  await step("focus() puts the keyboard into the text, at its start when there is no caret yet", async () => {
+    await setText("a", "Start.");
+    await page.evaluate(() => a.focus());
+    await page.keyboard.type("Now ");
+    assert.equal(await text("a"), "Now Start.");
+  });
+
   await step("typing edits the document", async () => {
     await setText("a", "Start.");
     await clickInto("a");
@@ -237,7 +244,7 @@ try {
   await step("downloads are named after the title the document has now", async () => {
     const name = async (title) => {
       await page.evaluate((t) => a.setDocumentTitle(t), title);
-      const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#a [title^='Export to .docx']").click()]);
+      const [download] = await Promise.all([page.waitForEvent("download"), page.evaluate(() => document.querySelector("#a [title^='Export to .docx']").click())]);
       return download.suggestedFilename();
     };
     assert.equal(await name("First offer"), "First offer.docx");

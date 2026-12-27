@@ -6999,6 +6999,7 @@ const handle: EditorHandle = {
   getDocId: () => collabId,
   getShareLink: () => shareLink,
   getSelection: () => editor.getSelection(),
+  focus: () => editor.focus(),
   insertText: (text) => editor.dispatch(insertTextCmd(text)),
   getMode: () => editor.getMode(),
   setMode: (mode) => editor.setMode(mode),
