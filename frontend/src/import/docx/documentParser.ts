@@ -440,6 +440,7 @@ function parseParagraph(p: XmlNode, ctx: ParseCtx): IRParagraph {
     } else letGo(field.kept, inlines, ctx);
   }
   goOn(field.forms, inlines, ctx);
+  if (field.forms.some((f) => tagLink(f.instr, inlines, f.start, ctx))) ctx.warnings.add("link-over-paragraphs", "A link that goes on over several paragraphs is only on the first.");
   ctx.currentBookmarks = null;
   ctx.currentMarkers = null;
   const para: IRParagraph = { kind: "paragraph", props, inlines };
@@ -650,6 +651,19 @@ function anchorFromInstr(instr: string): string | undefined {
   return m ? m[1]!.replace(/^"|"$/g, "") : undefined;
 }
 
+/** A link can be a field with its address: ` HYPERLINK "https://example.com" \l "place" `. Whether it is one. */
+function tagLink(instr: string, out: IRInline[], start: number | undefined, ctx: ParseCtx): boolean {
+  const { name, args } = parseFieldInstruction(instr);
+  if (ctx.fieldTokens || start === undefined || name !== "HYPERLINK" || !args[0] || args[0].startsWith("\\")) return false;
+  const place = args[args.findIndex((a) => /^\\l$/i.test(a)) + 1];
+  const linkUrl = args[0] + (place && place !== args[0] ? `#${place}` : "");
+  for (const x of out.slice(start)) {
+    if (x.kind !== "run" && x.kind !== "mathInline" && x.kind !== "mathPara") continue;
+    if (x.props?.linkRelId === undefined && x.props?.linkUrl === undefined) x.props = { ...x.props, linkUrl };
+  }
+  return true;
+}
+
 function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: FieldState): void {
   for (const node of nodes) {
     switch (node.tagName) {
@@ -719,8 +733,12 @@ function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: Fi
         if (merge ?? inline ?? kept) field.resultFieldId = merge ?? (inline ?? kept)!.id;
         const start = out.length;
         walkInlines(children(node), out, ctx, field); // cached result runs
-        if (merge) showMergeField(merge, out, start, firstRunProps(node), ctx);
+        if (merge) {
+          showMergeField(merge, out, start, firstRunProps(node), ctx);
+          spaceBefore(merge, out, start, ctx);
+        }
         if (kept) closeKept(kept, out, start, firstRunProps(node), ctx);
+        tagLink(instr, out, start, ctx);
         field.resultFieldId = outer;
         break;
       }
@@ -990,6 +1008,15 @@ function mergeField(instruction: string, ctx: ParseCtx): string | undefined {
   return id;
 }
 
+/** Word puts the space before a citation into it. What a citation says is worked out here, so that is text before it. */
+function spaceBefore(id: string, out: IRInline[], start: number, ctx: ParseCtx): void {
+  const first = out[start];
+  const space = first?.kind === "run" && ctx.fieldTrack.registry[id]!.spec?.type === "CITATION" ? /^\s+(?=\S)/.exec(first.text)?.[0] : undefined;
+  if (first?.kind !== "run" || space === undefined) return;
+  const { fieldId: _, ...text } = first;
+  out.splice(start, 1, { ...text, text: space }, { ...first, text: first.text.slice(space.length) });
+}
+
 /** A merge field, or a condition with one, that shows nothing yet shows its name. */
 function showMergeField(id: string, out: IRInline[], start: number, props: IRRunProps, ctx: ParseCtx): void {
   const { spec } = ctx.fieldTrack.registry[id]!;
@@ -1110,7 +1137,10 @@ function handleFldChar(
         }
         const merge = field.separated ? field.resultFieldId : mergeField(field.instr, ctx);
         const start = field.separated ? field.resultStart! : out.length;
-        if (merge) showMergeField(merge, out, start, runProps, ctx);
+        if (merge) {
+          showMergeField(merge, out, start, runProps, ctx);
+          spaceBefore(merge, out, start, ctx);
+        }
         const button = /^\s*MACROBUTTON\s+\S+\s+(.*\S)/i.exec(field.instr)?.[1];
         if (out.length === start && !field.suppressResult && !merge) {
           if (button) out.push({ kind: "run", text: button, props: runProps });
@@ -1131,7 +1161,10 @@ function handleFldChar(
       }
       {
         const form = field.forms.pop();
-        if (form) closeForm(form, out, ctx, field);
+        if (form) {
+          tagLink(form.instr, out, form.start, ctx);
+          closeForm(form, out, ctx, field);
+        }
       }
       break;
   }

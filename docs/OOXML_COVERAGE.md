@@ -299,6 +299,8 @@ Recognized as first-class field objects:
 ├─ SEQ (caption number) ................. ✅ \*, \s and \r; numbered at layout. Others (\h, …) import as text
 ├─ STYLEREF ............................. ✅ \l \n \r \w \p \s; any style, also a heading's name in another language;
 │                                            in a header or footer each page's own. With \t it keeps its last result
+├─ HYPERLINK "address" [\l "place"] .... ✅ a link in the body and in notes, saved as w:hyperlink (its tip, \o, is lost); in a header
+│                                            or footer it is kept as a field
 └─ HYPERLINK \l ........................ ✅ (anchor extraction; the "#name" in-document link the hyperlink UI writes)
 Fields that Word doesn't have (isCustomFieldInstruction), wherever they stand:
 ├─ ADDIN (Zotero, Mendeley, EndNote) .... 📦 on exactly the text they held, with `w:fldData` and nested fields;

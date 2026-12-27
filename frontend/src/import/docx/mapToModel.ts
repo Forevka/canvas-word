@@ -976,7 +976,8 @@ export function createMapper(
     // stops (or the default interval); no flattening to spaces.
     let text = rawText;
     const style = mapCharStyle(effective);
-    if (effective.linkRelId) {
+    if (effective.linkUrl) style.link = effective.linkUrl;
+    else if (effective.linkRelId) {
       const url = resolveLink(effective.linkRelId);
       if (url) style.link = url;
       else warnings.add("links-unresolved", "A hyperlink target could not be resolved and was dropped.");

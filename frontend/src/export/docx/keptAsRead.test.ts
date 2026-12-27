@@ -1,19 +1,69 @@
-// What was read and saved again is what it was: notes with a mark of their own.
+// What was read and saved again is what it was: notes with a mark of their own, links that are fields.
 import { describe, expect, it } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
 import { applyOp, renumberedNotes, type Document, type Paragraph } from "@cw/shared";
 import { deleteNoteCmd, insertFootnoteCmd } from "../../editor/commands";
-import { CONTENT_TYPES_XML, documentXml, makeDocx, relsXml } from "../../import/docx/fixture";
+import { CONTENT_TYPES_XML, documentXml, makeDocx, relsXml, simpleDocx } from "../../import/docx/fixture";
 import { runImport } from "../../import/docx/pipeline";
 import { writeDocx } from "./writeDocx";
 
 const r = (text: string): string => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
 const p = (...inner: string[]): string => `<w:p>${inner.join("")}</w:p>`;
+const char = (type: string): string => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+const instr = (text: string): string => `<w:r><w:instrText xml:space="preserve"> ${text} </w:instrText></w:r>`;
+const field = (instruction: string, result: string): string => char("begin") + instr(instruction) + char("separate") + result + char("end");
 
 const bodyOf = (bytes: Uint8Array): string =>
   /<w:body>(.*?)(?:<w:sectPr.*)?<\/w:body>/s.exec(strFromU8(unzipSync(bytes)["word/document.xml"]!))![1]!
     .replace(/<w:(rPr|pPr)>.*?<\/w:\1>/gs, "").replace(/<w:t>/g, '<w:t xml:space="preserve">');
+/** Saved, and saved again. */
+const saves = (body: string): string[] => {
+  const first = writeDocx(runImport(simpleDocx(body)).doc).bytes;
+  return [bodyOf(first), bodyOf(writeDocx(runImport(first).doc).bytes)];
+};
+const opened = (body: string): Document => runImport(simpleDocx(body)).doc;
 const first = (doc: Document): Paragraph => doc.blocks[0] as Paragraph;
+
+it("the space that Word puts into a citation is text before it", () => {
+  const body = p(r("As Smith"), field("CITATION Smi93", r(" (1993)")), r(" says"));
+  expect(first(opened(body)).runs.map((x) => [x.text, x.style.fieldId !== undefined])).toEqual([["As Smith ", false], ["(1993)", true], [" says", false]]);
+});
+
+describe("a link that is a field", () => {
+  const linked = (body: string, block = 0): (string | undefined)[][] => (opened(body).blocks[block] as Paragraph).runs.map((x) => [x.text, x.style.link]);
+  const URL = 'HYPERLINK "https://example.com/a?b=1&amp;c=2"';
+  const TO_IT = "https://example.com/a?b=1&c=2";
+
+  it("is one, and nothing beside it", () => {
+    const want = [["a ", undefined], ["here", TO_IT], [" b", undefined]];
+    expect(linked(p(r("a "), field(URL, r("here")), r(" b")))).toEqual(want);
+    expect(linked(p(r("a "), `<w:fldSimple w:instr="${URL.replace(/"/g, "&quot;")}">${r("here")}</w:fldSimple>`, r(" b")))).toEqual(want);
+    expect(linked(p(`<w:r><w:t xml:space="preserve">a </w:t><w:fldChar w:fldCharType="begin"/><w:instrText>${URL}</w:instrText><w:fldChar w:fldCharType="separate"/><w:t>here</w:t><w:fldChar w:fldCharType="end"/><w:t xml:space="preserve"> b</w:t></w:r>`))).toEqual(want);
+  });
+
+  it("with a place there, and with a tip", () => {
+    expect(linked(p(field('HYPERLINK "https://example.com" \\l "place" \\o "Tip"', r("x"))))).toEqual([["x", "https://example.com#place"]]);
+    expect(linked(p(field('HYPERLINK "https://example.com" \\o "Tip"', r("x"))))).toEqual([["x", "https://example.com"]]);
+    expect(linked(p(field('HYPERLINK \\l "place"', r("x"))))).toEqual([["x", "#place"]]);
+  });
+
+  it("around another field, and within one", () => {
+    expect(linked(p(field(URL, r("page ") + field("PAGEREF mark \\h", r("3")))))).toEqual([["page 3", TO_IT]]);
+    expect(linked(p(field("QUOTE x", r("see ") + field(URL, r("here")))))).toEqual([["see ", undefined], ["here", TO_IT]]);
+  });
+
+  it("over two paragraphs is on the first, and a warning says so", () => {
+    const body = p(char("begin"), instr(URL), char("separate"), r("one")) + p(r("two"), char("end")) + p(r("three"));
+    expect([0, 1, 2].map((i) => linked(body, i)[0]![1])).toEqual([TO_IT, undefined, undefined]);
+    expect(runImport(simpleDocx(body)).warnings.map((w) => w.code)).toContain("link-over-paragraphs");
+  });
+
+  it("is saved as Word's other kind of link, once and for all", () => {
+    const [one, two] = saves(p(field(URL, r("here"))));
+    expect(one).toMatch(/^<w:p><w:hyperlink r:id="\w+"><w:r><w:t xml:space="preserve">here<\/w:t><\/w:r><\/w:hyperlink><\/w:p>$/);
+    expect(two).toBe(one);
+  });
+});
 
 describe("a note with a mark of its own", () => {
   const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
