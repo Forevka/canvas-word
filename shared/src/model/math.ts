@@ -141,6 +141,9 @@ export interface MathNary {
   sup?: MathNode;
   body: MathNode;
   hideOp?: boolean;
+  /** In a line of its own: the limits below and above the sign (true) or beside it (false).
+   *  Without it a sum has them around it and an integral beside it. */
+  around?: boolean;
 }
 
 /** Matrix / array / cases (MathML `mtable`, OMML `m:m`). Row-major. */
@@ -159,10 +162,10 @@ export interface MathPhantom {
   child: MathNode;
 }
 
-/** Integrity net for constructs outside the supported set: the original source
- *  is kept verbatim so export re-emits it losslessly and nothing is silently
- *  dropped. The typesetter renders a visible placeholder. Reaching this in
- *  practice is a coverage bug to fix, not an accepted fallback. */
+/** Integrity net for constructs outside the supported set. The typesetter renders
+ *  a visible placeholder, and so does every export: `omml` and `mathml` aren't
+ *  written, as whoever can edit the document can have put anything there. Reaching
+ *  this in practice is a coverage bug to fix, not an accepted fallback. */
 export interface MathUnknown {
   type: "unknown";
   omml?: string;
@@ -307,9 +310,10 @@ export function mathToPlainText(n: MathNode): string {
   switch (n.type) {
     case "ident":
     case "number":
-    case "op":
     case "text":
       return n.text;
+    case "op":
+      return n.text === "\u2061" ? "" : n.text; // between a function and what it is of
     case "space":
       return " ";
     case "frac":

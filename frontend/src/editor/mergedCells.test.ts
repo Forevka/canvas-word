@@ -65,6 +65,21 @@ it("deleting the column in a cell over all columns deletes the table", () => {
   expect(done.ops.map((op) => op.type)).toEqual(["removeBlock"]);
 });
 
+it("a row for Tab in the last cell is the last one, with the caret in its first cell", () => {
+  for (const rect of rects) {
+    const doc = docWith(rect);
+    const e = new Suggesting(doc);
+    const at = { blockId: `t${cellsOf(doc).at(-1)}`, offset: 1 };
+    e.selection = { anchor: at, focus: at };
+    const done = insertTableRowCmd("below", "start")({ doc, selection: e.selection })!;
+    e.run(insertTableRowCmd("below", "start"));
+    for (const [d, caret] of [[done.ops.reduce((x, op) => applyOp(x, op).doc, doc), done.selectionAfter!], [e.doc, e.selection]] as const) {
+      expect(tableOf(d).rows, JSON.stringify(rect)).toHaveLength(tableOf(doc).rows.length + 1);
+      expect(locateParagraph(d, caret.focus.blockId), JSON.stringify(rect)).toMatchObject({ kind: "cell", ri: tableOf(doc).rows.length, ci: 0 });
+    }
+  }
+});
+
 describe.each(commands)("%s, beside or through a merged cell", (what, command) => {
   const each = (check: (name: string, rect: Rect, doc: Document, id: string) => void): void => {
     for (const rect of rects) {

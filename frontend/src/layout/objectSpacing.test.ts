@@ -25,7 +25,7 @@ const picture = (more: Partial<ImageBlock> = {}): ImageBlock => ({ kind: "image"
 const line = (pt: number, style?: CellBorder["style"]): CellBorder => ({ color: "#000000", widthPx: pt * PX, ...(style ? { style } : {}) });
 const all = (b: CellBorder): Partial<TableCell> => ({ borders: { top: b, right: b, bottom: b, left: b } });
 const cell = (blocks: Block[], more: Partial<TableCell> = {}): TableCell => ({ id: id(), blocks, ...more });
-const table = (rows: TableCell[][], props?: RowProps): TableBlock => ({ kind: "table", id: id(), revision: 0, colFractions: [0.5, 0.5], rows: rows.map((cells) => ({ cells, ...(props ? { props } : {}) })) });
+const table = (rows: TableCell[][], props?: RowProps): TableBlock => ({ kind: "table", id: id(), revision: 0, defaultBorders: {}, colFractions: [0.5, 0.5], rows: rows.map((cells) => ({ cells, ...(props ? { props } : {}) })) });
 const rowsOf = (count: number, more: Partial<TableCell> = {}, text = (): Paragraph => para("x")): TableCell[][] => Array.from({ length: count }, () => [cell([text()], more), cell([para("y")], more)]);
 const layout = (blocks: Block[], more: Partial<Document> = {}): LayoutTree =>
   createLayoutEngine().layout({ section: { pageWidthPx: 11906 / 15, pageHeightPx: 16838 / 15, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } }, blocks, ...more });
@@ -165,6 +165,13 @@ describe("a table", () => {
     expect(pages.slice(0, 3)).toEqual([[42], [1, 41], [1, 41]]);
   });
 
+  it("comes to an end with margins that fill a page", () => {
+    for (const margin of [{ top: 2000, right: 0, bottom: 0, left: 0 }, { top: 0, right: 0, bottom: 2000, left: 0 }]) {
+      const tall = table([[cell([para("x")], { margin })]], { height: { value: 3000, rule: "atLeast" } });
+      expect(layout([tall, para("end")]).pages.length).toBeLessThan(5);
+    }
+  });
+
   it("divides a row that is taller than a page, with a line at both ends", () => {
     const t = table([[cell(Array.from({ length: 130 }, () => para("x")), all(line(4))), cell([para("y")], all(line(4)))]]);
     const tree = layout([t]);
@@ -271,7 +278,7 @@ describe("a picture on a line of its own", () => {
 });
 
 describe("other objects", () => {
-  const equation = (more: Partial<EquationBlock> = {}): EquationBlock => ({ kind: "equation", id: id(), revision: 0, equation: { ...parseMathml("<math><mi>x</mi><mo>=</mo><mn>1</mn></math>"), display: true }, scale: 2 / 3, ...more });
+  const equation = (more: Partial<EquationBlock> = {}): EquationBlock => ({ kind: "equation", id: id(), revision: 0, equation: { ...parseMathml("<math><mi>x</mi><mo>=</mo><mn>1</mn></math>"), display: true }, scale: 8 / 11, ...more });
 
   it("an equation has a line as high as Word's, and its paragraph's spacing", () => {
     near(height(equation()), 14.08, 0.25);

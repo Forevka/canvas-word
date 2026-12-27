@@ -1,6 +1,6 @@
 // The connection state machine, against a scripted socket and a fake clock. Whether
 // collaborators converge is tested with real ones: backend/integration.
-import { applyEdit, applyOps, emptyReview, mappersOn, mapReviewAnchorsAll, PROTOCOL_VERSION, textOfRuns, transformOps, WS_CLOSE, type Change, type CommentThread, type Document, type Op, type Paragraph, type ReviewLayer, type ReviewOp } from "@cw/shared";
+import { applyEdit, applyOps, applyReviewOp, emptyReview, mappersOn, mapReviewAnchorsAll, PROTOCOL_VERSION, textOfRuns, transformOps, WS_CLOSE, type Change, type CommentThread, type Document, type Op, type Paragraph, type ReviewLayer, type ReviewOp } from "@cw/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onlineBadge } from "./onlineBadge";
 import { SyncClient, type ConnectionStatus, type SyncClientOptions, type SyncEditor } from "./SyncClient";
@@ -165,6 +165,29 @@ describe("connecting", () => {
 });
 
 describe("losing the connection", () => {
+  it("deletes only its own letter when an older server comes back, which puts somebody else's first", async () => {
+    const at = (offset: number, text: string): Op => ({ type: "insertText", at: { blockId: "p", offset }, text });
+    let shown = doc();
+    start({}, { getDocument: () => shown, applyRemote: (next) => (shown = next) });
+    const edit = (op: Op): void => {
+      shown = applyOps(shown, [op]);
+      client.localEdit([op]);
+    };
+    const first = await admit({ head: 0, protocol: 2 });
+    edit(at(5, "a"));
+    first.deliver({ type: "change", change: { ...(first.of("submit")[0]!.change as Change), seq: 0 } });
+    edit(at(6, "x"));
+    expect((first.of("submit")[1]!.change as Change).ops).toEqual([{ ...at(6, "x"), continues: true }]);
+    edit({ type: "deleteRange", blockId: "p", start: 6, end: 7 });
+    first.close(1006);
+    await vi.advanceTimersByTimeAsync(30_000);
+    const second = await admit({ head: 1, protocol: 1 });
+    second.deliver({ type: "change", change: { ...remote(1), ops: [at(6, "B")] } });
+    second.deliver({ type: "change", change: { ...(second.of("submit")[0]!.change as Change), seq: 2, ops: [at(7, "x")] } });
+    expect(textOfRuns((shown.blocks[0] as Paragraph).runs)).toBe("helloaB");
+    expect((second.of("submit")[1]!.change as Change).ops).toEqual([{ type: "deleteRange", blockId: "p", start: 7, end: 8 }]);
+  });
+
   it("retries with growing pauses, and calls it offline when it stays down", async () => {
     const { statuses } = start();
     (await admit()).close(1006);
@@ -176,6 +199,36 @@ describe("losing the connection", () => {
     expect(client.status().state).toBe("offline");
     expect(statuses.map((s) => s.state)).toEqual(["online", "reconnecting", "offline"]);
     await vi.advanceTimersByTimeAsync(30_000);
+    await admit();
+    expect(client.status().state).toBe("online");
+  });
+
+  it("is noticed when an edit gets no answer, though the old connection is slow to close", async () => {
+    start();
+    const first = await admit();
+    first.close = () => {}; // a browser waits for the other side's goodbye
+    client.localEdit([type("x")]);
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(client.status()).toEqual({ state: "reconnecting", pending: 1 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    const next = await admit();
+    expect(next.of("submit")[0]!.change).toMatchObject({ id: (first.of("submit")[0]!.change as Change).id });
+    first.onclose?.({ code: 1006, reason: "" });
+    expect(client.status().state).toBe("online");
+  });
+
+  it("for longer than the token lasts costs no further wait: a new one is asked for at once", async () => {
+    const asked: boolean[] = [];
+    start({ getToken: async (renew) => (asked.push(renew), "t") });
+    (await admit()).close(1006);
+    for (let i = 0; i < 7; i++) {
+      await vi.advanceTimersByTimeAsync(30_000);
+      FakeWS.last.close(1006);
+    }
+    await vi.advanceTimersByTimeAsync(30_000);
+    FakeWS.last.close(4401);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(asked.at(-1)).toBe(true);
     await admit();
     expect(client.status().state).toBe("online");
   });
@@ -653,7 +706,12 @@ describe("a database that can be read but not written", () => {
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     expect(server.tries).toHaveLength(1);
     expect(ann.sync.status()).toEqual({ state: "offline", pending: 1, unsaved: "long" });
-    server.closed = server.down = false;
+    server.closed = false; // let in again, and refused again: it isn't unsaved only briefly now
+    const from = ann.said.length;
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(server.tries.length).toBeGreaterThan(1);
+    expect(ann.said.slice(from).map((s) => s.unsaved)).not.toContain("briefly");
+    server.down = false;
     await vi.advanceTimersByTimeAsync(31_000);
     expect(ann.sync.status()).toEqual({ state: "online", pending: 0 });
     expect(ann.said.at(-1)).toEqual({ state: "online", pending: 0 }); // which takes the message away
@@ -778,6 +836,62 @@ describe("comments", () => {
     expect(sentId(again)).toBe(id);
     again.deliver({ type: "reviewAck", reviewId: id });
     expect(client.status()).toEqual({ state: "online", pending: 0 });
+  });
+
+  it("have their replies in the server's order, and are open again after one that came last", async () => {
+    const reply = (id: string): ReviewOp => ({ type: "addComment", threadId: "t", c: { id, author: { id, firstName: id, lastName: "" }, createdAt: 0, body: [] } });
+    const at = { blockId: "p", offset: 0 };
+    const question: ReviewOp = { type: "addThread", t: { id: "t", status: "open", anchor: { start: at, end: at }, comments: [] } };
+    let layer = applyReviewOp(emptyReview("d"), question).layer;
+    const apply = (op: ReviewOp): void => void (layer = applyReviewOp(layer, op).layer);
+    start({}, { applyRemoteReviewOp: apply });
+    const ws = await admit();
+    const say = (id: string): void => (apply(reply(id)), client.localReviewOp(reply(id)));
+    const hear = (id: string, op: ReviewOp): void => ws.deliver({ type: "review", review: { id, dependsOnSeq: 0, op } });
+    const shown = () => [layer.threads[0]!.status, ...layer.threads[0]!.comments.map((c) => c.id)];
+    say("ours");
+    say("ours too");
+    hear("1", { type: "setThreadStatus", threadId: "t", status: "resolved" }); // stored before ours
+    hear("2", reply("theirs"));
+    expect(shown()).toEqual(["open", "theirs", "ours", "ours too"]);
+    for (const { review } of ws.of("review")) ws.deliver({ type: "reviewAck", reviewId: (review as { id: string }).id });
+    hear("3", reply("later"));
+    hear("4", { type: "setThreadStatus", threadId: "t", status: "resolved" });
+    expect(shown()).toEqual(["resolved", "theirs", "ours", "ours too", "later"]);
+  });
+
+  it("are open or resolved as on the server when a reply is there twice", async () => {
+    const at = { blockId: "p", offset: 0 };
+    const reply = (id: string): ReviewOp => ({ type: "addComment", threadId: "t", c: { id, author: { id, firstName: id, lastName: "" }, createdAt: 0, body: [] } });
+    const status = (of: "open" | "resolved"): ReviewOp => ({ type: "setThreadStatus", threadId: "t", status: of });
+    const question: ReviewOp = { type: "addThread", t: { id: "t", status: "open", anchor: { start: at, end: at }, comments: [] } };
+    const after = (...ops: ReviewOp[]): ReviewLayer => [question, ...ops].reduce((l, op) => applyReviewOp(l, op).layer, emptyReview("d"));
+    let layer = emptyReview("d");
+    let answer: (r: { layer: ReviewLayer; version: number }) => void = () => {};
+    start({ fetchReview: () => new Promise((r) => (answer = r)) }, { seedReview: (l) => (layer = l), applyRemoteReviewOp: (op) => (layer = applyReviewOp(layer, op).layer) });
+    const shown = () => [layer.threads[0]!.status, ...layer.threads[0]!.comments.map((c) => c.id)];
+
+    const first = await admit();
+    answer({ layer: after(), version: 0 });
+    await tick();
+    client.localReviewOp(reply("ours"));
+    first.close(1006); // it was stored, but we aren't told, and somebody resolves the thread
+    await vi.advanceTimersByTimeAsync(1_000);
+    const ws = await admit();
+    answer({ layer: after(reply("ours"), status("resolved")), version: 0 });
+    await tick();
+    expect(shown()).toEqual(["resolved", "ours"]);
+    ws.deliver({ type: "reviewAck", reviewId: sentId(ws) });
+
+    ws.close(1006);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const next = await admit();
+    // Both come live as well while the overlay that has them is on its way.
+    next.deliver({ type: "review", review: { id: "1", dependsOnSeq: 0, op: status("resolved") } });
+    next.deliver({ type: "review", review: { id: "2", dependsOnSeq: 0, op: reply("theirs") } });
+    answer({ layer: after(reply("ours"), status("resolved"), reply("theirs")), version: 0 });
+    await tick();
+    expect(shown()).toEqual(["open", "ours", "theirs"]);
   });
 
   it("confirmed while the overlay is being fetched are still in it", async () => {
@@ -965,6 +1079,58 @@ describe("the save indicator", () => {
       expect(onlineBadge({ state, pending: 1, unsaved: "briefly" })).toMatchObject({ text: "Not saved. Trying again…", tip: expect.not.stringContaining("copy") });
       expect(onlineBadge({ state, pending: 1, unsaved: "long" }).tip).toContain("download a copy");
     }
+  });
+});
+
+describe("text that others take away before it is saved", () => {
+  const says = (texts: Record<string, string>): Document => ({ ...doc(), blocks: Object.entries(texts).map(([id, text]) => ({ ...doc().blocks[0]!, id, runs: [{ text, style: {} }] })) }) as unknown as Document;
+  const typed = (blockId: string, offset: number, text: string): Op => ({ type: "insertText", at: { blockId, offset }, text });
+  const restored = (texts: Record<string, string>): Op => ({ type: "setDocument", doc: says(texts), replaced: Object.keys(texts) });
+  const split: Op = { type: "splitParagraph", at: { blockId: "q", offset: 3 }, newBlockId: "n" };
+  const gone: Op = { type: "removeBlock", blockId: "q" };
+  const join: Op = { type: "mergeParagraphs", firstBlockId: "p", second: { blockId: "q", offset: 3, length: 7, style: {} as never } };
+
+  /** What we are told is lost of `ours`, typed in "one" and "new one", when `theirs` arrives. */
+  const lost = async (ours: Op[], ...theirs: Op[][]) => {
+    let shown = says({ p: "one", q: "new one" });
+    const told: unknown[] = [];
+    start({ startDocument: shown, onLost: (text, change, by) => told.push([text, change.id, by?.firstName]) }, { getDocument: () => shown, applyRemote: (next) => (shown = next) });
+    const ws = await admit();
+    ws.deliver({ type: "presence", siteId: "x", user: { id: "ann", firstName: "Ann", lastName: "" } });
+    for (const op of ours) {
+      shown = applyEdit(shown, op).doc;
+      client.localEdit([op]);
+    }
+    for (const [seq, ops] of theirs.entries()) ws.deliver({ type: "change", change: { ...remote(seq), siteId: "server", userId: "ann", ops } });
+    await tick();
+    return told;
+  };
+
+  it("is told with who did it, whether it was sent or not", async () => {
+    expect(await lost([typed("q", 3, " mine"), typed("q", 8, ", too")], [restored({ p: "one" })])).toEqual([["mine, too", "r0", "Ann"]]);
+    expect(await lost([typed("q", 0, "This "), typed("q", 12, ".")], [gone])).toEqual([["This \u2026 .", "r0", "Ann"]]);
+    expect(await lost([split, typed("n", 0, "Mine")], [restored({ p: "one" })])).toEqual([["Mine", "r0", "Ann"]]);
+  });
+
+  it("is told also where others had divided the paragraph before we heard of it, and of several at once", async () => {
+    const ours = [typed("q", 7, " mine"), typed("p", 3, "!")];
+    expect(await lost(ours, [split], [restored({ p: "one", q: "new" })])).toEqual([["mine", "r1", "Ann"]]);
+    expect(await lost(ours, [restored({ z: "other" })])).toEqual([["!\nmine", "r0", "Ann"]]);
+  });
+
+  it("is nothing where only text of others goes, or ours is still there", async () => {
+    expect(await lost([typed("p", 3, " mine")], [restored({ p: "1" })])).toEqual([]);
+    expect(await lost([typed("p", 3, " mine")], [gone])).toEqual([]);
+    expect(await lost([split], [gone])).toEqual([]);
+    expect(await lost([typed("q", 3, "xyz"), { type: "deleteRange", blockId: "q", start: 3, end: 6 }], [gone])).toEqual([]);
+    expect(await lost([typed("q", 3, " mine")], [join, { type: "removeBlock", blockId: "z" }])).toEqual([]);
+    expect(await lost([], [restored({ p: "one" })])).toEqual([]);
+  });
+
+  it("is told of paragraphs that were pasted, and only of what is left of it", async () => {
+    const block = { ...says({ n: "Pasted" }).blocks[0]! };
+    expect(await lost([{ type: "insertBlock", index: 2, block }], [restored({ p: "one" })])).toEqual([]);
+    expect(await lost([typed("q", 0, "abc"), { type: "deleteRange", blockId: "q", start: 1, end: 5 }], [gone])).toEqual([["a", "r0", "Ann"]]);
   });
 });
 

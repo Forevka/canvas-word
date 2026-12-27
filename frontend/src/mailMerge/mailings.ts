@@ -2,6 +2,7 @@
 
 import { blockById, DEFAULT_CHAR_STYLE, fillDocument, mergeFieldLabel, mergeFieldsOf, mergeKey, typingStyleAt, wordFieldName, type Document } from "@cw/shared";
 import { editFieldCmd, fieldAtPosition, insertFieldCmd } from "../editor/commands";
+import type { ExportFormat, ExportWarning } from "../export/types";
 import type { ResolvedFontsConfig } from "../fonts/customRegistry";
 import type { Editor } from "../index";
 import { showInputDialog } from "../ui/inputDialog";
@@ -27,6 +28,8 @@ export interface MailingsDeps {
   fonts: ResolvedFontsConfig;
   cjk: { locale?: string; fallbackFont?: string };
   notice(text: string): void;
+  /** Says what the letters lack. */
+  missing(warnings: ExportWarning[], format: ExportFormat): void;
   save(file: Blob, name: string): void;
 }
 
@@ -72,7 +75,11 @@ export function createMailings(d: MailingsDeps): Mailings {
     openFinishDialog({
       ...to, doc,
       surfaces: d.surfaces, name: d.name(), save: d.save, onClose: focusEditor,
-      run: async (format, job, signal, onLetter) => (await exportLetters(doc, format, job, { fonts: d.fonts, cjk: d.cjk, signal, onLetter })).bytes,
+      run: async (format, job, signal, onLetter) => {
+        const { bytes, warnings } = await exportLetters(doc, format, job, { fonts: d.fonts, cjk: d.cjk, signal, onLetter });
+        d.missing(warnings, format);
+        return bytes;
+      },
     });
   };
 

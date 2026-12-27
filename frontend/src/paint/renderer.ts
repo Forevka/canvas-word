@@ -10,6 +10,7 @@
 // The caret is a DOM overlay div inside the page placeholder — blinking via CSS
 // animation, so it never triggers a canvas repaint.
 
+import { isFloating } from "../layout/layoutTree";
 import type { LayoutTree, LineBox, Page, PlacedBlock, PlacedShape, PlacedTableCell, PlacedWatermark } from "../layout/layoutTree";
 import type { CaretRect, Rect } from "../layout/geometry";
 import { spaceMarkXs } from "../layout/geometry";
@@ -43,6 +44,7 @@ import {
   underlineWavePoints,
   runVerticalShift,
   widthScale,
+  innerSpacingPx,
   doubleStrikeOffsets,
   bulletShapeFor,
   paraDecorBox,
@@ -54,6 +56,7 @@ import type { RunPaint, BulletShape } from "./paintStyle";
 import type { UnderlineStyle } from "@cw/shared";
 import { DEFAULT_THEME, type ResolvedTheme } from "../config";
 import { ZOOM_MAX, ZOOM_MIN } from "../uiConstants";
+import { bringIntoView } from "./intoView";
 
 /** Paint a default-bullet marker as a vector shape (disc / ring / square), the
  *  canvas counterpart of the PDF painter's drawBulletShape — both consume the same
@@ -360,9 +363,11 @@ export interface PaintScheduler {
   caretToContainer(caret: CaretRect): { left: number; top: number } | null;
   /** Page placeholder element — host for DOM overlays (object selection frame). */
   getPageElement(pageIndex: number): HTMLElement | null;
-  /** Scroll the container to reveal the caret. "nearest" (default) scrolls the
-   *  minimum amount; "center" vertically centers the target in the viewport. */
+  /** Scroll the container, and the page around it, to reveal the caret. "nearest" (default)
+   *  scrolls only if it can't be seen; "center" vertically centers the target in the container. */
   ensureVisible(caret: CaretRect, align?: "nearest" | "center"): void;
+  /** Where a caret is in the window, or null if its page isn't there. */
+  caretInWindow(caret: CaretRect): { left: number; right: number; top: number; bottom: number } | null;
   /** Presentational zoom (1 = 100%). Scales pages, canvases, caret — NOT the
    *  layout (document coords are unchanged), so no relayout. Clamped to [.25, 5]. */
   setZoom(zoom: number): void;
@@ -837,19 +842,24 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
 
     if (page.watermark) paintWatermark(ctx, page.watermark);
 
+    // Word has headers and footers under the text of the page. While one is edited, its text is
+    // over the selection.
+    const bands = [...(page.header ?? []), ...(page.footer ?? [])];
+    ctx.textBaseline = "alphabetic";
+    if (bandEditMode) for (const b of bands) if (isFloating(b)) paintBlock(ctx, b, page.index);
+    for (const b of bands) paintCellFills(ctx, b, page.index);
+    for (const b of bands) paintParaFills(ctx, b, page.index);
+    if (!bandEditMode) for (const b of bands) paintBlock(ctx, b, page.index);
+
     // 1b. table cell background fills — the bottom layer, hoisted out of the
     // block painter so the highlight layers below sit ON TOP of them. Otherwise
     // an opaque cell fill (e.g. a blue header) paints over and buries the
     // selection/search highlights drawn before the blocks.
     for (const block of page.blocks) paintCellFills(ctx, block, page.index);
     for (const block of page.struck ?? []) paintCellFills(ctx, block, page.index);
-    if (page.header) for (const b of page.header) paintCellFills(ctx, b, page.index);
-    if (page.footer) for (const b of page.footer) paintCellFills(ctx, b, page.index);
     // Paragraph shading (w:shd) — same bottom layer as cell fills.
     for (const block of page.blocks) paintParaFills(ctx, block, page.index);
     for (const block of page.struck ?? []) paintParaFills(ctx, block, page.index);
-    if (page.header) for (const b of page.header) paintParaFills(ctx, b, page.index);
-    if (page.footer) for (const b of page.footer) paintParaFills(ctx, b, page.index);
 
     paintHighlights(ctx, (r) => r.pageIndex === page.index);
 
@@ -967,17 +977,6 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     for (const block of page.struck ?? []) paintStruck(ctx, block, page.index);
 
     // 3a. column separator rules (w:cols/@w:sep) — thin vertical lines in gaps.
-    if (page.columnSeparatorsX) {
-      ctx.strokeStyle = theme.columnSeparator;
-      ctx.lineWidth = 1;
-      for (const x of page.columnSeparatorsX) {
-        const sx = Math.round(x) + 0.5;
-        ctx.beginPath();
-        ctx.moveTo(sx, page.contentTopPx);
-        ctx.lineTo(sx, page.contentBottomPx);
-        ctx.stroke();
-      }
-    }
     for (const rule of page.columnRules ?? []) {
       ctx.strokeStyle = theme.columnSeparator;
       ctx.lineWidth = 1;
@@ -1009,10 +1008,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       }
     }
 
-    // 4. margin-band stories (headers/footers) — pre-laid-out rich blocks,
-    //    painted through the same block painter, outside the selectable tree.
-    if (page.header) for (const b of page.header) paintBlock(ctx, b, page.index);
-    if (page.footer) for (const b of page.footer) paintBlock(ctx, b, page.index);
+    // 4. the text of the header and the footer while one is edited.
+    if (bandEditMode) for (const b of bands) if (!isFloating(b)) paintBlock(ctx, b, page.index);
 
     // 4b. review track-changes overlays (over text): insertion underlines,
     //     deletion strikes, margin change-bars + comment pins.
@@ -1580,7 +1577,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       } else {
         setFont(charStyleToFont(block.marker.style));
         (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = "0px";
-        fillInColors(ctx, block.marker.text, block.marker.x, markerBaseline, block.marker.style.color);
+        fillInColors(ctx, block.marker.text, block.marker.x, markerBaseline + runVerticalShift(block.marker.style), block.marker.style.color); // the number of a note is raised
       }
       if (block.marker.struck) strikeMarker(ctx, block, block.marker.struck);
     }
@@ -1667,7 +1664,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         // paragraph text like Word (handled by runPaint's link normalization).
         const rp = runPaintFor(s);
         ctx.fillStyle = rp.color;
-        const wordSpacing = frag.wordSpacingPx ?? 0;
+        const wordSpacing = (frag.wordSpacingPx ?? 0) / widthScale(s); // inside the scaling below
         (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = `${wordSpacing}px`;
         // RTL fragment: anchor at its RIGHT edge with an RTL base so the canvas
         // shapes/orders the glyphs correctly (matters for Arabic joining and for
@@ -1679,7 +1676,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         // advance, so stretch the glyphs horizontally about the fragment's left
         // edge to fill it. RTL anchors at the NATURAL right edge so the post-scale
         // right edge lands at x + frag.width.
-        letterSpacing(s.letterSpacingPx ?? 0);
+        letterSpacing(innerSpacingPx(s));
         const wScale = spacing && JOINED_SCRIPT.test(frag.text) ? frag.width / (justifiedWidth(ctx, frag.hang ? frag.text.slice(0, -frag.hang) : frag.text, wordSpacing) || frag.width) : widthScale(s);
         const anchorX = rtl ? x + frag.width / wScale : x;
         if (wScale !== 1) {
@@ -2160,24 +2157,14 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     },
 
     ensureVisible(caret: CaretRect, align: "nearest" | "center" = "nearest"): void {
-      const ph = placeholders[caret.pageIndex];
-      if (!ph) return;
-      const phRect = ph.getBoundingClientRect();
-      const cRect = container.getBoundingClientRect();
-      const caretTop = phRect.top - cRect.top + caret.y * zoom; // viewport-relative
-      const caretHeight = caret.height * zoom;
-      const caretBottom = caretTop + caretHeight;
-      if (align === "center") {
-        // Place the target's middle at the viewport's middle (clamped by the
-        // container's own scroll range, so the ends don't overscroll).
-        container.scrollTop += caretTop + caretHeight / 2 - cRect.height / 2;
-        return;
-      }
-      const margin = 32;
-      if (caretTop < margin) container.scrollTop += caretTop - margin;
-      else if (caretBottom > cRect.height - margin) {
-        container.scrollTop += caretBottom - (cRect.height - margin);
-      }
+      if (placeholders[caret.pageIndex]) bringIntoView(container, () => this.caretInWindow(caret)!, align);
+    },
+
+    caretInWindow(caret: CaretRect): { left: number; right: number; top: number; bottom: number } | null {
+      const page = placeholders[caret.pageIndex]?.getBoundingClientRect();
+      if (!page) return null;
+      const [left, top] = [page.left + caret.x * zoom, page.top + caret.y * zoom];
+      return { left, right: left, top, bottom: top + caret.height * zoom };
     },
 
     setZoom(next: number): void {
@@ -2254,13 +2241,13 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
   };
 }
 
-/** Paint a placed cell's borders. No `borders` field → the legacy uniform light
- *  grid (keeps native/unstyled tables visibly gridded). Otherwise draw exactly
- *  the edges present; an omitted edge means no line on that side. */
+/** Paint a placed cell's borders: exactly the edges present, an omitted edge means no line
+ *  on that side. A cell that says nothing has no lines; the screen alone shows where it is,
+ *  dotted, so that nobody takes that for a line (as Word's "View gridlines"). */
 function paintCellBorders(ctx: CanvasRenderingContext2D, cell: PlacedTableCell, gridColor: string): void {
   const { x, y, width: w, height: h } = cell;
   if (cell.borders === undefined) {
-    ctx.setLineDash([]);
+    ctx.setLineDash([2, 3]);
     ctx.strokeStyle = gridColor;
     ctx.lineWidth = 1;
     ctx.strokeRect(x + 0.5, y + 0.5, w, h);

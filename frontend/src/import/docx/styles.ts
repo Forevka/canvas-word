@@ -14,7 +14,7 @@
 // Theme indirections (w:asciiTheme, w:themeColor) are translated to concrete
 // values here, after merging — any layer may carry the reference.
 
-import { activeConds, cellCondFlags, type Carried } from "@cw/shared";
+import { activeConds, cellCondFlags, type Carried, type TableCond, type TableCondOverrides } from "@cw/shared";
 import { carry, CARRY } from "./carry";
 import { decodeBorders, decodeCellMargin, decodeShdFill, mergeBorders } from "./borders";
 import { decodeParaProps, decodeRunProps } from "./props";
@@ -64,6 +64,8 @@ export interface TblCondDef {
  *  paragraphs. */
 export interface TableLayer {
   key: string;
+  /** Lines of the conditions that hold for the cell, the more specific later. */
+  lines: { cond: TableCond; borders: IRBorders }[];
   run: IRRunProps;
   para: IRParaProps;
   marginTwips: Required<IRCellMargin>;
@@ -123,7 +125,7 @@ export function parseStylesXml(xmlText: string, warnings: WarningSink): StylesDa
     const def: StyleDef = {
       id,
       type,
-      rPr: rPrEl ? decodeRunProps(rPrEl) : {},
+      rPr: rPrEl ? decodeRunProps(rPrEl, type === "character") : {},
       pPr: pPrEl ? decodeParaProps(pPrEl, warnings) : {},
     };
     const carried = carry(style, CARRY.style);
@@ -206,12 +208,16 @@ export function createTableLayers(data: StylesData): TableLayers {
     const chain = styleChain(data, styleId !== undefined && data.styles.has(styleId) ? styleId : data.defaultTableStyleId);
     const size = (k: "rowBandSize" | "colBandSize"): number => chain.reduce((n, s) => s[k] ?? n, 1);
     const flags = cellCondFlags(row, col, rows, cols, { ...(look ?? DEFAULT_LOOK), rowBandSize: size("rowBandSize"), colBandSize: size("colBandSize") });
-    const key = `${chain.at(-1)?.id ?? ""} ${JSON.stringify(flags)}`;
+    // For its lines a last row or column has the stripes too, where the style says nothing of its own.
+    const says = (cond: TableCond): boolean => chain.some((s) => s.tblStylePr?.[cond]);
+    const on: TableCondOverrides = look ?? DEFAULT_LOOK;
+    const drawn = cellCondFlags(row, col, rows, cols, { ...on, lastRow: !!on.lastRow && says("lastRow"), lastCol: !!on.lastCol && says("lastCol"), rowBandSize: size("rowBandSize"), colBandSize: size("colBandSize") });
+    const key = `${chain.at(-1)?.id ?? ""} ${JSON.stringify(flags)} ${JSON.stringify(drawn)}`;
     const known = layers.get(key);
     if (known) return known;
     const own = data.styles.get(data.defaultTableStyleId ?? "")?.name?.toLowerCase() === "normal table";
     const standard = own && chain.some((s) => s.id === data.defaultTableStyleId);
-    const layer: TableLayer = { key, run: {}, para: {}, marginTwips: { ...(standard ? WORD_PADDING : chain.length > 0 ? NO_PADDING : UNSTYLED_PADDING) } };
+    const layer: TableLayer = { key, lines: [], run: {}, para: {}, marginTwips: { ...(standard ? WORD_PADDING : chain.length > 0 ? NO_PADDING : UNSTYLED_PADDING) } };
     const add = (c: { rPr: IRRunProps; pPr: IRParaProps; marginTwips?: IRCellMargin }): void => {
       layer.run = mergeRun(layer.run, c.rPr);
       layer.para = mergeProps(layer.para, c.pPr);
@@ -220,6 +226,13 @@ export function createTableLayers(data: StylesData): TableLayers {
     // Word doesn't heed what its own default style says about padding.
     for (const s of chain) add(own && s.id === data.defaultTableStyleId ? { rPr: s.rPr, pPr: s.pPr } : s);
     for (const cond of activeConds(flags)) for (const s of chain) if (s.tblStylePr?.[cond]) add(s.tblStylePr[cond]);
+    for (const cond of activeConds(drawn)) {
+      let lines: IRBorders | undefined;
+      for (const s of chain) lines = mergeBorders(lines, s.tblStylePr?.[cond]?.borders);
+      // Word draws no stripes for a style that doesn't say how wide they are.
+      const stripe = cond.endsWith("Horz") ? "rowBandSize" : cond.endsWith("Vert") ? "colBandSize" : undefined;
+      if (lines && cond !== "wholeTable" && (!stripe || chain.some((s) => s[stripe]))) layer.lines.push({ cond, borders: lines });
+    }
     layers.set(key, layer);
     return layer;
   };
@@ -344,7 +357,14 @@ export function createStyleResolver(data: StylesData, theme: Theme, oldTables = 
       const effectivePid = pStyleId ?? data.defaultParaStyleId;
       const layer = styleLayerRun(effectivePid, direct.styleId, table);
       // Direct formatting is absolute — toggles included (§17.7.3 exempts it from XOR).
-      return translateTheme(mergeRun(layer, direct));
+      const merged = mergeRun(layer, direct);
+      // A run keeps the reference that is its own. One of a style is kept where the theme names no
+      // font for the Latin text (Japanese themes name theirs by script): nothing else says it then.
+      const out = translateTheme(merged);
+      if (direct.themeFonts) out.themeFonts = direct.themeFonts;
+      else if (!merged.fontThemeAscii || out.fontAscii) delete out.themeFonts;
+      if (out.themeFonts && theme.fontSchemeId) out.themeId = theme.fontSchemeId;
+      return out;
     },
     para(direct, table) {
       const pid = direct.styleId ?? data.defaultParaStyleId;

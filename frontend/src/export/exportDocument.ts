@@ -22,6 +22,7 @@ import {
 import { loadBundledFont } from "./shared/bundledFonts";
 import { CJK_FONT_FILE, CJK_MORE_FONT_FILE, FONT_FILES, SINGLE_FACE_FILES } from "../fonts/clones";
 import { charactersOf, lacksCjk } from "../fonts/cjkMore";
+import { drawable } from "./pdf/drawable";
 
 export type { ExportFormat, ExportResult, ExportWarning } from "./types";
 
@@ -169,7 +170,7 @@ const EXTERNAL_SRC = /^https?:\/\//i;
 /** Exported for tests. Fetches every image src's bytes (main thread only) and
  *  reports external (http/https) srcs whose read the browser refused — almost
  *  always CORS. */
-export async function resolveImages(doc: Document, review?: ReviewLayer): Promise<{ images: ImageBytes; failedExternal: string[] }> {
+export async function resolveImages(doc: Document, review?: ReviewLayer, format?: ExportFormat): Promise<{ images: ImageBytes; failedExternal: string[] }> {
   const all = new Set(collectImageSrcs(doc));
   // A deleted row or table is still in a file that says so, with its images.
   if (review) forEachReviewImage(review, (img) => void (img.src && all.add(img.src)));
@@ -193,7 +194,7 @@ export async function resolveImages(doc: Document, review?: ReviewLayer): Promis
       }
     }),
   );
-  return { images, failedExternal };
+  return { images: format === "pdf" ? await drawable(images) : images, failedExternal };
 }
 
 /** Fetch every custom face's bytes on the main thread (deduped by URL). Missing
@@ -258,7 +259,7 @@ export async function exportDocument(
   compared?: Compared,
 ): Promise<ExportResult> {
   const [doc, review] = [soundDocument(model), layer && soundReview(layer)];
-  const [{ images, failedExternal }, fonts] = await Promise.all([resolveImages(doc, review), resolveFonts(fontConfig)]);
+  const [{ images, failedExternal }, fonts] = await Promise.all([resolveImages(doc, review, format), resolveFonts(fontConfig)]);
   let result: ExportResult;
   if (format === "pdf" && hasRenderableCustomBlock(doc)) {
     // A registered custom block's paint() lives in the main-thread block registry,

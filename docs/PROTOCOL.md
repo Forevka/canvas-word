@@ -79,6 +79,12 @@ place of others that are moved or inserted at the same time. A version that does
 fields gets the same blocks, but its bookmarks on a moved block go to the next one until it loads
 the document again.
 
+Two people can insert text at the same place at the same moment. The one who was first gets the front, unless
+one of the operations says `continues`: then that text goes first. Set it on an `insertText` or `insertRuns` right
+behind what the same person has typed before, if that text is still there, and only to a server of version 2. Without it, the
+letters of two people who type at one spot get mixed. For the same reason, leave a caret that is at the end of its
+owner's text in front of what others insert there, and let any other caret go along. Applying an operation doesn't look at `continues`.
+
 An `insertRuns` with `back` puts text back that was deleted: comments and bookmarks that were on it
 are on it again ([REVIEW.md](REVIEW.md#51-anchor-rebasing--mirror-rebasebookmarks)). Set it only when undoing a `deleteRange`.
 
@@ -93,10 +99,11 @@ after it is refused with 409: they have to look at the suggestions again.
 
 Its `replaced` names the paragraphs and tables that say something else than right before. An edit
 from before the restore takes no text away in those, since its positions mean nothing there; what
-its author typed stays, and only that can still be deleted by them. Whoever has edits of their own
-waiting when such a `setDocument` arrives takes back what they decided about suggestions meanwhile
-and loads the comments and suggestions again. (An editor from before version 2 doesn't, so
-let people reload it after the update.)
+its author typed stays, and only that can still be deleted by them, unless the restored version
+doesn't have that paragraph: then it is lost, and the editor shows it to them so that they can copy
+it. Whoever has edits of their own waiting when such a `setDocument` arrives takes back what they
+decided about suggestions meanwhile and loads the comments and suggestions again. (An editor from
+before version 2 doesn't, so let people reload it after the update.)
 
 If others keep storing something in the document, or finding out where comments were at a version
 from very long ago takes more than a minute, the restore is answered with 503 and changes nothing.
@@ -137,7 +144,7 @@ know.
 | `auth` | `token` | A fresh token for the same user, before the current one expires. |
 | `submit` | `change` | One at a time: wait until it comes back before sending the next. |
 | `review` | `review` | `{ id, op, dependsOnSeq }` |
-| `presence` | `selection` | Your caret, or null. |
+| `presence` | `selection` | Your caret, or null. Put `ahead: true` in it while it counts edits of yours that aren't confirmed. |
 
 ### Server to client
 
@@ -148,7 +155,7 @@ know.
 | `change` | `change` | Accepted, with its `seq`. Your own come back too, which is the confirmation. |
 | `review` | `review` | Somebody else's. |
 | `reviewAck` | `reviewId` | Yours is stored. |
-| `presence` | `siteId`, `user`, `selection` | |
+| `presence` | `siteId`, `user`, `selection` | Move it along with the changes that come later, but one with `ahead` not with those of the same `siteId`: it counts them already. |
 | `leave` | `siteId` | |
 | `error` | `code`, `message`, `changeId?`, `reviewId?` | See below. |
 
@@ -195,7 +202,7 @@ a client that sends none is taken to speak version 1.
 
 | Version | New in it |
 | --- | --- |
-| 2 | The operations `setWordGoal`, `setTocList`, `setWatermark`, `setSource`, `setCitationSettings`, `setStyle` and `setDefaultStyle`. A `setBookmark` is rewritten for edits that came first, as positions are; when a paragraph is split as somebody gives it a section break, that stays with the second half only. The runs of a `setRuns` can be longer or shorter than its `range`, as when a note's number goes from 9 to 10, and positions after them move along. Text without a `style` that is inserted at the edge of a `setRuns` with a `range` gets the style it would have had after it, if the `setRuns` keeps the length. Operations that carry rows of a table, or move a block, are rewritten with what others did in it. An `insertText` or `insertRuns` can name the suggested insertion that its text is part of (`suggestion`), and a suggestion can have `parts` and `exact` ([REVIEW.md](REVIEW.md#51-anchor-rebasing--mirror-rebasebookmarks)): text typed beside or within a suggestion is no longer part of it. An older client makes the same document of it; until it is reloaded, accepting or rejecting there takes that text along. |
+| 2 | The operations `setWordGoal`, `setTocList`, `setWatermark`, `setSource`, `setCitationSettings`, `setStyle` and `setDefaultStyle`. A `setBookmark` is rewritten for edits that came first, as positions are; when a paragraph is split as somebody gives it a section break, that stays with the second half only. The runs of a `setRuns` can be longer or shorter than its `range`, as when a note's number goes from 9 to 10, and positions after them move along. Text without a `style` that is inserted at the edge of a `setRuns` with a `range` gets the style it would have had after it, if the `setRuns` keeps the length. Operations that carry rows of a table, or move a block, are rewritten with what others did in it. An `insertText` or `insertRuns` can name the suggested insertion that its text is part of (`suggestion`), and a suggestion can have `parts` and `exact` ([REVIEW.md](REVIEW.md#51-anchor-rebasing--mirror-rebasebookmarks)): text typed beside or within a suggestion is no longer part of it. An older client makes the same document of it; until it is reloaded, accepting or rejecting there takes that text along. Text that `continues` what its author typed goes before what others insert there. An older client never says it, and moves its own text as the server does. |
 
 - **Servers support older clients.** People keep a tab open for days, and embedders update
   the editor when it suits them. A server refuses a client only below its

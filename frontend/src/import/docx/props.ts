@@ -4,11 +4,11 @@
 
 import { PAGE_NUMBER_FORMATS, type PageNumFmt } from "@cw/shared";
 import { decodeShdFill } from "./borders";
-import { carrySection } from "./carry";
+import { carry, carrySection } from "./carry";
 import type { BandRefs, IRLineNumbering, IRParaBorders, IRParaProps, IRRawBorder, IRRunProps } from "./types";
 import { WarningSink } from "./types";
 import { lineAutoToMultiplier } from "./units";
-import { attr, el, els, indexChildren, numAttr, onOff, val, type XmlNode } from "./xml";
+import { attr, el, els, indexChildren, isOff, numAttr, onOff, val, type XmlNode } from "./xml";
 
 /** `val()` against a pre-built child index (see indexChildren). */
 const bagVal = (bag: Map<string, XmlNode>, tagName: string): string | undefined => {
@@ -16,7 +16,9 @@ const bagVal = (bag: Map<string, XmlNode>, tagName: string): string | undefined 
   return child ? attr(child, "w:val") : undefined;
 };
 
-export function decodeRunProps(rPr: XmlNode): IRRunProps {
+/** `ofCharStyle`: of a character style, where Word draws the shading and leaves the highlight out.
+ *  In paragraph styles, the defaults and the text itself it draws the highlight. */
+export function decodeRunProps(rPr: XmlNode, ofCharStyle = false): IRRunProps {
   // ~26 tag probes per run bag — index the children once (O(1) per probe)
   // instead of a linear children scan per probe.
   const bag = indexChildren(rPr);
@@ -76,10 +78,14 @@ export function decodeRunProps(rPr: XmlNode): IRRunProps {
     if (eastAsia) props.fontEastAsia = eastAsia;
     const eastAsiaTheme = attr(rFonts, "w:eastAsiaTheme");
     if (eastAsiaTheme) props.fontThemeEastAsia = eastAsiaTheme;
+    if (themeFont || hAnsiTheme || csTheme || eastAsiaTheme) {
+      const xml = carry(rPr, ["w:rFonts"])?.["w:rFonts"];
+      if (xml) props.themeFonts = xml;
+    }
   }
   // Tri-state (issue #155): "none" is an explicit clear (overrides a character
   // style's highlight), kept as null so mergeProps propagates it; absent = inherit.
-  const highlight = bagVal(bag, "w:highlight");
+  const highlight = ofCharStyle && decodeShdFill(bag.get("w:shd")) ? undefined : bagVal(bag, "w:highlight");
   if (highlight === "none") props.highlight = null;
   else if (highlight) props.highlight = highlight;
   // Shading of text looks like a highlight, and is one here.
@@ -110,7 +116,7 @@ export function decodeRunProps(rPr: XmlNode): IRRunProps {
     const raw = attr(w, "w:val");
     if (raw !== undefined) {
       const pct = Number(raw.replace("%", ""));
-      if (Number.isFinite(pct) && pct > 0) props.widthScalePct = pct;
+      if (Number.isFinite(pct) && pct > 0) props.widthScalePct = Math.min(600, Math.max(1, pct));
     }
   }
   const em = bagVal(bag, "w:em");
@@ -191,9 +197,9 @@ export function decodeParaProps(pPr: XmlNode, warnings: WarningSink): IRParaProp
     // Word computes the space itself. Kept as a flag; the mapper bakes a concrete px.
     // These are ATTRIBUTES of w:spacing (like w:before), not child on/off elements.
     const beforeAuto = attr(spacing, "w:beforeAutospacing");
-    if (beforeAuto !== undefined) props.spaceBeforeAuto = beforeAuto !== "0" && beforeAuto !== "false";
+    if (beforeAuto !== undefined) props.spaceBeforeAuto = !isOff(beforeAuto);
     const afterAuto = attr(spacing, "w:afterAutospacing");
-    if (afterAuto !== undefined) props.spaceAfterAuto = afterAuto !== "0" && afterAuto !== "false";
+    if (afterAuto !== undefined) props.spaceAfterAuto = !isOff(afterAuto);
     const line = numAttr(spacing, "w:line");
     const rule = attr(spacing, "w:lineRule") ?? "auto";
     if (line !== undefined) {

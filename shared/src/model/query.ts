@@ -309,7 +309,7 @@ function sdtRelations(doc: Document): { parentOf: Map<string, string>; childrenO
       const parent = path[i - 1]!;
       const child = path[i]!;
       if (!parentOf.has(child)) parentOf.set(child, parent);
-      const edge = `${parent} ${child}`;
+      const edge = `${parent}\u0000${child}`;
       if (seenEdge.has(edge)) continue;
       seenEdge.add(edge);
       const kids = childrenOf.get(parent) ?? [];

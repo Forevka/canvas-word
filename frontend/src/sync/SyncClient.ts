@@ -33,6 +33,8 @@ import {
   applyReviewOp,
   currentSiteId,
   freshId,
+  insertedBy,
+  mappersOf,
   mapReviewAnchorsAll,
   mappersOn,
   isCollapsedAnchor,
@@ -43,6 +45,7 @@ import {
   WS_CLOSE,
   WS_MSG,
   type Change,
+  type DocPosition,
   type DocSelection,
   type Document,
   type MapPosition,
@@ -54,21 +57,23 @@ import {
   soundReviewOp,
 } from "@cw/shared";
 import type { ReviewOpEnvelope } from "../index";
+import { endPast, type PeerSelection } from "./caret";
 import { rightsIn, type DocumentRights, type DocumentRole } from "./collab";
 import { opsOf, pastOthers, placeEdits, undoing, type Edit } from "./edits";
+import { lostText, takesParagraphs } from "./lostText";
 
 export interface SyncEditor {
   /** The document as shown: every local edit applied. */
   getDocument(): Document;
   /** Show `next`, which differs by a collaborator's change. `via` is that change in
    *  terms of the current document, for moving carets and anchors along. */
-  applyRemote(next: Document, via: Op[]): void;
+  applyRemote(next: Document, via: Op[], ownEnd?: DocPosition | null, by?: string): void;
   /** Replace the review overlay with the server's. */
   seedReview(layer: ReviewLayer): void;
   /** Apply a review op (suggestion/comment) from a collaborator. */
   applyRemoteReviewOp(op: ReviewOp): void;
   /** Upsert a peer's caret (the editor rebases it through edits + renders it). */
-  setPeerPresence(siteId: string, user: UserInfo | undefined, selection: DocSelection | null): void;
+  setPeerPresence(siteId: string, user: UserInfo | undefined, selection: PeerSelection | null): void;
   /** Remove a peer's caret (they left). */
   removePeer(siteId: string): void;
 }
@@ -128,6 +133,9 @@ export interface SyncClientOptions {
     | undefined;
   /** Notified on every applied remote change (e.g. activity panel). */
   onRemote?: ((change: Change) => void) | undefined;
+  /** The change took away paragraphs with text that was typed here and wasn't saved yet, so it
+   *  is nowhere else. `by`: who made it, if they are here. */
+  onLost?: ((text: string, change: Change, by: UserInfo | undefined) => void) | undefined;
   onStatus?: ((status: ConnectionStatus) => void) | undefined;
   /** False: the comments and suggestions couldn't be loaded, though we are connected, so the
    *  overlay lacks some. It is tried again until this says true. */
@@ -152,8 +160,8 @@ interface ServerMsg {
   review?: ReviewOpEnvelope;
   siteId?: string;
   user?: UserInfo;
-  selection?: DocSelection | null;
-  entries?: Array<{ siteId: string; user?: UserInfo; selection?: DocSelection | null }>;
+  selection?: PeerSelection | null;
+  entries?: Array<{ siteId: string; user?: UserInfo; selection?: PeerSelection | null }>;
   role?: DocumentRole;
   history?: boolean;
   comments?: boolean;
@@ -218,6 +226,8 @@ export class SyncClient {
   private inflight: { id: string; edits: Edit[]; sentOn?: WebSocket } | null = null;
   private buffer: Edit[] = [];
   private lastEdit = 0;
+  /** What we typed last, in the document as it is shown: text put right behind it continues it. */
+  private typed: { start: DocPosition; end: DocPosition } | null = null;
   /** How many edits may be sent as one change: fewer after one with several was refused. */
   private together = Infinity;
   private readonly opts: SyncClientOptions;
@@ -274,6 +284,7 @@ export class SyncClient {
   private readonly outboundReview = new Map<string, OutboundReview>();
   /** How often the server failed to store an edit or review op of ours, by id. */
   private readonly failures = new Map<string, number>();
+  private unsavedLong = false;
 
   constructor(opts: SyncClientOptions) {
     this.opts = opts;
@@ -301,11 +312,13 @@ export class SyncClient {
 
   status(): ConnectionStatus {
     const tries = this.state === "failed" ? 0 : Math.max(0, ...this.failures.values());
+    // Later it may not even let us in, so the tries to connect count as well. They begin anew
+    // once it does, but what has been unsaved for long still is.
+    this.unsavedLong = tries > 0 && (this.unsavedLong || Math.max(tries, this.attempts) >= LONG_UNSAVED);
     return {
       state: this.state,
       pending: (this.inflight?.edits.length ?? 0) + this.buffer.length + this.outboundReview.size,
-      // Later it may not even let us in, so the tries to connect count as well.
-      ...(tries > 0 ? { unsaved: Math.max(tries, this.attempts) < LONG_UNSAVED ? "briefly" : "long" } : {}),
+      ...(tries > 0 ? { unsaved: this.unsavedLong ? "long" : "briefly" } : {}),
     };
   }
 
@@ -339,12 +352,7 @@ export class SyncClient {
     const ws = new WebSocket(`${this.opts.wsUrl}/ws?doc=${encodeURIComponent(this.opts.docId)}`);
     this.ws = ws;
     this.largest = 0;
-    this.readyTimer = setTimeout(() => {
-      // Closing a socket that gets no answer can take its time as well.
-      if (this.ws !== ws) return;
-      this.onClose(1006, "");
-      ws.close();
-    }, READY_TIMEOUT_MS);
+    this.readyTimer = setTimeout(() => this.giveUp(ws), READY_TIMEOUT_MS);
     ws.onopen = () => {
       this.sendMsg({ type: WS_MSG.Hello, protocol: PROTOCOL_VERSION, siteId: currentSiteId(), user: this.opts.user, ...(token ? { token } : {}) });
       if (this.lastSelection) this.localPresence(this.lastSelection);
@@ -365,7 +373,16 @@ export class SyncClient {
     if (code === WS_CLOSE.Unauthorized && ++this.refusedTokens > 1) return this.fail(code, reason);
     // A message was too large for it, or for something on the way there.
     if (code === 1009 && this.largest > 0) this.maxMessage = Math.min(this.maxMessage, this.largest - 1);
-    this.scheduleRetry(code === WS_CLOSE.Unauthorized);
+    // With a new token it lets us in, however long we were away.
+    if (code === WS_CLOSE.Unauthorized) return this.scheduleRetry(true, pauseBefore(1));
+    this.scheduleRetry(false);
+  }
+
+  /** It doesn't answer. Closing it can take half a minute then, which nobody has to wait for. */
+  private giveUp(ws: WebSocket): void {
+    if (this.ws !== ws) return;
+    this.onClose(1006, "");
+    ws.close();
   }
 
   /** Forget the connection. */
@@ -385,11 +402,11 @@ export class SyncClient {
     this.opts.onRefused?.(code, reason || "the server refused the connection");
   }
 
-  private scheduleRetry(renewToken: boolean): void {
+  private scheduleRetry(renewToken: boolean, pause?: number): void {
     if (this.destroyed) return;
     this.attempts++;
     this.setState(this.attempts > OFFLINE_AFTER ? "offline" : "reconnecting");
-    this.retryTimer = setTimeout(() => void this.open(renewToken), pauseBefore(this.attempts));
+    this.retryTimer = setTimeout(() => void this.open(renewToken), pause ?? pauseBefore(this.attempts));
   }
 
   private sendMsg(msg: object): void {
@@ -401,6 +418,7 @@ export class SyncClient {
       case WS_MSG.Ready:
         this.confirmsReview = true;
         this.serverProtocol = msg.protocol ?? 1;
+        if (this.serverProtocol < 2) this.continueNothing();
         if (msg.maxMessage) this.maxMessage = msg.maxMessage;
         if (msg.role) this.opts.onRole?.(msg.role, rightsIn(msg));
         this.scheduleRenewal(msg.expiresAt);
@@ -713,6 +731,8 @@ export class SyncClient {
     // as those ops leave it.
     const restored = change.ops.some((op) => op.type === "setDocument" && op.replaced);
     const undecided = restored ? this.beforeRestore() : [];
+    const [saved, pending] = [this.confirmed, this.opts.onLost && takesParagraphs(change.ops) ? this.pendingOps() : []];
+    const mine = pending.length > 0 ? this.withPending() : undefined;
     const [inflight, pastInflight] = pastOthers(this.inflight?.edits ?? [], change.ops);
     let [buffer, via] = pastOthers(this.buffer, pastInflight);
     // What we typed is still ours to delete, though it was sent.
@@ -727,9 +747,11 @@ export class SyncClient {
     if (this.inflight) this.inflight.edits = placed;
     this.buffer = placeEdits(applyOps(this.confirmed, opsOf(placed)), buffer).filter((e) => e.ops.length > 0);
     if (this.buffer.length === 0) this.bufferGone();
-    this.show(via);
+    this.show(via, change.siteId);
     this.shareConfirmed();
     this.opts.onRemote?.(change);
+    const lost = mine && lostText(saved, mine, undoing(saved, pending), via, applyOps(this.confirmed, this.pendingOps()));
+    if (lost) this.opts.onLost!(lost, change, [...this.peers.values()].find((u) => u && u.id === change.userId) ?? this.peers.get(change.siteId));
     this.takeBack(undecided);
   }
 
@@ -787,8 +809,10 @@ export class SyncClient {
     return [...opsOf(this.inflight?.edits), ...opsOf(this.buffer)];
   }
 
-  private show(via: Op[]): void {
-    this.opts.editor.applyRemote(applyOps(this.confirmed, this.pendingOps()), via);
+  private show(via: Op[], by?: string): void {
+    const ownEnd = this.typed?.end ?? null;
+    this.typedPast(via);
+    this.opts.editor.applyRemote(applyOps(this.confirmed, this.pendingOps()), via, ownEnd, by);
   }
 
   /** With nothing pending the visible document is the confirmed one; use the same
@@ -802,12 +826,49 @@ export class SyncClient {
   /** Feed local edits (the editor's recorded ops) into the sync pipeline. */
   localEdit(ops: Op[]): void {
     if (ops.length === 0) return;
+    ops = ops.map((op) => this.continuing(op));
     // A comment waiting on the buffer will be sent after all of it.
     const next = this.moveAnchors("buffer", null, ops);
-    this.buffer.push({ no: ++this.lastEdit, ops: [...ops] });
+    this.buffer.push({ no: ++this.lastEdit, ops });
     this.keepLatest(next);
     this.flush();
     this.notify();
+  }
+
+  /** `op`, saying so if it continues what we typed. A server of version 1 would order it otherwise. */
+  private continuing(op: Op): Op {
+    const put = insertedBy(op);
+    if (!put || put.length === 0) {
+      this.typedPast([op]);
+      return op;
+    }
+    const { at, length } = put;
+    const before = this.typed?.end.blockId === at.blockId && this.typed.end.offset === at.offset ? this.typed : null;
+    this.typed = { start: before?.start ?? at, end: { ...at, offset: at.offset + length } };
+    return before && this.serverProtocol > 1 ? ({ ...op, continues: true } as Op) : op;
+  }
+
+  /** A server of version 1 has come back meanwhile: what waits is ordered as it does that, or a deletion
+   *  of ours would take what somebody else put there. */
+  private continueNothing(): void {
+    for (const e of [...(this.inflight?.edits ?? []), ...this.buffer]) {
+      e.ops = e.ops.map((op) => {
+        if ((op.type !== "insertText" && op.type !== "insertRuns") || !op.continues) return op;
+        const { continues: _, ...rest } = op;
+        return rest;
+      });
+    }
+  }
+
+  /** Our text goes along with other edits. */
+  private typedPast(ops: readonly Op[]): void {
+    for (const op of ops) {
+      if (!this.typed) return;
+      const [mapPosition] = mappersOf([op]);
+      const [start, end] = [mapPosition!(this.typed.start), endPast(this.typed.end, op, mapPosition!)];
+      const from = start.blockId === end.blockId ? start.offset : 0; // it was divided
+      this.typed = op.type !== "setDocument" && from < end.offset ? { start: { ...end, offset: from }, end } : null;
+    }
   }
 
   private get canSend(): boolean {
@@ -853,7 +914,7 @@ export class SyncClient {
       const text = this.fit({ type: WS_MSG.Submit, change });
       if (text === undefined) return;
       ws.send(text);
-      this.ackTimer = setTimeout(() => ws.close(), ACK_TIMEOUT_MS + text.length / SLOW_LINE);
+      this.ackTimer = setTimeout(() => this.giveUp(ws), ACK_TIMEOUT_MS + text.length / SLOW_LINE);
     };
     const upload = this.opts.media?.upload(opsOf(this.inflight!.edits));
     if (!upload) return send();
@@ -869,7 +930,9 @@ export class SyncClient {
     if (this.presenceTimer) return;
     this.presenceTimer = setTimeout(() => {
       this.presenceTimer = null;
-      this.sendMsg({ type: WS_MSG.Presence, siteId: currentSiteId(), user: this.opts.user, selection: this.lastSelection });
+      const ahead = this.inflight || this.buffer.length > 0;
+      const selection = this.lastSelection && ahead ? { ...this.lastSelection, ahead: true } : this.lastSelection;
+      this.sendMsg({ type: WS_MSG.Presence, siteId: currentSiteId(), user: this.opts.user, selection });
     }, PRESENCE_THROTTLE_MS);
   }
 
@@ -947,7 +1010,16 @@ export class SyncClient {
     this.reviewBuffer = this.reviewBuffer.filter((e) => e.dependsOnSeq > this.version);
     for (const env of ready) {
       const op = soundReviewOp(env.op);
-      if (op) this.opts.editor.applyRemoteReviewOp(mapReviewOpAnchors(op, ...this.since(env.dependsOnSeq)));
+      if (!op) continue;
+      const { editor } = this.opts;
+      editor.applyRemoteReviewOp(mapReviewOpAnchors(op, ...this.since(env.dependsOnSeq)));
+      if (!("threadId" in op)) continue;
+      // What we have said there and isn't stored yet comes after it for everybody else.
+      for (const { env: { op: own } } of this.outboundReview.values()) {
+        if (!("threadId" in own) || own.threadId !== op.threadId) continue;
+        if (own.type === "addComment") editor.applyRemoteReviewOp({ type: "removeComment", threadId: own.threadId, commentId: own.c.id });
+        editor.applyRemoteReviewOp(own);
+      }
     }
   }
 
@@ -966,6 +1038,11 @@ export class SyncClient {
       if (this.ws === ws && version > this.version) await this.catchUp();
       if (this.ws !== ws || version > this.version) return;
       layer = mapReviewAnchorsAll(soundReview(layer), this.since(version));
+      // Resolved before a reply that is in it: applied once more, that would last, since the reply
+      // doesn't open the thread a second time.
+      const has = new Set(layer.threads.flatMap((t) => t.comments.map((c) => c.id)));
+      this.reviewBuffer = this.reviewBuffer.filter(({ op }, i, all) => op.type !== "setThreadStatus"
+        || !all.slice(i + 1).some(({ op: later }) => later.type === "addComment" && later.threadId === op.threadId && has.has(later.c.id)));
       for (const { env, after } of [...this.storedWhileLoading, ...this.outboundReview.values()]) {
         const since = after === "confirmed" ? this.since(env.dependsOnSeq)
           : after === "inflight" ? mappersOn(applyOps(this.confirmed, opsOf(this.inflight?.edits)), opsOf(this.buffer)).mappers : [];
@@ -996,7 +1073,7 @@ export class SyncClient {
 
   // ---- presence ---------------------------------------------------------------
 
-  private applyPeer(siteId: string, user: UserInfo | undefined, selection: DocSelection | null): void {
+  private applyPeer(siteId: string, user: UserInfo | undefined, selection: PeerSelection | null): void {
     if (siteId === currentSiteId()) return; // never show our own caret
     const isNew = !this.peers.has(siteId);
     this.peers.set(siteId, user);

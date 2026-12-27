@@ -29,7 +29,7 @@ describe("an empty paragraph that ends a section", () => {
   const end = (text = "", type: "nextPage" | "continuous" = "nextPage"): Paragraph => para(text, 0, 0, { sectionBreak: { type, props: {} } });
 
   it("gets no page of its own when the page before it is full", () => {
-    const table: TableBlock = { kind: "table", id: "t", revision: 0, colFractions: [1], rows: Array.from({ length: 51 }, (_, i) => ({ cells: [{ id: `c${i}`, blocks: lines(1) }] })) };
+    const table: TableBlock = { kind: "table", id: "t", revision: 0, defaultBorders: {}, colFractions: [1], rows: Array.from({ length: 51 }, (_, i) => ({ cells: [{ id: `c${i}`, blocks: lines(1) }] })) };
     for (const text of ["", " "]) {
       expect(counts(layout([...lines(51), end(text), ...lines(3)]))).toEqual([51, 3]);
       expect(layout([table, end(text), ...lines(3)]).pages.length).toBe(2);
@@ -82,7 +82,7 @@ describe("a page break in a paragraph of its own", () => {
 
   it("makes no page when nothing follows, and one before a table or a picture", () => {
     expect(layout([...lines(3), pageBreak()]).pages.length).toBe(1);
-    const table: TableBlock = { kind: "table", id: "t", revision: 0, colFractions: [1], rows: [{ cells: [{ id: "c", blocks: lines(1) }] }] };
+    const table: TableBlock = { kind: "table", id: "t", revision: 0, defaultBorders: {}, colFractions: [1], rows: [{ cells: [{ id: "c", blocks: lines(1) }] }] };
     const picture: ImageBlock = { kind: "image", id: "i", revision: 0, src: "x", widthPx: 100, heightPx: 100, align: "left" };
     for (const block of [table, picture]) {
       const [first, second, ...rest] = layout([...lines(3), pageBreak(), block]).pages;

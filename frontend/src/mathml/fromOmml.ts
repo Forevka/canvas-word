@@ -23,12 +23,15 @@ export function ommlToMathml(oMath: TNode): MathRow {
 
 const OP_RE = /^[^\p{L}\p{N}\s]+$/u;
 
+/** What Word keeps in one run when it is typed in one go ("2a+b="): numbers, words, spaces, signs. */
+const TOKENS = /\p{N}+(?:[.,]\p{N}+)*|(?:\p{L}\p{M}*)+|\s+|:=|[^\p{L}\p{N}\s]\p{M}*/gu;
+
 /** Property elements (`*Pr`) carry formatting, never content — skip in rows. */
 const isProp = (n: TNode): boolean => local(n.tagName).endsWith("Pr");
 
 /** Map content children to nodes, dropping property elements; result is a row. */
 function rowLike(els: TNode[]): MathRow {
-  return { type: "row", children: els.filter((e) => !isProp(e) && local(e.tagName) !== "del" && local(e.tagName) !== "moveFrom").map(nodeFrom) };
+  return { type: "row", children: els.filter((e) => !isProp(e) && local(e.tagName) !== "del" && local(e.tagName) !== "moveFrom").flatMap((e) => (local(e.tagName) === "r" ? runNodes(e) : nodeFrom(e))) };
 }
 
 /** A wrapper operand (`m:e`/`m:num`/`m:sub`/…) -> its content as a node. */
@@ -104,14 +107,21 @@ function variantFrom(sty: string | undefined, scr: string | undefined): MathVari
   }
 }
 
-function runNode(r: TNode): MathNode {
+function runNodes(r: TNode): MathNode[] {
   const t = runText(r);
   const rPr = childByLocal(r, "rPr");
+  if (rPr && mathOn(rPr, "nor")) return [{ type: "text", text: t }];
   const sty = rPr ? mathVal(rPr, "sty") : undefined;
   const scr = rPr ? mathVal(rPr, "scr") : undefined;
+  // Letters are a name only where they stand upright ("sin"); else each is a variable.
+  const name = sty === "p" && (!scr || scr === "roman");
+  return (t.match(TOKENS) ?? [t]).flatMap((part) => (!name && /^\p{L}/u.test(part) ? part.match(/\p{L}\p{M}*/gu)! : [part])).map((part) => tokenNode(part, sty, scr));
+}
+
+function tokenNode(t: string, sty: string | undefined, scr: string | undefined): MathNode {
   // A whitespace-only run is intentional spacing (we have no other mspace
-  // representation in OMML) — recover it as a `space` node, ~0.25em per space.
-  if (t.length > 0 && /^\s+$/.test(t)) return { type: "space", widthEm: t.length * 0.25 };
+  // representation in OMML) — recover it as a `space` node, 0.22em per space, as wide as Word has it.
+  if (t.length > 0 && /^\s+$/.test(t)) return { type: "space", widthEm: t.length * 0.22 };
   if (/^[0-9]+([.,][0-9]+)?$/.test(t)) {
     // Numbers are upright/plain by default; keep only a non-plain alphanumeric
     // style (blackboard/monospace/bold/…) so ordinary digits stay variant-free.
@@ -142,16 +152,17 @@ function nodeFrom(n: TNode): MathNode {
     case "fName":
       return rowLike(childEls(n));
     case "r":
-      return runNode(n);
+      return { type: "row", children: runNodes(n) };
     case "f": {
       const fPr = childByLocal(n, "fPr");
       const type = fPr ? mathVal(fPr, "type") : undefined;
+      if (type === "lin") return { type: "row", children: [slot(n, "num"), { type: "op", text: "/" }, slot(n, "den")] };
       return {
         type: "frac",
         num: slot(n, "num"),
         den: slot(n, "den"),
         ...(type === "skw" ? { bevelled: true } : {}),
-        ...(type === "noBar" || type === "lin" ? { thickness: "0" as const } : {}),
+        ...(type === "noBar" ? { thickness: "0" as const } : {}),
       };
     }
     case "sSup":
@@ -203,6 +214,8 @@ function nodeFrom(n: TNode): MathNode {
       const op = (naryPr ? mathVal(naryPr, "chr") : undefined) ?? "∫";
       const subHidden = naryPr ? mathOn(naryPr, "subHide") : false;
       const supHidden = naryPr ? mathOn(naryPr, "supHide") : false;
+      const place = naryPr && mathVal(naryPr, "limLoc");
+      const usual = /[∫-∳⨋-⨜]/.test(op) ? "subSup" : "undOvr";
       const subEl = childByLocal(n, "sub");
       const supEl = childByLocal(n, "sup");
       // An integral with no bounds has empty (or absent) m:sub/m:sup — omit them
@@ -215,6 +228,7 @@ function nodeFrom(n: TNode): MathNode {
         ...(sub ? { sub } : {}),
         ...(sup ? { sup } : {}),
         body: slot(n, "e"),
+        ...(place && place !== usual ? { around: place === "undOvr" } : {}),
       };
     }
     case "limLow": {
@@ -258,7 +272,7 @@ function nodeFrom(n: TNode): MathNode {
         : { type: "limit", base: slot(n, "e"), under: g };
     }
     case "func":
-      return { type: "row", children: [slot(n, "fName"), slot(n, "e")] };
+      return { type: "row", children: [slot(n, "fName"), { type: "op", text: "\u2061" }, slot(n, "e")] };
     case "phant":
       // Invisible-spacing wrapper — recover the phantom so its dimensions
       // survive re-export (inverse of toOmml's `m:phant`).

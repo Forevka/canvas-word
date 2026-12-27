@@ -72,7 +72,8 @@ const sum = (list: readonly number[]): number => list.reduce((a, b) => a + b, 0)
  *  Nothing if the grid says the same. */
 export function columnsOfCells(ir: IRTable, count: number, margins: number): number[] | undefined {
   const grid = ir.colWidthsTwips;
-  if (grid?.length !== count || (ir.widthMode ?? "fixed") !== "fixed") return undefined;
+  if ((ir.widthMode ?? "fixed") !== "fixed") return undefined;
+  if (grid?.length !== count || grid.includes(0)) return columnsWithoutGrid(ir, count);
   const own = new Array<number>(count).fill(0);
   const whole = ir.preferredWidthTwips ?? sum(grid);
   let percent = false;
@@ -117,6 +118,27 @@ export function columnsOfCells(ir: IRTable, count: number, margins: number): num
   const scale = ir.asWideAsColumns ? 1 : sum(grid) / sum(widths);
   widths = widths.map((w) => Math.max(1, Math.round(w * scale)));
   return widths.some((w, c) => Math.abs(w - grid[c]!) > sum(grid) * 0.005) ? widths : undefined;
+}
+
+/** What Word gives a column that nothing is said about. */
+const UNTOLD = 360;
+
+/** The same where the grid is missing or isn't that of the rows: a column ends where the widest of
+ *  the cells that end with it does. Nothing if no width is said at all. */
+function columnsWithoutGrid({ rows, colWidthsTwips: grid = [], preferredWidthTwips: whole = 9000 }: IRTable, count: number): number[] | undefined {
+  const ending = Array.from({ length: count }, (): { start: number; width: number }[] => []);
+  for (const row of rows) {
+    let start = row.gapBefore ?? 0;
+    for (const { gridSpan, preferredWidth: w } of row.cells) {
+      const next = start + Math.max(1, gridSpan);
+      if (w) ending[next - 1]!.push({ start, width: w.type === "pct" ? w.frac * whole : w.twips });
+      start = next;
+    }
+  }
+  if (grid.length === 0 && ending.every((cells) => cells.length === 0)) return undefined;
+  const edges = [0];
+  ending.forEach((cells, c) => edges.push(cells.reduce((edge, { start, width }) => Math.max(edge, edges[start]! + Math.round(width)), edges[c]! + (cells.length > 0 ? 1 : grid[c] || UNTOLD))));
+  return edges.slice(1).map((edge, c) => edge - edges[c]!);
 }
 
 export interface ColumnWidths {

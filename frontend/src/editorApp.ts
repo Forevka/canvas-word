@@ -17,7 +17,7 @@ import { createLayoutEngine } from "./layout/engine";
 import { stressDoc } from "./model/stressDoc";
 import { importDocx, type ImportResult, type ImportPhase } from "./import/docx/importDocx";
 import { exportDocument, type ExportFormat, type ExportWarning } from "./export/exportDocument";
-import { loadArabicFallbackFont, loadCjkFallbackFont, watchForMoreCjk, loadHebrewFallbackFont, loadEditorFonts } from "./export/shared/editorFonts";
+import { loadArabicFallbackFont, loadCjkFallbackFont, watchForMoreCjk, dropPendingCjk, loadHebrewFallbackFont, loadEditorFonts } from "./export/shared/editorFonts";
 import { ARABIC_FONT_FAMILY, CJK_FONT_FAMILY, HEBREW_FONT_FAMILY } from "./fonts/clones";
 import { fontsProgress } from "./app/loadProgress";
 import { uuid } from "./app/uuid";
@@ -28,7 +28,7 @@ import type { CompareResult, EditorHandle, TextFormat, TrackedExport, WordCanvas
 import { buildShell } from "./app/shell";
 import { ensureWordCanvasStyles } from "./ui/styles";
 import { pressedByKey, showContextMenu, type MenuEntry } from "./ui/contextMenu";
-import { columnsMenu, sectionBreakMenu, watermarkMenu } from "./ui/layoutMenus";
+import { columnsMenu, pageNumberMenu, sectionBreakMenu, watermarkMenu } from "./ui/layoutMenus";
 import { caretRect, columnAt } from "./layout/geometry";
 import { createFloatingFormatBar } from "./ui/floatingFormatBar";
 import { createContextToolbarManager } from "./ui/contextToolbar";
@@ -36,6 +36,8 @@ import { createSurfaceManager, type SurfaceHandle } from "./ui/surfaceManager";
 import { showInputDialog } from "./ui/inputDialog";
 import type { SettingsGroup } from "./ui/settingsDialog";
 import { linkFromField } from "./editor/links";
+import { formatUnit, lengthUnit, setLengthUnit, unitToPx, type LengthUnit } from "./ui/units";
+import { dateExample, dateForms, ownLocale } from "./ui/dateForms";
 import { readPref, writePref } from "./ui/prefs";
 import { isOnByDefault, type AutoformatRule } from "./editor/autoformat";
 import { languagesOf, proofingOf, setProofing, type Ranges } from "./editor/proofing";
@@ -73,7 +75,7 @@ import { downloadMedia, fetchChanges, loadCollabDocument, loadCollabReview, loca
 import { attachMentionAutocomplete } from "./review/mentions";
 import { showBusy } from "./app/busyOverlay";
 import { forgetPrinted, printPdf } from "./app/printPdf";
-import { showNotice } from "./app/notice";
+import { noticesOf } from "./app/notice";
 import { downloadBlob } from "./app/download";
 import { pageOfBlockMap } from "./recalc/recalcToc";
 import type { Version } from "./compare/openComparison";
@@ -89,6 +91,8 @@ import {
   setCustomBlockData as setCustomBlockDataCmd,
   insertImage,
   insertImageInCell,
+  caretBehindObject,
+  replaceImage,
   setShapeProps,
   bringShapeToFront,
   sendShapeToBack,
@@ -96,6 +100,8 @@ import {
   insertEquation,
   insertInlineEquation,
   insertSymbolCmd,
+  insertText,
+  insertFieldCmd,
   insertTable,
   insertTableRowCmd,
   insertTableColumnCmd,
@@ -158,7 +164,7 @@ import { setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd } f
 import { headingNumberingOf, isHiddenBookmark, listMarkers, shownSuggestions, suggestionCards } from "@cw/shared";
 import { defaultStylesheet, styleById, styleType, WORD_COMPAT } from "@cw/shared";
 import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
-import { blockById, containerListOf, locateParagraph } from "@cw/shared";
+import { blockById, containerListOf, containerOf, locateParagraph, withTableLines } from "@cw/shared";
 import type { RowProps, TableBlock, TableCell } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import { readRecent, pushRecent } from "./ui/recentList";
@@ -256,6 +262,7 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
   // page-setup, the colour <input>) are tracked in `detachables` — destroy()
   // aborts the signal and removes them, so nothing leaks outside shell.root.
   const teardown = new AbortController();
+  const showNotice = noticesOf(teardown.signal);
   // This instance's dialogs/overlays and its Escape handling (never shared with
   // another editor on the page). Also decides which editor owns a page-level key.
   const surfaces = createSurfaceManager(shell.root, () => editor.focus());
@@ -464,17 +471,18 @@ if (collabId !== null && backend) {
   } catch (e) {
     if (runtime.signal?.aborted) return;
     // Dead or refused — don't hang the whole load. Drop collab state, strip ?collab
-    // (so a reload doesn't re-fail), and show a blank page nobody can type into:
-    // whatever they wrote there would not be the document they asked for.
+    // (so a reload doesn't re-fail, unless it may help), and show a blank page nobody can
+    // type into: whatever they wrote there would not be the document they asked for.
     console.error("[collab] load failed", e);
-    showNotice(`Could not open the shared document: ${e instanceof Error ? e.message : String(e)}`, "warning");
     const status = e instanceof AuthError || e instanceof BackendError ? e.status : undefined;
+    const later = status === undefined || status >= 500; // it may well open then
+    showNotice(`Could not open the shared document: ${e instanceof Error ? e.message : String(e)}.${later ? " Reload the page to try again." : ""}`, "warning", 0);
     runtime.onEvent?.({ type: "loadError", docId: collabId, message: e instanceof Error ? e.message : String(e), ...(status ? { status } : {}) });
     if (e instanceof AuthError) reportAuthError(collabId, e.status, e.message);
     collabId = null;
     shareLink = null;
     access = "none";
-    setCollabParam(null);
+    if (!later) setCollabParam(null);
     doc = blankDoc();
   } finally {
     busy.done();
@@ -557,6 +565,7 @@ let importWarnings: ImportResult["warnings"] | null = null;
 let refreshFidelity: () => void = () => {};
 let syncQat: () => void = () => {}; // enable/disable the quick-access undo/redo
 let resetSaveBaseline: () => void = () => {};
+let setDocTitle: (title: string) => void = () => {};
 let setDocTitleFromFile: (name: string | null) => void = () => {};
 // Filesystem-safe base name for a downloaded export, derived from the document
 // title (assigned in the toolbar block; falls back to "document" when chromeless).
@@ -697,6 +706,7 @@ const editorOpts = {
     runtime.onEvent?.({ type: "reviewChanged", review });
     refreshReview();
     refreshReviewButtons();
+    scheduleRefreshContextToolbars(); // the box of a comment goes when somebody resolves it
   },
   onNotice: (message: string, kind?: "info") => void showNotice(message, kind),
   onReply: (threadId: string) => replyTo(threadId),
@@ -947,7 +957,7 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
     // Whichever editor is showing the document: a change of rights rebuilds it.
     editor: {
       getDocument: () => editor.getDocument(),
-      applyRemote: (next, via) => editor.applyRemote(next, via),
+      applyRemote: (next, via, ownEnd, by) => editor.applyRemote(next, via, ownEnd, by),
       applyRemoteReviewOp: (op) => editor.applyRemoteReviewOp(op),
       seedReview: (layer) => editor.seedReview(layer),
       setPeerPresence: (siteId, user, selection) => editor.setPeerPresence(siteId, user, selection),
@@ -981,6 +991,15 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
     onRemote: (change: Change) => {
       for (const l of [...remoteChangeListeners]) l(change);
     },
+    onLost: (text, { ops, userId }, by) => {
+      const who = userId !== undefined && userId === runtime.user?.id ? "You" : `${by?.firstName ?? ""} ${by?.lastName ?? ""}`.trim() || "Somebody";
+      showNotice(
+        ops.some((op) => op.type === "setDocument")
+          ? `${who} restored an earlier version. This text of yours has no place in it any more:`
+          : `${who} deleted the part of the document where you were typing. This text of yours went with it:`,
+        "warning", 0, text,
+      );
+    },
     onStatus: (status) => {
       runtime.onEvent?.({ type: "connectionChanged", state: status.state, pending: status.pending });
       refreshSaveState();
@@ -1008,7 +1027,11 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
               editor.setMode(mode);
             },
           });
-        } else showNotice(`This document is no longer connected: ${message}. Download a copy to keep unsaved changes.`, "warning", 0);
+        } else {
+          const why = code === 401 || code === WS_CLOSE.Unauthorized ? "you may have to sign in again, or can't open it any more"
+            : code === 403 || code === WS_CLOSE.Forbidden ? "you can't open it any more" : message;
+          showNotice(`This document is no longer connected: ${why}.${s.status().pending > 0 ? " Download a copy to keep unsaved changes." : ""}`, "warning", 0);
+        }
       } else if (op) {
         takeBack(docId, op, code, message);
       } else {
@@ -1113,6 +1136,7 @@ const replaceDocument = (next: typeof doc): void => {
   // at revision 0, so the new document collides with the old one and would render
   // the two merged unless we clear first.
   engine.reset();
+  dropPendingCjk();
   doc = next;
   // The outgoing document's media (bytes + blob: URLs) would otherwise stay
   // resident for the rest of the session — the editor was just rebuilt (fresh
@@ -1207,7 +1231,22 @@ const exportReviewed = (format: ExportFormat, tracked: TrackedExport = "reject")
 const toolbarExport: TrackedExport = runtime.onSave ? (runtime.saveTracked ?? "reject") : "keep";
 const blobFor = (format: ExportFormat, bytes: Uint8Array): Blob =>
   new Blob([bytes as BlobPart], { type: format === "pdf" ? PDF_MIME : DOCX_MIME });
-const sayWhatIsMissing = (warnings: ExportWarning[]): void => {
+const sayWhatIsMissing = (warnings: ExportWarning[], format: ExportFormat = "pdf"): void => {
+  // Linked images blocked by the host's CORS policy embed as gray placeholder
+  // boxes — raise a visible notice so it isn't a silent surprise (the editor
+  // shows the images fine; only reading their bytes for export is CORS-gated).
+  const extImg = warnings.find((w) => w.code === "image-external-unfetchable");
+  if (extImg) {
+    const n = extImg.count;
+    showNotice(
+      `${n} linked image${n === 1 ? "" : "s"} couldn't be embedded in the ${format.toUpperCase()} — the image host didn't ` +
+        `allow this site to read them (a CORS restriction), so they appear as gray boxes. They still show in the editor.`,
+      "warning",
+    );
+  }
+  if (format === "pdf" && warnings.some((w) => w.code === "image-format-unsupported" || (w.code === "image-unresolved" && !extImg))) {
+    showNotice("One or more pictures couldn't be drawn in the PDF, which has a box in their place. Insert them again as PNG or JPEG.", "warning");
+  }
   const missing = warnings.find((w) => w.code === "character-missing")?.detail?.split(" ");
   if (missing) showNotice(`No font here has these characters, so the PDF shows \u25a1 instead: ${missing.slice(0, 20).join(" ")}${missing.length > 20 ? " \u2026" : ""}`, "warning");
 };
@@ -2344,19 +2383,7 @@ if (toolbar) {
       const { bytes, warnings } = await exportReviewed(format, format === "docx" ? toolbarExport : "reject");
       busy.done();
       if (warnings.length > 0) console.warn(`[export-${format}] warnings`, warnings);
-      // Linked images blocked by the host's CORS policy embed as gray placeholder
-      // boxes — raise a visible notice so it isn't a silent surprise (the editor
-      // shows the images fine; only reading their bytes for export is CORS-gated).
-      const extImg = warnings.find((w) => w.code === "image-external-unfetchable");
-      if (extImg) {
-        const n = extImg.count;
-        showNotice(
-          `${n} linked image${n === 1 ? "" : "s"} couldn't be embedded in the ${format.toUpperCase()} — the image host didn't ` +
-            `allow this site to read them (a CORS restriction), so they appear as gray boxes. They still show in the editor.`,
-          "warning",
-        );
-      }
-      sayWhatIsMissing(warnings);
+      sayWhatIsMissing(warnings, format);
       const blob = blobFor(format, bytes);
       // With an embedder onSave hook, hand off the file instead of downloading;
       // the host routes it to its own pipeline (upload, persist, custom download).
@@ -2517,7 +2544,18 @@ if (toolbar) {
         set: (v) => setChromePref(v as ChromePreset),
       });
     }
-    if (appearance.length > 0) groups.push({ title: "Appearance", rows: appearance });
+    appearance.push({
+      id: "appearance.units",
+      label: "Lengths in",
+      hint: "For the ruler and the sizes of pages, margins and objects.",
+      options: [
+        { value: "cm", label: "Centimetres" },
+        { value: "in", label: "Inches" },
+      ],
+      get: () => lengthUnit(),
+      set: (v) => { setLengthUnit(v as LengthUnit); refreshRuler(); },
+    });
+    groups.push({ title: "Appearance", rows: appearance });
     if (!readonly) {
       const row = (rule: AutoformatRule, label: string, hint: string): SettingsGroup["rows"][number] => ({
         id: `autoformat.${rule}`,
@@ -2816,6 +2854,7 @@ if (toolbar) {
   // sample (correct font/weight/size/color) instead of damped CSS. Recreated on
   // rebuild so removed cards' surfaces are torn down.
   let galleryChild: ReturnType<typeof editor.createChild> | null = null;
+  let galleryEditor: typeof editor | null = null; // the one it draws with
   let styleMgr: StyleManagerHandle | null = null;
   let devPanel: DevPanelHandle | null = null;
   let pageLayoutDlg: PageLayoutHandle | null = null;
@@ -2873,7 +2912,7 @@ if (toolbar) {
   };
   const rebuildStyleGallery = (): void => {
     galleryChild?.destroy();
-    galleryChild = editor.createChild();
+    galleryChild = (galleryEditor = editor).createChild();
     styleGallery.textContent = "";
     styleCards.clear();
     const sheet = stylesheet();
@@ -2935,15 +2974,61 @@ if (toolbar) {
 
   // ===== Insert tab ========================================================
   const insert = tab("insert", "Insert");
+  // With an object selected there is no caret, and what is inserted goes behind the object.
+  const behindObject = (): void => {
+    const id = editor.getSelectedObject();
+    if (id) editor.dispatch(caretBehindObject(id));
+  };
+  // Before the button's own listener. A `block` is a table, break, drawing or list, which a
+  // table cell doesn't take.
+  const inserts = (button: HTMLButtonElement, block = false): HTMLButtonElement => {
+    button.addEventListener("click", (e) => {
+      const id = editor.getSelectedObject();
+      if (!id || !block || containerOf(editor.getDocument(), id)) return behindObject();
+      e.stopImmediatePropagation();
+      showNotice("That can't go into a table cell. Click in the text where it should go.", "info");
+    }, { capture: true });
+    return button;
+  };
+  const insertDate = (format: string, locale: string, update: boolean): void => {
+    if (update) editor.dispatch(insertFieldCmd({ type: "DATE", format }, undefined, locale));
+    // Plain text of that language too, or the month is marked as misspelled.
+    else editor.dispatch((state) => insertText(dateExample(format, locale))({ ...state, pendingStyle: { ...state.pendingStyle, lang: { val: locale } } }));
+    editor.focus();
+  };
+  const openDateDialog = (): void => {
+    void import("./ui/dateDialog").then(({ showDateDialog }) => {
+      if (!teardown.signal.aborted) showDateDialog({ surfaces, onApply: insertDate, onClose: () => editor.focus() });
+    });
+  };
+  // As in Word: today, in figures, as a date that updates.
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.defaultPrevented || !e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey || !keyMatches("d", e) || !surfaces.ownsEvent(e) || !canType()) return;
+      e.preventDefault();
+      const locale = ownLocale();
+      behindObject();
+      insertDate(dateForms(locale)[1]!, locale, true);
+    },
+    { signal: teardown.signal },
+  );
   group(insert, "Pages");
-  btn(ICONS.pageBreak, "Page break (Ctrl+Enter)", () => {
+  inserts(btn(ICONS.pageBreak, "Page break (Ctrl+Enter)", () => {
     editor.dispatch(insertPageBreak());
     editor.focus();
-  });
-  const breakBtn = btn(ICONS.sectionBreak, "Section break", () => menuUnder(breakBtn, sectionBreakMenu(editor)), true);
+  }), true);
+  const breakBtn = inserts(btn(ICONS.sectionBreak, "Section break", () => menuUnder(breakBtn, sectionBreakMenu(editor)), true), true);
+  group(insert, "Header & Footer");
+  btn(ICONS.header, "Header", () => editor.openHeaderFooter("header"));
+  btn(ICONS.footer, "Footer", () => editor.openHeaderFooter("footer"));
+  const pageNumberBtn = btn(ICONS.pageNumber, "Page number", () => menuUnder(pageNumberBtn, pageNumberMenu(editor)), true);
+  group(insert, "Text");
+  const dateBtn = inserts(bigBtn(ICONS.sdtDate, "Date", "Today's date (Alt+Shift+D)", () => openDateDialog()));
+  enable(dateBtn, () => editor.getMode() !== "view", "the document can't be changed now");
   group(insert, "Tables");
   const insTableBtn = btn(ICONS.table, "Insert table", () => {}, true);
-  insTableBtn.addEventListener("click", () => tableGridPopover(insTableBtn));
+  inserts(insTableBtn, true).addEventListener("click", () => tableGridPopover(insTableBtn));
   group(insert, "Illustrations");
   // Pick an image from the device, register its bytes in the shared media store
   // (content-addressed, so it persists + exports), then insert it at the caret at
@@ -2978,6 +3063,13 @@ if (toolbar) {
           h = Math.round((h * MAX_W) / w);
           w = MAX_W;
         }
+        const selected = editor.getSelectedObject();
+        if (selected && editor.getSelectedObjectProps()?.kind === "image") {
+          editor.dispatch(replaceImage(selected, src, w, h, mediaId));
+          editor.focus();
+          return;
+        }
+        behindObject();
         editor.dispatch(insertImage(src, w, h, mediaId)); // top-level caret
         editor.dispatch(insertImageInCell(src, w, h, mediaId)); // table-cell caret
         editor.focus();
@@ -2987,7 +3079,7 @@ if (toolbar) {
   };
   btn(ICONS.image, "Insert image from your device", () => pickAndInsertImage());
   const insShapeBtn = btn(ICONS.shapes, "Insert a shape", () => {}, true);
-  insShapeBtn.addEventListener("click", () => shapesPopover(insShapeBtn));
+  inserts(insShapeBtn, true).addEventListener("click", () => shapesPopover(insShapeBtn));
   // Picture Tools + Shape Tools are contextual tabs — they appear only when an
   // image / shape is selected, replacing the always-disabled image & shape
   // buttons that used to sit greyed on the Insert tab (critique C5). "Insert a
@@ -3104,7 +3196,7 @@ if (toolbar) {
   );
   group(insert, "Equation");
   let equationEditorLoading = false; // debounce double-clicks while the chunk loads
-  txtBtn("√x", "Insert equation (MathML)", () => {
+  inserts(txtBtn("√x", "Insert equation (MathML)", () => {
     if (equationEditorLoading) return;
     equationEditorLoading = true;
     import("./ui/equationEditor")
@@ -3120,13 +3212,13 @@ if (toolbar) {
       })
       .catch((e: unknown) => console.warn("[wordcanvas] failed to load the equation editor:", e))
       .finally(() => { equationEditorLoading = false; });
-  }, "font-family:Georgia,serif;font-style:italic;");
+  }, "font-family:Georgia,serif;font-style:italic;"));
 
   group(insert, "Symbols");
   // Single floating picker (toggle on re-click); closed on teardown so its
   // backdrop + document-level Escape listener never leak. Mirrors pageLayoutDlg.
   let symbolPickerLoading = false; // debounce double-clicks while the chunk loads
-  btn(ICONS.symbol, "Insert symbol or special character", () => {
+  inserts(btn(ICONS.symbol, "Insert symbol or special character", () => {
     if (symbolPicker) { symbolPicker.close(); return; }
     if (symbolPickerLoading) return;
     symbolPickerLoading = true;
@@ -3144,31 +3236,32 @@ if (toolbar) {
       })
       .catch((e: unknown) => console.warn("[wordcanvas] failed to load the symbol picker:", e))
       .finally(() => { symbolPickerLoading = false; });
-  });
+  }));
   teardown.signal.addEventListener("abort", () => symbolPicker?.close(), { once: true });
 
   group(insert, "Links");
-  const insLinkBtn = btn(ICONS.link, "Insert/remove hyperlink", () => {});
+  const insLinkBtn = inserts(btn(ICONS.link, "Insert/remove hyperlink", () => {}));
   insLinkBtn.addEventListener("click", () => linkDialog(insLinkBtn));
   group(insert, "Controls");
   btn(ICONS.sdtText, "Rich text content control (wraps the selection or selected image)", () => {
     // A selected image is an object selection (no text caret), so route it to the
     // image-wrapping command; otherwise wrap the text selection/caret as before.
-    const imgId = editor.getSelectedObject();
+    const imgId = editor.getSelectedObjectProps()?.kind === "image" ? editor.getSelectedObject() : null;
     if (imgId) {
       editor.dispatch(wrapImageInContentControl(imgId, "richText", { alias: "Text" }));
       // Keep the image selected so the new control frame is visible — don't refocus
       // the doc (which would drop the object selection).
     } else {
+      behindObject();
       editor.dispatch(insertContentControl("richText", { alias: "Text" }));
       editor.focus();
     }
   });
-  btn(ICONS.sdtCheckbox, "Check box content control", () => {
+  inserts(btn(ICONS.sdtCheckbox, "Check box content control", () => {
     editor.dispatch(insertContentControl("checkbox", { alias: "Check Box" }));
     editor.focus();
-  });
-  btn(ICONS.sdtDropdown, "Drop-down list content control", () => {
+  }));
+  inserts(btn(ICONS.sdtDropdown, "Drop-down list content control", () => {
     showInputDialog({
       surfaces,
       title: "Drop-down list",
@@ -3186,11 +3279,11 @@ if (toolbar) {
         editor.focus();
       },
     });
-  });
-  btn(ICONS.sdtDate, "Date picker content control", () => {
+  }));
+  inserts(btn(ICONS.sdtDate, "Date picker content control", () => {
     editor.dispatch(insertContentControl("date", { alias: "Date", dateFormat: "M/d/yyyy" }));
     editor.focus();
-  });
+  }));
   enable(
     btn(ICONS.sdtProps, "Content control properties & content (inspect the control at the caret)", () => {
       if (!editor.inspectContentControl()) showNotice("Place the caret inside a content control first.", "info");
@@ -3247,10 +3340,10 @@ if (toolbar) {
   // What a paper needs: contents, notes, sources, and captions.
   const references = tab("references", "References");
   group(references, "Contents");
-  btn(ICONS.toc, "Insert / update table of contents (Ctrl+click an entry jumps to it)", () => {
+  inserts(btn(ICONS.toc, "Insert / update table of contents (Ctrl+click an entry jumps to it)", () => {
     editor.dispatch(insertTocCmd());
     editor.focus();
-  });
+  }), true);
   btn(ICONS.tocRefresh, "Recalculate TOC page numbers from the current layout, and update the lists of figures and tables", () => {
     const n = editor.recalculateToc();
     editor.dispatch(updateCaptionListsCmd());
@@ -3277,22 +3370,22 @@ if (toolbar) {
   }, true));
   group(references, "Captions", "captions");
   btn(ICONS.caption, "Insert caption — number a picture, table or equation", () => editor.openCaptionDialog());
-  btn(ICONS.captionList, "List of figures, tables or equations…", () => editor.openCaptionListDialog());
-  btn(ICONS.crossReference, "Cross-reference to a heading, figure, table, note or bookmark…", () => editor.openCrossReferenceDialog());
+  inserts(btn(ICONS.captionList, "List of figures, tables or equations…", () => editor.openCaptionListDialog()), true);
+  inserts(btn(ICONS.crossReference, "Cross-reference to a heading, figure, table, note or bookmark…", () => editor.openCrossReferenceDialog()));
   group(references, "Notes");
-  txtBtn("ab¹", "Insert footnote (Ctrl+Alt+F)", () => {
+  inserts(txtBtn("ab¹", "Insert footnote (Ctrl+Alt+F)", () => {
     editor.dispatch(insertFootnoteCmd());
     editor.focus();
-  }, "font-size:11px;");
-  txtBtn("abⁱ", "Insert endnote (Ctrl+Alt+D)", () => {
+  }, "font-size:11px;"));
+  inserts(txtBtn("abⁱ", "Insert endnote (Ctrl+Alt+D)", () => {
     editor.dispatch(insertEndnoteCmd());
     editor.focus();
-  }, "font-size:11px;");
+  }, "font-size:11px;"));
 
   group(references, "Citations & bibliography", "citations");
   const mayCite = (): boolean => editor.getMode() !== "view" && takesCitations();
   const noCiting = "not while viewing, or before the server is updated";
-  enable(bigBtn(ICONS.cite, "Citation", "Insert citation (Ctrl+Alt+C)", () => editor.openCitation()), mayCite, noCiting);
+  enable(inserts(bigBtn(ICONS.cite, "Citation", "Insert citation (Ctrl+Alt+C)", () => editor.openCitation())), mayCite, noCiting);
   const citeRows = el("div", "rib-rows");
   controls.appendChild(citeRows);
   const citeRow = (): void => {
@@ -3318,15 +3411,17 @@ if (toolbar) {
     citeStyle.value = id;
   };
   citeRow();
-  const wideBtn = (icon: string, label: string, title: string, run: () => void): void => {
+  const wideBtn = (icon: string, label: string, title: string, run: () => void): HTMLButtonElement => {
     const b = enable(btn(`${icon}<span>${label}</span>`, title, run), mayCite, noCiting);
     b.style.cssText = "width:auto;gap:4px;padding:0 6px;";
+    return b;
   };
   wideBtn(ICONS.sources, "Sources", "Sources — add, correct, import and export what you cite", () => editor.openSources());
-  wideBtn(ICONS.bibliography, "Bibliography", "Bibliography — insert the list of the sources that are cited, which keeps itself up to date", () => {
+  const bibliographyBtn = wideBtn(ICONS.bibliography, "Bibliography", "Bibliography — insert the list of the sources that are cited, which keeps itself up to date", () => {
     editor.insertBibliography();
     editor.focus();
   });
+  inserts(bibliographyBtn, true);
   // ===== Mailings tab ======================================================
   // One letter to many people. All of it is loaded with the first click.
   const mailingsTab = tab("mailings", "Mailings");
@@ -3335,7 +3430,7 @@ if (toolbar) {
     loadingMailings ??= import("./mailMerge/mailings").then(({ createMailings }) => createMailings({
       root: shell.root, surfaces, editor: () => editor, mount: mountReadonly, document: () => bakeReview(editor.getDocument(), editor.getReview(), "reject"), name: currentDocBaseName,
       openMenu: (items) => menuUnder(mergeFieldBtn, menu(items)),
-      fonts: config.fonts, cjk: config.cjk, notice: (text) => showNotice(text, "info"),
+      fonts: config.fonts, cjk: config.cjk, notice: (text) => showNotice(text, "info"), missing: sayWhatIsMissing,
       save: (letters, name) => { downloadBlob(letters, name); features.used("mailMerge"); },
     })).catch((e: unknown) => {
       loadingMailings = undefined; // another click tries again
@@ -3809,8 +3904,12 @@ if (toolbar) {
     lastDownloadAt = null;
     refreshSaveState();
   };
+  setDocTitle = (title: string): void => {
+    docTitle = title.trim() || "Untitled document";
+    applyTitle();
+  };
   setDocTitleFromFile = (name: string | null): void => {
-    if (name) { docTitle = stripExt(name); applyTitle(); }
+    if (name) setDocTitle(stripExt(name));
   };
   // Downloaded exports are named after the document title (filesystem-safe).
   currentDocBaseName = (): string => docTitle.replace(/[\\/:*?"<>|]+/g, "_").trim() || "document";
@@ -4416,8 +4515,9 @@ if (toolbar) {
     };
     const updatePages = (): void => {
       for (const [id, span] of pageSpans) {
-        const p = editor.getBlockPage(id);
-        span.textContent = p != null ? String(p) : "";
+        const page = String(editor.getBlockPage(id) ?? "");
+        // Writing the same again costs a layout of the whole list, on every key.
+        if (span.textContent !== page) span.textContent = page;
       }
     };
     const hasChildren = (i: number): boolean => i + 1 < entries.length && entries[i + 1]!.level > entries[i]!.level;
@@ -4570,8 +4670,8 @@ if (toolbar) {
       // typing (which fires refreshOutline) doesn't reset the pane's scroll.
       const sig =
         collected.map((c) => `${c.id}|${c.level}|${c.text}`).join("\n") +
-        "" + [...collapsed].sort().join(",") +
-        "" + filterText.trim().toLowerCase();
+        "\u0001" + [...collapsed].sort().join(",") +
+        "\u0001" + filterText.trim().toLowerCase();
       if (sig !== lastSig) {
         lastSig = sig;
         render();
@@ -5143,7 +5243,10 @@ if (toolbar) {
       const sec = insSection("Text", textSummary(f), expanded);
       if (!expanded) return;
       const fams = toolbarFonts(config.fonts).map((x) => ({ value: x.value, label: x.label }));
-      const famVal = fams.find((x) => x.value.toLowerCase() === (f.fontFamily ?? "").toLowerCase())?.value ?? f.fontFamily ?? fams[0]?.value ?? "";
+      let famVal = fams.find((x) => x.value.toLowerCase() === (f.fontFamily ?? "").toLowerCase())?.value;
+      // A font of the document that the list lacks is shown by its name.
+      if (famVal === undefined && f.fontFamily) fams.push({ value: (famVal = f.fontFamily), label: firstFamilyToken(f.fontFamily) });
+      famVal ??= fams[0]?.value ?? "";
       insRow(sec, "Font", insSelect(fams, famVal, (v) => editor.setCharStyle({ fontFamily: v })));
       insRow(sec, "Size (pt)", insNumber(toPt(f.fontSizePx ?? 16), 6, 72, (pt) => editor.setCharStyle({ fontSizePx: Math.min(96, Math.max(6, fromPt(pt))) })));
       insRow(sec, "Style", insToggles([
@@ -5237,14 +5340,16 @@ if (toolbar) {
         label: k, title: `${k} margins`, on: false,
         onClick: () => { const m = PL_MARGINS[k]!; applyPage((g) => { g.marginPx = { top: m, right: m, bottom: m, left: m }; }); },
       }))));
-      const inch = (px: number): number => Math.round((px / PX_PER_INCH) * 100) / 100;
+      const unit = lengthUnit();
+      const shown = (px: number): number => Number(formatUnit(px, unit));
+      const most = unit === "cm" ? 15 : 6;
       insRow(sec, "Top / Btm", insPair(
-        insDecimal(inch(geo.marginPx.top), 0, 6, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, top: Math.round(v * PX_PER_INCH) }; })),
-        insDecimal(inch(geo.marginPx.bottom), 0, 6, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, bottom: Math.round(v * PX_PER_INCH) }; })),
+        insDecimal(shown(geo.marginPx.top), 0, most, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, top: Math.round(unitToPx(v, unit)) }; })),
+        insDecimal(shown(geo.marginPx.bottom), 0, most, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, bottom: Math.round(unitToPx(v, unit)) }; })),
       ));
       insRow(sec, "Left / Rt", insPair(
-        insDecimal(inch(geo.marginPx.left), 0, 6, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, left: Math.round(v * PX_PER_INCH) }; })),
-        insDecimal(inch(geo.marginPx.right), 0, 6, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, right: Math.round(v * PX_PER_INCH) }; })),
+        insDecimal(shown(geo.marginPx.left), 0, most, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, left: Math.round(unitToPx(v, unit)) }; })),
+        insDecimal(shown(geo.marginPx.right), 0, most, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, right: Math.round(unitToPx(v, unit)) }; })),
       ));
       const colCount = geo.columns?.count ?? 1;
       insRow(sec, "Columns", insSelect(
@@ -5273,8 +5378,9 @@ if (toolbar) {
       const cell: TableCell | undefined = row?.cells[loc.ci];
       const rowCount = table.rows.length;
       const colCount = table.rows.reduce((m, r) => Math.max(m, r.cells.length), 0);
-      const hasBorders = !!table.defaultBorders ||
-        table.rows.some((r) => r.cells.some((c) => { const b = c.borders; return !!b && !!(b.top || b.bottom || b.left || b.right); }));
+      const lined = withTableLines(table);
+      const hasBorders = !!lined.defaultBorders?.top ||
+        lined.rows.some((r) => r.cells.some((c) => { const b = c.borders; return !!b && !!(b.top || b.bottom || b.left || b.right); }));
       const expanded = isExpanded("Table");
       const sec = insSection("Table", `${rowCount}×${colCount} · ${hasBorders ? "Grid" : "No borders"}`, expanded);
       if (!expanded) return;
@@ -5328,7 +5434,10 @@ if (toolbar) {
         },
       ));
       if (pw?.type === "pct") insRow(sec, "Width %", insNumber(Math.round(pw.value), 5, 100, (n) => editor.dispatch(setTablePreferredWidthAtSelectionCmd({ type: "pct", value: Math.min(100, Math.max(5, n)) }))));
-      else if (pw?.type === "px") insRow(sec, "Width (in)", insDecimal(Math.round((pw.value / PX_PER_INCH) * 100) / 100, 0.5, 20, 0.1, (n) => editor.dispatch(setTablePreferredWidthAtSelectionCmd({ type: "px", value: Math.round(n * PX_PER_INCH) }))));
+      else if (pw?.type === "px") {
+        const unit = lengthUnit(); // the one that the row is labelled with, when the value comes
+        insRow(sec, `Width (${unit})`, insDecimal(Number(formatUnit(pw.value, unit)), 0.5, 60, 0.1, (n) => editor.dispatch(setTablePreferredWidthAtSelectionCmd({ type: "px", value: Math.round(unitToPx(n, unit)) }))));
+      }
 
       // Table alignment.
       const tAlign = table.align ?? "left";
@@ -5835,6 +5944,9 @@ if (toolbar) {
         { kind: "item", label: "Table", onClick: () => editor.dispatch(insertTable(3, 3)) },
         { kind: "item", label: "Picture…", onClick: () => pickAndInsertImage() },
         { kind: "item", label: "Page break", onClick: () => editor.dispatch(insertPageBreak()) },
+        { kind: "item", label: "Header", onClick: () => editor.openHeaderFooter("header") },
+        { kind: "item", label: "Footer", onClick: () => editor.openHeaderFooter("footer") },
+        { kind: "submenu", label: "Page number", items: pageNumberMenu(editor) },
         { kind: "item", label: "Table of contents", onClick: () => editor.dispatch(insertTocCmd()) },
         { kind: "item", label: "Footnote", onClick: () => editor.dispatch(insertFootnoteCmd()) },
         { kind: "item", label: "Citation…", feature: "citations", onClick: () => editor.openCitation() },
@@ -5908,7 +6020,7 @@ if (toolbar) {
     // A .docx import swaps the whole stylesheet — rebuild the gallery so
     // imported style ids (Heading 1, …) resolve instead of sticking on Normal.
     const sheet = editor.getDocument().stylesheet ?? null;
-    if (sheet !== lastStylesheet) {
+    if (sheet !== lastStylesheet || galleryEditor !== editor) {
       lastStylesheet = sheet;
       rebuildStyleGallery();
       styleMgr?.refresh();
@@ -6197,7 +6309,7 @@ if (toolbar) {
       // inch ticks + numbers, measured from the left edge of each column (Word's 0)
       // Ticks hang from the top of the ruler band; numbers sit in the lower half
       // so they never overlap the tick lines.
-      const inch = PX_PER_INCH * zoom;
+      const inch = unitToPx(1, lengthUnit()) * zoom;
       const tickTop = RULER_TICK_START; // top of the page band
       const tickBot = RULER_TICK_LEN;   // bottom of the major tick (6 px, upper half only)
       const halfTickBot = RULER_HALF_TICK_LEN; // bottom of the half-inch tick (4 px)
@@ -6340,7 +6452,7 @@ if (toolbar) {
       ctx.fillStyle = config.theme.ruler.content;
       ctx.fillRect(4, cT, W - 8, cB - cT);
       // inch ticks + numbers, measured from the top content edge (Word's 0)
-      const inch = PX_PER_INCH * zoom;
+      const inch = unitToPx(1, lengthUnit()) * zoom;
       const tickLeft = RULER_TICK_START;
       const tickRight = RULER_TICK_LEN; // major tick (6 px)
       const halfTickRight = RULER_HALF_TICK_LEN; // half-inch tick (4 px)
@@ -6635,13 +6747,19 @@ if (!readonly) {
     }),
   );
 
+  // The box of a comment covers the line above. Whoever writes in the commented text needs to
+  // see that line, so it comes with a click and goes with the next key.
+  let clicked = false;
+  app.addEventListener("pointerdown", () => { clicked = true; }, { capture: true, signal: teardown.signal });
+  for (const type of ["keydown", "beforeinput"]) app.addEventListener(type, () => { clicked = false; }, { capture: true, signal: teardown.signal });
+
   // Review bar (priority 26) — caret inside a comment thread or a suggestion.
   manager.register(
     createReviewContextToolbar({
       review: () => {
         const at = editor.reviewAtCaret();
-        if (!at || editor.getMode() !== "view") return at;
-        return access === "comment" && at.kind === "comment" ? at : null; // accepting changes the text
+        if (editor.getMode() !== "view") return at?.kind === "comment" && !clicked ? null : at;
+        return access === "comment" && at?.kind === "comment" ? at : null; // accepting changes the text
       },
       hasRangeSelection: isRangeSelection,
       anchorRect: () => editor.getSelectionAnchorRect(),
@@ -6655,8 +6773,8 @@ if (!readonly) {
           editor.focus();
         },
         open: (id) => editor.revealReview(id), // navigates to the thread — don't steal focus
-        resolve: (id, resolved) => {
-          editor.resolveThread(id, resolved);
+        resolve: (id) => {
+          editor.resolveThread(id);
           editor.focus();
         },
       },
@@ -6750,6 +6868,9 @@ if (!readonly) {
           { kind: "sep" },
           { kind: "item", label: "Table", onClick: insert(insertTable(3, 3)) },
           { kind: "item", label: "Page break", onClick: insert(insertPageBreak()) },
+          { kind: "item", label: "Header", onClick: () => editor.openHeaderFooter("header") },
+          { kind: "item", label: "Footer", onClick: () => editor.openHeaderFooter("footer") },
+          { kind: "submenu", label: "Page number", items: pageNumberMenu(editor) },
           { kind: "item", label: "Table of contents", onClick: insert(insertTocCmd()) },
           { kind: "item", label: "Footnote", onClick: insert(insertFootnoteCmd()) },
           { kind: "item", label: "Citation…", feature: "citations", onClick: () => editor.openCitation() },
@@ -6986,12 +7107,14 @@ const handle: EditorHandle = {
   getDocId: () => collabId,
   getShareLink: () => shareLink,
   getSelection: () => editor.getSelection(),
+  focus: () => editor.focus(),
   insertText: (text) => editor.dispatch(insertTextCmd(text)),
   getMode: () => editor.getMode(),
   setMode: (mode) => editor.setMode(mode),
   getReview: () => editor.getReview(),
   getKnownUsers: () => editor.getKnownUsers(),
   setKnownUsers: (users) => editor.setKnownUsers((fromHost.knownUsers = users)),
+  setDocumentTitle: (title) => setDocTitle(title),
   setSpellcheck: (spellcheck) => {
     editor.setSpellcheck((fromHost.spellcheck = spellcheck));
     refreshReviewButtons();

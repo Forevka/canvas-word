@@ -39,7 +39,10 @@ MemoryChangeStore.prototype.appendReviewOp = async function (docId, env) {
   refuse(refusals.review, env.author?.id);
   return appendReviewOp.call(this, docId, env);
 };
+/** How long the server takes to store a change. */
+let slowness = 0;
 MemoryChangeStore.prototype.appendChange = async function (docId, change) {
+  if (slowness) await new Promise((r) => setTimeout(r, slowness));
   if (JSON.stringify(change.ops).includes(refusals.change?.with ?? "")) refuse(refusals.change, change.userId);
   return appendChange.call(this, docId, change);
 };
@@ -139,21 +142,23 @@ const until = async (what: string, cond: () => Promise<boolean>, ms = 15_000): P
   }
 };
 /** Click into the first line. The page is the tall, wide canvas (the ribbon has some
- *  too), and a document that was only just set is painted a frame later. */
+ *  too), and a document that was only just set, or scrolled, is painted a frame later: until then
+ *  the canvas can be that of a page far below the window, where a click takes the focus away. */
 const clickText = async (p: Page): Promise<void> => {
   const find = (): Promise<{ x: number; y: number } | null> =>
     p.locator("#editor").evaluate((h) => {
-      const r = [...h.querySelectorAll("canvas")].map((c) => c.getBoundingClientRect()).find((c) => c.width > 500 && c.height > 500);
+      h.querySelector(".cw-app")!.scrollTop = 0;
+      const r = [...h.querySelectorAll("canvas")].map((c) => c.getBoundingClientRect()).find((c) => c.width > 500 && c.height > 500 && c.y > 0 && c.y < innerHeight / 2);
       return r ? { x: r.x, y: r.y } : null;
     });
   let box = await find();
   await until("the page to be painted", async () => (box = await find()) !== null);
   await p.mouse.click(box!.x + 300, box!.y + 110);
 };
-const type = async (p: Page, s: string): Promise<void> => {
+const type = async (p: Page, s: string, delay = 0): Promise<void> => {
   await clickText(p);
   await p.keyboard.press("Control+End");
-  await p.keyboard.type(s);
+  await p.keyboard.type(s, { delay });
 };
 const comment = async (p: Page, s: string): Promise<void> => {
   await clickText(p);
@@ -186,12 +191,14 @@ try {
   });
 
   const cy = await open("cy", docId);
-  await step("two writers typing at once end up with the same text", async () => {
-    await Promise.all([type(ada, " ADA WROTE THIS"), type(cy, " CY WROTE THAT")]);
+  await step("two writers typing at once at one spot end up with the same text, each one's in one piece", async () => {
+    await Promise.all([type(ada, " ADA WROTE THIS", 60), type(cy, " CY WROTE THAT", 60)]);
     await until("agreement", async () => {
       const [a, c] = await Promise.all([text(ada), text(cy)]);
       return a === c && a.length === "Shared text.\nSecond. ADA WROTE THIS CY WROTE THAT".length;
     });
+    const both = await text(ada);
+    assert(both.includes(" ADA WROTE THIS") && both.includes(" CY WROTE THAT"), both);
   });
 
   await step("an image added during the session reaches others and the export", async () => {
@@ -215,6 +222,24 @@ try {
   async function token(who: string): Promise<string> {
     return (await fetch(`${origin}/api/doc-token?as=${who}&doc=${docId}`)).text();
   }
+
+  await step("two people begin the same header at once, and what both wrote stays", async () => {
+    const header = (p: Page): Promise<string[]> => p.evaluate(() => ((window as any).__cw.editor.getDocument().section.header ?? []).map((b: any) => b.runs.map((r: any) => r.text).join("")));
+    for (const p of [ada, cy]) {
+      const sheet = p.locator('#editor .cw-app [data-page="0"]');
+      await sheet.evaluate((e) => e.scrollIntoView());
+      await p.waitForTimeout(200);
+      const r = (await sheet.boundingBox())!;
+      await p.mouse.dblclick(r.x + r.width * 0.4, r.y + r.height * 0.05);
+    }
+    assert.deepEqual([await header(ada), await header(cy)], [[], []], "looking at a header made one");
+    await Promise.all([ada.keyboard.type("ADAHEAD"), cy.keyboard.type("CYHEAD")]);
+    await until("both in both", async () => {
+      const [a, c] = await Promise.all([header(ada), header(cy)]);
+      return a.join() === c.join() && [...a].sort().join() === "ADAHEAD,CYHEAD";
+    });
+    for (const p of [ada, cy]) await p.keyboard.press("Escape");
+  });
 
   await step("a reader sees edits live and cannot make any", async () => {
     const vi = await open("vi", docId);
@@ -577,6 +602,48 @@ try {
     await ada.locator(".cw-ver-modal button", { hasText: "Restore" }).click();
     await until("the old text everywhere", async () => (await text(ada)) === before && (await text(cy)) === before);
     await ada.locator(".cw-ver-modal").waitFor({ state: "detached" });
+    await clickText(cy);
+    await cy.keyboard.press("Control+z"); // Cy's last edit was made in another text
+    await new Promise((r) => setTimeout(r, 500));
+    assert.deepEqual([await text(cy), await text(ada)], [before, before]);
+  });
+
+  await step("somebody whose unsaved text has no place in a restored version is shown it", async () => {
+    let down = false;
+    let drop = (): void => {};
+    const page = await open("cy", docId, (p) =>
+      p.routeWebSocket(/\/ws\?/, (ws) => {
+        if (down) return void ws.close();
+        const server = ws.connectToServer();
+        drop = () => void Promise.all([ws.close(), server.close()]);
+      }));
+    await ada.locator(".cw-versions button", { hasText: "Name this version" }).click();
+    await ada.locator(".cw-input-modal input").fill("Without the new part");
+    await ada.locator(".cw-input-modal button", { hasText: "Save" }).click();
+    const row = ada.locator(".cw-versions-row", { hasText: "Without the new part" });
+    await row.waitFor();
+    const before = await text(ada);
+    await clickText(ada);
+    await ada.keyboard.press("Control+End");
+    await ada.keyboard.press("Enter");
+    await ada.keyboard.type("NEWPART");
+    await until("the new paragraph", async () => (await text(page)).endsWith("NEWPART"));
+    down = true;
+    drop();
+    await until("the lost connection", async () => /Reconnecting|Offline/.test(await badge(page)));
+    await type(page, " CYALONE");
+    await row.click();
+    await ada.locator(".cw-ver-modal button", { hasText: "Restore" }).click();
+    await until("the old text", async () => (await text(ada)) === before);
+    down = false;
+    const notice = page.locator('[role="status"]', { hasText: "restored an earlier version" });
+    await until("the message", () => notice.isVisible());
+    assert.match(await notice.innerText(), /^\W*(?!Somebody|You)\S.* restored an earlier version\. This text of yours has no place in it any more:\s+CYALONE\s/);
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/lost-text.png` });
+    await notice.getByRole("button", { name: "Close" }).click();
+    assert(!(await notice.isVisible()), "the message is still there");
+    assert.equal(await text(page), before);
+    await page.context().close();
   });
 
   await step("somebody without a right to the past reads along, and catches up after a lost connection", async () => {
@@ -949,6 +1016,41 @@ try {
     await ada.evaluate(() => (window as any).editor.setMode("edit"));
   });
 
+  await step("a comment moves with text that is cut, and a copy of it keeps its author", async () => {
+    type At = { blockId: string; offset: number };
+    /** Who said it, and on which words. Ada's own page doesn't know who she is. */
+    const said = (p: Page): Promise<string[]> => p.evaluate(async () => {
+      const { threads } = (await (window as any).editor.getReview()) as { threads: { anchor: { start: At; end: At }; comments: { author: { id: string }; body: { text: string }[] }[] }[] };
+      const { blocks } = (await (window as any).editor.whenReady()).getDocument();
+      return threads.filter((t) => t.comments[0]!.body[0]!.text === "Which fox?").map(({ anchor, comments }) => {
+        const all = (blocks.find((b: any) => b.id === anchor.start.blockId)?.runs ?? []).map((r: any) => r.text).join("");
+        return `${comments[0]!.author.id}: ${all.slice(anchor.start.offset, anchor.end.offset)}`;
+      });
+    });
+    const all = (what: string, line: string, on: string[]): Promise<void> =>
+      until(what, async () => (await Promise.all([ada, cy].map(async (p) => (await text(p)).endsWith(line) && (await said(p)).join().replaceAll("anon:", "ada:") === on.join()))).every(Boolean));
+    const press = async (p: Page, ...keys: string[]): Promise<void> => {
+      for (const key of keys) await p.keyboard.press(key);
+    };
+    await clickText(ada);
+    await press(ada, "Control+End");
+    await ada.keyboard.type("\nred fox\nlast");
+    await press(ada, "ArrowUp", "End", ...Array<string>(3).fill("Shift+ArrowLeft"));
+    await ada.evaluate(() => (window as any).editor.addComment([{ text: "Which fox?" }]));
+    await all("the comment", "\nred fox\nlast", ["ada: fox"]);
+    await press(ada, "Home", "Shift+End", "Control+x");
+    await all("the text cut", "\n\nlast", ["ada: "]);
+    await press(ada, "ArrowDown", "End", "Control+v");
+    await all("the text and its comment", "\n\nlastred fox", ["ada: fox"]);
+    await press(ada, "Control+z");
+    await all("the paste undone", "\n\nlast", ["ada: "]);
+    await press(ada, "Control+y");
+    await all("it redone", "\n\nlastred fox", ["ada: fox"]);
+    await clickText(cy);
+    await press(cy, "Control+End", ...Array<string>(7).fill("Shift+ArrowLeft"), "Control+c", "Control+End", "Home", "Control+v");
+    await all("somebody else's copy", "\n\nred foxlastred fox", ["ada: fox", "ada: fox"]);
+  });
+
   await step("the session outlives its tokens", async () => {
     await new Promise((r) => setTimeout(r, Math.max(0, started + 2.5 * TOKEN_SECONDS * 1000 - Date.now())));
     await type(cy, " STILL HERE");
@@ -979,6 +1081,55 @@ try {
     await ada.evaluate(() => (window as any).editor.acceptAllSuggestions());
     await until("it accepted", async () => (await left(cy)) === 0 && !(await text(cy)).includes("line 5"));
     await ada.evaluate(() => (window as any).editor.setMode("edit"));
+  });
+
+  await step("what somebody else writes doesn't scroll the page away from what is being read", async () => {
+    await type(ada, Array.from({ length: 80 }, (_, i) => `\nmore ${i}`).join(""));
+    await until("the lines", async () => (await text(cy)).endsWith("more 79"));
+    await type(cy, "CYHERE");
+    await until("cy's word", async () => (await text(ada)).endsWith("CYHERE"));
+    const scrolled = (p: Page, to?: number): Promise<number> =>
+      p.locator("#editor .cw-app").evaluate((e, top) => { if (top !== undefined) e.scrollTop = top; return Math.round(e.scrollTop); }, to);
+    assert((await scrolled(cy)) > 500, "typing at the end shows the end");
+    await scrolled(cy, 0);
+    // In front of cy's caret, which goes along with it.
+    await ada.keyboard.press("Home");
+    await ada.keyboard.type("ADAFIRST ");
+    await until("it at the other end", async () => (await text(cy)).includes("ADAFIRST"));
+    await cy.waitForTimeout(200);
+    assert.equal(await scrolled(cy), 0);
+  });
+
+  await step("what two people write or suggest at one spot stays in one piece each, and each sees the other's caret where it is", async () => {
+    const carets = (p: Page, which: string): Promise<string[]> =>
+      p.locator("#editor").evaluate((h, which) => [...h.querySelectorAll<HTMLElement>(which)].filter((c) => c.style.display !== "none").map((c) => `${c.style.left} ${c.style.top}`), which);
+    const suggested = (p: Page): Promise<string[]> => p.evaluate(async () => {
+      const editor = (window as any).editor;
+      const { blocks } = (await editor.whenReady()).getDocument();
+      const textOf = (id: string): string => blocks.find((b: any) => b.id === id).runs.map((r: any) => r.text).join("");
+      return (await editor.getReview()).suggestions.map(({ anchor: { start, end } }: any) => textOf(start.blockId).slice(start.offset, end.offset)).sort();
+    });
+    slowness = 250; // what is typed meanwhile waits, and the caret is told before it
+    for (const [n, modes] of [["edit", "edit"], ["suggest", "suggest"], ["suggest", "edit"]].entries()) {
+      await type(ada, "\n");
+      await until("the new paragraph", async () => (await text(cy)) === (await text(ada)) && (await badge(ada)) === "Saved");
+      const each = [ada, cy].map((p, i) => ({ p, mode: modes[i]!, says: `${"AC"[i]}${n} words of ${["Ada", "Cy, who goes on when Ada has stopped"][i]}. ` })); // nothing of Ada's then puts Cy's caret right
+      for (const { p, mode } of each) await p.evaluate((m) => (window as any).editor.setMode(m), mode);
+      await Promise.all(each.map(({ p, says }) => type(p, says, 70)));
+      const now = async (): Promise<string[]> => Promise.all(each.map(async ({ p }) => (await text(p)).split("\n").at(-1)!));
+      const orders = [each[0]!.says + each[1]!.says, each[1]!.says + each[0]!.says];
+      await until("everything saved", async () => (await Promise.all(each.map(({ p }) => badge(p)))).every((b) => b === "Saved") && (await now()).every((t, _, [first]) => t === first && t.length === orders[0]!.length));
+      const [line] = await now();
+      assert(orders.includes(line!), `${modes}: ${line}`);
+      const want = each.filter(({ mode }) => mode === "suggest").map(({ says }) => says).sort();
+      for (const { p } of each) await until(`only one's own words suggested (${modes})`, async () => (await suggested(p)).join("|") === want.join("|"));
+      await ada.waitForTimeout(500); // the last caret has arrived: a wrong one stays wrong
+      for (const [me, other] of [[ada, cy], [cy, ada]] as const) assert.deepEqual(await carets(me, ".cw-rcaret"), await carets(other, ".cw-caret"), `the other's caret (${modes})`);
+      await ada.evaluate(() => (window as any).editor.acceptAllSuggestions());
+      await until("nothing suggested", async () => (await Promise.all(each.map(({ p }) => suggested(p)))).every((s) => s.length === 0));
+      for (const { p } of each) await p.evaluate(() => (window as any).editor.setMode("edit"));
+    }
+    slowness = 0;
   });
 
   assert.deepEqual(errors, []);

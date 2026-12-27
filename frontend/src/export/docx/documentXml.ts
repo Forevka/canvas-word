@@ -29,11 +29,12 @@ import type {
   TableCondOverrides,
   TableRow,
 } from "@cw/shared";
-import type { BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
-import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, gridColumnCount, inRange, isAddinField, isBibliography, isForeignField, isFormField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, normSdtPath, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox, mathToPlainText } from "@cw/shared";
+import type { TableStyle, BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec, ShapeTextBody } from "@cw/shared";
+import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, gridColumnCount, holdsEmptySdt, inRange, isAddinField, isBibliography, isForeignField, isFormField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, normSdtPath, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox, mathToPlainText, resolveTableStyle, withTableLines, verticalRowHeights } from "@cw/shared";
 import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
-import { HOLDS, indentXml, listPlace, LOOSE, PIECE, PLAIN, xmlOf } from "../../import/docx/carry";
+import { BEHIND_THIS, withoutPlaces } from "./noteNumber";
+import { HOLDS, indentXml, listPlace, LOOSE, PIECE, PLAIN, xmlOf, LINES_READ } from "../../import/docx/carry";
 import { CITED_ONLY } from "../../import/docx/sources";
 import { round2, twipsToPx } from "../../import/docx/units";
 import { children, el as childOf, els, numAttr, parseXml, rootEl, type XmlNode } from "../../import/docx/xml";
@@ -41,6 +42,7 @@ import { pxToEighthPoints, pxToEmu, pxToHalfPoints, pxToTwips } from "../units";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 import { isReviewMark, isTextMark } from "../../review/ooxml/xml";
 import { borderEdgeXml, hexColor as hex } from "./mappings";
+import { hasRtlChars, paragraphLevels } from "../../layout/bidi";
 import { MediaManager } from "./mediaPack";
 import { REL, RelManager } from "./relationships";
 import { objectParagraphXml, objectSpacingXml, paraBordersXml, paraCoreXml, runPropsXml, shdClearXml, shdFillXml } from "./styleProps";
@@ -53,8 +55,15 @@ import { el, escapeText, textEl, WML_NS, XML_DECL } from "./xmlWrite";
 import { mathmlToOmml } from "../../mathml/toOmml";
 
 /** A run says all of its look, also that it isn't kerned where the styles are. */
-const rPrXml = (s: CharStyle, ctx: Pick<PartCtx, "kerned">): string =>
-  runPropsXml(ctx.kerned && s.kerningMinPx === undefined ? { ...s, kerningMinPx: 0 } : s);
+const rPrXml = (s: CharStyle, ctx: Pick<PartCtx, "kerned" | "theme">): string => {
+  // Text from a document with another theme (merged in, or pasted) has its fonts by name.
+  let own = s;
+  if (s.carried && s.carried["theme"] !== ctx.theme) {
+    const { carried: _, ...rest } = s;
+    own = rest;
+  }
+  return runPropsXml(ctx.kerned && own.kerningMinPx === undefined ? { ...own, kerningMinPx: 0 } : own);
+};
 
 export interface ExportBookmarkMark {
   id: number;
@@ -74,14 +83,19 @@ export interface PartCtx {
   bandRefs?: Map<string, string>;
   /** Even pages have headers and footers of their own somewhere, and so everywhere in Word. */
   evenAndOdd?: boolean;
+  /** There are endnotes, and all of them were made here. */
+  ownEndnotes?: boolean;
   /** The document has a watermark, which every section's headers must hold; `even`: even
    *  pages have headers of their own. */
   watermark?: { even: boolean; notOnFirst: boolean };
   /** The compatibility mode. Before 15 a table's indent is where its text begins, and not its
    *  edge. `said`: the document says so, and isn't only read as such because it says nothing. */
   mode: { value: number; said: boolean };
+  tableStyles?: Record<string, TableStyle> | undefined;
   /** The styles have text kerned (stylesKern). */
   kerned: boolean;
+  /** The theme of the document that is written, see fontSchemeId. */
+  theme?: string;
   /** What a paragraph begins with. */
   lead?: { blockId: string; xml: string };
   rels: RelManager;
@@ -96,6 +110,10 @@ export interface PartCtx {
   bookmarksByBlock: Map<string, ExportBookmarkMark[]>;
   /** Model note id ("fn2") -> w:id. Set for the body. */
   noteIds?: ReadonlyMap<string, number>;
+  /** The part is that of the footnotes or the endnotes. */
+  inNote?: boolean;
+  /** The notes that aren't counted, and have no number in front of their text. */
+  ownMarks?: ReadonlySet<string>;
   /** model list id -> Word-valid integer numId (shared with numbering.xml). */
   listIdMap: Map<string, number>;
   /** Doc-wide set of already-emitted w14:paraId values. paraIds must be unique per
@@ -136,6 +154,8 @@ export interface PartCtx {
   parts?: PartWriter;
   /** By the id of a table, how many twips wide the place is that it stands in. */
   tableRoom?: ReadonlyMap<string, number>;
+  /** By the id of a table, how high its rows are that vertical text makes higher. */
+  rowRoom?: ReadonlyMap<string, readonly number[]>;
 }
 
 // ---------------------------------------------------------------------------
@@ -218,20 +238,20 @@ function singleRun(run: Run, ctx: PartCtx): string {
     return oMath;
   }
   const rPr = rPrXml(s, ctx);
+  const place = s.noteMark && ctx.inNote ? BEHIND_THIS : "";
+  const sym = (): string => el("w:sym", { "w:font": s.symbol!.font, "w:char": s.symbol!.char }).repeat([...run.text].length);
+  // A mark whose note is gone is left out: Word calls a file with one damaged.
+  if (s.footnoteRef ?? s.endnoteRef) {
+    const docxId = ctx.noteIds?.get((s.footnoteRef ?? s.endnoteRef)!);
+    const ref = s.footnoteRef ? "w:footnoteReference" : "w:endnoteReference";
+    if (docxId === undefined) return "";
+    return el("w:r", undefined, rPr + (s.noteMark ? el(ref, { "w:customMarkFollows": "1", "w:id": docxId }) + (s.symbol ? sym() : runContent(run.text)) : el(ref, { "w:id": docxId })));
+  }
   if (s.symbol) {
     // Symbol-font glyph: re-emit w:sym (font + hex code point) instead of w:t, so
     // it round-trips as a real Word symbol rather than a stray Private-Use char.
     // The same symbol several times in a row is one run.
-    return el("w:r", undefined, rPr + el("w:sym", { "w:font": s.symbol.font, "w:char": s.symbol.char }).repeat([...run.text].length));
-  }
-  // A mark whose note is gone is left out: Word calls a file with one damaged.
-  if (s.footnoteRef) {
-    const docxId = ctx.noteIds?.get(s.footnoteRef); // Word doesn't open a file with a reference to nothing
-    return docxId === undefined ? "" : el("w:r", undefined, rPr + el("w:footnoteReference", { "w:id": docxId }));
-  }
-  if (s.endnoteRef) {
-    const docxId = ctx.noteIds?.get(s.endnoteRef);
-    return docxId === undefined ? "" : el("w:r", undefined, rPr + el("w:endnoteReference", { "w:id": docxId }));
+    return el("w:r", undefined, rPr + sym()) + place;
   }
   // Page-number tokens -> live PAGE/NUMPAGES fields (header/footer only). Skipped
   // inside hyperlinks (page tokens never live in a link) so the wrapper logic
@@ -239,7 +259,7 @@ function singleRun(run: Run, ctx: PartCtx): string {
   if (ctx.fieldTokens && !s.link && PAGE_TOKEN_TEST.test(run.text)) {
     return runBodyWithFields(run.text, rPr);
   }
-  const r = el("w:r", undefined, rPr + runContent(run.text));
+  const r = el("w:r", undefined, rPr + runContent(run.text)) + place;
   // Hyperlink wrapper. Anchor (#name) is in-document; otherwise an external rel.
   if (s.link) {
     if (s.link.startsWith("#")) return el("w:hyperlink", { "w:anchor": s.link.slice(1) }, r);
@@ -271,7 +291,11 @@ function nestRunSdt(runs: Run[], depth: number, ctx: PartCtx): string {
       const id = path[depth]!;
       const seg: Run[] = [];
       while (i < runs.length && runs[i]!.style.sdtPath?.[depth] === id) seg.push(runs[i++]!);
-      out += controlXml(ctx.sdts[id], nestRunSdt(seg, depth + 1, ctx), ctx);
+      const empty = seg.length === 1 && path.length === depth + 1 && holdsEmptySdt(seg[0]!.text, seg[0]!.style);
+      const inner = empty ? "" : nestRunSdt(seg, depth + 1, ctx);
+      // The number of a note doesn't go into a control that holds only text.
+      const behind = holdsOnlyText(ctx.sdts[id]) && inner.includes(BEHIND_THIS);
+      out += controlXml(ctx.sdts[id], behind ? withoutPlaces(inner) : inner, ctx) + (behind ? BEHIND_THIS : "");
     }
   }
   return out;
@@ -356,6 +380,9 @@ function bibliographyXml(block: CustomBlock, ctx: PartCtx): string {
 
 export const CONTROL_OPENED = ["control-as-rich-text", "Content controls that hold more than Word allows in their kind, such as several paragraphs in one for plain text, were written as rich text."] as const;
 
+/** Whether it can hold only text, see `controlXml`. */
+export const holdsOnlyText = (props: SdtProps | undefined): boolean => !!props && (props.type !== "richText" || !!props.carried?.["w:dataBinding"]) && !props.placeholder;
+
 /** Whether a bookmark ends behind some of the text of `content`, wherever it began. One that only
  *  starts there, or ends before all the text, is fine (measured in Word). Those of _cwrev are ours
  *  alone: they stand for changes, and go again. */
@@ -370,7 +397,7 @@ function endsBookmarkBehindText(content: string): boolean {
  *  tick, or one bound to data, holds more than that (measured in Word, as is what counts as more).
  *  Such a control is written as one for any content. While it shows its placeholder it may hold anything. */
 function controlXml(props: SdtProps | undefined, content: string, ctx: PartCtx): string {
-  if (props && (props.type !== "richText" || props.carried?.["w:dataBinding"]) && !props.placeholder) {
+  if (props && holdsOnlyText(props)) {
     const more = props.type === "checkbox" ? /<w:(?:sdt|drawing|pict|object|footnoteReference|endnoteReference)\b/ : /<w:(?:sdt|drawing|pict|object|footnoteReference|endnoteReference|hyperlink|fldSimple|fldChar|sym|ptab)\b|<m:oMath/;
     if (more.test(content) || endsBookmarkBehindText(content) || (content.match(/<w:p[ >/]/g)?.length ?? 0) > 1) {
       const { "w:dataBinding": _, ...carried } = props.carried ?? {};
@@ -523,55 +550,116 @@ const markRunOf = (p: Paragraph): CharStyle | undefined => (isEmptyParagraph(p) 
 
 const isEmptyParagraph = (p: Paragraph): boolean => p.runs.every((r) => r.text.length === 0) && !p.runs.some((r) => r.style.footnoteRef);
 
+/** Word orders Hebrew and Arabic by w:rtl on their runs, which our editor doesn't set: what was typed
+ *  is divided where the direction changes, and marked, so that Word shows the order seen here. A run
+ *  that says, as those of a Word file do (see mapRun), is left as it is. */
+function withDirections(p: Paragraph, ctx: PartCtx): Run[] {
+  const typed = (r: Run): boolean => r.style.rtl === undefined && !r.style.fieldId && !r.style.equation && !r.style.footnoteRef && !r.style.endnoteRef;
+  if (!p.runs.some((r) => typed(r) && hasRtlChars(r.text))) return p.runs;
+  // A {page} to be saved as a field is read as the number that it stands for, and stays in one piece.
+  const read = ctx.fieldTokens ? p.runs.map((r) => ({ ...r, text: r.text.replace(PAGE_TOKEN_RE, (token) => "1".repeat(token.length)) })) : p.runs;
+  const levels = paragraphLevels({ ...p, runs: read });
+  if (!levels) return p.runs;
+  const marks = marksFor(read.map((r) => r.text).join(""), levels);
+  let at = 0;
+  return p.runs.flatMap((r) => {
+    const start = at;
+    at += r.text.length;
+    if (!typed(r) || r.text === "") return [r];
+    const out: Run[] = [];
+    for (let from = 0, i = 1; i <= r.text.length; i++) {
+      if (i < r.text.length && marks[start + i] === marks[start + from]) continue;
+      const mark = marks[start + from];
+      let style = r.style;
+      if (mark) style = { ...style, rtl: true };
+      if (mark === "date") style.lang = { ...style.lang, bidi: "he-IL" };
+      out.push({ text: r.text.slice(from, i), style });
+      from = i;
+    }
+    return out;
+  });
+}
+
+/** Which characters Word is to order from the right: those at an odd level, and numbers among them,
+ *  which are at a level above without Latin letters. Word puts a number that isn't marked elsewhere.
+ *  A date or a fraction marked so is turned round (28/8 to 8/28) unless its language is Hebrew, whatever
+ *  is around it and even beside Arabic. Its run holds digits and slashes only, so no word is misread. */
+function marksFor(text: string, levels: Int8Array): ("rtl" | "date" | undefined)[] {
+  const marks = Array.from(levels, (level): "rtl" | "date" | undefined => (level % 2 === 1 ? "rtl" : undefined));
+  for (let from = 0; from < levels.length; from++) {
+    if (levels[from] === 0 || levels[from]! % 2 === 1) continue;
+    let to = from;
+    while (to < levels.length && levels[to] === levels[from]) to++;
+    if (!/\p{Script=Latin}|\p{Script=Greek}|\p{Script=Cyrillic}/u.test(text.slice(from, to))) marks.fill("rtl", from, to);
+    from = to - 1;
+  }
+  for (const found of text.matchAll(/\p{Nd}+(?:\/\p{Nd}+)+/gu)) {
+    if (marks[found.index]) marks.fill("date", found.index, found.index + found[0].length);
+  }
+  return marks;
+}
+
 function paragraphXml(p: Paragraph, ctx: PartCtx): string {
   const isEmpty = isEmptyParagraph(p);
   const breakOnly = isEmpty && isPageBreakOnly(p);
   const pPr = pPrXml(p.style, ctx, markRunOf(p), breakOnly) + (breakOnly ? PAGE_BREAK : "") + (ctx.lead?.blockId === p.id ? ctx.lead.xml : "") + (p.style.columnBreakBefore ? COLUMN_BREAK : "");
-  const runs = withEdges(isEmpty ? [] : withoutForms(p.runs, ctx), ctx.edges?.get(p), ctx);
+  const directed = isEmpty ? [] : withDirections({ ...p, runs: withoutForms(p.runs, ctx) }, ctx);
+  const runs = withEdges(directed, ctx.edges?.get(p), ctx);
   const marks = ctx.bookmarksByBlock.get(p.id);
   const pAttrs = paraIdAttrs(p, ctx);
 
   if (!marks || marks.length === 0) {
     return el("w:p", pAttrs, pPr + runsXml(runs, ctx));
   }
-  // A paragraph whose runs join an sdt content control can't have markers spliced
-  // between its runs without breaking the w:sdt grouping — bracket the whole
-  // paragraph at block level instead (start before w:p, end after).
-  if (runs.some((r) => r.style.sdtPath?.length)) {
-    const pre = marks.filter((m) => m.kind === "start").map(bookmarkEl).join("");
-    const post = marks.filter((m) => m.kind === "end").map(bookmarkEl).join("");
-    return pre + el("w:p", pAttrs, pPr + runsXml(runs, ctx)) + post;
+  return el("w:p", pAttrs, pPr + runsXml(withBookmarks(runs, marks, ctx), ctx));
+}
+
+/** The control that holds only text and goes on across this place: nothing but text can begin or end there. */
+export function textControlAt(runs: readonly Run[], offset: number, sdts: Record<string, SdtProps>): { from: number; to: number } | undefined {
+  let [id, from, at]: [string | undefined, number, number] = [undefined, 0, 0];
+  for (const r of runs) {
+    const own = r.style.sdtPath?.find((x) => holdsOnlyText(sdts[x]));
+    if (own !== id) {
+      if (at >= offset) break;
+      [id, from] = [own, at];
+    }
+    at += r.text.length;
   }
-  // Offset-aware: emit each run, inserting markers at run boundaries. At a shared offset
-  // what began earlier ends first, and a point bookmark ends last: Word drops one that
-  // ends before it starts.
+  return id && from < offset && offset < at ? { from, to: at } : undefined;
+}
+
+/** The runs with the bookmark markers between them, inside the content controls that go on across them. */
+function withBookmarks(runs: Run[], marks: readonly ExportBookmarkMark[], ctx: PartCtx): Run[] {
+  // At a shared offset what began earlier ends first, and a point bookmark ends last: Word
+  // drops one that ends before it starts.
   const rank = (m: ExportBookmarkMark): number => (m.kind === "start" ? 1 : m.point ? 2 : 0);
-  const sorted = [...marks].sort((a, b) => a.offset - b.offset || rank(a) - rank(b));
-  let body = pPr;
+  const points = new Set(marks.map((m) => (m.point ? m.id : undefined)));
+  const sorted = marks.map((m) => {
+    const all = points.has(m.id) ? undefined : textControlAt(runs, m.offset, ctx.sdts);
+    return all ? { ...m, offset: m.kind === "start" ? all.from : all.to } : m;
+  }).sort((a, b) => a.offset - b.offset || rank(a) - rank(b));
+  const out: Run[] = [];
   let cum = 0;
   let mi = 0;
-  const flush = (upto: number): void => {
-    while (mi < sorted.length && sorted[mi]!.offset <= upto) body += bookmarkEl(sorted[mi++]!);
+  const flush = (upto: number, next: Run | undefined): void => {
+    if (mi === sorted.length || sorted[mi]!.offset > upto) return;
+    const sdtPath = sharedControls(out.at(-1), next);
+    while (mi < sorted.length && sorted[mi]!.offset <= upto) out.push(edgeRun(bookmarkEl(sorted[mi++]!), sdtPath));
   };
   let ri = 0;
   while (ri < runs.length) {
     if (FORM_ENDS.has(runs[ri]!)) {
-      body += singleRun(runs[ri++]!, ctx);
+      out.push(runs[ri++]!);
       continue;
     }
-    flush(cum);
-    // Keep built-in inline fields whole: emit the contiguous fieldId-tagged runs as
-    // one complex field (begin/instr/separate/result/end) via fieldRunsXml, exactly
-    // as the no-marker path does — otherwise splicing run-by-run drops the field
-    // wrapping and the result re-imports as plain text. A bookmark that falls
-    // between fields still lands at the right boundary; one inside a field result is
-    // flushed just after it (a field result is atomic on re-import anyway).
+    flush(cum, runs[ri]);
+    // Built-in inline fields stay whole: a bookmark that falls between fields lands at the
+    // right boundary; one inside a field result comes just after it (a field result is
+    // atomic on re-import anyway).
     const fid = runs[ri]!.style.fieldId;
     const def = fid ? ctx.fields?.[fid] : undefined;
     if (fid && def && def.kind === "builtin") {
-      const seg: Run[] = [];
-      while (ri < runs.length && runs[ri]!.style.fieldId === fid) { seg.push(runs[ri]!); cum += runs[ri]!.text.length; ri++; }
-      body += fieldRunsXml(seg, ctx);
+      while (ri < runs.length && runs[ri]!.style.fieldId === fid) { out.push(runs[ri]!); cum += runs[ri]!.text.length; ri++; }
     } else {
       const run = runs[ri]!;
       const end = cum + run.text.length;
@@ -587,21 +675,20 @@ function paragraphXml(p: Paragraph, ctx: PartCtx): string {
         let pos = cum;
         while (mi < sorted.length && sorted[mi]!.offset < end) {
           const at = sorted[mi]!.offset;
-          if (at > pos) body += singleRun({ ...run, text: run.text.slice(pos - cum, at - cum) }, ctx);
-          flush(at); // emit the marker(s) exactly at this offset, mid-run
+          if (at > pos) out.push({ ...run, text: run.text.slice(pos - cum, at - cum) });
+          flush(at, run); // the marker(s) exactly at this offset, mid-run
           pos = at;
         }
-        if (pos < end) body += singleRun({ ...run, text: run.text.slice(pos - cum) }, ctx);
+        if (pos < end) out.push({ ...run, text: run.text.slice(pos - cum) });
       } else {
-        body += singleRun(run, ctx);
+        out.push(run);
       }
       cum = end;
       ri++;
     }
   }
-  flush(cum);
-  while (mi < sorted.length) body += bookmarkEl(sorted[mi++]!); // trailing markers past text end
-  return el("w:p", pAttrs, body);
+  flush(Infinity, undefined);
+  return out;
 }
 
 /** The form of Word's ids (ST_LongHexNumber). It doesn't open a file with another. */
@@ -642,14 +729,14 @@ function drawingIdAttrs(drawingId: { anchorId?: string; editId?: string } | unde
 // Tables
 
 /** `none`: what isn't there though the table has it. */
-function bordersXml(tag: string, b: CellBorders | TableBorders, none: readonly Side[] = []): string {
+function bordersXml(tag: string, b: CellBorders | TableBorders, none: readonly (Side | keyof TableBorders)[] = []): string {
   // CT_TblBorders / CT_TcBorders share the top/left/bottom/right prefix; the two
   // interior edges (insideH/insideV) follow and exist only on table-level borders.
   const inside = b as TableBorders;
-  const side = (e: Side): string => (!b[e] && none.includes(e) ? el(`w:${e}`, { "w:val": "nil" }) : borderEdgeXml(e, b[e]));
+  const side = (e: keyof TableBorders): string => (!inside[e] && none.includes(e) ? el(`w:${e}`, { "w:val": "nil" }) : borderEdgeXml(e, inside[e]));
   const inner =
     side("top") + side("left") + side("bottom") + side("right") +
-    borderEdgeXml("insideH", inside.insideH) + borderEdgeXml("insideV", inside.insideV);
+    side("insideH") + side("insideV");
   // Always emit the element when a borders object is present, even with no edges:
   // an empty <w:tcBorders/> is the author's explicit "no borders", which the
   // importer keys on (bordersSpecified) to suppress the renderer's gray default
@@ -725,7 +812,7 @@ function continueCellXml(m: PendingMerge, read: XmlNode | undefined): string {
   const pr: string[] = [];
   const was = read && childOf(read, "w:tcPr");
   if (preferredWidth && (!was || m.width !== undefined)) pr.push(cellWidthXml(preferredWidth, m.width));
-  if (was) pr.push(...children(was).filter((c) => c.tagName !== "w:tcW" || m.width === undefined).map((c) => xmlOf(c, PLAIN) ?? ""));
+  if (was) pr.push(...children(was).filter((c) => c.tagName !== "w:tcBorders" && (c.tagName !== "w:tcW" || m.width === undefined)).map((c) => xmlOf(c, PLAIN) ?? ""));
   else if (margin) pr.push(cellMarginXml("w:tcMar", margin));
   if (m.span > 1) pr.push(el("w:gridSpan", { "w:val": m.span })); // gridSpan precedes vMerge per CT_TcPr
   pr.push(el("w:vMerge", { "w:val": "continue" }));
@@ -736,10 +823,19 @@ function continueCellXml(m: PendingMerge, read: XmlNode | undefined): string {
     if (borders.right) b.right = borders.right;
     if (isFinalBand && borders.bottom) b.bottom = borders.bottom;
     const none = m.none.filter((e) => e !== "top" && (e !== "bottom" || isFinalBand));
+    // A file may switch a line off beside one row of the merged cell only.
+    const said = was && childOf(was, "w:tcBorders");
+    for (const side of ["left", "right", "bottom"] as const) {
+      const edge = said && childOf(said, `w:${side}`);
+      if (!edge || !(edge.attributes["w:val"] === "nil" || (edge.attributes["w:val"] === "none" && Number(edge.attributes["w:sz"])))) continue;
+      delete b[side];
+      if (!none.includes(side)) none.push(side);
+    }
     if (b.left || b.right || b.bottom || none.length > 0) pr.push(bordersXml("w:tcBorders", b, none));
   }
   const p = read && childOf(read, "w:p");
-  return el("w:tc", undefined, el("w:tcPr", undefined, orderChildren(pr, TCPR_ORDER).join("")) + ((p && xmlOf(p, PLAIN)) ?? el("w:p")));
+  const pPr = p && childOf(p, "w:pPr"); // and nothing else: whoever can edit the document could have put it there
+  return el("w:tc", undefined, el("w:tcPr", undefined, orderChildren(pr, TCPR_ORDER).join("")) + el("w:p", undefined, (pPr && xmlOf(pPr, PLAIN)) ?? ""));
 }
 
 /** The continued cells of a row as the file had them, if there are still as many. */
@@ -802,7 +898,18 @@ function rowPrXml(props: RowProps | undefined, gaps: Gaps): string {
  *  column would make the importer bump rowSpan once PER column) and the owner's
  *  borders (so Word draws the merged region's sides/bottom rather than its gray
  *  gridlines). */
-function tableXml(table: TableBlock, ctx: PartCtx): string {
+/** The edges that a table style draws for the whole table. */
+function linesOfStyle(styles: Record<string, TableStyle> | undefined, id: string | undefined): string[] {
+  if (!styles || id === undefined || !styles[id]) return [];
+  const inside = new Map<string, string>();
+  const chain: TableStyle[] = [];
+  for (let s: TableStyle | undefined = styles[id]; s && !chain.includes(s); s = s.basedOn ? styles[s.basedOn] : undefined) chain.unshift(s);
+  for (const xml of chain.flatMap((s) => carriedXml(s.carried, "tableStyleBorders"))) inside.set(/^<w:(\w+)/.exec(xml)![1]!, xml);
+  return [...Object.keys(resolveTableStyle(styles, id).wholeTable?.borders ?? {}), ...[...inside].filter(([, xml]) => !/w:val="(nil|none)"/.test(xml)).map(([edge]) => edge)];
+}
+
+function tableXml(source: TableBlock, ctx: PartCtx): string {
+  const table = withTableLines(source);
   const colCount = gridColumnCount(table);
   const mode = table.widthMode ?? "fixed";
   const { widths, asRead } = columnWidths(table, ctx.tableRoom?.get(table.id) ?? 9000);
@@ -811,12 +918,20 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
   const widthAt = (col: number, span: number): number | undefined =>
     mode === "fixed" && !asRead ? widths.slice(col, col + span).reduce((a, b) => a + b, 0) : undefined;
 
-  // A cell's lines are all it has here. In Word it has those of the table where it says nothing.
+  // A cell's lines are all it has here. In Word, where it says nothing, it has those of the table,
+  // of the row's own table properties and of the table style: so say what it hasn't. What only a
+  // condition of the style draws is said only of a table whose lines were read with those: a
+  // document stored before has none of them in its cells, and Word draws them all the same.
+  const all = table.carried?.[LINES_READ] !== undefined || table.rows.some((r) => r.props?.carried?.["w:tblPrEx"] !== undefined);
+  const drawn = new Set<string>([...Object.keys(table.defaultBorders ?? {}), ...linesOfStyle(ctx.tableStyles, table.styleId)]);
+  const lined = new Set<keyof TableBorders>();
   const none = ({ borders }: TableCell, row: number, rows: number, col: number, span: number): Side[] => {
-    const of = table.defaultBorders;
-    if (!borders || !of) return [];
-    const theirs = { top: row === 0 ? of.top : of.insideH, bottom: row + rows >= table.rows.length ? of.bottom : of.insideH, left: col === 0 ? of.left : of.insideV, right: col + span >= colCount ? of.right : of.insideV };
-    return (["top", "left", "bottom", "right"] as const).filter((e) => !borders[e] && theirs[e]);
+    if (!borders) return [];
+    const at = { top: row === 0 ? "top" : "insideH", bottom: row + rows >= table.rows.length ? "bottom" : "insideH", left: col === 0 ? "left" : "insideV", right: col + span >= colCount ? "right" : "insideV" } as const;
+    return (["top", "left", "bottom", "right"] as const).filter((e) => {
+      if (borders[e]) lined.add(at[e]);
+      return !borders[e] && (all || drawn.has(at[e]));
+    });
   };
 
   // Active vertical merges, indexed by their START column (covered columns stay
@@ -838,6 +953,7 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
   };
 
   const rowsXml: string[] = [];
+  const vertical = ctx.rowRoom?.get(table.id) ?? verticalRowHeights(table.rows);
   let continued: XmlNode[] | undefined;
   for (const [at, row] of table.rows.entries()) {
     continued = continuedAsRead(row.props, pending.filter((m) => m && m.remaining > 0).length);
@@ -863,7 +979,7 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
     }
     // Trailing columns still under a span.
     col = emitContinues(col, out);
-    rowsXml.push(el("w:tr", undefined, carriedXml(row.props?.carried, "exceptions").join("") + rowPrXml(row.props, gaps) + out.join("")));
+    rowsXml.push(el("w:tr", undefined, carriedXml(row.props?.carried, "exceptions").join("") + rowPrXml(vertical[at] === undefined ? row.props : { ...row.props, height: { value: vertical[at], rule: "atLeast" } }, gaps) + out.join("")));
   }
 
   // w:tblStyle (style reference) must precede the rest of tblPr; w:tblLook records
@@ -895,7 +1011,8 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
   // borders/shd precede w:tblLayout and the cell-margin default follows it. Emitting
   // them at tblPr level round-trips the table-wide defaults (cells keep their own
   // overrides) instead of losing them to the resolved per-cell copies.
-  const bordersEl = table.defaultBorders ? bordersXml("w:tblBorders", table.defaultBorders) : "";
+  // "None" for the whole table, where no cell along an edge has a line and the style could give one.
+  const bordersEl = table.defaultBorders ? bordersXml("w:tblBorders", table.defaultBorders, table.styleId === undefined ? [] : (["top", "left", "bottom", "right", "insideH", "insideV"] as const).filter((e) => !lined.has(e))) : "";
   const shdEl = table.defaultShading ? shdFillXml(table.defaultShading) : "";
   // A cell that says nothing has the padding it is laid out with here. In Word it would have none.
   const cellMar = table.defaultCellMargin ?? (table.rows.some((r) => r.cells.some((c) => !c.margin)) ? DEFAULT_CELL_MARGIN : undefined);
@@ -1094,19 +1211,18 @@ function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
       const plain = atStart(breaksInside ? paragraphXml(broken(p), ctx) : captioned ? keptWithNextXml(b, ctx) : blockXml(b, ctx), (breaksInside ? PAGE_BREAK : "") + lead);
       lead = "";
       const xml = b === ctx.emptyToc ? atEnd(atStart(plain, fldRun("begin") + instrRun(ctx.tocInstruction!) + fldRun("separate")), fldRun("end"), () => "")! : plain;
-      // The beginning and the end of a field must be in a paragraph. Beside a table or a picture
-      // they get one of their own, which is read as part of the field again.
+      // The beginning and the end of a field must be in a paragraph. Beside a table they get
+      // one of their own, which is read as part of the field again. A picture has one.
       const edges = (b as Block).kind === "paragraph" ? undefined : ctx.edges?.get(b);
-      const own = (end: boolean): string => {
-        const xmls = (edges ?? []).filter((e) => !!e.end === end).map((e) => e.xml);
-        return xmls.length > 0 ? el("w:p", undefined, xmls.join("")) : "";
-      };
-      const [begun, ended] = [own(false), own(true)];
-      const piece = begun || ended || b === ctx.emptyToc ? undefined : pieceOf(b, before, xml, breaksInside === true, captioned, ctx);
+      const marks = (end: boolean): string => (edges ?? []).filter((e) => !!e.end === end).map((e) => e.xml).join("");
+      const own = (runs: string): string => (runs ? el("w:p", undefined, runs) : "");
+      const within = edges && (b as Block).kind === "image" ? atEnd(atStart(xml, marks(false)), marks(true), () => "") : undefined;
+      const [begun, ended] = within ? ["", ""] : [own(marks(false)), own(marks(true))];
+      const piece = begun || ended || b === ctx.emptyToc ? undefined : pieceOf(b, before, within ?? xml, breaksInside === true, captioned, ctx);
       if (piece && belongsTo(pieces, b, ctx)) pieces.push(piece);
       else {
         close();
-        parts.push(begun + xml + ended);
+        parts.push(begun + (within ?? xml) + ended);
         if (piece) pieces = [piece];
       }
     }
@@ -1336,6 +1452,19 @@ const EDGES = new WeakMap<Run, string>();
 /** The ends of form fields: a bookmark that ends there has all of the field, as in Word. */
 const FORM_ENDS = new WeakSet<Run>();
 
+const edgeRun = (xml: string, sdtPath: string[]): Run => {
+  const run: Run = { text: "", style: { ...DEFAULT_CHAR_STYLE, sdtPath } };
+  EDGES.set(run, xml);
+  return run;
+};
+
+/** The content controls that go on from one run to the next. */
+function sharedControls(before: Run | undefined, after: Run | undefined): string[] {
+  const [a, b] = [before?.style.sdtPath ?? [], after?.style.sdtPath ?? []];
+  const differs = a.findIndex((id, i) => b[i] !== id);
+  return differs < 0 ? a : a.slice(0, differs);
+}
+
 function withEdges(runs: Run[], edges: readonly Edge[] | undefined, ctx: PartCtx): Run[] {
   if (!edges) return runs;
   const out: Run[] = [];
@@ -1353,12 +1482,8 @@ function withEdges(runs: Run[], edges: readonly Edge[] | undefined, ctx: PartCtx
       continue;
     }
     const tail = behind;
-    // It goes into the content controls that go on across it.
-    const [before, after] = [out.at(-1)?.style.sdtPath ?? [], tail[0]?.style.sdtPath ?? []];
-    const differs = before.findIndex((id, i) => after[i] !== id);
     const beside = end ? out.at(-1) : (tail[0] ?? out.at(-1));
-    const run: Run = { text: "", style: { ...DEFAULT_CHAR_STYLE, sdtPath: controls ?? (differs < 0 ? before : before.slice(0, differs)) } };
-    EDGES.set(run, marksLike(beside ? rPrXml(beside.style, ctx) : "", xml));
+    const run = edgeRun(marksLike(beside ? rPrXml(beside.style, ctx) : "", xml), controls ?? sharedControls(out.at(-1), tail[0]));
     if (ofForm) FORM_ENDS.add(run);
     out.push(run);
     [rest, at] = [tail, offset];
@@ -1395,15 +1520,24 @@ function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]>
     const begins = beginXml(def);
     const ends = fldRun("end");
     const tagged = blocks.map((b) => taggedIn(b, id));
-    if (!tagged.some(Boolean)) {
+    /** From `from` in one block to `to` in another, or from and to the paragraphs beside them if it was so. */
+    const around = (first: number, last: number, from: number, to: number): void => {
+      const [a, z, before, after] = [blocks[first]!, blocks[last]!, blocks[first - 1], blocks[last + 1]];
+      if (def.startsBefore && from === 0 && before?.kind === "paragraph" && !before.style.tocEntry) put(before, { offset: lengthOf(before), xml: begins });
+      else put(a, { offset: from, xml: begins });
+      if (def.endsAfter && (z.kind !== "paragraph" || to === lengthOf(z)) && after?.kind === "paragraph" && !after.style.tocEntry) put(after, { offset: 0, xml: ends, end: true });
+      else put(z, { offset: to, xml: ends, end: true });
+    };
+    // A picture or a table is all in the field.
+    const holds = blocks.map((b, i) => !!tagged[i] || (b.fieldId === id && b.kind !== "paragraph"));
+    if (!holds.some(Boolean)) {
       for (let i = 0; i < blocks.length; i++) {
         if (blocks[i]!.fieldId !== id) continue;
         const first = i;
         while (blocks[i + 1]?.fieldId === id) i++;
         const [a, z] = [blocks[first]!, blocks[i]!];
         if (host) {
-          put(a, { offset: 0, xml: begins });
-          put(z, { offset: z.kind === "paragraph" ? lengthOf(z) : 0, xml: ends, end: true });
+          around(first, i, 0, z.kind === "paragraph" ? lengthOf(z) : 0);
           continue;
         }
         // Earlier versions kept only which paragraph it was in.
@@ -1414,8 +1548,6 @@ function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]>
       }
       continue;
     }
-    // A picture or a table is all in the field.
-    const holds = blocks.map((b, i) => !!tagged[i] || (b.fieldId === id && b.kind !== "paragraph"));
     for (let i = holds.indexOf(true); i >= 0; i = host ? holds.indexOf(true, i + 1) : -1) {
       let first = i;
       for (let next = i + 1; next < blocks.length; next++) {
@@ -1432,7 +1564,6 @@ function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]>
       while (def.startsBefore && blocks[first - 1]?.fieldId === id && isEmpty(blocks[first - 1])) first--;
       while (blocks[last + 1]?.fieldId === id && isEmpty(blocks[last + 1])) last++;
       const [a, z] = [blocks[first]!, blocks[last]!];
-      const [before, after] = [blocks[first - 1], blocks[last + 1]];
       if ([a, z].some(isTocEntry)) continue;
       const from = tagged[first]?.from ?? 0;
       const to = tagged[last]?.to ?? 0;
@@ -1446,10 +1577,7 @@ function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]>
         });
       };
       if (isAddinField(def) && blocks.slice(first, last + 1).some((b, k) => own(b, first + k))) ctx.warn(...TEXT_IN_LIST);
-      if (def.startsBefore && from === 0 && before?.kind === "paragraph" && !before.style.tocEntry) put(before, { offset: lengthOf(before), xml: begins });
-      else put(a, { offset: from, xml: begins });
-      if (def.endsAfter && (z.kind !== "paragraph" || to === lengthOf(z)) && after?.kind === "paragraph" && !after.style.tocEntry) put(after, { offset: 0, xml: ends, end: true });
-      else put(z, { offset: to, xml: ends, end: true });
+      around(first, last, from, to);
     }
   }
   // A form field is within the others: it ends before them, and begins after them.
@@ -1666,6 +1794,18 @@ function custGeomXml(path: import("@cw/shared").ShapePath): string {
 const WPS_URI = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
 const WPG_URI = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
 
+const TEXT_ANCHORS = new Set(["t", "ctr", "b", "just", "dist"]);
+
+/** The margins and vertical place of a text box, as they came. A side the model doesn't say is left
+ *  to Word; a box made here stands in the middle. */
+function bodyPrAttrs(text: ShapeTextBody | undefined): Record<string, string | number> {
+  const attrs: Record<string, string | number> = { rot: 0 };
+  const sides = [["lIns", text?.insetsPx?.left], ["tIns", text?.insetsPx?.top], ["rIns", text?.insetsPx?.right], ["bIns", text?.insetsPx?.bottom]] as const;
+  for (const [name, px] of sides) if (typeof px === "number" && Number.isFinite(px)) attrs[name] = Math.max(-20_116_800, Math.min(20_116_800, pxToEmu(px)));
+  attrs.anchor = text?.anchor && TEXT_ANCHORS.has(text.anchor) ? text.anchor : "ctr";
+  return attrs;
+}
+
 /** One DrawingML preset shape as a `wps:wsp` with an explicit a:xfrm (a:off/a:ext in
  *  EMU): the shape geometry (a:prstGeom + a:avLst), fill (a:solidFill/a:noFill),
  *  outline (a:ln + a:prstDash) and an optional wps:txbx text body. Used for a
@@ -1738,7 +1878,7 @@ function wspXml(
       el("wps:cNvSpPr") +
       spPr +
       txbxXml +
-      el("wps:bodyPr", { rot: 0, anchor: "ctr" }),
+      el("wps:bodyPr", bodyPrAttrs(shape.text)),
   );
 }
 
@@ -1875,6 +2015,8 @@ export function sectPrXml(
   const band = (blocks: Block[] | undefined, kind: "header" | "footer", type: string): void => {
     if (!blocks) return;
     const marked = ctx.watermark && kind === "header" && !(type === "first" && ctx.watermark.notOnFirst);
+    // Nothing in it, and no section before that has one: what taking back a new header leaves.
+    if (blocks.length === 0 && type === "default" && !marked && !ctx.bandRefs?.has(kind + type)) return;
     const id = addBand(blocks, kind, s, !!marked);
     // One that is the previous section's is left out: Word calls it "linked to previous",
     // and would make a copy of a part that is named twice.
@@ -1937,6 +2079,9 @@ export function sectPrXml(
     c.push(numbers);
   }
   c.push(...carried);
+  // Word counts them i, ii, iii if the section doesn't say it: it reads no format in the settings.
+  // A file that came without one keeps its look.
+  if (ctx.ownEndnotes && !carried.some((x) => x.startsWith("<w:endnotePr"))) c.push(el("w:endnotePr", undefined, el("w:numFmt", { "w:val": "decimal" })));
   if (s.lineNumbering) c.push(lnNumTypeXml(s.lineNumbering));
   // A non-body sectPr (on a paragraph) always carries its break type. The body
   // sectPr omits w:type for the default (nextPage) but emits an even/odd parity

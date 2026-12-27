@@ -9,7 +9,6 @@ import type { AnchorRect } from "./floatingBarPosition";
 export interface ReviewCaretInfo {
   kind: "comment" | "suggestion";
   id: string;
-  resolved?: boolean;
 }
 
 export interface ReviewContextToolbarActions {
@@ -17,7 +16,7 @@ export interface ReviewContextToolbarActions {
   reject(id: string): void;
   /** Scroll to / select the thread so the user can read + reply in the panel. */
   open(id: string): void;
-  resolve(id: string, resolved: boolean): void;
+  resolve(id: string): void;
 }
 
 export interface ReviewContextToolbarDeps {
@@ -53,9 +52,7 @@ export function createReviewContextToolbar(deps: ReviewContextToolbarDeps): Cont
   const rejectBtn = button("Reject", "Reject this change", "danger", () => deps.actions.reject(current!.id));
   // Comment actions.
   const replyBtn = button("Open", "Go to this comment thread", "", () => deps.actions.open(current!.id));
-  const resolveBtn = button("Resolve", "Resolve this comment", "", () =>
-    deps.actions.resolve(current!.id, !current!.resolved),
-  );
+  const resolveBtn = button("Resolve", "Resolve this comment", "", () => deps.actions.resolve(current!.id));
 
   const setVisible = (b: HTMLButtonElement, on: boolean): void => {
     b.style.display = on ? "" : "none";
@@ -75,7 +72,6 @@ export function createReviewContextToolbar(deps: ReviewContextToolbarDeps): Cont
       setVisible(rejectBtn, isSuggestion);
       setVisible(replyBtn, !isSuggestion);
       setVisible(resolveBtn, !isSuggestion);
-      resolveBtn.textContent = current?.resolved ? "Reopen" : "Resolve";
       fb.place(anchor, viewport);
     },
     hide: () => fb.hide(),

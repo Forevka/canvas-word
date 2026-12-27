@@ -12,6 +12,27 @@ const COLORS: Record<NoticeKind, { bar: string; icon: string }> = {
 
 let host: HTMLDivElement | undefined;
 
+/** What closes the messages that no editor in particular has shown. */
+const ofNobody = new Set<() => void>();
+let gone = 0;
+/** How many editors were destroyed so far: what one of them asked for needs no message any more. */
+export const editorsGone = (): number => gone;
+
+/** `showNotice` for one editor: its messages go when it does, and it shows no more after that.
+ *  Only what somebody wrote and is nowhere else stays, or comes even then. */
+export function noticesOf(editor: AbortSignal): typeof showNotice {
+  const open = new Set<() => void>();
+  editor.addEventListener("abort", () => {
+    gone++;
+    for (const close of [...open, ...ofNobody]) close();
+  }, { once: true });
+  const unsaved = new Set<() => void>();
+  return (...args) => {
+    if (typeof args[3] === "string") return show(unsaved, ...args);
+    return editor.aborted ? () => {} : show(open, ...args);
+  };
+}
+
 function ensureHost(): HTMLDivElement {
   if (host && host.isConnected) return host;
   host = document.createElement("div");
@@ -35,7 +56,11 @@ function ensureHost(): HTMLDivElement {
  *  to copy it and to close the toast, which a click elsewhere doesn't do then. The first
  *  of the two calls `onSettled`. Or it is what can be done about it, by the labels of the buttons.
  *  Returns a dismiss function. */
-export function showNotice(message: string, kind: NoticeKind = "warning", timeoutMs = 8000, keep?: string | Record<string, () => void>, onSettled?: () => void): () => void {
+export function showNotice(message: string, kind?: NoticeKind, timeoutMs?: number, keep?: string | Record<string, () => void>, onSettled?: () => void): () => void {
+  return show(ofNobody, message, kind, timeoutMs, keep, onSettled);
+}
+
+function show(open: Set<() => void>, message: string, kind: NoticeKind = "warning", timeoutMs = 8000, keep?: string | Record<string, () => void>, onSettled?: () => void): () => void {
   const c = COLORS[kind];
   const card = document.createElement("div");
   Object.assign(card.style, {
@@ -68,16 +93,17 @@ export function showNotice(message: string, kind: NoticeKind = "warning", timeou
   card.append(icon, text);
   ensureHost().appendChild(card);
 
-  let removed = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const dismiss = (): void => {
-    if (removed) return;
-    removed = true;
+    if (!open.delete(dismiss)) return;
+    clearTimeout(timer);
     card.remove();
     if (host && host.childElementCount === 0) {
       host.remove();
       host = undefined;
     }
   };
+  open.add(dismiss);
   if (keep === undefined) card.addEventListener("click", dismiss);
   else if (typeof keep === "string") text.append(...keptText(keep, () => (onSettled?.(), dismiss()), onSettled));
   else {
@@ -86,7 +112,7 @@ export function showNotice(message: string, kind: NoticeKind = "warning", timeou
     row.append(...Object.entries(keep).map(([label, run]) => button(label, run)));
     text.append(row);
   }
-  if (timeoutMs > 0) setTimeout(dismiss, timeoutMs);
+  if (timeoutMs > 0) timer = setTimeout(dismiss, timeoutMs);
   return dismiss;
 }
 

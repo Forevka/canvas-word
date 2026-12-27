@@ -96,8 +96,8 @@ pipeline above (no extra bundle, no `installMeasureHost()` dance).
 the original without them, `"accept"` the text with all of them, and `"keep"` writes them
 and the comments as Word's own. The toolbar's DOCX button keeps them in what it
 downloads; what `onSave` gets is up to `saveTracked`. A few can't be written:
-in generated tables of contents, and in paragraphs with content controls other than form fields,
-headers, footers, notes and text boxes, where they are saved as accepted. The export's `warnings`
+in generated tables of contents, headers, footers, notes and text boxes, nor changes in paragraphs
+with content controls other than form fields. Such changes are saved as accepted. The export's `warnings`
 say so, which `onSave` receives. A PDF shows the original:
 
 - **`exportDocx()` / `exportPdf()`** on the instance (and its `EditorHandle`) each
@@ -179,6 +179,9 @@ Node-only dependency, so the browser worker never touches `fs`.
 - **Symbol/decorative fonts** (e.g. Symbol, Wingdings) fall back → `font-substituted`.
 - **Characters that a font lacks** come from its stand-ins, in the order of `standInsFor` in `fonts/clones.ts`. The canvas gets
   the same list, so lines break alike. What no font has is drawn as □ → `character-missing`, whose `detail` lists the characters.
+- **Pictures in a PDF** are PNGs and JPEGs. In the browser, others that it can show (GIF, WebP, AVIF, BMP) are made into
+  those first, a moving one as its first picture. Node has nothing that reads them. A picture that can't be drawn is a box
+  → `image-format-unsupported`; one whose bytes aren't there → `image-unresolved`. The editor says so before the file is saved or printed.
 - **Letter spacing of joined letters** (Arabic) and of letters with marks: the letters are not moved apart; the text is
   stretched to the width that the spacing gives it.
 - **Watermarks** are written as Word's own, into every header (one is added where there is none), so "Remove Watermark"

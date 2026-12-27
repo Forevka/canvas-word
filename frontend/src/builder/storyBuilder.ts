@@ -111,6 +111,9 @@ export interface CaptionOptions {
   chapterLevel?: number;
   /** A name for the label and number, for .crossReference(name) to show: "Figure 1". */
   bookmark?: string;
+  /** The text after the number is a placeholder: one click selects it, without the number, and
+   *  typing replaces it. */
+  placeholder?: boolean;
 }
 
 export class StoryBuilder {
@@ -279,7 +282,10 @@ export class StoryBuilder {
     p.field(captionNumberSpec(label, opts.chapterLevel));
     this.nameNumber(opts.bookmark, block);
     const after = captionTextAfterNumber(text);
-    if (after) p.text(after);
+    if (after && opts.placeholder && text.trim()) {
+      const prompt = text.trim();
+      p.text(after.slice(0, after.length - prompt.length)).contentControl({ type: "richText", placeholder: true }, prompt, { color: "#767676" });
+    } else if (after) p.text(after);
     if (opts.above) p.keepWithNext();
     if (object?.kind === "image" || object?.kind === "shape" || object?.kind === "equation") p.align(object.align ?? (object.kind === "equation" ? "center" : "left"));
     return this;

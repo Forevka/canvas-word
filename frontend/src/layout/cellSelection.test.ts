@@ -110,6 +110,41 @@ describe("hitTest inside table cells", () => {
     const pos = hitTest(tree, page, x, y);
     expect(pos?.blockId).toBe(expectedBlockId);
   });
+
+  it("takes no click below the table for lines that a row of exact height cuts off", () => {
+    const long: TableCell = { id: fresh(), blocks: ["one", "two", "three", "four", "five", "six"].map(para) };
+    const t = table([[long, cell("beside")]]);
+    t.rows[0]!.props = { height: { value: 30, rule: "exact" } };
+    const [below, after] = [para("below"), para("after")];
+    const tree = layout(doc([t, below, after]));
+    const { page, pb } = placedTable(tree, "tbl");
+    const row = pb.table!.rows[0]!;
+    const at = (x: number, y: number): string | undefined => hitTest(tree, page, x, y)?.blockId;
+    const placed = (id: string): PlacedBlock => tree.pages[page]!.blocks.find((b) => b.blockId === id)!;
+    const x = row.cells[0]!.x + 10;
+    expect(row.height).toBeCloseTo(30);
+    expect(at(x, row.y + 5)).toBe(long.blocks[0]!.id);
+    expect(at(x, row.y + 28)).toBe(long.blocks[1]!.id);
+    for (const p of [below, after]) expect(at(x, placed(p.id).y + 5)).toBe(p.id);
+    expect(at(x, placed(after.id).y + 300)).toBe(after.id);
+
+    // With nothing below it, the last line that is seen.
+    const alone = layout(doc([t]));
+    expect(hitTest(alone, page, x, row.y + 200)?.blockId).not.toBe(long.blocks[5]!.id);
+  });
+
+  it("still finds the lines of a row that goes on on the next page", () => {
+    const long: TableCell = { id: fresh(), blocks: Array.from({ length: 80 }, (_, i) => para(`line ${i}`)) };
+    const below = para("below");
+    const tree = layout(doc([table([[long, cell("beside")]]), below]));
+    expect(tree.pages.length).toBe(2);
+    for (const pg of tree.pages) {
+      const c = pg.blocks.find((b) => b.table)!.table!.rows[0]!.cells[0]!;
+      for (const b of c.blocks) expect(hitTest(tree, pg.index, b.x + 5, b.y + 5)?.blockId).toBe(b.blockId);
+    }
+    const last = tree.pages[1]!.blocks.find((b) => b.blockId === below.id)!;
+    expect(hitTest(tree, 1, last.x + 5, last.y + 5)?.blockId).toBe(below.id);
+  });
 });
 
 describe("cellRangeRects", () => {

@@ -31,7 +31,7 @@ import type {
   TableBlock,
   TableCell,
 } from "@cw/shared";
-import { citationItems, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, isBibliography, resolveStyle, soundDocument, WORD_COMPAT } from "@cw/shared";
+import { citationItems, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, isBibliography, madeWithoutLines, resolveStyle, soundDocument, WORD_COMPAT } from "@cw/shared";
 import { lit } from "./lit";
 
 /** A model field the emitted code could not reproduce through the fluent API.
@@ -130,7 +130,7 @@ class LineWriter {
 
 /** Character fields we route through dedicated builder plumbing (registries) or
  *  cannot express — everything else is a plain patch field passed to .text(). */
-const RUN_REGISTRY_FIELDS = ["footnoteRef", "endnoteRef", "fieldId", "sdtPath"] as const;
+const RUN_REGISTRY_FIELDS = ["footnoteRef", "endnoteRef", "noteMark", "fieldId", "sdtPath"] as const;
 
 /** Build the `.text()` patch for a run: its CharStyle delta against `baseChar`,
  *  minus registry-backed markers (reported separately). Returns the patch plus
@@ -502,6 +502,8 @@ class Emitter {
     if (table.colFractions !== undefined) opts.colFractions = table.colFractions;
     if (table.widthMode !== undefined && table.widthMode !== "fixed") opts.widthMode = table.widthMode;
     if (table.defaultBorders !== undefined) opts.borders = table.defaultBorders;
+    // A table from a Word file that has no lines: the builder draws a grid where nothing is said.
+    else if (table.styleId === undefined && !madeWithoutLines(table) && table.rows.some((r) => r.cells.some((c) => c.borders === undefined))) opts.borders = {};
     if (table.defaultShading !== undefined) opts.shading = table.defaultShading;
     if (table.defaultCellMargin !== undefined) opts.cellMargin = table.defaultCellMargin;
     if (table.indentPx !== undefined && table.indentPx !== 0) opts.indent = table.indentPx;

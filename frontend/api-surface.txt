@@ -190,6 +190,7 @@
 . interface EditorHandle.exportDocx
 . interface EditorHandle.exportPdf
 . interface EditorHandle.exportText
+. interface EditorHandle.focus
 . interface EditorHandle.getDocId
 . interface EditorHandle.getDocument
 . interface EditorHandle.getKnownUsers
@@ -209,6 +210,7 @@
 . interface EditorHandle.setCustomBlockData
 . interface EditorHandle.setDecorations
 . interface EditorHandle.setDocument
+. interface EditorHandle.setDocumentTitle
 . interface EditorHandle.setFeatures
 . interface EditorHandle.setKnownUsers
 . interface EditorHandle.setMode
@@ -309,6 +311,7 @@
 . interface RibbonActionContext.exportDocx
 . interface RibbonActionContext.exportPdf
 . interface RibbonActionContext.exportText
+. interface RibbonActionContext.focus
 . interface RibbonActionContext.getDocId
 . interface RibbonActionContext.getDocument
 . interface RibbonActionContext.getKnownUsers
@@ -329,6 +332,7 @@
 . interface RibbonActionContext.setCustomBlockData
 . interface RibbonActionContext.setDecorations
 . interface RibbonActionContext.setDocument
+. interface RibbonActionContext.setDocumentTitle
 . interface RibbonActionContext.setFeatures
 . interface RibbonActionContext.setKnownUsers
 . interface RibbonActionContext.setMode
@@ -456,6 +460,7 @@
 . class WordCanvas.exportDocx
 . class WordCanvas.exportPdf
 . class WordCanvas.exportText
+. class WordCanvas.focus
 . class WordCanvas.getDocId
 . class WordCanvas.getKnownUsers
 . class WordCanvas.getMode
@@ -472,6 +477,7 @@
 . class WordCanvas.replyToComment
 . class WordCanvas.resolveThread
 . class WordCanvas.setDocument
+. class WordCanvas.setDocumentTitle
 . class WordCanvas.setFeatures
 . class WordCanvas.setKnownUsers
 . class WordCanvas.setMode
@@ -566,6 +572,7 @@
 ./builder interface CaptionOptions.above?
 ./builder interface CaptionOptions.bookmark?
 ./builder interface CaptionOptions.chapterLevel?
+./builder interface CaptionOptions.placeholder?
 ./builder type CellContent
 ./builder type CellOptions
 ./builder interface CellSpec
@@ -611,6 +618,7 @@
 ./builder interface CharStyle.letterSpacingPx?
 ./builder interface CharStyle.link?
 ./builder interface CharStyle.noProof?
+./builder interface CharStyle.noteMark?
 ./builder interface CharStyle.outline?
 ./builder interface CharStyle.positionPx?
 ./builder interface CharStyle.rtl?
@@ -918,6 +926,7 @@
 ./builder interface SdtProps.lockContent?
 ./builder interface SdtProps.lockControl?
 ./builder interface SdtProps.placeholder?
+./builder interface SdtProps.prompt?
 ./builder interface SdtProps.tag?
 ./builder interface SdtProps.type
 ./builder type SdtType
@@ -1167,6 +1176,7 @@
 ./query interface CharStyle.letterSpacingPx?
 ./query interface CharStyle.link?
 ./query interface CharStyle.noProof?
+./query interface CharStyle.noteMark?
 ./query interface CharStyle.outline?
 ./query interface CharStyle.positionPx?
 ./query interface CharStyle.rtl?
@@ -1424,6 +1434,7 @@
 ./query interface SdtProps.lockContent?
 ./query interface SdtProps.lockControl?
 ./query interface SdtProps.placeholder?
+./query interface SdtProps.prompt?
 ./query interface SdtProps.tag?
 ./query interface SdtProps.type
 ./query type SdtType

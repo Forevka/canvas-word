@@ -232,15 +232,12 @@ function drawDocument(pdf: PDFKit.PDFDocument, doc: Document, tree: LayoutTree, 
 
     if (page.watermark) paintWatermark(ctx, page.watermark);
 
+    // Word has headers and footers under the text of the page.
+    for (const b of [...(page.header ?? []), ...(page.footer ?? [])]) paintBlock(ctx, b);
+
     for (const block of page.blocks) paintBlock(ctx, block);
 
     // column separator rules (w:cols/@w:sep).
-    if (page.columnSeparatorsX) {
-      pdf.undash().lineWidth(1).strokeColor(COLUMN_SEPARATOR_COLOR);
-      for (const x of page.columnSeparatorsX) {
-        pdf.moveTo(x + 0.5, page.contentTopPx).lineTo(x + 0.5, page.contentBottomPx).stroke();
-      }
-    }
     for (const rule of page.columnRules ?? []) {
       pdf.undash().lineWidth(1).strokeColor(COLUMN_SEPARATOR_COLOR);
       pdf.moveTo(rule.x + 0.5, rule.top).lineTo(rule.x + 0.5, rule.bottom).stroke();
@@ -257,9 +254,6 @@ function drawDocument(pdf: PDFKit.PDFDocument, doc: Document, tree: LayoutTree, 
     }
 
     if (page.lineNumbers) paintLineNumbers(ctx, page.lineNumbers);
-
-    if (page.header) for (const b of page.header) paintBlock(ctx, b);
-    if (page.footer) for (const b of page.footer) paintBlock(ctx, b);
 
     pdf.restore();
   }

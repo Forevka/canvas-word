@@ -183,6 +183,8 @@ export interface EditorHandle {
   getShareLink(): string | null;
   /** The current selection/caret, or null when the editor isn't focused. */
   getSelection(): DocSelection | null;
+  /** Put the keyboard into the text: at the caret, or at the start if there is none yet. */
+  focus(): void;
   /** Insert plain text at the caret, replacing any selection. */
   insertText(text: string): void;
   // ---- review layer (track changes + comments) ----------------------------
@@ -191,6 +193,8 @@ export interface EditorHandle {
   getReview(): ReviewLayer;
   getKnownUsers(): UserInfo[];
   setKnownUsers(users: UserInfo[]): void;
+  /** The document has another name now. The next downloads get it. */
+  setDocumentTitle(title: string): void;
   /** Turn spellcheck on with another source, or off with null. */
   setSpellcheck(spellcheck: SpellcheckOptions | null): void;
   /** Leave other features out. Replaces what `features` or the last call said. */

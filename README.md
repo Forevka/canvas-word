@@ -368,10 +368,10 @@ vector PDF path.
 
 - Real IME tested via synthetic events only — needs a hands-on CJK keyboard pass.
 - A11y mirror is minimal (aria-label sync + live region).
-- Header rows repeat on continuation pages (`w:tblHeader`), except in a table
-  with a vertical merge. A rowSpan table taller than a page splits at a row
-  boundary, leaving the merged cell on the first page (one that fits whole moves
-  intact to the next page instead).
+- Header rows repeat on continuation pages (`w:tblHeader`), except when a merged
+  cell reaches from them into the rows below.
+- Footnotes in a section with columns are set across the page, and endnotes after
+  columns begin on a page of their own. Word sets both as wide as a column.
 - **Autofit table export is hint-based.** The writer emits
   `w:tblLayout="autofit"` and lets Word re-autofit from the `w:gridCol`
   snapshot rather than writing solved widths; a non-Word consumer may not
@@ -387,6 +387,9 @@ vector PDF path.
   (`cjk.fallbackFont` / `fonts`); each fallback is a single
   Regular face (no bold/italic outlines). DOCX export embeds no fonts: it keeps
   the document's own family names and relies on the reader (Word) having them.
+- A copied picture keeps its alignment, crop and rotation in another tab only while the
+  tab it was copied in is open, on the same site; otherwise it is pasted as other
+  programs see it.
 - **Math equations are a focused subset** — Presentation MathML, STIX Two Math
   typesetting, OMML round-trip (inline + display), MathML/LaTeX input (common
   command set, no AsciiMath). Stretchy delimiters use glyph size-scaling, not

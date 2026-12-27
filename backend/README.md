@@ -123,8 +123,8 @@ gets `document.session_ended` only. `PATCH /admin/webhooks/:id` changes them.
 | Event | When |
 |---|---|
 | `document.session_ended` | The last person left. With download links |
-| `comment.created` | A new thread |
-| `comment.replied` | A reply |
+| `comment.created` | A new thread. Not for a copy of one, pasted with its text |
+| `comment.replied` | A reply. It also opens a resolved thread again, without `comment.reopened` |
 | `comment.resolved`, `comment.reopened` | |
 | `comment.mention` | A new comment mentions somebody. Sent besides `comment.created` or `comment.replied` |
 | `suggestion.created` | Somebody made suggestions, and has stopped |

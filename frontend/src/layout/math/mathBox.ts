@@ -16,6 +16,8 @@ export interface PlacedGlyph {
   sizePx: number;
   italic: boolean;
   bold: boolean;
+  /** Drawn this many times as wide as the font has it: a tall bracket isn't a wide one. */
+  stretch?: number;
 }
 
 /** A filled rectangle (fraction/radical rule, bar). */

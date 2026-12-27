@@ -4,20 +4,19 @@
 // dash patterns — so a page in the PDF matches the canvas pixel-for-pixel (modulo
 // metric-clone glyph shapes). pdfkit shares y-down, top-left coords with canvas.
 
-import type { CellBorder } from "@cw/shared";
+import type { CellBorder, CharStyle } from "@cw/shared";
 import { DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { LineBox, Page, PlacedBlock, PlacedShape, PlacedTableCell, PlacedWatermark } from "../../layout/layoutTree";
 import type { MathBox } from "../../layout/math/mathBox";
 import { isHuge } from "../../media/imageSize";
 import { oldPicture } from "../../media/oldPictures";
-import { checkPng } from "./png";
-import { drawnFamily, MATH_FONT_FAMILY } from "../../fonts/clones";
+import { readPng, type Pixels } from "./png";
+import { drawnFamily, MATH_FONT_FAMILY, KERNED } from "../../fonts/clones";
 import { JOINED_SCRIPT, levelsFor, visualOrder } from "../../layout/bidi";
 import {
   cellBorderDash,
   cellBorderWidth,
   decorationThickness,
-  DEFAULT_GRID_COLOR,
   doubleBorderGap,
   IMAGE_PLACEHOLDER_COLOR,
   leaderDash,
@@ -36,6 +35,7 @@ import {
   underlineWavePoints,
   runVerticalShift,
   widthScale,
+  innerSpacingPx,
   doubleStrikeOffsets,
   bulletShapeFor,
   paraDecorBox,
@@ -146,6 +146,8 @@ function directions(text: string, level: number): { text: string; rtl: boolean }
  *  `spaced` is the letter spacing of the run and the width that the text was laid out with. */
 function drawText(ctx: PaintCtx, text: string, family: string, s: { bold?: boolean; italic?: boolean }, sizePx: number, color: string, x: number, baselineY: number, wordSpacing = 0, level = 0, spaced?: { px: number; width: number; hang: number }): void {
   const segments = (t: string) => ctx.textSegments?.(t, family, !!s.bold, !!s.italic) ?? [{ text: t, pdfkitName: ctx.font(family, !!s.bold, !!s.italic), widthAt: () => 0 }];
+  const kerned = family.endsWith(KERNED);
+  const width = (t: string): number => segments(t).reduce((w, seg) => w + seg.widthAt(sizePx), 0);
   // Tc is added after every glyph, and a mark that no letter has ready made is a glyph of its own.
   // Such text, and joined letters as on screen, is not spaced: its spaces are, and the whole is stretched.
   const stretched = !!spaced && (JOINED_SCRIPT.test(text) || /\p{M}/u.test(text.normalize("NFC")));
@@ -158,21 +160,24 @@ function drawText(ctx: PaintCtx, text: string, family: string, s: { bold?: boole
   const segs = directions(text, level).flatMap(({ text: t, rtl }) => {
     // A font that shifts a glyph makes pdfkit place the next one itself, without the letter spacing:
     // letters of a right-to-left script are placed one at a time.
-    const own = inColors(t).flatMap((piece) => {
+    const own = inColors(t).flatMap((piece, p, pieces) => {
       const words = wordSpacing ? piece.text.match(/[^ ]* |[^ ]+/g)! : [piece.text];
       const parts = spacing && RTL_CHAR.test(t) ? words.flatMap((w) => [...graphemes.segment(w)].map((g) => g.segment)) : words;
       return parts.flatMap((part, n) => {
-        // Kerning goes on across a space, and is in the width of the space only if the next letter is there.
-        const next = !rtl && part.endsWith(" ") ? /^[\p{L}\p{N}\p{P}]\p{M}*/u.exec(parts[n + 1] ?? "")?.[0] : undefined;
-        const both = next ? segments(part + next) : [];
-        // Counted here: a face without a non-breaking space draws an ordinary one, which isn't widened.
-        return (both.at(-1)?.text === next && next ? both.slice(0, -1) : segments(part)).map((seg, i, all) => ({ ...seg, rtl, color: piece.color ?? color, spaces: i === all.length - 1 && part.endsWith(" ") ? 1 : 0 }));
+        // Kerning goes on across a space, to the letter that follows here or after a tick.
+        const next = kerned && !rtl && /[ \u00a0]$/.test(part) ? /^[\p{L}\p{N}\p{P}]\p{M}*/u.exec(parts[n + 1] ?? pieces[p + 1]?.text ?? "")?.[0] : undefined;
+        const kern = next ? width(part + next) - width(part) - width(next) : 0;
+        return segments(part).map((seg, i, all) => {
+          const last = i === all.length - 1;
+          // Counted here: a face without a non-breaking space draws an ordinary one, which isn't widened.
+          return { ...seg, rtl, color: piece.color ?? color, spaces: last && part.endsWith(" ") ? 1 : 0, kern: last ? kern : 0 };
+        });
       });
     });
     return rtl ? own.reverse() : own;
   });
   if (stretched) {
-    const laid = segs.reduce((w, seg) => w + seg.widthAt(sizePx) + seg.spaces * wordSpacing, 0);
+    const laid = segs.reduce((w, seg) => w + seg.widthAt(sizePx) + seg.kern + seg.spaces * wordSpacing, 0);
     ctx.doc.save().scale(spaced!.width / (laid || spaced!.width), 1, { origin: [x, baselineY] });
   }
   for (const seg of segs) {
@@ -187,10 +192,12 @@ function drawText(ctx: PaintCtx, text: string, family: string, s: { bold?: boole
     // A ligature would get one spacing where its letters were given one each.
     const features = spacing ? { features: { liga: false, clig: false, dlig: false }, characterSpacing: spacing } : turns ? { features: [] } : {};
     ctx.doc.font(seg.pdfkitName).fontSize(sizePx).fillColor(seg.color).text(drawn, x, baselineY, { lineBreak: false, baseline: "alphabetic", ...(features as { characterSpacing?: number }) });
-    x += seg.widthAt(sizePx) + seg.spaces * wordSpacing + (spacing && spacing * countGraphemes(seg.text));
+    x += seg.widthAt(sizePx) + seg.kern + seg.spaces * wordSpacing + (spacing && spacing * countGraphemes(seg.text));
   }
   if (stretched) ctx.doc.restore();
 }
+
+const drawnSize = (s: CharStyle): number => (s.verticalAlign ? Math.round(s.fontSizePx * SUB_SUPER_SCALE) : s.fontSizePx);
 
 const firstFamily = (stack: string): string => (stack.split(",")[0] ?? "sans-serif").trim();
 
@@ -214,7 +221,7 @@ export function paintWatermark(ctx: PaintCtx, w: PlacedWatermark): void {
   } else if (w.src) {
     const bytes = ctx.image(w.src);
     try {
-      if (bytes) drawImage(doc, toBuffer(bytes), -w.width / 2, -w.height / 2, w.width, w.height);
+      if (bytes) drawImage(doc, bytes, -w.width / 2, -w.height / 2, w.width, w.height);
       else ctx.warn("image-unresolved", w.src);
     } catch {
       ctx.warn("image-format-unsupported", w.src);
@@ -252,7 +259,7 @@ export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
           doc.save();
           doc.rect(block.x, block.y, width, height).clip();
           try {
-            drawImage(doc, toBuffer(bytes), block.x - crop.left * fullW, block.y - crop.top * fullH, fullW, fullH);
+            drawImage(doc, bytes, block.x - crop.left * fullW, block.y - crop.top * fullH, fullW, fullH);
           } finally {
             // Always pop the clip, even if drawImage throws on an undecodable
             // image: otherwise the clip leaks and blanks the rest of the page
@@ -261,7 +268,7 @@ export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
             doc.restore();
           }
         } else {
-          drawImage(doc, toBuffer(bytes), block.x, block.y, width, height);
+          drawImage(doc, bytes, block.x, block.y, width, height);
         }
       } catch {
         ctx.warn("image-format-unsupported", block.image.src);
@@ -271,6 +278,7 @@ export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
         else placeholderBox(ctx, block.x, block.y, width, height);
       }
     } else {
+      ctx.warn("image-unresolved", block.image.src);
       placeholderBox(ctx, block.x, block.y, width, height);
     }
     if (rotation) doc.restore();
@@ -370,7 +378,7 @@ export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
     if (shape) {
       drawBulletShape(doc, shape, s.color as string);
     } else {
-      drawText(ctx, block.marker.text, drawnFamily(s), s, s.fontSizePx, s.color as string, block.marker.x, markerBaseline);
+      drawText(ctx, block.marker.text, drawnFamily(s), s, drawnSize(s), s.color as string, block.marker.x, markerBaseline + runVerticalShift(s)); // the number of a note is raised
     }
   }
 
@@ -444,7 +452,12 @@ function drawMathBoxPdf(ctx: PaintCtx, box: MathBox, originX: number, baselineY:
   const { doc } = ctx;
   const family = firstFamily(MATH_FONT_FAMILY);
   for (const r of box.rules) doc.rect(originX + r.x, baselineY + r.y, r.w, r.h).fill(color);
-  for (const g of box.glyphs) drawText(ctx, g.text, family, g, g.sizePx, color, originX + g.x, baselineY + g.y);
+  for (const g of box.glyphs) {
+    const [x, y] = [originX + g.x, baselineY + g.y];
+    if (g.stretch !== undefined) doc.save().scale(g.stretch, 1, { origin: [x, y] });
+    drawText(ctx, g.text, family, g, g.sizePx, color, x, y);
+    if (g.stretch !== undefined) doc.restore();
+  }
 }
 
 function paintLine(ctx: PaintCtx, block: PlacedBlock, line: LineBox, baselineY: number): void {
@@ -478,7 +491,7 @@ function paintLine(ctx: PaintCtx, block: PlacedBlock, line: LineBox, baselineY: 
     // sub/super shift + explicit w:position raise/lower, folded together.
     const vShift = runVerticalShift(s);
     // Sub/super are measured (and so must paint) at the scaled size.
-    const sizePx = s.verticalAlign ? Math.round(s.fontSizePx * SUB_SUPER_SCALE) : s.fontSizePx;
+    const sizePx = drawnSize(s);
 
     if (s.highlightColor) {
       doc.rect(x, block.y + line.y, frag.width, line.height).fill(s.highlightColor as string);
@@ -488,10 +501,10 @@ function paintLine(ctx: PaintCtx, block: PlacedBlock, line: LineBox, baselineY: 
     // Character width scaling (w:w): the fragment box already reserves the scaled
     // advance, so stretch the glyphs horizontally about the fragment's left edge.
     const wScale = widthScale(s);
-    const spaced = s.letterSpacingPx ? { px: s.letterSpacingPx, width: frag.width / wScale, hang: frag.hang ?? 0 } : undefined;
+    const spaced = s.letterSpacingPx ? { px: innerSpacingPx(s), width: frag.width / wScale, hang: frag.hang ?? 0 } : undefined;
 
     if (wScale !== 1) doc.save().scale(wScale, 1, { origin: [x, baselineY + vShift] });
-    drawText(ctx, frag.text, drawnFamily(s), s, sizePx, rp.color, x, baselineY + vShift, frag.wordSpacingPx ?? 0, frag.level, spaced);
+    drawText(ctx, frag.text, drawnFamily(s), s, sizePx, rp.color, x, baselineY + vShift, (frag.wordSpacingPx ?? 0) / wScale, frag.level, spaced);
     if (wScale !== 1) doc.restore();
 
     const th = decorationThickness(s.fontSizePx);
@@ -686,20 +699,39 @@ interface OpenableImageDoc {
 /** Draw an image, correcting pdfkit's JPEG colorspace bug: its parser reads the
  *  first component's *id* (1) instead of the component *count* (3/4), tagging
  *  every standard color JPEG as DeviceGray (renders grayed/garbled). We parse the
- *  real count and override colorSpace on the opened image before placing it. PNGs
- *  go straight through pdfkit. */
-function drawImage(doc: PDFKit.PDFDocument, buf: Buffer, x: number, y: number, w: number, h: number): void {
-  // pdfkit takes a PNG with transparency (colour type 4 or 6) or interlacing apart, with twice the bytes.
-  if (isHuge(buf, buf[0] === 0x89 && (buf[25]! >= 4 || buf[28]) ? 8 : 4)) throw new Error("too many pixels");
-  if (buf[0] === 0x89) checkPng(buf);
+ *  real count and override colorSpace on the opened image before placing it. Plain
+ *  PNGs go straight through pdfkit. */
+function drawImage(doc: PDFKit.PDFDocument, bytes: Uint8Array, x: number, y: number, w: number, h: number): void {
+  let known = opened.get(doc);
+  if (!known) opened.set(doc, (known = new Map()));
+  let picture = known.get(bytes);
+  if (!picture) known.set(bytes, (picture = openPicture(doc, toBuffer(bytes))));
+  doc.image(picture as unknown as Buffer, x, y, { width: w, height: h });
+}
+
+/** The pictures that a PDF has already: a logo in the header is in the file once, not once for each page. */
+const opened = new WeakMap<PDFKit.PDFDocument, Map<Uint8Array, object>>();
+
+function openPicture(doc: PDFKit.PDFDocument, buf: Buffer): object {
+  if (isHuge(buf)) throw new Error("too many pixels");
+  const pixels = buf[0] === 0x89 ? readPng(buf) : undefined;
+  if (pixels) return pictureOf(doc, pixels);
+  const img = (doc as unknown as OpenableImageDoc).openImage(buf);
   const cs = jpegColorSpace(buf);
-  if (cs) {
-    const img = (doc as unknown as OpenableImageDoc).openImage(buf);
-    img.colorSpace = cs;
-    doc.image(img as unknown as Buffer, x, y, { width: w, height: h });
-  } else {
-    doc.image(buf, x, y, { width: w, height: h });
-  }
+  if (cs) img.colorSpace = cs;
+  return img;
+}
+
+/** What pdfkit makes of a file itself, from pixels: with transparency, that is a picture of its own. */
+function pictureOf(doc: PDFKit.PDFDocument, { width, height, channels, colours, alpha }: Pixels): object {
+  const picture = (bytes: Uint8Array, more: object): PDFKit.PDFKitReference => {
+    const ref = doc.ref({ Type: "XObject", Subtype: "Image", Width: width, Height: height, BitsPerComponent: 8, ...more });
+    ref.end(toBuffer(bytes));
+    return ref;
+  };
+  const mask = alpha && picture(alpha, { ColorSpace: "DeviceGray" });
+  const obj = picture(colours, { ColorSpace: channels === 3 ? "DeviceRGB" : "DeviceGray", ...(mask ? { SMask: mask } : {}) });
+  return { label: `I${++(doc as unknown as { _imageCount: number })._imageCount}`, width, height, obj };
 }
 
 /** Real JPEG colorspace from the SOF component count (DeviceGray/RGB/CMYK), or
@@ -725,14 +757,9 @@ function jpegColorSpace(b: Uint8Array): string | undefined {
 }
 
 function paintCellBorders(ctx: PaintCtx, cell: PlacedTableCell): void {
-  const { doc } = ctx;
   const { x, y, width: w, height: h } = cell;
-  if (cell.borders === undefined) {
-    doc.undash().lineWidth(1).strokeColor(DEFAULT_GRID_COLOR);
-    doc.rect(x + 0.5, y + 0.5, w, h).stroke();
-    return;
-  }
   const b = cell.borders;
+  if (b === undefined) return; // no lines: the helping grid of the screen isn't printed
   strokeCellEdge(ctx, b.top, x, y, x + w, y, 0, 1);
   strokeCellEdge(ctx, b.bottom, x, y + h, x + w, y + h, 0, -1);
   strokeCellEdge(ctx, b.left, x, y, x, y + h, 1, 0);
