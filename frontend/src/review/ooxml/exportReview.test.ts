@@ -639,6 +639,27 @@ describe("tracked changes for Word", () => {
     expect(again.review.suggestions).toEqual([]);
   });
 
+  // Somebody deletes a word, and later the sentence around it: both suggestions stay.
+  it.each<[string, [number, number][]]>([
+    ["one in the other", [[3, 5], [0, 10]]], ["half over each other", [[2, 6], [4, 10], [0, 3]]], ["side by side", [[0, 4], [4, 10]]], ["three, two of them the same", [[0, 10], [5, 6], [5, 6]]], ["apart", [[0, 3], [8, 10]]],
+  ])("take out what was deleted twice only once, and all of it: %s", async (_what, ranges) => {
+    const sdt = `<w:sdt><w:sdtPr/><w:sdtContent>${r("field")}</w:sdtContent></w:sdt>`;
+    const { doc } = open(makeDocx({
+      "[Content_Types].xml": CONTENT_TYPES_XML,
+      "word/document.xml": documentXml(p(r("abcdefghij tail ") + sdt) + '<w:sectPr><w:headerReference w:type="default" r:id="rId1"/></w:sectPr>').replace("<w:document ", '<w:document xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '),
+      "word/header1.xml": headerPartXml(p(r("abcdefghij tail"))),
+      "word/_rels/document.xml.rels": relsXml([{ id: "rId1", type: REL_TYPES.header, target: "header1.xml" }]),
+    }));
+    const [line, header] = [doc.blocks[0] as Paragraph, doc.section.header![0] as Paragraph];
+    const review = emptyReview("d");
+    review.suggestions = [line, header].flatMap((b, i) => ranges.map(([from, to], j) => ({
+      id: `${i}-${j}`, kind: "delete" as const, anchor: { start: { blockId: b.id, offset: from }, end: { blockId: b.id, offset: to } }, author: { id: "a", firstName: "Ann", lastName: "" }, createdAt: j * 100_000,
+    })));
+    const again = open((await save({ doc, review })).bytes);
+    const left = [..."abcdefghij"].filter((_, i) => !ranges.some(([from, to]) => i >= from && i < to)).join("");
+    expect([again.doc.blocks[0], again.doc.section.header![0]].map((b) => textOfRuns((b as Paragraph).runs))).toEqual([`${left} tail field`, `${left} tail`]);
+  });
+
   it("are left out as before if there are none, or for a PDF", async () => {
     const doc = sampleDoc();
     const files = Object.keys(unzipSync((await runExport(doc, "docx", {}, undefined, undefined, emptyReview("d"))).bytes));
