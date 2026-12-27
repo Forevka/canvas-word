@@ -57,7 +57,7 @@ import {
   soundReviewOp,
 } from "@cw/shared";
 import type { ReviewOpEnvelope } from "../index";
-import { endPast, type PeerSelection } from "./caret";
+import { endOfTyped, endPast, type PeerSelection } from "./caret";
 import { rightsIn, type DocumentRights, type DocumentRole } from "./collab";
 import { opsOf, pastOthers, placeEdits, undoing, type Edit } from "./edits";
 import { lostText, takesParagraphs } from "./lostText";
@@ -66,8 +66,9 @@ export interface SyncEditor {
   /** The document as shown: every local edit applied. */
   getDocument(): Document;
   /** Show `next`, which differs by a collaborator's change. `via` is that change in
-   *  terms of the current document, for moving carets and anchors along. */
-  applyRemote(next: Document, via: Op[], ownEnd?: DocPosition | null, by?: string): void;
+   *  terms of the current document, for moving carets and anchors along. `typedNow`: where in
+   *  `next` ends what was typed and isn't saved yet. */
+  applyRemote(next: Document, via: Op[], ownEnd?: DocPosition | null, by?: string, typedNow?: DocPosition | null): void;
   /** Replace the review overlay with the server's. */
   seedReview(layer: ReviewLayer): void;
   /** Apply a review op (suggestion/comment) from a collaborator. */
@@ -813,7 +814,8 @@ export class SyncClient {
   private show(via: Op[], by?: string): void {
     const ownEnd = this.typed?.end ?? null;
     this.typedPast(via);
-    this.opts.editor.applyRemote(applyOps(this.confirmed, this.pendingOps()), via, ownEnd, by);
+    const pending = this.pendingOps();
+    this.opts.editor.applyRemote(applyOps(this.confirmed, pending), via, ownEnd, by, via.some((op) => op.type === "setDocument") ? endOfTyped(pending) : null);
   }
 
   /** With nothing pending the visible document is the confirmed one; use the same

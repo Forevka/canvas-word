@@ -1190,6 +1190,25 @@ describe("an earlier version that is restored while we are away", () => {
     return { text: () => textOfRuns((shown.blocks[0] as Paragraph).runs), refused, reloaded: () => loads - before };
   };
 
+  it("says where the word ends that we are typing, wherever it is now", async () => {
+    let shown = says("abc def");
+    let end: unknown;
+    start({ startVersion: 1, startDocument: shown }, {
+      getDocument: () => shown,
+      applyRemote: (next, _via, _ownEnd, _by, typedNow) => ((shown = next), (end = typedNow)),
+    });
+    const ws = await admit({ head: 1 });
+    for (const op of [inserted(4, "f"), inserted(5, "o")]) {
+      shown = applyEdit(shown, op).doc;
+      client.localEdit([op]);
+    }
+    ws.deliver({ type: "change", change: { ...remote(1), siteId: "server", ops: [{ type: "setDocument", doc: says("LONG WORDS abc def"), replaced: ["p"] }] } });
+    await tick();
+    const text = textOfRuns((shown.blocks[0] as Paragraph).runs);
+    expect(text.replace("fo", "")).toBe("LONG WORDS abc def");
+    expect(end).toEqual({ blockId: "p", offset: text.indexOf("fo") + 2 });
+  });
+
   it("keeps its suggestions and their text, though we rejected one, and tells us", async () => {
     const { text, refused, reloaded } = await away([{ type: "deleteRange", blockId: "p", start: 11, end: 15 }], [{ type: "removeSuggestion", id: "new" }]);
     expect(text()).toBe("The NEW end");

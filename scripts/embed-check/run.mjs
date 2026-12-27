@@ -1286,6 +1286,47 @@ try {
     await page.evaluate(() => b.destroy());
   });
 
+  await step("cells stay selected while somebody else types", async () => {
+    await page.evaluate(async () => {
+      window.b = new WordCanvas({ container: document.getElementById("b") });
+      window.h = await b.whenReady();
+    });
+    await page.locator("#b").getByLabel("Document editor").focus();
+    await page.keyboard.press("Control+Home");
+    await page.evaluate(() => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/html", "<table><tr><td>Set</td><td>Words</td></tr><tr><td>Products</td><td>200</td></tr></table>");
+      document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    });
+    const cells = () => page.evaluate(() => h.getDocument().blocks.find((x) => x.kind === "table")?.rows.map((r) => r.cells.map((c) => c.blocks.map((x) => x.runs.map((y) => y.text).join("")).join("/"))));
+    assert.deepEqual(await cells(), [["Set", "Words"], ["Products", "200"]]);
+    /** The middle of a cell of the second row. */
+    const middle = (i) => page.evaluate((i) => {
+      const { id: blockId, runs } = h.getDocument().blocks.find((x) => x.kind === "table").rows[1].cells[i].blocks[0];
+      __cw.editor.setSelection({ anchor: { blockId, offset: 0 }, focus: { blockId, offset: runs[0].text.length } });
+      const r = __cw.editor.getSelectionAnchorRect();
+      return [r.left + r.width / 2, r.top + r.height / 2];
+    }, i);
+    const [to, from] = [await middle(1), await middle(0)];
+    await page.mouse.move(...from);
+    await page.mouse.down();
+    await page.mouse.move(...to, { steps: 5 });
+    await page.mouse.up();
+    const selected = () => page.evaluate(() => JSON.stringify(__cw.editor.getCellSelectionRect()));
+    const before = await selected();
+    assert.notEqual(before, "null");
+    await page.evaluate(() => {
+      const doc = h.getDocument();
+      const blocks = doc.blocks.map((x, i) => (i === doc.blocks.findLastIndex((y) => y.kind === "paragraph") ? { ...x, runs: [{ ...x.runs[0], text: `${x.runs[0].text}!` }, ...x.runs.slice(1)] } : x));
+      const { id: blockId, runs } = doc.blocks.findLast((y) => y.kind === "paragraph");
+      __cw.editor.applyRemote({ ...doc, blocks }, [{ type: "insertText", at: { blockId, offset: runs[0].text.length }, text: "!", style: runs[0].style }]);
+    });
+    assert.equal(await selected(), before);
+    await page.keyboard.press("Delete");
+    assert.deepEqual(await cells(), [["Set", "Words"], ["", ""]]);
+    await page.evaluate(() => b.destroy());
+  });
+
   await step("the box of a comment comes with a click, and is gone while somebody types", async () => {
     await page.evaluate(async () => {
       window.b = new WordCanvas({ container: document.getElementById("b") });

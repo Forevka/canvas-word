@@ -211,7 +211,7 @@ import { mathToPlainText } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import { type CellSelection, type Command, type EditMode, type EditorState, type Transaction } from "./editor/state";
 import { UndoManager, type UndoEntry } from "./editor/undo";
-import { endPast, peersPast, selectionPast, type PeerSelection } from "./sync/caret";
+import { cellsIn, endPast, peersPast, selectionIn, selectionPast, type PeerSelection } from "./sync/caret";
 import { ChangeRecorder, type ChangeSink } from "./sync/changeRecorder";
 import type { Change, ChangeOrigin } from "@cw/shared";
 import {
@@ -560,8 +560,9 @@ export interface Editor {
    *  `via` is that edit as ops on the current document, for moving the caret, comments
    *  and undo history along. Not recorded, and not undoable here. `ownEnd`: where what this user
    *  typed last ends, before it. A caret there stays in front of what others put right there. `by`:
-   *  the peer whose edit it is. */
-  applyRemote(next: Document, via: Op[], ownEnd?: DocPosition | null, by?: string): void;
+   *  the peer whose edit it is. `typedNow`: where that ends in `next`, if a version was restored
+   *  while some of it wasn't saved. */
+  applyRemote(next: Document, via: Op[], ownEnd?: DocPosition | null, by?: string, typedNow?: DocPosition | null): void;
   /** A version was restored for this user, and nothing has changed since. `takeBack` undoes
    *  that (see UndoEntry). */
   restored(takeBack: (changed: boolean) => void): void;
@@ -1518,7 +1519,7 @@ export function createEditor(
     putBlank();
     paint.setBandEditMode(next?.band ?? null);
     if (changingBand || doc !== was) relayout(); // the edited band switches between raw and substituted text
-    selection = !changingBand ? fitSelection(selection) : next ? null : savedBodySelection;
+    selection = !changingBand ? fitSelection(selection) : next ? null : fitSelection(savedBodySelection);
     refreshSelectionVisuals();
     mirror.sync(state());
     if (!next || !blank) return;
@@ -2457,12 +2458,12 @@ export function createEditor(
   // pass, so per-frame we relayout + repaint + reposition the caret/frame but
   // DEFER the heavy, drag-irrelevant work (search re-run, peer-caret and
   // review-overlay re-measurement) to that final commit.
-  const afterMutation = (selectionAfter: DocSelection | null, transient = false, isRemote = false): void => {
+  const afterMutation = (selectionAfter: DocSelection | null, transient = false, isRemote = false, cells: CellSelection | null = null): void => {
     const prevSelection = selection;
     relayout();
     selection = selectionAfter;
     if (selection && selectedObject && !transient) selectObject(null); // a caret replaces the object selection
-    cellSelection = null; // grid coords are invalidated by any structural change
+    cellSelection = cells; // the ones from before are invalidated by any structural change
     refreshSelectionVisuals();
     refreshObjectFrame(); // images move/resize with reflow; frame follows
     refreshMultiSelectOverlay(); // co-selected outlines follow the reflow too
@@ -2711,11 +2712,14 @@ export function createEditor(
     followCaret();
   };
 
-  const applyRemote = (next: Document, via: Op[], ownEnd: DocPosition | null = null, by?: string): void => {
+  const applyRemote = (next: Document, via: Op[], ownEnd: DocPosition | null = null, by?: string, typedNow: DocPosition | null = null): void => {
     takeBlank();
     const before = doc;
     let sel = selection;
     const backwards = sel !== null && comparePositions(tree, sel.anchor, sel.focus, scope()) > 0;
+    const typing = sel !== null && ownEnd !== null && isCollapsed(sel) && sel.focus.blockId === ownEnd.blockId && sel.focus.offset === ownEnd.offset;
+    let inBody = activeStory && savedBodySelection; // where one goes back to from a header
+    const bodyBackwards = inBody !== null && comparePositions(tree, inBody.anchor, inBody.focus) > 0;
     let at = doc;
     for (const op of via) {
       const res = tryApplyEdit(at, op);
@@ -2724,6 +2728,7 @@ export function createEditor(
       peersPast(remotePeers, res.mapPosition, by); // peers' carets travel with the remote edit too
       rebaseReviewLayer(res.mapPosition); // remote insert shifts everyone's pins
       if (sel) sel = selectionPast(sel, op, res.mapPosition, ownEnd, backwards);
+      if (inBody) inBody = selectionPast(inBody, op, res.mapPosition, null, bodyBackwards);
       if (ownEnd) ownEnd = endPast(ownEnd, op, res.mapPosition);
     }
     if (via.some((op) => op.type === "setDocument")) undoMgr.clear();
@@ -2738,10 +2743,23 @@ export function createEditor(
         recorder.record(applied, "command", sel, Date.now());
       }
     }
+    let restoredNow = false;
+    // An earlier version is there now: nothing says where its text was, but the text itself.
+    if (via.some((op) => op.type === "setDocument")) {
+      sel = selection && (typing && typedNow ? { anchor: typedNow, focus: typedNow } : (selectionIn(doc, before, selection) ?? selection));
+      if (inBody) inBody = selectionIn(doc, before, savedBodySelection!);
+      for (const peer of remotePeers.values()) if (peer.selection) peer.selection = selectionIn(doc, before, peer.selection);
+      if (activeShapeText && sel && locateParagraph(doc, sel.focus.blockId)?.kind !== "shape") activeShapeText = null;
+      restoredNow = true;
+    }
+    if (activeStory) savedBodySelection = inBody;
+    const cells = restoredNow ? null : cellSelection && cellsIn(doc, before, cellSelection);
+    if (cellSelection && !cells && sel) sel = { ...sel, anchor: sel.focus }; // only where the drag began
     const changed = doc !== before || via.length > 0;
     putBlank();
     if (via.length > 0) notifyReviewChanged();
-    if (changed) afterMutation(fitSelection(sel) ?? (sel && endOfStory()), false, true);
+    if (changed) afterMutation(fitSelection(sel) ?? (sel && endOfStory()), false, true, cells);
+    if (restoredNow && activeStory && sel && !selection) setStory(null); // the version has no such header
   };
 
   const restored = (takeBack: (changed: boolean) => void): void => {

@@ -962,7 +962,7 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
     // Whichever editor is showing the document: a change of rights rebuilds it.
     editor: {
       getDocument: () => editor.getDocument(),
-      applyRemote: (next, via, ownEnd, by) => editor.applyRemote(next, via, ownEnd, by),
+      applyRemote: (...args) => editor.applyRemote(...args),
       applyRemoteReviewOp: (op) => editor.applyRemoteReviewOp(op),
       seedReview: (layer) => editor.seedReview(layer),
       setPeerPresence: (siteId, user, selection) => editor.setPeerPresence(siteId, user, selection),

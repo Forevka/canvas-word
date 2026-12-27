@@ -506,12 +506,29 @@ try {
       const canvas = Object.assign(document.createElement("canvas"), { width: 200, height: 200 });
       canvas.getContext("2d")!.fillRect(0, 0, 200, 200);
       const png = await new Promise<Blob | null>((r) => canvas.toBlob(r));
-      await (window as any).editor.insertImage(new Uint8Array(await png!.arrayBuffer()), "image/png");
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(new File([png!], "a.png", { type: "image/png" }));
+      document.activeElement!.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
     });
     const hasPicture = (p: Page): Promise<boolean> => p.evaluate(async () => (await (window as any).editor.whenReady()).getDocument().blocks.some((b: any) => b.kind === "image"));
     await until("the picture", () => hasPicture(bob));
     const selected = (): Promise<boolean> => bob.evaluate(async () => (await (window as any).editor.getSelection()) !== null);
-    await clickText(bob); // it is there now, in the first line's place
+    const black = (): Promise<{ x: number; y: number } | null> => bob.evaluate(() => {
+      const page = [...document.querySelectorAll<HTMLCanvasElement>("#editor .cw-app > div canvas")].find((c) => c.getBoundingClientRect().height > 500)!;
+      const box = page.getBoundingClientRect();
+      const [w, h] = [page.width, page.height];
+      const { data } = page.getContext("2d")!.getImageData(0, 0, w, h);
+      const dark = (x: number, y: number): boolean => data[(y * w + x) * 4 + 3]! > 250 && data[(y * w + x) * 4]! < 5;
+      for (let y = 0; y < h - 60; y += 20) for (let x = 0; x < w - 60; x += 20) {
+        if ([0, 20, 40, 60].every((d) => dark(x + d, y) && dark(x, y + d) && dark(x + d, y + d))) return { x: box.x + ((x + 30) * box.width) / w, y: box.y + ((y + 30) * box.height) / h };
+      }
+      return null;
+    });
+    await clickText(bob);
+    assert.equal(await selected(), true);
+    let at: { x: number; y: number } | null = null;
+    await until("it to be painted", async () => (at = await black()) !== null);
+    await bob.mouse.click(at!.x, at!.y);
     assert.equal(await selected(), false);
     await bob.keyboard.press("Control+Alt+m");
     await bob.locator('[role="status"]', { hasText: "Select the text to comment on first" }).waitFor();
@@ -666,6 +683,40 @@ try {
     await notice.getByRole("button", { name: "Close" }).click();
     assert(!(await notice.isVisible()), "the message is still there");
     assert.equal(await text(page), before);
+    await page.context().close();
+  });
+
+  await step("who writes while a version is restored goes on at the same words, or at the nearest place", async () => {
+    const page = await open("cy", docId);
+    await ada.locator(".cw-versions button", { hasText: "Name this version" }).click();
+    await ada.locator(".cw-input-modal input").fill("While Cy writes");
+    await ada.locator(".cw-input-modal button", { hasText: "Save" }).click();
+    const row = ada.locator(".cw-versions-row", { hasText: "While Cy writes", hasNotText: "Before restoring" });
+    await row.waitFor();
+    const before = await text(ada);
+    const restore = async (): Promise<void> => {
+      await row.click();
+      await ada.locator(".cw-ver-modal button", { hasText: "Restore" }).click();
+      await ada.locator(".cw-ver-modal").waitFor({ state: "detached" });
+      await until("the old text", async () => (await text(ada)) === before && (await text(page)) === before);
+    };
+    await clickText(page);
+    await page.keyboard.press("Control+End");
+    for (let i = 0; i < 3; i++) await page.keyboard.press("ArrowLeft");
+    await page.keyboard.type("CY-BEFORE ");
+    await until("what they wrote", async () => (await text(ada)).includes("CY-BEFORE "));
+    await restore();
+    await page.keyboard.type("CY-AFTER ");
+    await until("the rest at the same words", async () => (await text(ada)) === `${before.slice(0, -3)}CY-AFTER ${before.slice(-3)}`);
+    await restore();
+    await page.keyboard.press("Control+End");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("A paragraph");
+    await until("the new paragraph", async () => (await text(ada)) === `${before}\nA paragraph`);
+    await restore();
+    await page.keyboard.type(" that goes on");
+    await until("the rest at the end of the one above", async () => (await text(ada)) === `${before} that goes on`);
+    await restore();
     await page.context().close();
   });
 

@@ -396,6 +396,14 @@ This version is for people who write long and shared documents: a thesis, a repo
   already restored this way can be put right by restoring the same version once more. Who accepted or rejected something
   before they heard of a restore is told that it wasn't saved, and none of the text that came back is deleted by it.
   Known limit: text that wasn't saved yet, as it was typed offline, is lost if the restored version doesn't have its paragraph.
+- **Writing goes on when somebody restores a version.** The caret stays between the same words. Before, it kept its number of
+  letters, and what one typed landed inside another word. If the version doesn't have the paragraph, one goes on at the end
+  of the nearest one above; before, there was no caret any more, and what one typed was lost.
+  The same goes for text boxes and headers, and for the text one goes back to from a header.
+- **Selected cells stay selected while others write.** Before, the first letter of anybody else ended that, and Delete then took
+  letters from the first cell only. It does end when somebody puts a row or column of theirs in between.
+- **A comment for a picture doesn't go somewhere else.** Who may only comment can't select a picture. "New comment" after a click
+  on one went to the text that was selected before. Now it says to select the caption.
 - **Text of yours that is lost is shown to you.** When somebody restored a version without the paragraph you were typing in, or
   deleted that paragraph, before your text was saved, it was gone, and the editor said that all was saved. Now a message says
   who did it and shows the text, with a button to copy it.
