@@ -30,7 +30,7 @@ import type {
   TableRow,
 } from "@cw/shared";
 import type { TableStyle, BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec, ShapeTextBody } from "@cw/shared";
-import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, gridColumnCount, holdsEmptySdt, inRange, isAddinField, isBibliography, isForeignField, isFormField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, normSdtPath, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox, mathToPlainText, resolveTableStyle, withTableLines, verticalRowHeights } from "@cw/shared";
+import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, gridColumnCount, holdsEmptySdt, inRange, isAddinField, isBibliography, isForeignField, isFormField, isHiddenParagraph, isHostField, isPageBreakOnly, isPageStart, itemsOf, normSdtPath, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox, mathToPlainText, resolveTableStyle, withTableLines, verticalRowHeights } from "@cw/shared";
 import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
 import { BEHIND_THIS, withoutPlaces } from "./noteNumber";
@@ -1166,6 +1166,8 @@ function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
   const parts: string[] = [];
   /** What the next paragraph begins with. */
   let lead = "";
+  /** Whether it begins a new page. */
+  let onNewPage = false;
   /** The blocks that are in the last paragraph, while more can follow. */
   let pieces: Piece[] = [];
   const close = (): void => {
@@ -1189,6 +1191,10 @@ function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
       // Not once it has text, or none any more: the line in front of the break, or behind it, would be new.
       const breaksInside = p?.style.pageBreakBefore && p.style.carried?.[HOLDS] === "own" && isEmptyParagraph(p) === (p.style.pageBreakOnly !== undefined);
       const holds = p && isEmptyParagraph(p) && !ctx.edges?.get(b) && !ctx.bookmarksByBlock.has(p.id) && !p.style.columnBreakBefore ? p.style.carried?.[HOLDS] : undefined;
+      if (p && isPageStart(p) && next && !ctx.edges?.get(b) && !ctx.bookmarksByBlock.has(p.id) && !p.style.sectionBreak && !p.style.columnBreakBefore && (!p.style.pageBreakBefore || canBeginPage(next, ctx))) {
+        onNewPage ||= p.style.pageBreakBefore === true;
+        continue;
+      }
       if (holds === "after" && p!.style.pageBreakBefore && !p!.style.sectionBreak && next && next.kind !== "paragraph" && next.kind !== "table") {
         lead += PAGE_BREAK;
         continue;
@@ -1208,8 +1214,10 @@ function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
         }
       }
       const captioned = next?.kind === "paragraph" && !String(next.style.carried?.[LOOSE] ?? "").includes("before") && next.style.namedStyle !== undefined && !!ctx.captionStyles?.has(next.style.namedStyle);
-      const plain = atStart(breaksInside ? paragraphXml(broken(p), ctx) : captioned ? keptWithNextXml(b, ctx) : blockXml(b, ctx), (breaksInside ? PAGE_BREAK : "") + lead);
+      const alone = atStart(breaksInside ? paragraphXml(broken(p), ctx) : captioned ? keptWithNextXml(b, ctx) : blockXml(b, ctx), lead + (breaksInside ? PAGE_BREAK : ""));
+      const plain = onNewPage ? newPageXml(alone) : alone;
       lead = "";
+      onNewPage = false;
       const xml = b === ctx.emptyToc ? atEnd(atStart(plain, fldRun("begin") + instrRun(ctx.tocInstruction!) + fldRun("separate")), fldRun("end"), () => "")! : plain;
       // The beginning and the end of a field must be in a paragraph. Beside a table they get
       // one of their own, which is read as part of the field again. A picture has one.
@@ -1232,6 +1240,20 @@ function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
 }
 
 const PARAGRAPH = /^(<w:p(?: [^>]*[^/>])?>)(<w:pPr\/>|<w:pPr>.*?<\/w:pPr>)?/s;
+
+/** Whether the page break in front of a block can be said in its paragraph. Not beside a tracked change, which may take that away. */
+const canBeginPage = (b: Block, ctx: PartCtx): boolean =>
+  b.kind === "paragraph" ? !isEmptyParagraph(b) && !b.style.pageBreakBefore && !b.style.tocEntry && !ctx.bookmarksByBlock.has(b.id) : b.kind !== "table";
+
+function newPageXml(xml: string): string {
+  const said = el("w:pageBreakBefore");
+  if (!PARAGRAPH.test(xml)) return el("w:p", undefined, el("w:pPr", undefined, said)) + xml;
+  return xml.replace(PARAGRAPH, (_, open: string, pPr = "") => {
+    const inside = /^<w:pPr>(.*)<\/w:pPr>$/s.exec(pPr)?.[1] ?? "";
+    const before = /^(?:<w:(?:pStyle|keepNext|keepLines)\b[^>]*\/>)*/.exec(inside)![0]; // the order of CT_PPr
+    return `${open}<w:pPr>${before}${said}${inside.slice(before.length)}</w:pPr>`;
+  });
+}
 
 /** A block that was only a part of its paragraph in the file, see PIECE. */
 interface Piece {
@@ -1296,7 +1318,7 @@ function joinedXml(pieces: readonly Piece[], ctx: PartCtx): string {
   if (base) {
     const p = base.block as Paragraph;
     const { sectionBreak: _, ...style } = (base.breaksInside ? broken(p) : p).style;
-    pPr = pPrXml({ ...style, spaceBeforePx, spaceAfterPx, ...(last.keptWithNext ? { keepWithNext: true, carried: { ...style.carried, [LOOSE]: "" } } : {}) }, ctx, markRunOf(p));
+    pPr = pPrXml({ ...style, ...(first.pPr.includes("<w:pageBreakBefore/>") ? { pageBreakBefore: true } : {}), spaceBeforePx, spaceAfterPx, ...(last.keptWithNext ? { keepWithNext: true, carried: { ...style.carried, [LOOSE]: "" } } : {}) }, ctx, markRunOf(p));
   } else {
     pPr = first.pPr.replace(/ w:after="\d+"/, ` w:after="${pxToTwips(spaceAfterPx)}"`);
     if (last.keptWithNext && !pPr.includes("<w:keepNext")) pPr = pPr.replace("<w:pPr>", `<w:pPr>${el("w:keepNext")}`);

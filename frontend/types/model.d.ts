@@ -135,8 +135,10 @@ export interface ParaStyle {
   pageBreakBefore?: boolean;
   /** It is there only for its `pageBreakBefore`: a page break of Word that nothing comes after
    *  in its paragraph. While it is empty it ends the page before, as in Word: with a "line" of
-   *  its own, or at the "end" of what is before it in the paragraph, where it takes no room. */
-  pageBreakOnly?: "line" | "end";
+   *  its own, or at the "end" of what is before it in the paragraph, where it takes no room.
+   *  "start": the page break before a paragraph that begins with a picture, which can't say so.
+   *  It is at the top of the new page and takes no room there. */
+  pageBreakOnly?: "line" | "end" | "start";
   /** All of its text is hidden, but not its mark, so it takes an empty line, as in Word. */
   markShown?: boolean;
   /** This paragraph ends a section: how that section began and what it changes from the

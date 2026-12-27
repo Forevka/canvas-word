@@ -173,7 +173,8 @@ const DEFAULT_SECTION: SectionProps = {
 export interface Mapper {
   /** Map a block list (document body, header story, footer story). resolveLink
    *  resolves that part's hyperlink rels (body and bands have separate rels). */
-  mapBlocks(blocks: IRBlock[], media: MediaStore, resolveLink?: LinkResolver): Block[];
+  /** `body`: these are the blocks of the document itself, which has pages to begin. */
+  mapBlocks(blocks: IRBlock[], media: MediaStore, resolveLink?: LinkResolver, body?: boolean): Block[];
   mapSection(section: IRSection | null): SectionProps;
   /** The editor assumes at least one block (the caret needs a home). */
   emptyParagraph(): Paragraph;
@@ -374,12 +375,13 @@ export function createMapper(
   // mapped (a paragraph may split into several blocks, so an ordinal can't find it).
   const tocBlocks = new Map<{ instruction: string }, string[]>();
 
-  const mapBlocks = (blocks: IRBlock[], media: MediaStore, resolveLink: LinkResolver = NO_LINKS): Block[] => {
+  const mapBlocks = (blocks: IRBlock[], media: MediaStore, resolveLink: LinkResolver = NO_LINKS, body = false): Block[] => {
     const out: Block[] = [];
     for (const irBlock of blocks) {
+      const start: Paragraph[] = [];
       const mapped: Block[] =
         irBlock.kind === "paragraph"
-          ? mapParagraph(irBlock, media, resolveLink)
+          ? mapParagraph(irBlock, media, resolveLink, body ? start : undefined)
             : irBlock.kind === "bibliography"
             ? [bibliography(irBlock.all)]
             : [mapTable(irBlock, media, resolveLink)];
@@ -421,6 +423,7 @@ export function createMapper(
         carrier.style.sectionBreak = { type: sections[index]!.breakType ?? "nextPage", props: patch };
         keptSections.push({ props: irBlock.props, patch });
       }
+      for (const s of start) out.push({ ...s, ...(irBlock.fieldId ? { fieldId: irBlock.fieldId } : {}), ...(irBlock.sdtPath ? { sdtPath: irBlock.sdtPath } : {}) });
       for (const m of mapped) out.push(m);
     }
     keepHeadingWithFollowingFigure(out);
@@ -477,8 +480,10 @@ export function createMapper(
   // Paragraphs
 
   /** One IR paragraph maps to 1..N model blocks: page and column breaks split it, and
-   *  inline images surface as block-level ImageBlocks between the text fragments. */
-  function mapParagraph(ir: IRParagraph, media: MediaStore, resolveLink: LinkResolver): Block[] {
+   *  inline images surface as block-level ImageBlocks between the text fragments. In the body,
+   *  one that begins with a block and is to begin a new page has a paragraph for that in
+   *  front of it, which goes to `start`. */
+  function mapParagraph(ir: IRParagraph, media: MediaStore, resolveLink: LinkResolver, start?: Paragraph[]): Block[] {
     const effPara = resolver.para(ir.props);
     const style = mapParaStyle(effPara);
     if (ir.carried) style.carried = ir.carried;
@@ -497,13 +502,18 @@ export function createMapper(
     // A line break beside a block of its own isn't in the text: what comes behind it says so.
     let broken = false;
     const behindBreak = new Set<Block>();
+    const floating = new Set<Block>();
     // Set by a page/column break; consumed by the NEXT emitted paragraph — what
     // follows the break starts a new page (or newspaper column).
     let pendingPageBreak = false;
     let pendingColumnBreak = false;
+    // Only its first part begins the new page that the paragraph itself is to begin.
+    let begun = false;
 
     const paraOf = (paraRuns: Run[]): Paragraph => {
       const paraStyle = { ...style };
+      if (begun) delete paraStyle.pageBreakBefore;
+      begun = true;
       if (pendingPageBreak) {
         paraStyle.pageBreakBefore = true;
         if (paraRuns.length === 0 && markBeforeBreak) paraStyle.pageBreakOnly = blocks.length > 0 ? "end" : "line";
@@ -532,12 +542,18 @@ export function createMapper(
     };
     /** `ownLine`: false for what floats, and takes no line. */
     const pushBlock = (block: Block, inline: IRInline, ownLine: boolean): void => {
+      if (start && !begun && !pendingPageBreak && !pendingColumnBreak && (!ownLine || runs.length === 0)) {
+        if (style.pageBreakBefore) start.push({ ...emptyParagraph(), style: { ...documentPara, pageBreakBefore: true, pageBreakOnly: "start" } });
+        begun = true;
+      }
       // It stands beside the text, whose lines go on: in front of them all here.
       if (!ownLine && runs.length > 0) {
         const textAt = blocks.length;
         if (pendingPageBreak || pendingColumnBreak) blocks.push(paraOf([]));
         for (const c of cuts) if (c.block === textAt) c.block = blocks.length + 1;
-        blocks.push({ ...block, ...inResult(inline) });
+        const own = { ...block, ...inResult(inline) };
+        blocks.push(own);
+        floating.add(own);
         return;
       }
       const last = runs.at(-1);
@@ -552,7 +568,7 @@ export function createMapper(
       }
       const own = { ...block, ...inResult(inline) };
       blocks.push(own);
-      if (!ownLine) return;
+      if (!ownLine) return void floating.add(own);
       if (broken) behindBreak.add(own);
       broken = false;
       // Word before 2013 takes the paragraph mark's, not that of the object's run.
@@ -678,7 +694,7 @@ export function createMapper(
     // paragraph shouldn't add a stray empty line.
     if (runs.length > 0) flushPara();
     else if (trailingBreak || !lineOpen) blocks.push(paraOf([]));
-    noteHolders(blocks, style.pageBreakBefore === true);
+    noteHolders(blocks, style.pageBreakBefore === true && !start?.length, floating);
 
     const kept = objectPPr(style);
     if (kept) for (const b of blocks) if (b.kind === "image" || b.kind === "shape") b.carried = { ...b.carried, ...kept };
@@ -1333,10 +1349,11 @@ function notePieces(blocks: readonly Block[], behindBreak: ReadonlySet<Block>): 
 }
 
 /** Notes where the page breaks of a paragraph were in it. `broken`: it begins on a new page itself. */
-function noteHolders(blocks: readonly Block[], broken: boolean): void {
+function noteHolders(blocks: readonly Block[], broken: boolean, floating: ReadonlySet<Block>): void {
   blocks.forEach((b, i) => {
     if (b.kind !== "paragraph" || !b.style.pageBreakBefore || (broken && i === 0)) return;
-    if (i === 0 && textOfRuns(b.runs) !== "") b.style.carried = { ...b.style.carried, [HOLDS]: "own" };
+    // What floats in front of the break is on the page before it.
+    if (textOfRuns(b.runs) !== "" && blocks.slice(0, i).every((x) => floating.has(x))) b.style.carried = { ...b.style.carried, [HOLDS]: "own" };
     if (textOfRuns(b.runs) !== "") return;
     const after = blocks[i + 1];
     if (after?.kind === "paragraph") return;

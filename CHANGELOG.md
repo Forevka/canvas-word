@@ -288,7 +288,7 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   as two or three paragraphs, which moved the pages. It is written as one again, with the line breaks beside the picture, as long as the
   picture and the text stay side by side and look alike. On the page the picture still has a line of its own.
 - **"Page break before" on a paragraph with a picture in its line** came back on each of its parts, and every save added a page break.
-  In front of a picture it was lost, or moved to the text behind it.
+  In front of a picture it was lost, or moved to the text behind it. A floating picture in front of a page break stays on its page.
 - **The box "Open | Resolve" no longer covers the line above while you write in commented text.** It comes with a click and
   goes with the next key, and no longer comes where the commented words are gone.
 - **You see at a glance which comments are open.** Resolved ones kept their colour in the text. Now only their grey dot at the

@@ -6,6 +6,7 @@ import { applyEdit, applyOp, applyReviewOp, bakeReview, compareDocuments, emptyR
 import { deleteBackward, splitParagraph } from "../../editor/commands";
 import { documentXml, headerPartXml, makeDocx, PNG_1PX, REL_TYPES, relsXml } from "../../import/docx/fixture";
 import { runImport } from "../../import/docx/pipeline";
+import { createLayoutEngine } from "../../layout/engine";
 import type { EditorState, Transaction } from "../../editor/state";
 import { intercept } from "../../review/intercept";
 import { runExport as exportReviewed } from "../../review/ooxml/exportReview";
@@ -16,6 +17,7 @@ import { runExport } from "../pipeline";
 const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const t = (s: string, rPr = ""): string => `<w:r>${rPr && `<w:rPr>${rPr}</w:rPr>`}<w:t xml:space="preserve">${s}</w:t></w:r>`;
 const pic = '<w:r><w:drawing><wp:inline><wp:extent cx="952500" cy="476250"/><wp:docPr id="1" name="Logo"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="Logo"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId50"/></pic:blipFill><pic:spPr><a:xfrm><a:ext cx="952500" cy="476250"/></a:xfrm></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+const FLOATING = pic.replace("<wp:inline>", '<wp:anchor behindDoc="0"><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>').replace("</wp:inline>", "</wp:anchor>").replace("<wp:docPr", "<wp:wrapSquare wrapText=\"bothSides\"/><wp:docPr");
 const br = "<w:r><w:br/></w:r>";
 const p = (inside: string, pPr = ""): string => `<w:p>${pPr && `<w:pPr>${pPr}</w:pPr>`}${inside}</w:p>`;
 const image = { id: "rId50", type: REL_TYPES.image, target: "media/image1.png" };
@@ -105,6 +107,106 @@ describe("a paragraph with text and a picture in its line", () => {
     expect(first[0]).toBe("a[]");
     expect(lines(await save(open(bytes)))).toEqual(first);
   });
+});
+
+describe("a page break before a paragraph with a picture in its line", () => {
+  const BEFORE = "<w:pageBreakBefore/>";
+  const pages = (d: Document): string[][] => createLayoutEngine().layout(d).pages.map((x) => [...new Set(x.blocks.map((b) => b.blockId))].map((id) => kinds(d)[d.blocks.findIndex((b) => b.id === id)]!).filter(Boolean));
+  const breaks = (bytes: Uint8Array): number => (strFromU8(unzipSync(bytes)["word/document.xml"]!).match(/<w:pageBreakBefore\/>|w:type="page"/g) ?? []).length;
+  it.each<[string, string, string, string[]]>([
+    ["text, picture, text", t("a ") + pic + t(" b"), "a [] b", ["a ", "image", " b"]], ["the picture first", pic + t(" b"), "[] b", ["image", " b"]],
+    ["only a picture", pic, "[]", ["image"]], ["two pictures", pic + t(" b ") + pic, "[] b []", ["image", " b ", "image"]], ["two and text by turns", t("a") + pic + t("b") + pic + t("c"), "a[]b[]c", ["a", "image", "b", "image", "c"]],
+  ])("is one, again and again: %s", async (_, inside, all, there) => {
+    let bytes = file(p(t("x")) + p(inside, BEFORE + '<w:jc w:val="center"/>') + p(t("next")));
+    for (let i = 0; i < 3; i++) {
+      const doc = open(bytes);
+      expect(soundDocument(doc)).toBe(doc);
+      expect(pages(doc)).toEqual([["x"], [...there, "next"]]);
+      bytes = await save(doc);
+      expect(lines(bytes)).toEqual(["x", all, "next"]);
+      expect(pPrs(bytes).map((x) => x.includes(BEFORE))).toEqual([false, true, false]);
+      expect(breaks(bytes)).toBe(1);
+    }
+  });
+  it.each<[string, string, string[]]>([
+    ["in front of all of it", '<w:r><w:br w:type="page"/></w:r>' + t("a ") + pic + t(" b"), ["a ", "image", " b"]], ["behind text", t("x") + '<w:r><w:br w:type="page"/></w:r>' + t("a ") + pic + t(" b"), ["a ", "image", " b"]],
+    ["in front of the picture", t("x") + '<w:r><w:br w:type="page"/></w:r>' + pic + t(" b") + pic, ["image", " b", "image"]],
+  ])("is one if it is in the paragraph: %s", async (_, inside, there) => {
+    let bytes = file(p(t("y")) + p(inside) + p(t("next")));
+    for (let i = 0; i < 3; i++) {
+      const doc = open(bytes);
+      expect(pages(doc).slice(1)).toEqual([[...there, "next"]]);
+      bytes = await save(doc);
+      expect(breaks(bytes)).toBe(1);
+    }
+  });
+  it("makes no empty page where one begins anyway, and has no room in front of a picture as high as the page", () => {
+    const tall = pic.replaceAll('cy="476250"', 'cy="8800000"');
+    expect(pages(open(file(p(pic + t(" b"), BEFORE))))).toEqual([["image", " b"]]);
+    expect(pages(open(file(p(t("x")) + p(tall, BEFORE) + p(t("next")))))).toEqual([["x"], ["image"], ["next"]]);
+    const y = (d: Document): number => createLayoutEngine().layout(d).pages[0]!.blocks.find((b) => b.image)!.y;
+    expect(y(open(file(p(pic, BEFORE))))).toBe(y(open(file(p(pic)))));
+  });
+  it("set here on the text in front stays there", async () => {
+    const doc = open(file(p(t("x")) + p(t("a ") + pic + t(" b"))));
+    const again = open(await save(applyOp(doc, { type: "setParaStyle", blockId: doc.blocks[1]!.id, patch: { pageBreakBefore: true } }).doc));
+    expect(pages(again)).toEqual([["x"], ["a ", "image", " b"]]);
+  });
+  it("is one beside what floats and at the end of a section", async () => {
+    for (const [inside, pPr] of [[FLOATING + pic + t(" b"), ""], [FLOATING + t("a ") + pic, ""], [pic + t(" b"), '<w:sectPr><w:type w:val="nextPage"/></w:sectPr>'], [pic, '<w:sectPr><w:type w:val="nextPage"/></w:sectPr>']] as const) {
+      let bytes = file(p(t("x")) + p(inside, BEFORE + pPr) + p(t("next")));
+      for (let i = 0; i < 3; i++) {
+        bytes = await save(open(bytes));
+        expect(breaks(bytes), inside + pPr).toBe(1);
+        expect((strFromU8(unzipSync(bytes)["word/document.xml"]!).match(/<w:sectPr/g) ?? []).length).toBe(pPr ? 2 : 1);
+        expect(pages(open(bytes))[0]).toEqual(["x"]);
+      }
+    }
+  });
+  it("leaves a floating picture on the page before it", async () => {
+    const PAGE = '<w:r><w:br w:type="page"/></w:r>';
+    for (const body of [p(FLOATING + PAGE + t("b")), p(t("a") + pic + FLOATING) + p(PAGE + t("b"))]) {
+      let bytes = file(p(t("x")) + body);
+      for (let i = 0; i < 3; i++) {
+        const there = pages(open(bytes));
+        expect([there.length, there[1]]).toEqual([2, ["b"]]);
+        bytes = await save(open(bytes));
+        expect(breaks(bytes)).toBe(1);
+      }
+    }
+  });
+  it("goes with Backspace, and what was there for it isn't saved", async () => {
+    const doc = open(file(p(t("x")) + p(pic + t(" b"), BEFORE)));
+    const without = run(doc, deleteBackward()(at(doc, 1, 0)));
+    expect(pages(without)).toEqual([["x", "image", " b"]]);
+    expect(lines(await save(without))).toEqual(["x", "[] b"]);
+  });
+  it("is left when the picture goes", async () => {
+    const doc = open(file(p(t("x")) + p(pic + t(" b"), BEFORE)));
+    const bytes = await save({ ...doc, blocks: doc.blocks.filter((b) => b.kind !== "image") });
+    expect([lines(bytes), pages(open(bytes))]).toEqual([["x", " b"], [["x"], [" b"]]]);
+  });
+});
+
+it("a letterhead with its logo behind the text has its line below both", async () => {
+  const line = '<w:pBdr><w:bottom w:val="single" w:sz="8" w:space="6" w:color="1F4E79"/></w:pBdr><w:jc w:val="right"/>';
+  let bytes = file(p(t("x")), { header: p(t("Northwind Works, continued  ", "<w:b/>") + pic, line) });
+  for (let i = 0; i < 3; i++) {
+    bytes = await save(open(bytes));
+    const name = Object.keys(unzipSync(bytes)).find((n) => /^word\/header\d+\.xml$/.test(n))!;
+    expect(lines(bytes, name.slice(5, -4))).toEqual(["Northwind Works, continued  []"]);
+    expect(strFromU8(unzipSync(bytes)[name]!).match(/<w:bottom w:val="single"[^>]*>/g)).toHaveLength(1);
+  }
+});
+
+it("a field that holds the picture, with text on both sides, stays in their paragraph", async () => {
+  const mark = (type: string): string => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+  let bytes = file(p(t("a ") + mark("begin") + '<w:r><w:instrText xml:space="preserve"> INCLUDEPICTURE "logo.png" </w:instrText></w:r>' + mark("separate") + pic + mark("end") + t(" b")) + p(t("next")));
+  for (let i = 0; i < 3; i++) {
+    bytes = await save(open(bytes));
+    expect(lines(bytes)).toEqual(["a [] b", "next"]);
+    expect(strFromU8(unzipSync(bytes)["word/document.xml"]!).match(/w:fldCharType="\w+"/g)).toEqual(["begin", "separate", "end"].map((x) => `w:fldCharType="${x}"`));
+  }
 });
 
 describe("after a change beside the picture", () => {
