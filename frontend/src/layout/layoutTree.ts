@@ -243,6 +243,9 @@ export interface PlacedBlock {
   joined?: Struck;
 }
 
+/** Whether a picture or shape stands in front of or behind the text, taking no room in it. */
+export const isFloating = (b: PlacedBlock): boolean => !!(b.image?.behind || b.image?.front || b.shape?.behind || b.shape?.front);
+
 /** A stretch of a page that one section fills: its columns side by side, from `top` to
  *  `bottom`. */
 export interface PageRegion {

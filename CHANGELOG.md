@@ -250,6 +250,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - Text is read wherever it stands in a Word file: in table rows and cells with a content control around them (a control around a cell is kept, inside of it), in custom XML, in text that was moved or has a direction of its own, behind phonetic guides, in tables in text boxes and in MACROBUTTON fields. All of it was lost silently. Where text still can't be shown, a warning says so: in cells that are merged with the one above, in WordArt, in old equation fields and in fields without an end.
 - Saving a Word file warns when somebody's own text stands inside a reference list of Zotero, Mendeley, EndNote or a similar program, which replaces it when it next refreshes the list.
 - A paragraph that makes room for a footnote no longer leaves a single line of itself at the top of the next page.
+- **A line or shape in a header no longer pushes the text off the pages.** One in front of or behind the text, such as the line
+  down the side of a letterhead, was given room in the header: a letter of one page had 54, all without its text. It
+  takes none now and stands where the file puts it, under the text of the page. Where a header or footer is too tall
+  itself, 40 % of the page is shown of it, as in Word, and the text keeps the rest. While you edit it, all of it is there.
 - Page numbers in headers and footers have the size and the font of the text around them in Word.
 - A turned picture or shape in line with the text has room for its corners, as in Word. In saved files Word no longer cuts them off.
 - SVG pictures show in Word. They were saved as PNG files, which Word shows as an empty frame; files saved so are read rightly now.

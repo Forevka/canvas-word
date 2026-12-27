@@ -1,6 +1,6 @@
 // Where a picture or shape stands that isn't in the line of its text (wp:anchor).
 
-import type { Carried, ImageBlock, ShapeBlock } from "@cw/shared";
+import type { Block, Carried, ImageBlock, SectionProps, ShapeBlock } from "@cw/shared";
 import { xmlOf } from "./carry";
 import type { IRInline } from "./types";
 import { emuToPx, round2 } from "./units";
@@ -55,6 +55,31 @@ const KEPT = /^(?:wp:(?:simplePos|position[HV]|effectExtent|wrap\w+)|mc:Alternat
 /** For `carried`: the anchor, and how the block was aligned, which the anchor doesn't always say. */
 export const carriedAnchor = (xml: string, align: ImageBlock["align"]): Carried => ({ "wp:anchor": xml, "wp:align": align });
 
+/** In `carried`: where a float was put that the file only aligns. */
+const SETTLED = "wp:settled";
+
+/** A float that the file aligns with the page or its margins ("right", "bottom") has an offset
+ *  here, so it needs the page. */
+export function settleAligned(blocks: Block[], s: SectionProps): void {
+  const { top, right, bottom, left } = s.marginPx;
+  const across = { page: s.pageWidthPx, leftMargin: left, rightMargin: right };
+  const down = { page: s.pageHeightPx, topMargin: top, bottomMargin: bottom, margin: s.pageHeightPx - top - bottom };
+  for (const b of blocks) {
+    if (b.kind !== "image" && b.kind !== "shape") continue;
+    const { anchor, carried } = b;
+    const xml = carried?.["wp:anchor"];
+    if (!anchor || !xml) continue;
+    const alignOf = (tag: "H" | "V"): number => ({ center: 0.5, right: 1, bottom: 1 })[new RegExp(`<wp:position${tag}[^>]*>\\s*<wp:align>(center|right|bottom)<`).exec(xml)?.[1] ?? ""] ?? 0;
+    const width = (across as Partial<Record<string, number>>)[anchor.relFromH] ?? s.pageWidthPx - left - right;
+    const height = (down as Partial<Record<string, number>>)[anchor.relFromV];
+    const [h, v] = [alignOf("H"), height === undefined ? 0 : alignOf("V")];
+    if (!h && !v) continue;
+    if (h) anchor.offsetXPx = round2((width - b.widthPx) * h);
+    if (v) anchor.offsetYPx = round2((height! - b.heightPx) * v);
+    b.carried = { ...carried, [SETTLED]: `${anchor.offsetXPx},${anchor.offsetYPx}` };
+  }
+}
+
 /** The anchor as it was read, if the block still stands so. */
 export function anchorAsRead(b: ImageBlock | ShapeBlock): XmlNode | undefined {
   const xml = b.carried?.["wp:anchor"];
@@ -68,6 +93,8 @@ export function anchorAsRead(b: ImageBlock | ShapeBlock): XmlNode | undefined {
   if (!anchor) return undefined;
   const { wrap, float } = parseAnchorProps(anchor);
   const now = b.anchor;
+  const settled = b.carried![SETTLED]?.split(",").map(Number);
+  if (float && settled) [float.offsetXEmu, float.offsetYEmu] = [settled[0]! * 9525, settled[1]! * 9525];
   if (!float) return !now && (b.wrap ?? "block") === wrap ? anchor : undefined;
   const same = now && now.behind === float.behind && now.relFromH === float.relFromH && now.relFromV === float.relFromV && now.offsetXPx === round2(emuToPx(float.offsetXEmu)) && now.offsetYPx === round2(emuToPx(float.offsetYEmu));
   return same ? anchor : undefined;

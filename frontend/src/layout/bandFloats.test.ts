@@ -1,0 +1,140 @@
+// @vitest-environment node
+// Headers and footers leave the text its room: what floats in them takes none, and one that is
+// too tall is cut. On the screen, in print and in the PDF.
+import { inflateSync } from "node:zlib";
+import { strFromU8, unzipSync } from "fflate";
+import type { Document, ShapeBlock } from "@cw/shared";
+import { textOfRuns } from "@cw/shared";
+import { beforeAll, describe, expect, it } from "vitest";
+import { writeDocx } from "../export/docx/writeDocx";
+import { renderPdf } from "../export/pdf/renderPdf";
+import { installMeasureHost } from "../export/shared/measureHost";
+import { CONTENT_TYPES_XML, documentXml, footerPartXml, headerPartXml, makeDocx, REL_TYPES, relsXml } from "../import/docx/fixture";
+import { runImport } from "../import/docx/pipeline";
+import { createLayoutEngine } from "./engine";
+import type { Page, PlacedBlock } from "./layoutTree";
+
+beforeAll(() => installMeasureHost());
+
+const EMU = 9525;
+const p = (text: string, inside = ""): string => `<w:p>${inside}<w:r><w:t>${text}</w:t></w:r></w:p>`;
+const LINES = Array.from({ length: 6 }, (_, i) => `Line ${i} of the letter`);
+
+/** A blue shape, `height` px tall, with a place such as `["page", "<wp:align>right</wp:align>"]`. */
+function shape(height: number, across: [string, string], down: [string, string], behind = 0): string {
+  const place = (tag: string, [from, where]: [string, string]): string => `<wp:position${tag} relativeFrom="${from}">${where}</wp:position${tag}>`;
+  const size = `cx="${40 * EMU}" cy="${height * EMU}"`;
+  return (
+    `<w:r><w:drawing><wp:anchor behindDoc="${behind}" relativeHeight="5"><wp:simplePos x="0" y="0"/>${place("H", across)}${place("V", down)}<wp:extent ${size}/><wp:wrapNone/><wp:docPr id="1" name="side"/>` +
+    `<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext ${size}/></a:xfrm><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>`
+  );
+}
+const at = (px: number): string => `<wp:posOffset>${px * EMU}</wp:posOffset>`;
+
+/** A page of 800 by 1000 px with margins of 100, and 50 to the header and the footer. */
+function letter(header: string, footer = p("Foot")): Document {
+  const file = makeDocx({
+    "[Content_Types].xml": CONTENT_TYPES_XML,
+    "word/document.xml": documentXml(
+      LINES.map((l) => p(l)).join("") +
+        `<w:sectPr><w:headerReference w:type="default" r:id="h"/><w:footerReference w:type="default" r:id="f"/><w:pgSz w:w="12000" w:h="15000"/><w:pgMar w:top="1500" w:right="1500" w:bottom="1500" w:left="1500" w:header="750" w:footer="750"/></w:sectPr>`,
+    ),
+    "word/_rels/document.xml.rels": relsXml([{ id: "h", type: REL_TYPES.header, target: "header1.xml" }, { id: "f", type: REL_TYPES.footer, target: "footer1.xml" }]),
+    "word/header1.xml": headerPartXml(header),
+    "word/footer1.xml": footerPartXml(footer),
+  });
+  return runImport(file).doc;
+}
+const layout = (doc: Document, rawBand?: "header"): Page[] => createLayoutEngine().layout(doc, undefined, rawBand ? { rawBand } : {}).pages;
+const textOf = (blocks: PlacedBlock[] = []): string[] => blocks.flatMap((b) => b.lines.map((l) => l.fragments.map((f) => f.text).join("")));
+const bottomOf = (blocks: PlacedBlock[] = []): number => Math.max(...blocks.flatMap((b) => b.lines.map((l) => b.y + l.y + l.height)));
+const floatOf = (blocks: PlacedBlock[] = []): PlacedBlock => blocks.find((b) => b.shape)!;
+
+describe("a shape in front of or behind the text of a header or footer", () => {
+  it.each([[0, "in front"], [1, "behind"]])("takes no room, however tall it is (%i, %s)", (behind) => {
+    const tall = shape(1300, ["column", at(-50)], ["paragraph", at(-20)], behind);
+    const pages = layout(letter(p("Letterhead", tall), p("Foot", tall)));
+    const plain = layout(letter(p("Letterhead")));
+    expect(pages).toHaveLength(1);
+    expect(textOf(pages[0]!.blocks)).toEqual(LINES);
+    expect(pages[0]!.contentTopPx).toBe(plain[0]!.contentTopPx);
+    expect(pages[0]!.contentBottomPx).toBe(plain[0]!.contentBottomPx);
+    expect(floatOf(pages[0]!.header)).toMatchObject({ x: 50, y: 30, shape: { height: 1300, [behind ? "behind" : "front"]: true } });
+  });
+
+  it("stands where the page, the margins or an alignment put it, and is saved as it was", () => {
+    const doc = letter(p("Letterhead", shape(100, ["page", "<wp:align>right</wp:align>"], ["page", at(7)])), p("Foot", shape(60, ["margin", "<wp:align>center</wp:align>"], ["page", "<wp:align>bottom</wp:align>"])));
+    const [page] = layout(doc);
+    expect(floatOf(page!.header)).toMatchObject({ x: 760, y: 7 });
+    expect(floatOf(page!.footer)).toMatchObject({ x: 380, y: 940 });
+    const parts = unzipSync(writeDocx(doc).bytes);
+    const saved = (kind: string): string => strFromU8(parts[Object.keys(parts).find((k) => k.startsWith(`word/${kind}`))!]!);
+    expect(saved("header")).toMatch(/<wp:positionH relativeFrom="page"><wp:align>right</);
+    expect(saved("footer")).toMatch(/<wp:positionV relativeFrom="page"><wp:align>bottom</);
+
+    (doc.section.footer!.find((b) => b.kind === "shape") as ShapeBlock).anchor!.offsetYPx = 900;
+    expect(strFromU8(Object.entries(unzipSync(writeDocx(doc).bytes)).find(([k]) => k.startsWith("word/footer"))![1])).toContain(`<wp:posOffset>${900 * EMU}<`);
+  });
+
+  it("lies under the text of the page in the PDF", async () => {
+    const { bytes } = await renderPdf(letter(p("Letterhead", shape(1300, ["page", at(100)], ["page", at(0)]))));
+    const file = Buffer.from(bytes);
+    const streams: string[] = [];
+    for (let i = file.indexOf("stream\n"); i >= 0; i = file.indexOf("stream\n", i + 7)) {
+      try {
+        streams.push(inflateSync(file.subarray(i + 7)).toString("latin1"));
+      } catch {
+        // Not packed.
+      }
+    }
+    const pages = streams.filter((s) => s.includes("BT"));
+    expect(pages).toHaveLength(1);
+    const blue = pages[0]!.indexOf("0 0 1 scn");
+    expect(blue).toBeGreaterThan(0);
+    expect(blue).toBeLessThan(pages[0]!.indexOf("BT"));
+  });
+});
+
+describe("a header or footer that is taller than the page", () => {
+  const many = (name: string): string => Array.from({ length: 90 }, (_, i) => p(`${name} ${i}`)).join("");
+
+  it.each([["header", many("H"), p("Foot")], ["footer", p("Head"), many("F")], ["both", many("H"), many("F")]])("leaves room for the text (%s)", (_, header, footer) => {
+    const pages = layout(letter(header, footer));
+    expect(pages.length).toBeLessThanOrEqual(2);
+    const [page] = pages;
+    expect(textOf(page!.blocks).length).toBeGreaterThanOrEqual(5);
+    expect(pages.flatMap((pg) => textOf(pg.blocks))).toEqual(LINES);
+    // As much of it shows as Word shows, from its first line on, and none of it lies on the text.
+    for (const band of [page!.header, page!.footer]) {
+      if (textOf(band).length === 1) continue;
+      expect(textOf(band)[0]).toMatch(/ 0$/);
+      expect(bottomOf(band) - Math.min(...band!.map((b) => b.y))).toBeGreaterThan(370);
+      expect(bottomOf(band) - Math.min(...band!.map((b) => b.y))).toBeLessThanOrEqual(400.5);
+    }
+    expect(bottomOf(page!.header)).toBeLessThanOrEqual(page!.contentTopPx + 0.5);
+    expect(Math.min(...page!.footer!.map((b) => b.y))).toBeGreaterThanOrEqual(page!.contentBottomPx - 0.5);
+  });
+
+  it("leaves room for a line where they stand far from the edges of the page", () => {
+    const doc = letter(many("H"), many("F"));
+    Object.assign(doc.section, { headerDistancePx: 200, footerDistancePx: 200 });
+    for (const page of layout(doc)) {
+      expect(textOf(page.blocks).length).toBeGreaterThan(0);
+      expect(bottomOf(page.blocks)).toBeLessThanOrEqual(page.contentBottomPx + 0.5);
+      expect(Math.min(...page.footer!.map((b) => b.y))).toBeGreaterThanOrEqual(page.contentBottomPx - 0.5);
+      expect(page.contentBottomPx).toBeLessThan(800);
+    }
+  });
+
+  it("is there in full while it is edited", () => {
+    const doc = letter(many("H"));
+    expect(textOf(layout(doc, "header")[0]!.header)).toHaveLength(90);
+    expect(doc.section.header!.map((b) => (b.kind === "paragraph" ? textOfRuns(b.runs) : ""))).toHaveLength(90);
+  });
+
+  it("is shown whole as long as a line of the text fits", () => {
+    const [page] = layout(letter(Array.from({ length: 35 }, (_, i) => p(`H ${i}`)).join("")));
+    expect(textOf(page!.header)).toHaveLength(35);
+    expect(textOf(page!.blocks).length).toBeGreaterThan(0);
+  });
+});

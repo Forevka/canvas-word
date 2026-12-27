@@ -10,6 +10,7 @@
 // The caret is a DOM overlay div inside the page placeholder — blinking via CSS
 // animation, so it never triggers a canvas repaint.
 
+import { isFloating } from "../layout/layoutTree";
 import type { LayoutTree, LineBox, Page, PlacedBlock, PlacedShape, PlacedTableCell, PlacedWatermark } from "../layout/layoutTree";
 import type { CaretRect, Rect } from "../layout/geometry";
 import { spaceMarkXs } from "../layout/geometry";
@@ -833,6 +834,10 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
 
     if (page.watermark) paintWatermark(ctx, page.watermark);
 
+    // Word has the headers' and footers' floats under the text of the page.
+    const bands = [...(page.header ?? []), ...(page.footer ?? [])];
+    for (const b of bands) if (isFloating(b)) paintBlock(ctx, b, page.index);
+
     // 1b. table cell background fills — the bottom layer, hoisted out of the
     // block painter so the highlight layers below sit ON TOP of them. Otherwise
     // an opaque cell fill (e.g. a blue header) paints over and buries the
@@ -1007,8 +1012,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
 
     // 4. margin-band stories (headers/footers) — pre-laid-out rich blocks,
     //    painted through the same block painter, outside the selectable tree.
-    if (page.header) for (const b of page.header) paintBlock(ctx, b, page.index);
-    if (page.footer) for (const b of page.footer) paintBlock(ctx, b, page.index);
+    for (const b of bands) if (!isFloating(b)) paintBlock(ctx, b, page.index);
 
     // 4b. review track-changes overlays (over text): insertion underlines,
     //     deletion strikes, margin change-bars + comment pins.
