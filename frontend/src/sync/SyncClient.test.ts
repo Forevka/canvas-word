@@ -194,6 +194,34 @@ describe("losing the connection", () => {
     expect(client.status().state).toBe("online");
   });
 
+  it("is noticed at once when what was missed can't be fetched, though the connection is slow to close", async () => {
+    let down = true;
+    start({ fetchChanges: async () => { if (down) throw new Error("the server does not answer"); return [remote(0)]; } });
+    await tick();
+    FakeWS.last.close = () => {};
+    await admit({ head: 1 });
+    expect(client.status().state).toBe("reconnecting");
+    down = false;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(FakeWS.all).toHaveLength(2);
+    await admit({ head: 1 });
+    expect(client.status().state).toBe("online");
+    expect(client.getVersion()).toBe(1);
+  });
+
+  it("is noticed at once when the browser goes offline, though the connection is slow to close", async () => {
+    const browser = new EventTarget();
+    vi.stubGlobal("window", browser);
+    start();
+    (await admit()).close = () => {};
+    browser.dispatchEvent(new Event("offline"));
+    expect(client.status().state).toBe("reconnecting");
+    browser.dispatchEvent(new Event("online"));
+    await admit();
+    expect(FakeWS.all).toHaveLength(2);
+    expect(client.status().state).toBe("online");
+  });
+
   it("for longer than the token lasts costs no further wait: a new one is asked for at once", async () => {
     const asked: boolean[] = [];
     start({ getToken: async (renew) => (asked.push(renew), "t") });
