@@ -1,8 +1,8 @@
 // Pictures from the clipboard or dropped files, on their way into the media store.
 
-import { base64ToBytes } from "@cw/shared";
+import { base64ToBytes, type ImageBlock } from "@cw/shared";
 import { isHuge } from "../media/imageSize";
-import { mediaUrl, registerMediaBytes } from "../media/store";
+import { mediaStore, mediaUrl, registerMediaBytes } from "../media/store";
 import type { PastedImage } from "./pasteHtml";
 
 /** What both a .docx and a PDF can hold. */
@@ -58,4 +58,30 @@ export async function storePasted(images: PastedImage[]): Promise<number> {
     }),
   );
   return results.filter((r) => r.status === "rejected").length;
+}
+
+/** A picture as it stands on the page, for other programs: cropped, turned, and always a PNG. */
+export async function pictureOf({ mediaId, crop, rotation = 0, widthPx, heightPx }: ImageBlock): Promise<{ png: Blob; widthPx: number; heightPx: number }> {
+  const { bytes, mime } = mediaStore().get(mediaId!)!;
+  const blob = new Blob([bytes as Uint8Array<ArrayBuffer>], { type: mime });
+  if (!crop && !rotation && mime === "image/png") return { png: blob, widthPx, heightPx };
+  if (isHuge(bytes)) throw new Error("too many pixels");
+  const img = await decode(blob);
+  const { left, top, right, bottom } = crop ?? { left: 0, top: 0, right: 0, bottom: 0 };
+  const [w, h] = [img.naturalWidth || widthPx, img.naturalHeight || heightPx];
+  const angle = (rotation * Math.PI) / 180;
+  const [sin, cos] = [Math.abs(Math.sin(angle)), Math.abs(Math.cos(angle))];
+  const [wide, high] = [widthPx * cos + heightPx * sin, widthPx * sin + heightPx * cos];
+  // As sharp as it is.
+  const scale = Math.max(1, (w * (1 - left - right)) / widthPx);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(wide * scale));
+  canvas.height = Math.max(1, Math.round(high * scale));
+  const ctx = canvas.getContext("2d")!;
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.rotate(angle);
+  ctx.scale(scale, scale);
+  ctx.drawImage(img, w * left, h * top, w * (1 - left - right), h * (1 - top - bottom), -widthPx / 2, -heightPx / 2, widthPx, heightPx);
+  const png = await new Promise<Blob>((done, fail) => canvas.toBlob((b) => (b ? done(b) : fail(new Error("not a picture"))), "image/png"));
+  return { png, widthPx: Math.round(wide), heightPx: Math.round(high) };
 }

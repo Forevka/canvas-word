@@ -13,7 +13,7 @@ import type { CommentThread, DocPosition, DocSelection, UserInfo } from "@cw/sha
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
-import { applyOps, navigableBandParagraphs, tableById, soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, onlyOnce, shareStyles, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes, mapSuggestion, mapThread, type MapPosition, styleInPlaceOf } from "@cw/shared";
+import { applyOps, navigableBandParagraphs, tableById, soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, onlyOnce, shareStyles, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes, mapSuggestion, mapThread, type MapPosition, styleInPlaceOf, applyOp, bytesToBase64 } from "@cw/shared";
 import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, withTableLines, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
 import { isBibliography, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
@@ -62,8 +62,8 @@ import { createObjectFrame } from "./input/objectController";
 import { bandRegionRect, createBandHoverController } from "./input/bandHoverController";
 import { clipOf, createImeProxy, type Clip } from "./input/imeProxy";
 import { createKeymapHandler, inField, type StyleKey } from "./input/keymap";
-import { copyCells, copyRange, type DocFragment, type Flavors } from "./input/clipboard";
-import { putOn, recall, remember, type Copied } from "./input/ownClipboard";
+import { copyCells, copyObjects, copyRange, type DocFragment, type Flavors } from "./input/clipboard";
+import { copyIn, isLast, putOn, recall, recallCopy, remember, type Copied } from "./input/ownClipboard";
 import { hasMath, parsePasted, type MathReader, type Pasted } from "./input/pasteHtml";
 import { storeImage, storePasted } from "./input/pasteImages";
 import { insertPasted, pastedImages, plainLines, plainTable } from "./editor/paste";
@@ -71,7 +71,7 @@ import { blankBand, useOfBlank, withBlank, withInsertion, type BlankBand } from 
 import { linkOf } from "./editor/links";
 import { autoformat, isOnByDefault, type AutoformatRule } from "./editor/autoformat";
 import { parseOoxmlFragment } from "./import/docx/fragment";
-import { mediaUrl, registerMediaBytes } from "./media/store";
+import { mediaStore, mediaUrl, registerMediaBytes } from "./media/store";
 import { importDocx } from "./import/docx/importDocx";
 import { showContextMenu, type ContextMenuHandle, type MenuEntry } from "./ui/contextMenu";
 import { createFeatures, isReference, type Feature, type Features } from "./features";
@@ -1765,9 +1765,28 @@ export function createEditor(
     // Snapshot the full selection before clearing it (selectObject wipes both sets).
     const ids = allSelectedObjectIds();
     selectObject(null);
-    for (const id of ids) {
-      dispatch(locateImage(doc, id) ? deleteImage(id) : removeBlockObject(id));
-    }
+    // In one step for Undo.
+    dispatch((from) => {
+      let now = from;
+      let all = null as Transaction | null;
+      for (const id of ids) {
+        const trn = (locateImage(now.doc, id) ? deleteImage(id) : removeBlockObject(id))(now);
+        if (!trn) continue;
+        now = { ...now, doc: trn.ops.reduce((d, op) => applyOp(d, op).doc, now.doc), selection: trn.selectionAfter };
+        all = { ...trn, ops: [...(all?.ops ?? []), ...trn.ops] };
+      }
+      return all;
+    });
+  };
+  /** The place behind the selected object, or before it: what is pasted there replaces nothing. */
+  const besideObject = (id: string): DocPosition | null => {
+    const where = containerOf(doc, id)?.where;
+    const lists = where ? [containerBlocks(doc, where)] : doc.blocks.flatMap((b) => (b.kind === "table" ? b.rows.flatMap((r) => r.cells.map((c) => c.blocks)) : []));
+    const blocks = lists.find((all) => all.some((b) => b.id === id)) ?? [];
+    const i = blocks.findIndex((b) => b.id === id);
+    const start = (b: Block | undefined): DocPosition[] => (b?.kind === "paragraph" ? [{ blockId: b.id, offset: 0 }] : []);
+    const end = (b: Block | undefined): DocPosition[] => (b?.kind === "paragraph" ? [{ blockId: b.id, offset: textOfRuns(b.runs).length }] : []);
+    return [start(blocks[i + 1]), end(blocks[i - 1]), ...blocks.slice(i + 1).map(start), ...blocks.slice(0, Math.max(i, 0)).reverse().map(end)].flat()[0] ?? null;
   };
 
   /** Set the PRIMARY object selection (the one bearing the resize/rotate frame)
@@ -3226,12 +3245,14 @@ export function createEditor(
     getSelection: () => selection,
     setSelection,
     getClipboard: (cut) => clipboardPayload(cut),
+    onCopied: (copied) => void addPicture(copied),
     setCellSelection,
     clientToPage: (x, y) => paint.clientToPage(x, y),
     getGridSpacing: () => paint.getGridSpacing(),
     isSnapToGrid: () => paint.getSnapToGrid(),
     focusProxy: () => proxy.focus(),
     onDeleteSelection: () => {
+      if (selectedObject) return deleteSelectedObjectInternal();
       dispatch(keepingFormField(deleteBackward(), mode === "suggest"));
       followCaret();
     },
@@ -3424,8 +3445,12 @@ export function createEditor(
   // The clipboard flavors for the active selection: a rectangular cell selection
   // serializes as an HTML table + tab-separated text; otherwise the text range.
   const clipboardPayload = (cut = false): Copied | null => {
-    let copied: Flavors | null;
-    if (cellSelection) {
+    let copied: (Flavors & { id?: string }) | null;
+    if (selectedObject) {
+      const { html, text } = copyObjects(doc, review, new Set(allSelectedObjectIds()));
+      const id = uuid();
+      copied = { html: `<div data-cw-copy="${id}">${html}</div>`, text, id };
+    } else if (cellSelection) {
       const { tableId, anchor: a, focus: f } = cellSelection;
       copied = copyCells(doc, review, tableId, { r0: a.row, c0: a.col, r1: f.row, c1: f.col });
     } else {
@@ -3436,6 +3461,8 @@ export function createEditor(
     if (!copied) return null;
     const own = ownPayload(cut);
     const all = { ...copied, own: own() };
+    const image = selectedObject && coSelected.length === 0 ? locateImage(doc, selectedObject)?.image : null;
+    pictureCopied = image?.mediaId && mediaStore().has(image.mediaId) ? image : null;
     lateCopy = ownClip ? null : loadOwnClip().then(() => void (all.own = own()));
     remember(all);
     if (cut && copied.hidden && mode === "edit" && !sdtBlocksEdit()) {
@@ -3449,10 +3476,10 @@ export function createEditor(
   let lateCopy: Promise<void> | null = null;
   /** What is selected now, for our own type. */
   const ownPayload = (cut: boolean): (() => string | null) => {
-    const [of, layer, cells, o] = [doc, review, cellSelection, orderedSelection()];
+    const [of, layer, cells, o, objects] = [doc, review, cellSelection, orderedSelection(), selectedObject && new Set(allSelectedObjectIds())];
     return () => {
       const table = cells && findTableById(of, cells.tableId)?.table;
-      const excerpt = cells
+      const excerpt = objects ? ownClip?.excerptOfObjects(of, layer, objects) : cells
         ? table && ownClip?.excerptOfCells(of, layer, table, { r0: cells.anchor.row, c0: cells.anchor.col, r1: cells.focus.row, c1: cells.focus.col })
         : o && ownClip?.excerptOf(of, layer, o[0], o[1]);
       return (excerpt && ownClip?.writeOwn({ ...excerpt, ...(cut ? { cut } : {}) }, clipSource)) || null;
@@ -3461,9 +3488,34 @@ export function createEditor(
   /** What says that something copied is from this document, also in another tab. */
   const clipSource = options.docId ?? uuid();
 
+  /** Put a copied picture beside the HTML, for programs that don't read that. It takes longer than a copy event waits. */
+  const addPicture = async ({ html, id }: Copied, image = pictureCopied): Promise<void> => {
+    if (!image || !id || typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) return;
+    const made = (async () => {
+      const picture = await (ownClip ?? (await import("./input/ownClip"))).pictureOf(image);
+      if (!isLast(id)) throw new Error("something else was copied");
+      return picture;
+    })();
+    // Other programs know nothing of how it is cropped and turned.
+    const seen = async (): Promise<string> => {
+      const { png, widthPx, heightPx } = await made;
+      if (!image.crop && !image.rotation) return html;
+      const src = `data:image/png;base64,${bytesToBase64(new Uint8Array(await png.arrayBuffer()))}`;
+      return html.replace(/ src="[^"]*" width="[^"]*" height="[^"]*"/, () => ` src="${src}" width="${widthPx}" height="${heightPx}"`);
+    };
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ "text/html": seen().then((h) => new Blob([h], { type: "text/html" })), "image/png": made.then((m) => m.png) })]);
+    } catch {
+      /* the HTML is there already */
+    }
+  };
+  /** The picture, if that is all that was copied last. */
+  let pictureCopied: ImageBlock | null = null;
+
   const copySelection = async (cut = false): Promise<void> => {
     const payload = clipboardPayload(cut);
     if (!payload) return;
+    const picture = pictureCopied;
     if (lateCopy) await lateCopy;
     const { html, text } = payload;
     // Only a copy event takes our own type.
@@ -3480,7 +3532,7 @@ export function createEditor(
     } finally {
       document.removeEventListener("copy", onCopyEvent, true);
     }
-    if (done) return;
+    if (done) return void addPicture(payload, picture);
     try {
       await navigator.clipboard.write([
         new ClipboardItem({
@@ -3496,6 +3548,8 @@ export function createEditor(
       }
     }
   };
+
+  const deleteSelected = (): void => (selectedObject ? deleteSelectedObjectInternal() : dispatch(keepingFormField(deleteBackward(), mode === "suggest")));
 
   const paste = (pasted: Pasted, plain = false): void => {
     dispatch(insertPasted(pasted, { citations: takesCitations(), plain, maxImageWidthPx: contentWidth() }));
@@ -3527,12 +3581,17 @@ export function createEditor(
   /** What an editor copied, with all that belongs to it. False if that can't stand at the caret. */
   const pasteOwn = (data: string): Promise<boolean> | boolean => {
     if (!ownClip) return loadOwnClip().then(() => !!ownClip && pasteOwn(data));
-    const { imagesOf, insertExcerpt, readOwn, storeOwn } = ownClip;
+    const { imagesOf, insertExcerpt, isObject, readOwn, storeOwn } = ownClip;
     const clip = readOwn(data);
     if (!clip || (selection && inlineSdtAtPosition(doc, selection.focus))) return false;
     const put = (missing: number): boolean => {
       const trn = insertExcerpt(clip.excerpt, { review, same: clip.from === clipSource, author: options.shared?.() ? reviewAuthor() : undefined, citations: takesCitations(), captionLists: options.takesCaptionLists?.() !== false })(state());
-      if (!trn) return false;
+      if (!trn) {
+        const at = selection && locateParagraph(doc, selection.focus.blockId)?.kind;
+        if ((at !== "shape" && at !== "footnote" && at !== "endnote") || !clip.excerpt.doc.blocks.every(isObject)) return false;
+        options.onNotice?.(`This can't stand in a ${at === "shape" ? "text box" : "note"}.`);
+        return true;
+      }
       commit(trn);
       tellMissing(missing);
       return true;
@@ -3540,9 +3599,14 @@ export function createEditor(
     return imagesOf(clip.excerpt).length === 0 ? put(0) : storeOwn(clip, doc).then(put);
   };
 
-  const pasteClip = (clip: Clip, plain = false): void => {
+  /** `looked`: for what a selected object was, by its id. */
+  const pasteClip = (clip: Clip, plain = false, looked = false): void => {
     if (mode === "view" || sdtBlocksEdit()) return;
+    const copy = plain || clip.own ? undefined : copyIn(clip.html);
+    if (copy && !looked) return void recallCopy(copy).then((own) => pasteClip({ ...clip, own }, false, true));
     const { text } = clip;
+    const beside = selectedObject && besideObject(selectedObject);
+    if (beside) setSelection({ anchor: beside, focus: beside });
     if (cellSelection) {
       const table = findTableById(doc, cellSelection.tableId)?.table;
       const { anchor: a, focus: f } = cellSelection;
@@ -3558,17 +3622,17 @@ export function createEditor(
 
     const own = !plain && clip.own ? pasteOwn(clip.own) : false;
     if (own === true) return;
-    if (own) return void own.then((done) => done || pasteClip({ ...clip, own: null }));
+    if (own) return void own.then((done) => done || pasteClip({ ...clip, own: null }, false, true));
 
     if (!plain && clip.html && !pasteMath && hasMath(clip.html)) {
-      if (pasteMath === undefined) return void import("./input/pasteMath").catch(() => null).then((m) => ((pasteMath = m), pasteClip({ ...clip, own: null })));
+      if (pasteMath === undefined) return void import("./input/pasteMath").catch(() => null).then((m) => ((pasteMath = m), pasteClip({ ...clip, own: null }, false, true)));
       pasteMath = undefined; // the next time it may be there
     }
     const pasted = !plain && clip.html ? parsePasted(clip.html, pasteMath ?? null) : null;
     const pictures = plain ? [] : clip.files.filter((f) => f.type.startsWith("image/"));
     // A picture copied in a browser comes both as itself and as HTML with its address;
     // cells copied in Excel come both as a table and as a picture of it.
-    if (pictures.length > 0 && !text?.trim() && !pasted?.blocks.some((b) => b.kind !== "image")) return void insertImageFiles(pictures);
+    if (pictures.length > 0 && !copy && !text?.trim() && !pasted?.blocks.some((b) => b.kind !== "image")) return void insertImageFiles(pictures);
     if (!pasted || (selection && inlineSdtAtPosition(doc, selection.focus))) {
       if (text) pastePlain(text);
       return;
@@ -4086,6 +4150,13 @@ export function createEditor(
     const sep: MenuEntry = { kind: "sep" };
 
     const hasSel = (!!selection && !isCollapsed(selection)) || !!cellSelection;
+    // A formula in the line, or an object there, is taken as it is pointed at.
+    const inLine = hasSel || selectedObject ? null : inlineEquationAt(tree, pt.pageIndex, pt.x, pt.y, scope());
+    const canCopy = hasSel || !!selectedObject || !!inLine;
+    const copy = (cut = false): void => {
+      if (inLine) setSelection({ anchor: { blockId: inLine.blockId, offset: inLine.start }, focus: { blockId: inLine.blockId, offset: inLine.start + 1 } });
+      void copySelection(cut).then(() => cut && deleteSelected());
+    };
     const thread = options.onReply && review.threads.find((t) => t.status === "open" && caretIn(t.anchor));
     const reply = thread ? [item("Reply to Comment", () => options.onReply!(thread.id))] : [];
 
@@ -4094,7 +4165,7 @@ export function createEditor(
     if (mode === "view") {
       const url = linkAt(tree, pt.pageIndex, pt.x, pt.y, scope());
       const ro: MenuEntry[] = [
-        item("Copy", () => void copySelection(), { shortcut: "Ctrl+C", disabled: !hasSel }),
+        item("Copy", () => copy(), { shortcut: "Ctrl+C", disabled: !canCopy }),
       ];
       if (url) ro.push(sep, item("Open Hyperlink", () => window.open(url, "_blank", "noopener"), { icon: ICONS.link }));
       if (options.commentOnly) ro.push(...reply);
@@ -4116,8 +4187,8 @@ export function createEditor(
     if (mode === "suggest") {
       const url = linkAt(tree, pt.pageIndex, pt.x, pt.y, scope());
       const m: MenuEntry[] = [
-        item("Cut", () => void copySelection(true).then(() => dispatch(deleteBackward())), { shortcut: "Ctrl+X", disabled: !hasSel }),
-        item("Copy", () => void copySelection(), { shortcut: "Ctrl+C", disabled: !hasSel }),
+        item("Cut", () => copy(true), { shortcut: "Ctrl+X", disabled: !canCopy }),
+        item("Copy", () => copy(), { shortcut: "Ctrl+C", disabled: !canCopy }),
         sep,
         item("Comment", () => startComment(), { icon: ICONS.comment, disabled: !hasSel }),
         ...reply,
@@ -4154,11 +4225,11 @@ export function createEditor(
 
     // Clipboard — always.
     entries.push(
-      item("Cut", () => void copySelection(true).then(() => dispatch(deleteBackward())), {
+      item("Cut", () => copy(true), {
         shortcut: "Ctrl+X",
-        disabled: !hasSel || sdtBlocksEdit(),
+        disabled: !canCopy || sdtBlocksEdit(),
       }),
-      item("Copy", () => void copySelection(), { shortcut: "Ctrl+C", disabled: !hasSel }),
+      item("Copy", () => copy(), { shortcut: "Ctrl+C", disabled: !canCopy }),
       item("Paste", () => void pasteFromClipboard(), { shortcut: "Ctrl+V", disabled: sdtBlocksEdit() }),
       item("Paste without formatting", () => void pasteFromClipboard(true), { shortcut: "Ctrl+Shift+V", disabled: sdtBlocksEdit() }),
     );
@@ -5373,7 +5444,7 @@ export function createEditor(
     },
     cut: (): void => {
       void copySelection(true);
-      dispatch(deleteBackward());
+      deleteSelected();
     },
     paste: (): void => {
       void pasteFromClipboard();

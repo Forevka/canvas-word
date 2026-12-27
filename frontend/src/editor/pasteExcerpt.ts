@@ -2,9 +2,9 @@
 // document as one step: with its notes, fields, sources, bookmarks, comments and suggestions.
 
 import {
-  actsOnOpening, bakeSuggestions, blockById, buildInstruction, buildTocInstruction, CARRIED_OBJECT, type CarriedObject, containerBlocks, DEFAULT_CHAR_STYLE, containerOf, defaultStylesheet, freshId, isAddinField, isBibliography, isCollapsedAnchor, isParagraphLook, itemsOf, listsAll,
+  actsOnOpening, BAND_CONTAINERS, bakeSuggestions, blockById, buildInstruction, buildTocInstruction, CARRIED_OBJECT, type CarriedObject, containerBlocks, DEFAULT_CHAR_STYLE, containerOf, defaultStylesheet, freshId, isAddinField, isBibliography, isCollapsedAnchor, isParagraphLook, itemsOf, listsAll,
   locateParagraph, mathToPlainText, movesAlong, paragraphsOf, parseFieldInstruction, parseFieldSpec, parseTocInstruction, rangesOf, reachesOut, rebaseReview, reconcileSource, relocated, applyOp, sourcesOf, textOfRuns, userDisplayName, withoutActingFields, withoutFields, withRanges,
-  type Block, type BookmarkRange, type CommentThread, type Container, type DocPosition, type Document, type Excerpt, type FieldDef, type Op, type ParaStyle, type Paragraph,
+  type Block, type BookmarkRange, type CommentThread, type Container, type DocPosition, type Document, type Excerpt, type FieldDef, type Op, type ParaStyle, type Paragraph, type TableBlock,
   type ReviewAnchor, type ReviewLayer, type ReviewOp, type Run, type Suggestion, type UserInfo,
 } from "@cw/shared";
 import { addSourceOps } from "./citations";
@@ -45,7 +45,8 @@ export function insertExcerpt(source: Excerpt, options: ExcerptOptions): Command
     if (!here || !loc) return null;
     const top: Container | null = loc.kind === "top" ? "body" : loc.kind === "band" ? loc.band : null;
     if (options.captionLists === false && taken.doc.tocs) return null;
-    if (!top && taken.doc.blocks.some((b) => b.kind !== "paragraph")) return null;
+    const objects = taken.doc.blocks.every(isObject);
+    if (!top && !(objects && loc.kind === "cell") && taken.doc.blocks.some((b) => b.kind !== "paragraph")) return null;
     if ((taken.doc.footnotes || taken.doc.endnotes) && loc.kind !== "top" && !(loc.kind === "cell" && loc.where === "body")) return null;
 
     // Text that is only suggested to go is still there, with its bookmarks.
@@ -69,7 +70,7 @@ export function insertExcerpt(source: Excerpt, options: ExcerptOptions): Command
 
     // The first paragraph joins what stands before it, and the last what stands behind.
     const from = part.blocks;
-    const blocks = r.sourceBlocks;
+    const blocks = objects ? r.sourceBlocks.map((b) => besideOthers(b, before)) : r.sourceBlocks;
     const last = blocks.length - 1;
     const single = last === 0 && blocks[0]!.kind === "paragraph";
     const [emptyHead, emptyTail] = [at.offset === 0, at.offset === textOfRuns(here.runs).length];
@@ -92,7 +93,12 @@ export function insertExcerpt(source: Excerpt, options: ExcerptOptions): Command
     };
     const tail = single ? null : freshId();
     let end = at;
-    if (!tail) {
+    if (loc.kind === "cell" && objects) {
+      const table = containerBlocks(doc, loc.where)[loc.bi] as TableBlock;
+      const row = table.rows[loc.ri]!;
+      const cells = row.cells.map((c, ci) => (ci === loc.ci ? { ...c, blocks: [...c.blocks.slice(0, loc.pi + 1), ...blocks, ...c.blocks.slice(loc.pi + 1)] } : c));
+      add({ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { ...row, cells } });
+    } else if (!tail) {
       join(0, at.blockId, at.offset, emptyHead && emptyTail && taken.whole === true);
       end = { ...at, offset: at.offset + textOfRuns((blocks[0] as Paragraph).runs).length };
     } else {
@@ -140,6 +146,19 @@ export function insertExcerpt(source: Excerpt, options: ExcerptOptions): Command
     ];
     return { ops, selectionAfter: { anchor: end, focus: end }, origin: "paste", ...(reviewOps.length > 0 ? { reviewOps } : {}) };
   };
+}
+
+/** What is selected with a frame around it, but for a list of sources. */
+export const isObject = (b: Block): boolean => b.kind !== "paragraph" && b.kind !== "table" && !isBibliography(b);
+
+/** A copy of what stands free on the page is a bit lower and to the right, or nobody would see that there are two. */
+function besideOthers(b: Block, doc: Document): Block {
+  if ((b.kind !== "image" && b.kind !== "shape") || !b.anchor) return b;
+  const { anchor } = b;
+  const all = (["body", ...BAND_CONTAINERS] as const).flatMap((where) => containerBlocks(doc, where)).flatMap((x) => ((x.kind === "image" || x.kind === "shape") && x.anchor) || []);
+  let by = 0;
+  while (all.some((a) => a.offsetXPx === anchor.offsetXPx + by && a.offsetYPx === anchor.offsetYPx + by)) by += 12;
+  return by ? { ...b, anchor: { ...anchor, offsetXPx: anchor.offsetXPx + by, offsetYPx: anchor.offsetYPx + by } } : b;
 }
 
 const withoutBreak = ({ sectionBreak: _, ...style }: ParaStyle): ParaStyle => style;

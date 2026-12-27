@@ -390,6 +390,63 @@ try {
     await page.evaluate(() => b3.destroy());
   });
 
+  await step("a selected picture is copied, also as a PNG, cut and pasted as it was", async () => {
+    await page.evaluate(async () => {
+      window.b3 = new WordCanvas({ container: document.getElementById("b") });
+      window.h3 = await b3.whenReady();
+      const doc = h3.getDocument();
+      const p = doc.blocks.find((b) => b.kind === "paragraph");
+      await b3.setDocument({ ...doc, blocks: [{ ...p, runs: [{ text: "After", style: p.runs[0].style }] }] });
+      // This computer's clipboard stays as it is.
+      window.written = [];
+      Object.defineProperty(navigator.clipboard, "write", { configurable: true, value: async ([item]) => {
+        const all = await Promise.all(item.types.map(async (t) => [t, await item.getType(t)]));
+        written.push(Object.fromEntries(await Promise.all(all.map(async ([t, b]) => [t, t === "image/png" ? await createImageBitmap(b).then((x) => [x.width, x.height]) : await b.text()]))));
+      } });
+      window.clip = (type, data = {}) => {
+        const clipboardData = new DataTransfer();
+        for (const [t, d] of Object.entries(data)) clipboardData.setData(t, d);
+        document.activeElement.dispatchEvent(new ClipboardEvent(type, { clipboardData, bubbles: true, cancelable: true }));
+        return Object.fromEntries([...clipboardData.types].map((t) => [t, clipboardData.getData(t)]));
+      };
+      window.pictures = () => h3.getDocument().blocks.filter((b) => b.kind === "image");
+    });
+    await focus("b");
+    await page.evaluate(() => {
+      const canvas = Object.assign(document.createElement("canvas"), { width: 40, height: 20 });
+      clip("paste", { "text/html": `<img src="${canvas.toDataURL("image/jpeg")}" width="40" height="20" alt="A mark">` });
+    });
+    await page.waitForFunction(() => pictures().length === 1);
+    await page.evaluate(() => {
+      const doc = h3.getDocument();
+      return b3.setDocument({ ...doc, blocks: doc.blocks.map((b) => (b.kind === "image" ? { ...b, align: "right", rotation: 90, crop: { left: 0.5, top: 0, right: 0, bottom: 0 }, widthPx: 20 } : b)) });
+    });
+    await focus("b");
+    await page.keyboard.press("F6");
+    const copied = await page.evaluate(() => clip("copy"));
+    assert.deepEqual(Object.keys(copied).sort(), ["application/x-wordcanvas", "text/html", "text/plain"]);
+    await page.waitForFunction(() => written.length === 1);
+    const [{ "text/html": html, "image/png": size }] = await page.evaluate(() => written);
+    assert.deepEqual(size, [20, 20]);
+    assert.match(html, /^<div data-cw-copy="[^"]+"><img src="data:image\/png;base64,[^"]+" width="20" height="20" alt="A mark"><\/div>$/);
+    // The picture beside it took our own type away.
+    for (const [i, data] of [copied, { "text/html": html }].entries()) {
+      await page.evaluate((data) => void clip("paste", data), data);
+      await page.waitForFunction((n) => pictures().length === n, i + 2);
+    }
+    const looks = await page.evaluate(() => pictures().map(({ align, rotation, crop, widthPx, alt, mediaId }) => JSON.stringify({ align, rotation, crop, widthPx, alt, mediaId })));
+    assert.equal(new Set(looks).size, 1, looks.join());
+    await page.keyboard.press("F6");
+    await page.evaluate(() => void clip("cut"));
+    assert.equal(await page.evaluate(() => pictures().length), 2);
+    await page.keyboard.press("Control+z");
+    assert.equal(await page.evaluate(() => pictures().length), 3);
+    await page.evaluate(() => {
+      delete navigator.clipboard.write;
+      b3.destroy();
+    });
+  });
+
   await step("Next goes to deleted rows too, and Accept leaves those alone that are elsewhere", async () => {
     await page.evaluate(async () => {
       window.b4 = new WordCanvas({ container: document.getElementById("b") });

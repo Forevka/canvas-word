@@ -7,9 +7,10 @@ import {
 } from "@cw/shared";
 import { mediaStore, mediaUrl } from "../media/store";
 import { storeImage } from "./pasteImages";
+export { pictureOf } from "./pasteImages";
 
-export { excerptOf, excerptOfCells } from "@cw/shared";
-export { insertExcerpt } from "../editor/pasteExcerpt";
+export { excerptOf, excerptOfCells, excerptOfObjects } from "@cw/shared";
+export { insertExcerpt, isObject } from "../editor/pasteExcerpt";
 
 const VERSION = 1;
 /** Pictures over this stay behind, except where the editor has them anyway. */
