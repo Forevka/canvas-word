@@ -90,6 +90,17 @@ interface LineEntry {
   /** The table cell this line lives in, if any — shared by reference across all
    *  of the cell's lines so hit-testing can pin a click to its cell. */
   cell?: PlacedTableCell;
+  place?: CellPlace;
+}
+
+/** Where a cell is in its table: the first and the last row that it covers here. */
+interface CellPlace {
+  table: string;
+  id: string;
+  top: number;
+  bottom: number;
+  /** It belongs to header rows that are shown once more. */
+  repeated: boolean;
 }
 
 interface TreeIndex {
@@ -147,16 +158,20 @@ function buildIndex(
   const parts: number[][] = [];
   const cells = new Map<string, number[]>();
   let divided = false;
-  const indexBlock = (pageIndex: number, block: PlacedBlock, part: number[], depth = 0, cell?: PlacedTableCell): void => {
+  const indexBlock = (pageIndex: number, block: PlacedBlock, part: number[], depth = 0, cell?: PlacedTableCell, place?: CellPlace): void => {
     if (block.table) {
       // Cell paragraphs are regular PlacedBlocks — index them in cell order and
       // every caret/selection query works inside tables with no special cases.
       // (Band tables stay unindexed; NESTED tables render but their inner cells
       // are read-only — the paragraph locator only goes one level deep.)
       if (!indexBandTables || depth > 0) return;
-      for (const row of block.table.rows) {
+      const { rows } = block.table;
+      for (const [ri, row] of rows.entries()) {
         for (const c of row.cells) {
           const key = `${block.blockId}/${c.originRow}/${c.originCol}`;
+          let last = ri;
+          while (last + 1 < rows.length && rows[last + 1]!.y < c.y + c.height - 0.5) last++;
+          const here = { table: block.blockId, id: key, top: c.originRow, bottom: block.firstLineIndex + last, repeated: block.table.repeated === true };
           const text = c.blocks.find((cb) => cb.lines.length > 0);
           let own = cells.get(key);
           if (own && !(text?.firstLineIndex === 0 && byBlock.has(text.blockId))) divided = true;
@@ -164,7 +179,7 @@ function buildIndex(
             parts.push((own = [])); // also for a repeated heading
             if (!cells.has(key)) cells.set(key, own);
           }
-          for (const cb of c.blocks) indexBlock(pageIndex, cb, own, depth + 1, c);
+          for (const cb of c.blocks) indexBlock(pageIndex, cb, own, depth + 1, c, here);
         }
       }
       return;
@@ -195,7 +210,7 @@ function buildIndex(
         }
       }
       if (line.trail) endOffset = Math.max(endOffset, line.trail.at(-1)!.offset);
-      list.push(entries.length);
+      if (!place?.repeated) list.push(entries.length); // the caret is in the header rows themselves, not where they are shown again
       part.push(entries.length);
       entries.push({
         pageIndex,
@@ -204,6 +219,7 @@ function buildIndex(
         startOffset,
         endOffset,
         ...(cell ? { cell } : {}),
+        ...(place ? { place } : {}),
       });
     }
   };
@@ -943,8 +959,38 @@ export function lineEdges(
   };
 }
 
-/** The line before or after in reading order: from the foot of a column to the top of the
- *  next. `goalX` comes back moved along when the line is in another column. In a cell with
+/** The line that is next at `rank`, seen from `start`. In a table it goes by rows: to the cell above or below that is at
+ *  the caret's place, and only past the last row out of the table. `off`: how far a cell is from there. */
+function nextLine(idx: TreeIndex, start: LineEntry, rank: number, by: 1 | -1, isElsewhere: (e: LineEntry) => boolean, off: (e: LineEntry) => number): LineEntry | undefined {
+  const own = start.place;
+  let table = own?.table;
+  let row = own ? (by === 1 ? own.bottom + 1 : own.top - 1) : 0;
+  let best: { e: LineEntry; off: number } | undefined;
+  for (; ; rank += by) {
+    const e = entryAt(idx, rank);
+    const at = e?.place;
+    if (e && (at?.repeated || (e.startOffset === e.endOffset && isElsewhere(e)))) continue;
+    if (e && at && at.id === own?.id) return e;
+    if (!e || at?.table !== table || !at) {
+      if (best) return best.e;
+      if (!e || !at) return e;
+      table = at.table;
+      row = by === 1 ? at.top : at.bottom;
+    }
+    if (by === 1 ? at.top > row : at.bottom < row) {
+      // Behind the row. One that is above it can still be in it, if it goes over several rows.
+      if (best && by === 1) return best.e;
+      if (!best) row = by === 1 ? at.top : at.bottom;
+    }
+    if (at.top > row || at.bottom < row) continue;
+    const far = off(e);
+    if (far === 0) return e;
+    if (!best || far < best.off) best = { e, off: far };
+  }
+}
+
+/** The line before or after: in reading order from the foot of a column to the top of the
+ *  next, in a table by its rows. `goalX` comes back moved along when the line is in another column. In a cell with
  *  vertical text it is the place along the line. Without one it is where `pos` is. */
 export function positionOnAdjacentLine(
   tree: LayoutTree,
@@ -958,21 +1004,24 @@ export function positionOnAdjacentLine(
   if (i < 0) return null;
   const by = direction === "up" ? -1 : 1;
   const isElsewhere = (x: LineEntry): boolean => entryOf(idx, { blockId: x.block.blockId, offset: x.startOffset }) !== x;
-  let rank = rankOf(idx, i) + by;
-  let e = entryAt(idx, rank);
-  while (e && e.startOffset === e.endOffset && isElsewhere(e)) e = entryAt(idx, (rank += by));
-  if (!e) return null;
   const start = idx.entries[i]!;
-  const turned = [start, e].map((x) => x.cell?.rotation);
-  const leaves = turned[0] !== undefined && turned[0] !== turned[1];
-  let goalX = leaves ? caretRect(tree, pos, scope)!.x : (goal ?? xAtOffset(start, pos.offset));
   const from = scope ? null : columnOf(tree, start);
-  const to = scope ? null : columnOf(tree, e);
-  if (from && to) {
+  const xIn = (e: LineEntry, x: number): number => {
+    const to = from && columnOf(tree, e);
+    if (!to) return x;
     const a = from.region.columns[from.column]!;
     const b = to.region.columns[to.column]!;
-    if (goalX < b.x || goalX > b.x + b.width) goalX += b.x - a.x;
-  }
+    return x < b.x || x > b.x + b.width ? x + b.x - a.x : x;
+  };
+  const along = goal ?? xAtOffset(start, pos.offset);
+  const onPage = start.cell?.rotation ? caretRect(tree, pos, scope)!.x : along;
+  const e = nextLine(idx, start, rankOf(idx, i) + by, by, isElsewhere, (x) => {
+    const at = xIn(x, onPage);
+    return Math.max(0, x.cell!.x - at, at - x.cell!.x - x.cell!.width);
+  });
+  if (!e) return null;
+  const turned = [start, e].map((x) => x.cell?.rotation);
+  let goalX = xIn(e, turned[0] !== undefined && turned[0] !== turned[1] ? onPage : along);
   if (turned[1] && turned[0] !== turned[1]) goalX = 0;
   const position = { blockId: e.block.blockId, offset: offsetAtX(e, goalX) };
   // Without a space between them the end of a line is where the next one begins, and the caret

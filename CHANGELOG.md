@@ -303,6 +303,9 @@ This version is for people who write long and shared documents: a thesis, a repo
     `head`, and what is done to a suggestion while a version is being restored
 
 ### Fixed
+- **Arrow up and down in a table go to the cell above or below.** They went to the one before or after, so that what was typed next
+  was in another column. From outside, the caret comes into the column that it stands at.
+- **In a header row that is repeated on each page, the caret stays where one writes.** It was shown on the last page of the table.
 - **"Select all" means everything.** A picture above the first line or below the last was left out, and so missing in a copy. The button
   left out a table at the top. In a document with footnotes, what was selected could be neither deleted nor typed over.
 - **What is typed in a table with placeholders stays in its cell.** In a cell without a content control of its own, or after the

@@ -305,7 +305,9 @@ describe("a table row that is taller than a page", () => {
       const next = `a${Number(last.slice(1)) + 1}`;
       expect(positionOnAdjacentLine(tree, at(last), "down", 0)!.position.blockId).toBe(next);
       expect(positionOnAdjacentLine(tree, at(next), "up", 0)!.position.blockId).toBe(last);
-      expect(positionOnAdjacentLine(tree, at("a59"), "down", 0)!.position.blockId).toBe("b0");
+      expect(positionOnAdjacentLine(tree, at("a59"), "down", 0)!.position.blockId).toBe("q"); // not into the cell beside it
+      expect(positionOnAdjacentLine(tree, at("b59"), "down", undefined)!.position.blockId).toBe("q");
+      expect(positionOnAdjacentLine(tree, at("q"), "up", caretRect(tree, at("b59"))!.x)!.position.blockId).toBe("b59");
     });
 
     it("mark only the chosen text", () => {

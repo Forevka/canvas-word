@@ -221,10 +221,10 @@ describe("geometry — caret/hit-test inside a rotated cell", () => {
 
   it.each(["tbRl", "btLr"] as const)("goes to the same place in the next line with the arrow keys, and out of the cell (%s)", (dir) => {
     const label = cell("aaaa bbbb cccc dddd", { textDirection: dir });
-    const t = table([[cell("before"), label, cell("after")]]);
-    t.rows[0]!.props = { height: { value: 80, rule: "exact" } };
+    const t = table([[cell("before")], [label], [cell("after")]]);
+    t.rows[1]!.props = { height: { value: 80, rule: "exact" } };
     const tree = createLayoutEngine().layout(doc([t]));
-    const [before, turned, after] = tree.pages[0]!.blocks[0]!.table!.rows[0]!.cells.map((c) => c.blocks[0]!);
+    const [before, turned, after] = tree.pages[0]!.blocks[0]!.table!.rows.map((r) => r.cells[0]!.blocks[0]!);
     const [first, second] = turned!.lines;
     const starts = [first, second].map((l) => l!.fragments[0]!.startOffset);
     const at = (offset: number) => ({ blockId: turned!.blockId, offset });
@@ -236,6 +236,7 @@ describe("geometry — caret/hit-test inside a rotated cell", () => {
     expect(positionOnAdjacentLine(tree, { blockId: before!.blockId, offset: 3 }, "down", undefined)!.position).toEqual(at(0));
     let out = positionOnAdjacentLine(tree, at(2), "down", undefined)!;
     while (out.position.blockId === turned!.blockId) out = positionOnAdjacentLine(tree, out.position, "down", out.goalX)!;
-    expect(out.position).toEqual({ blockId: after!.blockId, offset: 0 });
+    expect(out.position.blockId).toBe(after!.blockId);
+    expect(positionOnAdjacentLine(tree, { blockId: after!.blockId, offset: 3 }, "up", undefined)!.position.blockId).toBe(turned!.blockId);
   });
 });
