@@ -4,6 +4,8 @@
 
 import { isBibliography } from "./citations/derive";
 import { definitionsFor } from "./definitions";
+import { freshId } from "./ids";
+import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "./model/defaults";
 import type { Block, Document, Paragraph, Run, TableBlock } from "./model/document";
 import { containerBlocks, sliceRuns, type Container, type Op } from "./model/ops";
 import type { DocPosition } from "./model/position";
@@ -76,9 +78,8 @@ export function relocated(change: StructuralChange, place: (at: DocPosition) => 
   return walk(change, "") as StructuralChange;
 }
 
-/** The blocks from one place to another, if they are side by side. A selection that begins or
- *  ends in a table has all of it, and one from the text to a note, as "Select all" makes it, goes
- *  to the end of the text: notes come with it. */
+/** The blocks from one place to another, if they are side by side. One from the text to a note, as
+ *  "Select all" makes it, goes to the end of the text: notes come with it. */
 function blocksBetween(doc: Document, from: DocPosition, to: DocPosition): Block[] | null {
   const [a, b] = [locateParagraph(doc, from.blockId), locateParagraph(doc, to.blockId)];
   if (!a || !b) return null;
@@ -107,17 +108,63 @@ export function excerptOf(doc: Document, review: ReviewLayer, from: DocPosition,
   const found = blocksBetween(doc, from, to);
   if (!found) return null;
   const starts = new Map<string, number>();
-  const blocks = found.map((b): Block => {
+  const partial = new Set<string>();
+  const cut = (b: Block): Block => {
+    if (b.kind === "table") {
+      const part = tablePart(b, from, to, cut);
+      if (part !== b) partial.add(b.id);
+      return part;
+    }
     if (b.kind !== "paragraph" || (b.id !== from.blockId && b.id !== to.blockId)) return b;
     const [start, end] = [b.id === from.blockId ? from.offset : 0, b.id === to.blockId ? to.offset : textOfRuns(b.runs).length];
     starts.set(b.id, start);
     const runs = sliceRuns(b.runs, start, end);
-    return { ...b, runs: runs.length > 0 ? runs : [{ text: "", style: b.runs[0]!.style }] };
-  });
+    return { ...b, runs: runs.length > 0 ? runs : noText(b) };
+  };
+  const blocks = found.map(cut);
   const [only] = found;
   const whole = found.length === 1 && only?.kind === "paragraph" && from.offset === 0 && to.offset === textOfRuns(only.runs).length;
-  return { ...withAll(doc, review, blocks, starts), ...(whole ? { whole } : {}) };
+  return { ...withAll(doc, withoutTables(review, partial), blocks, starts), ...(whole ? { whole } : {}) };
 }
+
+/** What is selected of a table, if the selection begins or ends in it: the rows from the first
+ *  place, or up to the last. The cells before the one and after the other aren't marked on the
+ *  page, and stay when the rest is deleted, so they are empty. The same table if that is all. */
+function tablePart(table: TableBlock, from: DocPosition, to: DocPosition, cut: (b: Block) => Block): TableBlock {
+  const cells = table.rows.flatMap((r) => r.cells);
+  const find = ({ blockId }: DocPosition): [number, number] => {
+    const ci = cells.findIndex((c) => c.blocks.some((b) => b.id === blockId));
+    return [ci, ci < 0 ? -1 : cells[ci]!.blocks.findIndex((b) => b.id === blockId)];
+  };
+  const [[head, start], [tail, end]] = [find(from), find(to)];
+  if (head < 0 && tail < 0) return table;
+  const [first, last] = [Math.max(head, 0), tail < 0 ? cells.length - 1 : tail];
+  const ending = cells[last]!.blocks[end];
+  const toEnd = tail < 0 || (tail === cells.length - 1 && end === cells[tail]!.blocks.length - 1 && ending?.kind === "paragraph" && to.offset === textOfRuns(ending.runs).length);
+  if (toEnd && (head < 0 || (head === 0 && start === 0 && from.offset === 0))) return table;
+  const parts = new Map(cells.map((c, i) => [c, i < first || i > last
+    ? c.blocks.filter((b) => b.kind === "paragraph").slice(0, 1).map(emptied)
+    : c.blocks.slice(i === head ? start : 0, i === tail ? end + 1 : undefined).map(cut)]));
+  const row = (i: number): number => table.rows.findIndex((r) => r.cells.includes(cells[i]!));
+  const grid = buildTableGrid(table);
+  const { r0, r1 } = normalizeRect(grid, { r0: row(first), c0: 0, r1: row(last), c1: grid.cols - 1 });
+  return { ...table, rows: table.rows.slice(r0, r1 + 1).map((r) => ({ ...r, cells: r.cells.map((c) => ({ ...c, blocks: parts.get(c)! })) })) };
+}
+
+/** As high as before, but with nothing that points to a note, a field or a link. */
+const noText = ({ runs: [run] }: Paragraph): Run[] => {
+  const { fontFamily, fontSizePx } = run?.style ?? DEFAULT_CHAR_STYLE;
+  return [{ text: "", style: { ...DEFAULT_CHAR_STYLE, fontFamily, fontSizePx } }];
+};
+/** Under another id, so that comments, bookmarks and suggestions stay behind. */
+const emptied = (p: Paragraph): Paragraph => {
+  const { lineHeight, spaceBeforePx, spaceAfterPx } = p.style;
+  return { kind: "paragraph", id: freshId(), revision: 0, runs: noText(p), style: { ...DEFAULT_PARA_STYLE, lineHeight, spaceBeforePx, spaceAfterPx } };
+};
+
+/** Rows and columns that were suggested are counted in the whole table, and have text of it. */
+const withoutTables = (review: ReviewLayer, ids: ReadonlySet<string>): ReviewLayer =>
+  ids.size === 0 ? review : { ...review, suggestions: review.suggestions.filter((s) => !s.structural || !ids.has(s.structural.blockId)) };
 
 /** A rectangle of cells, as a table. */
 export function excerptOfCells(doc: Document, review: ReviewLayer, table: TableBlock, rect: GridRect): Excerpt {
@@ -130,9 +177,7 @@ export function excerptOfCells(doc: Document, review: ReviewLayer, table: TableB
   const widths = table.colFractions?.slice(c0, c1 + 1);
   const total = widths?.reduce((a, b) => a + b, 0);
   const part: TableBlock = all ? table : { ...table, rows, ...(widths && total ? { colFractions: widths.map((w) => w / total) } : {}) };
-  // Rows and columns that were suggested are counted in the whole table.
-  const known = all ? review : { ...review, suggestions: review.suggestions.filter((s) => s.structural?.blockId !== table.id) };
-  return withAll(doc, known, [part], new Map());
+  return withAll(doc, withoutTables(review, new Set(all ? [] : [table.id])), [part], new Map());
 }
 
 /** The page, without its headers and footers. */

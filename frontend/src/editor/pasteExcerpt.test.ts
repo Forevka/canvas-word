@@ -7,7 +7,7 @@ import {
 import { readOwn, writeOwn } from "../input/ownClip";
 import { intercept } from "../review/intercept";
 import { insertBibliographyCmd, insertCitationCmd } from "./citations";
-import { deleteBackward, insertEndnoteCmd, insertFootnoteCmd, insertText } from "./commands";
+import { deleteBackward, deleteTableRowCmd, insertEndnoteCmd, insertFootnoteCmd, insertText } from "./commands";
 import { insertExcerpt } from "./pasteExcerpt";
 import { insertCaptionCmd } from "./referenceCommands";
 import type { Command } from "./state";
@@ -269,13 +269,64 @@ describe("what is taken", () => {
     for (const rest of ["Alpha", "of a", "secret", "engines", "why?"]) expect(json).not.toContain(rest);
   });
 
-  it("is a rectangle of cells, or all of a table that the selection goes into", () => {
+  it("is a rectangle of cells", () => {
     const b = new Bench([para("a", "before"), table("t", [["1", "2"], ["3", "4"]]), para("b", "after")]);
     const cells = excerptOfCells(b.doc, b.review, b.doc.blocks[1] as TableBlock, { r0: 0, c0: 1, r1: 1, c1: 1 });
     expect(new Bench([para("x", "")]).paste(cells, at("x", 0), {}).doc.blocks.map((x) => (x.kind === "table" ? x.rows.length : 0))).toEqual([0, 2, 0]); // a line stays for the caret
-    const other = new Bench([para("x", "")]).paste(b.copy(at("a", 3), at("t-1-0", 1)), at("x", 0), {});
-    expect(paragraphsOf(other.doc).map((p) => textOfRuns(p.runs))).toEqual(["ore", "1", "2", "3", "4", ""]);
     expect(insertExcerpt(cells, { review: b.review })({ doc: b.doc, selection: { anchor: at("t-0-0", 0), focus: at("t-0-0", 0) } })).toBeNull();
+  });
+
+  it("is, of a table that the selection begins or ends in, what is marked", () => {
+    const cells = (): TableBlock => table("t", [["one", "two"], ["three", "four"], ["five", "six"]]);
+    const b = new Bench([para("a", "before"), cells(), para("b", "after")]);
+    b.comment("on", at("t-1-0", 0), at("t-1-0", 3)).comment("off", at("t-1-1", 0), at("t-1-1", 0));
+    b.doc = { ...b.doc, bookmarks: { off: { start: at("t-1-1", 0), end: at("t-1-1", 0) } } };
+    const texts = (taken: Excerpt): unknown[] => taken.doc.blocks.map((x) => (x.kind === "table" ? x.rows.map((r) => r.cells.map((c) => c.blocks.map((p) => textOfRuns((p as Paragraph).runs)).join("/"))) : textOfRuns((x as Paragraph).runs)));
+    const into = b.copy(at("a", 3), at("t-1-0", 3));
+    expect(texts(into)).toEqual(["ore", [["one", "two"], ["thr", ""]]]);
+    expect(into.review.threads.map((t) => t.id)).toEqual(["on"]);
+    expect(into.doc.bookmarks).toBeUndefined();
+    expect(texts(b.copy(at("t-1-1", 2), at("b", 2)))).toEqual([[["", "ur"], ["five", "six"]], "af"]);
+    expect(texts(b.copy(at("t-0-0", 0), at("b", 0)))).toEqual([[["one", "two"], ["three", "four"], ["five", "six"]], ""]);
+
+    // What is cut and what is left are together what there was.
+    const taken = b.cut(at("t-1-1", 2), at("b", 2));
+    expect(texts(taken)).toEqual([[["", "ur"], ["five", "six"]], "af"]);
+    expect(b.lines).toEqual(["before", "one", "two", "three", "fo", "", "", "ter"]);
+    expect(new Bench([para("x", "")]).paste(taken, at("x", 0), {}).lines).toEqual(["", "", "ur", "five", "six", "af"]); // the line before a table stays
+  });
+
+  it("has no text of cells that aren't marked, whatever they hold", () => {
+    const b = new Bench([para("a", "before"), table("t", [["one", "secret"], ["secret", "secret"]])]);
+    b.run(at("t-0-1", 0), at("t-0-1", 0), insertFootnoteCmd());
+    b.suggesting = true;
+    b.run(at("t-0-1", 3), at("t-0-1", 3), insertText("secret"));
+    b.run(at("t-1-0", 0), at("t-1-0", 0), deleteTableRowCmd());
+    expect(b.review.suggestions.some((s) => s.structural)).toBe(true);
+    const taken = b.copy(at("a", 0), at("t-0-0", 3));
+    expect(JSON.stringify(taken)).not.toContain("secret");
+    expect(taken.doc.footnotes).toBeUndefined();
+    expect(taken.review.suggestions).toEqual([]);
+  });
+
+  it("has a cell that is merged over several rows with all of them", () => {
+    const t = table("t", [["tall", "two"], ["four"], ["five", "six"]]);
+    t.rows[0]!.cells[0]!.rowSpan = 2;
+    const b = new Bench([para("a", "before"), t, para("b", "after")]);
+    const part = b.copy(at("t-1-0", 0), at("b", 5)).doc.blocks[0] as TableBlock;
+    expect(part.rows.map((r) => r.cells.map((c) => textOfRuns((c.blocks[0] as Paragraph).runs)))).toEqual([["", ""], ["four"], ["five", "six"]]);
+  });
+
+  it("has nothing of a note that is only before it in its paragraph", () => {
+    const b = new Bench([para("a", "one"), para("b", "two")]);
+    b.run(at("a", 0), at("a", 0), insertFootnoteCmd());
+    expect(b.copy(at("a", textOfRuns((b.doc.blocks[0] as Paragraph).runs).length), at("b", 2)).doc.footnotes).toBeUndefined();
+  });
+
+  it("has hidden text, which comes back with the rest", () => {
+    const b = new Bench([{ ...para("a", ""), runs: ["open ", "hidden ", "end"].map((text) => ({ text, style: { ...DEFAULT_CHAR_STYLE, ...(text === "hidden " ? { hidden: true } : {}) } })) }]);
+    b.paste(b.cut(at("a", 2), at("a", 14)), at("a", 2));
+    expect((b.doc.blocks[0] as Paragraph).runs.map((r) => [r.text, r.style.hidden ?? false])).toEqual([["open ", false], ["hidden ", true], ["end", false]]);
   });
 
   it("keeps how paragraphs look, and leaves those it joins as they are", () => {

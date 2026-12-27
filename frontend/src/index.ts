@@ -3261,7 +3261,11 @@ export function createEditor(
     const all = { ...copied, own: own() };
     lateCopy = ownClip ? null : loadOwnClip().then(() => void (all.own = own()));
     remember(all);
-    if (cut && copied.hidden && mode === "edit" && !sdtBlocksEdit()) options.onNotice?.(`Hidden text was cut as well, but ${all.own || lateCopy ? "only this editor pastes it" : "it isn't copied"}. Undo brings it back.`);
+    if (cut && copied.hidden && mode === "edit" && !sdtBlocksEdit()) {
+      const tell = (): void => void (all.own || options.onNotice?.("Hidden text was cut as well, but it isn't copied. Undo brings it back."));
+      if (lateCopy) void lateCopy.then(tell);
+      else tell();
+    }
     return all;
   };
   /** The last copy was made before our own type could be loaded, and is on the clipboard without it. */
