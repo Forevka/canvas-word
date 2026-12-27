@@ -122,10 +122,17 @@ class Comparer {
     this.imageKey = (b) => opts.imageKeys?.[b.src] ?? b.mediaId ?? b.externalSrc ?? b.src;
     const field = (id: string) => this.b.fields[id];
     const held = new Map<string, string>();
-    const object = (sdts: Document["sdts"]) => (id: string): string => {
-      const inside = JSON.stringify(heldBy(sdts?.[id]?.object?.parts));
-      if (!held.has(inside)) held.set(inside, String(held.size));
-      return held.get(inside)!;
+    const object = (sdts: Document["sdts"]) => {
+      const known = new Map<string, string>(); // it can be in many places, and be large
+      return (id: string): string => {
+        let key = known.get(id);
+        if (key === undefined) {
+          const inside = JSON.stringify(heldBy(sdts?.[id]?.object?.parts));
+          if (!held.has(inside)) held.set(inside, String(held.size));
+          known.set(id, (key = held.get(inside)!));
+        }
+        return key;
+      };
     };
     this.keys = {
       a: { field, object: object(before.sdts), note: (kind, id) => `${kind} ${id}` },
