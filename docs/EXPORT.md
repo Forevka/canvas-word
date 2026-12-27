@@ -96,8 +96,8 @@ pipeline above (no extra bundle, no `installMeasureHost()` dance).
 the original without them, `"accept"` the text with all of them, and `"keep"` writes them
 and the comments as Word's own. The toolbar's DOCX button keeps them in what it
 downloads; what `onSave` gets is up to `saveTracked`. A few can't be written:
-in paragraphs with content controls, in generated tables of contents, and in headers, footers
-and notes. The export's `warnings` say so, which `onSave` receives. A PDF shows the original:
+in generated tables of contents, and in paragraphs with content controls, headers, footers,
+notes and text boxes, where they are saved as accepted. The export's `warnings` say so, which `onSave` receives. A PDF shows the original:
 
 - **`exportDocx()` / `exportPdf()`** on the instance (and its `EditorHandle`) each
   resolve to a `Blob`. Wire your own button and `POST` the result anywhere. These
