@@ -7,7 +7,7 @@
 
 import { emptyMathRow, isEmptyMathRow, type MathEquation, type MathNode, type MathScript, type MathVariant } from "@cw/shared";
 import { el, escapeText } from "../export/docx/xmlWrite";
-import { BAR, isMark, isPrescript } from "./marks";
+import { BAR, isLetter, isMark, isPrescript, sole, wordAccent } from "./marks";
 
 /** Serialize an equation to OMML. Inline math -> `m:oMath`; display math ->
  *  `m:oMathPara` wrapping it (Word's block-equation container). `look`: the `w:rPr` of its
@@ -138,7 +138,6 @@ function nodesXml(nodes: MathNode[], look: string): string {
   return out.join("");
 }
 
-const sole = (n: MathNode | undefined): MathNode | undefined => (n?.type === "row" && n.children.length === 1 ? n.children[0] : n);
 
 /** `e` with something over or under it. In a limit, a bar or a brace would be small and in the middle. */
 function limitXml(e: string, what: MathNode, over: boolean, look: string): string {
@@ -201,8 +200,9 @@ function nodeXml(n: MathNode, look: string): string {
       return el("m:d", undefined, dPr + wrap("m:e", n.child));
     }
     case "limit": {
-      if (n.over && n.accent && !n.under) {
-        const accPr = propsXml("m:accPr", look, el("m:chr", { "m:val": oneSign(firstChar(n.over)) || "̂" }));
+      // Over more than one letter a bar is a line and no accent, or it would be short and in the middle.
+      if (n.over && n.accent && !n.under && (isLetter(sole(n.base)) || !BAR.test(firstChar(n.over)))) {
+        const accPr = propsXml("m:accPr", look, el("m:chr", { "m:val": wordAccent(oneSign(firstChar(n.over))) || "\u0302" }));
         return el("m:acc", undefined, accPr + wrap("m:e", n.base));
       }
       // What is as wide as the base goes on it first, and the limit of both around that.

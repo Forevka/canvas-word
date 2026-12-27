@@ -5,7 +5,7 @@
 
 import type { MathMatrix, MathNode } from "@cw/shared";
 import { boxHeight, emptyBox, hbox, type MathBox, overlayCentered, ruleBox, shiftBox, spaceBox } from "./mathBox";
-import { BAR, BRACES, isPrescript } from "../../mathml/marks";
+import { BAR, BRACES, drawnAccent, isPrescript } from "../../mathml/marks";
 import type { MathFont } from "./mathFont";
 import { styledMathText } from "./mathAlpha";
 import { bracketSize, drawnSign, INTEGRALS, integralSlant, operatorSize, ROOTS, WORD_MATH as W } from "./wordMath";
@@ -377,13 +377,6 @@ function fencedBox(open: string, close: string, childN: MathNode, ctx: MathLayou
 
 // ── Under / over limits ──────────────────────────────────────────────────────
 
-/** Accents that stand right over an "x", and an arrow. */
-const ACCENTS = "ˆ˜˙¨ˇ˘´`˚→";
-/** How else they are written: as on a keyboard, or as Word does, to combine with a letter. */
-const ACCENT_OF: Record<string, string> = {
-  "^": "ˆ", "\u0302": "ˆ", "~": "˜", "\u0303": "˜", "\u0307": "˙", "\u0308": "¨", "\u030c": "ˇ", "\u0306": "˘",
-  "\u0301": "´", "\u0300": "`", "\u030a": "˚", "\u20d7": "→",
-};
 /** The middle of what our font draws of one, above and below the baseline. */
 const DRAWN_BRACE = { over: 0.707, under: 0.181 };
 
@@ -407,8 +400,8 @@ function closeTo(base: MathBox, mark: MathNode | undefined, over: boolean, accen
       glyphs: [{ x: 0, y, text: mark.text, sizePx, italic: false, bold: false, stretch: drawn > 0 ? base.width / drawn : 1 }], rules: [],
     };
   }
-  const glyph = ACCENT_OF[mark.text] ?? mark.text;
-  if (!over || !accent || !ACCENTS.includes(glyph)) return null;
+  const glyph = drawnAccent(mark.text);
+  if (!over || !accent || !glyph) return null;
   const lift = Math.max(0, base.ascent - em(ctx, W.accentBase));
   // The arrow is made for a line of text: it is small here, and starts at the baseline.
   if (glyph === "→") {

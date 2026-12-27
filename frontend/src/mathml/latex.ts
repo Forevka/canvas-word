@@ -250,7 +250,11 @@ class Parser {
     this.next(); // consume ^ or _
     const arg = this.parseAtom() ?? emptyMathRow();
     const base = out.pop() ?? emptyMathRow();
-    if (base.type === "script" || base.type === "nary") {
+    const [side, brace] = kind === "^" ? (["over", "⏞"] as const) : (["under", "⏟"] as const);
+    const mark = base.type === "limit" ? base[side] : undefined;
+    if (mark?.type === "op" && mark.text === brace) {
+      out.push({ type: "limit", base, [side]: arg }); // the words of a brace stand at the brace
+    } else if (base.type === "script" || base.type === "nary") {
       // x^a_b style, or \sum_a^b — fill the missing bound slot in place. For an
       // n-ary, this is what gives \sum/\int real OMML limits instead of scripts.
       if (kind === "^") base.sup = arg;
@@ -404,6 +408,12 @@ class Parser {
         const under = this.arg();
         return { type: "limit", base: this.arg(), under };
       }
+      case "underline":
+        return { type: "limit", base: this.arg(), under: { type: "op", text: "_", stretchy: true } };
+      case "overbrace":
+        return { type: "limit", base: this.arg(), over: { type: "op", text: "⏞", stretchy: true } };
+      case "underbrace":
+        return { type: "limit", base: this.arg(), under: { type: "op", text: "⏟", stretchy: true } };
       case "phantom":
         // Only full \phantom maps cleanly: the model has no horizontal/vertical
         // axis, so \hphantom / \vphantom are left to fall through (they would

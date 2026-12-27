@@ -352,6 +352,7 @@ This version is for people who write long and shared documents: a thesis, a repo
 - **EMF, WMF and TIFF pictures of a .docx were left out, and gone in the file that was saved.** They stay in the document now, with a box
   that says what they are, and are there again in Word.
 - Bars and braces over or under a part of a formula were saved as a short dash or a small brace in the middle.
+- **The hat, tilde, arrow or dot over a letter stood in the middle of it in Word.** `\overline`, `\underline`, `\overbrace` and `\underbrace` work in LaTeX, and are what a formula from Word is written with.
 - In a formula from Word, P(A|B) could become P(A,B), a bar below could move above, and text that Word shows could be invisible. A bookmark, comment or spelling mark in one became a "?" in the saved file.
 - Numbers in front of a letter, as in ¹⁴C, stay in front of it. They were shown and saved behind it.
 - "Edit equation…" and then "Apply" without a change leaves the formula as it was. It could lose spaces and the way equations are aligned.

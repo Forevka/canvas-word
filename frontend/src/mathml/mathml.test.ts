@@ -378,6 +378,21 @@ describe("OMML -> AST -> OMML round-trip (import then re-export)", () => {
     expect(again(omml)).toBe(`<m:oMath>${omml}</m:oMath>`.replace(/<(m:su[bp])><\/\1>/, "<$1/>"));
   });
 
+  it("accents are those that Word puts over a letter, and a bar over several is a line", () => {
+    const saved = (tex: string): string => mathmlToOmml({ root: latexToMath(tex), display: false });
+    const signs = ["hat", "tilde", "dot", "ddot", "check", "breve", "acute", "grave", "mathring", "vec", "bar"].map((name) => /<m:chr m:val="(.*?)"/.exec(saved(`\\${name}{x}`))![1]);
+    expect(signs.join("")).toBe("\u0302\u0303\u0307\u0308\u030c\u0306\u0301\u0300\u030a\u20d7\u0305");
+    expect(saved("\\overline{AB}")).toMatch(/<m:bar><m:barPr><m:pos m:val="top"\/><\/m:barPr><m:e>/);
+  });
+
+  it("accents, lines and braces are commands in LaTeX, also those of a Word file", () => {
+    const again = (tex: string): string => mathToLatex(ommlToMathml(firstEl(mathmlToOmml({ root: latexToMath(tex), display: false }))));
+    for (const tex of ["\\hat{x}", "\\vec{x}", "\\ddot{x}", "\\bar{x}", "\\overline{A B}", "\\underline{A B}"]) expect(again(tex)).toBe(tex);
+    expect(again("\\overbrace{a+b}^{n}")).toBe("\\overset{n}{\\overbrace{a + b}}");
+    expect(again("\\underbrace{a+b}_{n}")).toBe("\\underset{n}{\\underbrace{a + b}}");
+    expect(mathmlToOmml({ root: latexToMath("\\underbrace{a+b}_{n}"), display: false })).toMatch(/<m:limLow><m:e><m:groupChr>.*⏟.*<m:lim>/);
+  });
+
   it("scripts in front stand before a whole function, and not before a sign", () => {
     const saved = (tex: string): string => mathmlToOmml({ root: latexToMath(tex), display: false });
     expect(saved("{}^2\\log x")).toMatch(/<m:sPre>.*<m:e><m:func>.*<\/m:func><\/m:e><\/m:sPre>/);
