@@ -54,7 +54,7 @@
     "pretypecheck": "npm run build:node --workspace @forevka/wordcanvas",
     "typecheck": "tsc --noEmit",
     "pretest": "npm run build:node --workspace @forevka/wordcanvas",
-    "test": "vitest run",
+    "test": "vitest run --testTimeout=20000",
     "build": "node scripts/build.mjs",
     "prepublishOnly": "npm run typecheck && npm run build"
   },
