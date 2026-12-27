@@ -2546,8 +2546,9 @@ const emptyCellLike = (proto: TableCell | undefined): TableCell => ({
 });
 
 /** "Below" is under the first row of a cell that is merged over several, as in Word: the cell
- *  gets larger. Where every cell goes on there, the row wouldn't show, so it comes after them. */
-export function insertTableRowCmd(side: "above" | "below"): Command {
+ *  gets larger. Where every cell goes on there, the row wouldn't show, so it comes after them.
+ *  The caret stays in its column, or goes to the start of the row to fill it in. */
+export function insertTableRowCmd(side: "above" | "below", caretAt: "column" | "start" = "column"): Command {
   return (state) => {
     const ctx = cellContext(state);
     const slot = ctx && slotOf(ctx);
@@ -2565,7 +2566,7 @@ export function insertTableRowCmd(side: "above" | "below"): Command {
       return { ...emptyCellLike(c), ...(colSpan > 1 ? { colSpan } : {}) };
     });
     const ends = proto.filter((c, i) => c !== beyond?.[i]);
-    const caretCell = cells[[...new Set(proto)].indexOf(ends.includes(slot.cell) ? slot.cell : ends[0])]!;
+    const caretCell = cells[caretAt === "start" ? 0 : [...new Set(proto)].indexOf(ends.includes(slot.cell) ? slot.cell : ends[0])]!;
     return tr(
       [lineOpFor(ctx.table, { type: "insertTableRow", tableId: ctx.table.id, rowIndex, row: { cells, ...props } })],
       caret(caretCell.blocks[0]!.id, 0),

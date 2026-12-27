@@ -591,6 +591,7 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Copied text can't carry code from a document along**: a font name with a quotation mark could, and so could a link that begins with `javascript:`. Fonts with a space in their name arrive, too.
 - Cutting text says so if there was hidden text in it, which isn't copied.
 - **Copied tables keep their looks in Word**: lines, shading, column widths, row heights, cell margins, and where the table and its text stand.
+- **Tab in the last cell of a table** goes to the first cell of the new row. It went to the last one, where the next Tab made another row.
 - **Pasted tables keep the padding of their cells, the height and colour of their rows and their indent**, and one from right to left has
   its first column on the right. White text on a coloured row stays white. Widths in percent count too when some cells don't have one.
 - **Pasted tables keep their lines, shading and column widths, and stay centred or on the right**, from Word, Google Docs, Excel and other documents here. A table without lines in Word has none here either, columns under merged cells are as wide as they were, and widths in percent stay in percent. A row of empty cells no longer appears below a table whose cells don't line up.
