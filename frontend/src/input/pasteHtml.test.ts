@@ -1,6 +1,8 @@
 // Clipboard HTML as the programs write it, with invented content.
 import { describe, expect, it } from "vitest";
 import { readPasted, type Pasted, type PastedTable, type PastedText } from "./pasteHtml";
+import * as pasteMath from "./pasteMath";
+import { mathToLatex } from "../mathml/toLatex";
 import { dom } from "./test-dom";
 
 const read = (html: string): Pasted => readPasted(dom(html), html)!;
@@ -55,7 +57,7 @@ p.MsoListParagraphCxSpFirst {margin-bottom:0cm; margin-left:36.0pt; font-size:11
     expect(at(p, 2).para).toMatchObject({ align: "center", spaceBeforePx: 0 });
     expect(at(p, 2).para.spaceAfterPx).toBeCloseTo(10.67, 1);
     expect(at(p, 2).runs[0]!.style.fontSizePx).toBeCloseTo(14.67, 1);
-    expect(at(p, 2).runs[0]!.style.fontFamily).toBe('"Calibri", sans-serif');
+    expect(at(p, 2).runs[0]!.style.fontFamily).toBe("Calibri, sans-serif");
   });
 
   it("keeps empty paragraphs and tabs, and joins the lines of the source", () => {
@@ -223,6 +225,59 @@ describe("web pages", () => {
 
   it("has nothing for an empty page", () => {
     expect(readPasted(dom("<div> </div>"), "")).toBeNull();
+  });
+});
+
+describe("formulas", () => {
+  const read = (html: string): Pasted => readPasted(dom(html), html, pasteMath)!;
+  /** Each as LaTeX, in $ where it is in a line. */
+  const said = (p: Pasted): string[] => p.blocks.map((b) =>
+    b.kind === "equation" ? mathToLatex(b.equation.root) : b.kind === "text" ? b.runs.map((r) => (r.style.equation ? `$${mathToLatex(r.style.equation.root)}$` : r.text)).join("") : b.kind);
+  const square = "<math><msup><mi>x</mi><mn>2</mn></msup></math>";
+
+  it("are read from what Word writes for itself, and not from its pictures of them", () => {
+    const look = `style='font-family:"Cambria Math",serif;font-style:italic'`;
+    const r = (text: string): string => `<i style='mso-bidi-font-style:\n normal'><span ${look}><m:r>${text}</m:r></span></i>`;
+    const props = (name: string, more = ""): string => `<m:${name}Pr>${more}<span\n   ${look}><m:ctrlPr></m:ctrlPr></span></m:${name}Pr>`;
+    const formula =
+      `<m:nary>${props("nary", '<m:chr\n    m:val="&#8721;"/>')}<m:sub>${r("i")}</m:sub><m:sup>${r("n")}</m:sup><m:e><m:sSub>${props("sSub")}<m:e>${r("&#945;")}</m:e><m:sub>${r("i")}</m:sub></m:sSub></m:e></m:nary>` +
+      `${r("+")}<m:f>${props("f")}<m:num>${r("a")}</m:num><m:den>${r("2")}</m:den></m:f>` +
+      `${r("+")}<m:func>${props("func")}<m:fName><span ${look}><m:r><m:rPr><m:scr m:val="roman"/><m:sty\n      m:val="p"/></m:rPr>sin</m:r></span></m:fName><m:e>${r("x")}</m:e></m:func>`;
+    const picture = '<![if !msEquation]><span style="font-size:12.0pt"><!--[if gte vml 1]><v:shape id="a"/><![endif]--><![if !vml]><img width=173 height=45 src="file:///C:/image004.png"><![endif]></span><![endif]>';
+    const word = (xml: string): string => `<!--[if gte msEquation 12]>${xml}<![endif]-->${picture}`;
+    const html = `<html xmlns:m="http://schemas.microsoft.com/office/2004/12/omml"><body><p class="MsoNormal">Let ${word(`<m:oMath>${formula}</m:oMath>`)} be</p><p class="MsoNormal">${word(`<m:oMathPara><m:oMath>${r("y")}</m:oMath></m:oMathPara>`)}</p></body></html>`;
+    const p = read(html);
+    expect(said(p)).toEqual(["Let $\\sum_{i}^{n} \\alpha_{i} + \\frac{a}{2} + \\mathrm{sin} x$ be", "y"]);
+    expect(p.missingImages).toBe(0);
+    // One that can't be read is its picture, as before.
+    expect(read(html.replaceAll("m:oMath", "m:other")).missingImages).toBe(2);
+    expect(readPasted(dom(html), html)!.missingImages).toBe(2);
+  });
+
+  it("are read from web pages, and only once where a page also writes them for the eye", () => {
+    expect(said(read(`<p>So ${square} is</p><p style="text-align:center"><math display="block"><mi>y</mi></math></p><p>there</p>`))).toEqual(["So $x^{2}$ is", "y", "there"]);
+    const katex = `<span class="katex"><span class="katex-mathml"><math><semantics><mrow><mi>x</mi></mrow><annotation encoding="application/x-tex">x</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="mord">x</span></span></span>`;
+    expect(said(read(`<p>So ${katex} is</p>`))).toEqual(["So $x$ is"]);
+    expect(read(`<p>So <math></math> is</p>`).inline).toBe(true);
+    expect(said(read(`<p>a <math></math>b</p>`))).toEqual(["a b"]);
+  });
+
+  it("stand in the line in a heading and in a cell", () => {
+    expect(said(read(`<h1>The ${square} rule</h1>`))).toEqual(["The $x^{2}$ rule"]);
+    const { rows } = read(`<table><tr><td>${square}</td><td><math display="block"><mi>y</mi></math></td></tr></table>`).blocks[0] as PastedTable;
+    expect(rows[0]!.map((c) => (c.blocks[0] as PastedText).runs.map((r) => [r.text, r.style.equation?.display]))).toEqual([[["\uFFFC", false]], [["\uFFFC", false]]]);
+  });
+
+  it("are never a character that says nothing", () => {
+    expect(said(read("<p>See \uFFFC here</p>"))).toEqual(["See here"]);
+  });
+
+  it("don't bring in what isn't a formula, however deep it is", () => {
+    const deep = "<m:e>".repeat(100_000);
+    expect(pasteMath.fromWord(`<m:oMath>${deep}</m:oMath>`)).toBeNull();
+    expect(pasteMath.fromWord("<m:oMath></m:oMath>")).toBeNull();
+    const field = pasteMath.fromWord('<m:oMath><w:r><w:instrText>DDEAUTO cmd</w:instrText></w:r><m:other a="1"/><m:r>x</m:r></m:oMath>');
+    expect(JSON.stringify(field)).not.toMatch(/DDE|other|omml/);
   });
 });
 

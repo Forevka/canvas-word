@@ -300,11 +300,17 @@ function symbolEq(a: CharStyle["symbol"], b: CharStyle["symbol"]): boolean {
   return a.font === b.font && a.char === b.char;
 }
 
+/** The fonts of a run, to tell whether somebody has changed them. */
+export const fontNames = (s: Partial<CharStyle>): string => [s.fontFamily, s.fontFamilyComplexScript, s.fontFamilyEastAsia].join("|");
+
 export function styleEq(a: CharStyle, b: CharStyle): boolean {
   return (
     a.fontFamily === b.fontFamily &&
     a.fontFamilyComplexScript === b.fontFamilyComplexScript &&
     a.fontFamilyEastAsia === b.fontFamilyEastAsia &&
+    a.carried?.["w:rFonts"] === b.carried?.["w:rFonts"] &&
+    a.carried?.["fonts"] === b.carried?.["fonts"] &&
+    a.carried?.["theme"] === b.carried?.["theme"] &&
     a.fontSizePx === b.fontSizePx &&
     a.bold === b.bold &&
     a.italic === b.italic &&
@@ -479,6 +485,13 @@ export function deleteInRuns(runs: Run[], start: number, end: number): Run[] {
   return normalizeRuns([...head, ...tail], fallbackStyle(runs, start));
 }
 
+/** A reference to theme fonts ends with another font, and would keep the run apart from its neighbours. */
+function patched(style: CharStyle, patch: Partial<CharStyle>): CharStyle {
+  const out = { ...style, ...patch };
+  if (out.carried && out.carried["fonts"] !== fontNames(out)) delete out.carried;
+  return out;
+}
+
 export function applyStylePatchToRuns(
   runs: Run[],
   start: number,
@@ -487,7 +500,7 @@ export function applyStylePatchToRuns(
 ): Run[] {
   const [head, fromStart] = splitRunsAt(runs, start);
   const [middle, tail] = splitRunsAt(fromStart, end - start);
-  const styled = middle.map((r) => ({ text: r.text, style: { ...r.style, ...patch } }));
+  const styled = middle.map((r) => ({ text: r.text, style: patched(r.style, patch) }));
   return normalizeRuns([...head, ...styled, ...tail], fallbackStyle(runs, start));
 }
 

@@ -81,7 +81,7 @@ const HOLDS_MORE: {
   definition: Record<Exclude<keyof FieldDef, Released["definition"]>, string>;
   matrix: Record<Exclude<keyof MathMatrix, Released["matrix"]>, string>;
 } = {
-  text: { noProof: "checks the spelling there", noteMark: "shows the mark, and a number in its place once a note comes or goes there" },
+  text: { noProof: "checks the spelling there", noteMark: "shows the mark, and a number in its place once a note comes or goes there", carried: "kept, and a .docx saved there names the fonts" },
   tocEntry: { tocId: "shows it with its page; updating the contents there takes the list away (undo brings it back)", number: "shows the stored text" },
   object: { carried: "kept, and a .docx saved there lacks it", spacing: "kept; the object has 9 pt above and below there, as all have, and a .docx saved there says none" },
   document: { watermark: "not shown, and kept", tocs: "kept", wordGoal: "kept", sumParagraphSpacing: "kept; the spaces are added up there in every document", sources: "kept, and a .docx saved there lacks them", citationSettings: "kept" },

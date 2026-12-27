@@ -471,7 +471,7 @@ w:pict → …                                  (import-only → DrawingML on re
 ├─ @strokecolor / @strokeweight / stroked .. ✅ solid outline (pt); off → none; bare shape → default black 0.75pt border
 ├─ v:textbox → w:txbxContent ............... ✅ → ShapeBlock.text (paragraph flow, like the wps path)
 ├─ v:group / multiple shapes in one w:pict . ⚠️ flattened to the first shape (vml-group-flattened warning)
-└─ absolute style position / w10:wrap ...... ❌ dropped — VML shapes land in the text flow (read-only)
+└─ absolute style position / w10:wrap ...... ✅ → read as the wp:anchor that Word writes for it now (`vmlAnchor`)
 ```
 
 ---

@@ -131,6 +131,10 @@ export interface IRRunProps {
   letterSpacingTwips?: number;
   /** w:rFonts w:ascii. */
   fontAscii?: string;
+  /** The whole w:rFonts element, where it refers to a theme font. */
+  themeFonts?: string;
+  /** The theme that it was read with, see fontSchemeId. */
+  themeId?: string;
   /** w:rFonts w:asciiTheme — theme font slot ("minorHAnsi", "majorHAnsi", …). */
   fontThemeAscii?: string;
   /** w:rFonts w:hAnsi / w:hAnsiTheme — high-ANSI (Latin) slot. Falls back to the

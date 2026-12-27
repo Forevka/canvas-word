@@ -24,7 +24,7 @@ const char: Required<Omit<CharStyle, "footnoteRef" | "endnoteRef" | "noteMark" |
   ...DEFAULT_CHAR_STYLE, fontFamily: "Arial", fontFamilyComplexScript: "Arial", fontFamilyEastAsia: "SimSun", lang: { val: "en-US", eastAsia: "zh-CN", bidi: "ar-SA" }, noProof: true, bold: true,
   italic: true, underline: true, underlineStyle: "wave", underlineColor: "#ff0000", strikethrough: true, letterSpacingPx: 1, highlightColor: "#ffff00", highlightCleared: false, verticalAlign: "super",
   link: "https://example.com", sdtPath: ["control"], charStyleId: "Strong", rtl: false, doubleStrikethrough: false, positionPx: 2, kerningMinPx: 8, widthScalePct: 90, emphasisMark: "dot",
-  outline: true, shadow: true, emboss: false, imprint: false, runBorder: border, fitTextPx: 80, caps: false, smallCaps: true, snapToGrid: true,
+  outline: true, shadow: true, emboss: false, imprint: false, runBorder: border, fitTextPx: 80, caps: false, smallCaps: true, snapToGrid: true, carried: { "w:rFonts": '<w:rFonts w:asciiTheme="minorHAnsi"/>', fonts: "Arial|Arial|SimSun", theme: "1" },
 };
 const run = (text: string, more: Partial<CharStyle> = {}) => ({ text, style: { ...DEFAULT_CHAR_STYLE, ...more } });
 const field = (id: string, text: string) => run(text, { fieldId: id });

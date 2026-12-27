@@ -1353,20 +1353,7 @@ function parseDrawing(drawing: XmlNode, ctx: ParseCtx): IRDrawing | undefined {
   const picSpPr = findDeep(container, "pic:spPr");
   const picRot = numAttr(picSpPr && el(picSpPr, "a:xfrm"), "rot");
   if (picRot !== undefined && picRot !== 0) image.rotationDeg = picRot / 60000;
-  if (anchor) {
-    const ap = parseAnchorProps(anchor);
-    image.anchorWrap = ap.wrap;
-    if (ap.align) image.anchorAlign = ap.align;
-    const kept = keepAnchor(anchor);
-    if (kept) image.anchorXml = kept;
-    if (ap.float) image.anchorFloat = ap.float;
-    else if (ap.unsupported) {
-      ctx.warnings.add(
-        "images-anchored",
-        "Some floating images (overlapping or top-and-bottom wrap) were placed in the text flow.",
-      );
-    }
-  }
+  if (anchor) applyAnchor(image, anchor, ctx);
   return image;
 }
 
@@ -1563,7 +1550,7 @@ function parseShapeWsp(
   if (cx !== undefined) shape.widthEmu = cx;
   const cy = numAttr(extent, "cy");
   if (cy !== undefined) shape.heightEmu = cy;
-  if (anchor) applyShapeAnchor(shape, anchor, ctx);
+  if (anchor) applyAnchor(shape, anchor, ctx);
   applyDrawingIds(shape, container);
   return shape;
 }
@@ -1662,25 +1649,23 @@ function parseShapeGroupDrawing(
   // rotation onto the container (mapped to ShapeBlock.rotation, re-emitted on export).
   const rotDeg = parseGroupXfrm(wgp).rotDeg;
   if (rotDeg !== undefined) shape.rotationDeg = rotDeg;
-  if (anchor) applyShapeAnchor(shape, anchor, ctx);
+  if (anchor) applyAnchor(shape, anchor, ctx);
   applyDrawingIds(shape, container);
   return shape;
 }
 
-/** wp:anchor → the shape's wrap/float props (shared by leaf shapes and groups). */
-function applyShapeAnchor(shape: Extract<IRInline, { kind: "shape" }>, anchor: XmlNode, ctx: ParseCtx): void {
-  shape.anchored = true;
+/** wp:anchor → the wrap/float props of a picture, a shape or a group. */
+function applyAnchor(drawing: Extract<IRInline, { kind: "image" | "shape" }>, anchor: XmlNode, ctx: ParseCtx): void {
+  drawing.anchored = true;
   const ap = parseAnchorProps(anchor);
-  shape.anchorWrap = ap.wrap;
-  if (ap.align) shape.anchorAlign = ap.align;
+  drawing.anchorWrap = ap.wrap;
+  if (ap.align) drawing.anchorAlign = ap.align;
   const kept = keepAnchor(anchor);
-  if (kept) shape.anchorXml = kept;
-  if (ap.float) shape.anchorFloat = ap.float;
+  if (kept) drawing.anchorXml = kept;
+  if (ap.float) drawing.anchorFloat = ap.float;
   else if (ap.unsupported) {
-    ctx.warnings.add(
-      "shapes-anchored",
-      "Some floating shapes (overlapping or top-and-bottom wrap) were placed in the text flow.",
-    );
+    const what = drawing.kind === "image" ? "images" : "shapes";
+    ctx.warnings.add(`${what}-anchored`, `Some floating ${what} (overlapping or top-and-bottom wrap) were placed in the text flow.`);
   }
 }
 
@@ -1719,6 +1704,8 @@ function parseVmlPict(pict: XmlNode, ctx: ParseCtx): IRDrawing | undefined {
     if (w !== undefined) image.widthEmu = w;
     const h = vmlLengthToEmu(vmlStyle(shape)["height"]);
     if (h !== undefined) image.heightEmu = h;
+    const anchor = shape && vmlAnchor(pict, shape);
+    if (anchor) applyAnchor(image, anchor, ctx);
     return image;
   }
   const shape = parseVmlShape(pict, ctx);
@@ -1871,10 +1858,45 @@ function vmlPoint(raw: string | undefined): [number, number] | undefined {
   return x === undefined || y === undefined ? undefined : [x, y];
 }
 
+const VML_FROM: Record<string, string> = { char: "character", "left-margin-area": "leftMargin", "right-margin-area": "rightMargin", "top-margin-area": "topMargin", "bottom-margin-area": "bottomMargin" };
+const VML_WRAP: Record<string, string> = { square: "wrapSquare", tight: "wrapTight", through: "wrapThrough", topAndBottom: "wrapTopAndBottom" };
+
+/** Where a VML drawing floats, as the wp:anchor that Word writes for it now; undefined for one
+ *  in the line. In a group it is the group that floats. */
+function vmlAnchor(pict: XmlNode, shape: XmlNode): XmlNode | undefined {
+  const holder = findDeep(pict, "v:group") ?? shape;
+  const style = vmlStyle(holder);
+  if (style["position"] !== "absolute") return undefined;
+  const wrap = findDeep(pict, "w10:wrap");
+  const ends = ["from", "to"].map((end): [number, number] => vmlPoint(attr(holder, end)) ?? [0, 0]);
+  const place = (tag: "H" | "V"): string => {
+    const [dir, margin, i, text, aligned] = tag === "H" ? (["horizontal", "margin-left", 0, "column", /^(?:left|center|right)$/] as const) : (["vertical", "margin-top", 1, "paragraph", /^(?:top|center|bottom)$/] as const);
+    const said = style[`mso-position-${dir}-relative`] ?? (wrap && attr(wrap, tag === "H" ? "anchorx" : "anchory")) ?? "text";
+    const relativeFrom = said === "text" ? text : VML_FROM[said] ?? (/^(?:page|margin|line)$/.test(said) ? said : text);
+    const align = style[`mso-position-${dir}`] ?? "";
+    const where = aligned.test(align) ? `<wp:align>${align}</wp:align>` : `<wp:posOffset>${within(-INT32, INT32, (vmlLengthToEmu(style[margin]) ?? 0) + Math.min(...ends.map((end) => end[i])))}</wp:posOffset>`;
+    return `<wp:position${tag} relativeFrom="${relativeFrom}">${where}</wp:position${tag}>`;
+  };
+  const z = Math.round(Number(style["z-index"]) || 0);
+  const kind = VML_WRAP[(wrap && attr(wrap, "type")) ?? ""] ?? "wrapNone";
+  const polygon = `<wp:wrapPolygon edited="0"><wp:start x="0" y="0"/><wp:lineTo x="0" y="21600"/><wp:lineTo x="21600" y="21600"/><wp:lineTo x="21600" y="0"/><wp:lineTo x="0" y="0"/></wp:wrapPolygon>`;
+  const wrapXml = kind === "wrapSquare" ? `<wp:wrapSquare wrapText="bothSides"/>` : kind === "wrapTight" || kind === "wrapThrough" ? `<wp:${kind} wrapText="bothSides">${polygon}</wp:${kind}>` : `<wp:${kind}/>`;
+  return rootEl(
+    parseXml(
+      `<wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="${within(0, INT32, z < 0 ? z + VML_BEHIND : z)}" behindDoc="${z < 0 ? 1 : 0}" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>${place("H")}${place("V")}${wrapXml}</wp:anchor>`,
+      "document.xml",
+    ),
+    "wp:anchor",
+  );
+}
+/** VML counts what lies behind the text from here down. */
+const VML_BEHIND = 503316480;
+/** The most that Word reads as a place. */
+const INT32 = 2 ** 31 - 1;
+const within = (least: number, most: number, n: number): number => Math.max(least, Math.min(most, n));
+
 /** Parse the first recognized VML drawn shape / text box in a w:pict into the
- *  shared `kind:"shape"` IR (geometry + fill + stroke + size + text body). Legacy
- *  float positioning (w10:wrap / absolute style) is NOT modelled — the shape lands
- *  in the text flow, matching the read-only scope. */
+ *  shared `kind:"shape"` IR (geometry + fill + stroke + size + text body + where it floats). */
 function parseVmlShape(pict: XmlNode, ctx: ParseCtx): Extract<IRInline, { kind: "shape" }> | undefined {
   // Prefer a concrete primitive; fall back to a generic v:shape (text boxes,
   // typed shapes). A v:shapetype is only a template — never a drawn instance.
@@ -1952,6 +1974,8 @@ function parseVmlShape(pict: XmlNode, ctx: ParseCtx): Extract<IRInline, { kind: 
       );
     }
   } else if (attr(findDeep(node, "v:textpath") ?? node, "string")) ctx.warnings.add("wordart-text", "The text of WordArt can't be shown.");
+  const anchor = vmlAnchor(pict, node);
+  if (anchor) applyAnchor(shape, anchor, ctx);
   return shape;
 }
 

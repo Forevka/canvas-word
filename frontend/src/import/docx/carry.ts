@@ -42,6 +42,8 @@ export const CARRY = {
   style: ["w:aliases", "w:next", "w:link", "w:autoRedefine", "w:hidden", "w:uiPriority", "w:semiHidden", "w:unhideWhenUsed", "w:qFormat", "w:locked"],
   /** In a style's w:rPr, when it names its font by the theme rather than by name. */
   styleRun: ["w:rFonts"],
+  /** Of a run that refers to theme fonts. */
+  themedRun: ["w:rFonts"],
   styles: ["w:docDefaults", "w:latentStyles"],
   settings: [
     "w:view", "w:zoom", "w:mirrorMargins", "w:gutterAtTop", "w:hideSpellingErrors", "w:hideGrammaticalErrors", "w:documentProtection",
