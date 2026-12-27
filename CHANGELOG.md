@@ -269,6 +269,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 ### Fixed
 - A font pasted from Word or a web page is named without quotation marks, and the inspector shows a font that its list lacks.
 - Letters as files are named after a column that differs in every row, or numbered, not after whatever column comes first.
+- Typing over the first words of a paragraph, right up to a cross-reference, lost the first letter and put the rest behind the
+  reference; before a page or merge field, what was typed became part of the field. The same went for "Replace" and
+  `replaceText` of `DocumentEditor`, there right behind a field too. All of it stays where it was typed now.
 - **A saved .docx lost the margins of its text boxes, and their text moved to the middle.** Both are written back as they came, also from
   older (VML) text boxes. The page here still draws every box with the usual margins and its text in the middle.
 - **"Insert image" and the other Insert commands did nothing while a picture or drawing was selected.** A new picture now takes the
