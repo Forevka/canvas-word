@@ -18,6 +18,8 @@ export interface InlineFragment {
   /** Justification: extra px per U+0020 (painted via ctx.wordSpacing, measured
    *  identically in geometry). Absent on non-justified lines. */
   wordSpacingPx?: number;
+  /** How many characters at its end are spaces beyond the end of the line: `width` is without them. Only in reordered lines. */
+  hang?: number;
   /** Present only when pretext collapsed whitespace inside this fragment, making
    *  rendered text shorter than its model range. offsetMap[localIndex] = model
    *  offset delta from startOffset (length text.length + 1). Absent = identity. */
