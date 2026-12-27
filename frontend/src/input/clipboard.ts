@@ -3,9 +3,9 @@
 // the HTML flavor is what makes paste into real Word / Google Docs keep styles.
 // Paste is in pasteHtml.ts.
 
-import type { Block, BookmarkRange, CellBorder, CellBorders, CharStyle, CustomBlock, Document, GridRect, GridSlot, ListDefinition, ListLevel, ListNumberFormat, ParaStyle, Paragraph, ReviewLayer, Run, TableBlock, TableCell, TableRow } from "@cw/shared";
+import type { Block, BookmarkRange, CharStyle, CustomBlock, Document, GridRect, GridSlot, ListDefinition, ListLevel, ListNumberFormat, ParaStyle, Paragraph, ReviewLayer, Run, TableBlock, TableCell, TableRow } from "@cw/shared";
 import type { DocPosition } from "@cw/shared";
-import { BAND_CONTAINERS, bakeSuggestions, bandParagraphIds, blockById, bodyParagraphs, buildTableGrid, bytesToBase64, citationItems, containerBlocks, DEFAULT_CHAR_STYLE, displayDocument, headingLevels, isAddinField, isCollapsed, isHiddenBookmark, isHiddenParagraph, markerPattern, markerText, normalizeRect, paragraphsOf, shapeTextParagraphIds, sliceRuns, sourcesOf, toShownOffset } from "@cw/shared";
+import { BAND_CONTAINERS, bakeSuggestions, bandParagraphIds, blockById, bodyParagraphs, buildTableGrid, bytesToBase64, citationItems, containerBlocks, DEFAULT_CHAR_STYLE, displayDocument, headingLevels, isAddinField, isCollapsed, isHiddenBookmark, isHiddenParagraph, markerPattern, markerText, normalizeRect, paragraphsOf, shapeTextParagraphIds, sliceRuns, sourcesOf, toShownOffset, withTableLines } from "@cw/shared";
 import { textOfRuns } from "@cw/shared";
 import { headingLevelOf } from "../a11y/mirror";
 import { findTableById } from "../editor/commands";
@@ -434,18 +434,17 @@ function cellsIn(table: TableBlock, rect: GridRect): (GridSlot | null | undefine
   );
 }
 
-const LINE: CellBorder = { color: "#bfbfbf", widthPx: 1 };
-/** What a cell that says nothing of its lines is drawn with. */
-const GRID: CellBorders = { top: LINE, right: LINE, bottom: LINE, left: LINE };
 
-function tableToHtml(table: TableBlock, rect: GridRect, c: Copied): string {
+function tableToHtml(source: TableBlock, rect: GridRect, c: Copied): string {
+  const table = withTableLines(source);
   const { r0, c0, c1 } = normalizeRect(buildTableGrid(table), rect);
   const widths = c.widths.get(table.id);
   const wide = (from: number, to: number): string[] => (widths ? [`width:${pt(widths.slice(from, to).reduce((a, b) => a + b, 0))}`] : []);
   const cell = (s: GridSlot | undefined): string => {
     if (!s) return "<td></td>";
     const span = (name: string, n: number): string => attribute(name, n > 1 ? `${n}` : undefined);
-    const { margin = DEFAULT_CELL_MARGIN, borders = GRID } = s.cell;
+    // A cell that says nothing of its lines has none; said, or the program that pastes may add some.
+    const { margin = DEFAULT_CELL_MARGIN, borders = {} } = s.cell;
     const padding = (["top", "right", "bottom", "left"] as const).map((side) => pt(margin[side])).join(" ");
     const css = ["vertical-align:top", ...cellCss({ ...s.cell, borders }, pt), `padding:${padding}`, ...wide(s.originCol, s.originCol + s.colSpan)];
     return `<td${span("colspan", s.colSpan)}${span("rowspan", s.rowSpan)}${attribute("style", css.join(";"))}>${blocksToHtml(s.cell.blocks, c)}</td>`;

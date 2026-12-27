@@ -40,6 +40,7 @@ import {
   type TableGrid,
   type TableRow,
   insertedSpacing,
+  withTableLines,
 } from "@cw/shared";
 import { struckIn, unstruck } from "../review/struck";
 import { DEFAULT_CELL_MARGIN } from "../import/docx/tableWidth";
@@ -344,7 +345,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
       const taken = out.preferredWidth ? (out.preferredWidth.type === "pct" ? (width * out.preferredWidth.value) / 100 : out.preferredWidth.value) : width;
       const indent = Math.max(-DEFAULT_CELL_MARGIN.left, Math.min(t.indentPx ?? 0, width - taken));
       if (indent) out.indentPx = indent;
-      return out;
+      return withTableLines(out);
     };
 
     // Only the text itself, a header and a footer hold tables and pictures.

@@ -105,6 +105,30 @@ describe("a table from a Word file", () => {
     expect(grids(documentXml(doc))).toEqual([[3000, 3000]]);
   });
 
+  it("is as wide as in Word where its columns aren't those of its rows", () => {
+    type Cell = [width: string | undefined, span?: number];
+    const row = (cells: Cell[], left = ""): string => `<w:tr>${left && `<w:trPr>${left}</w:trPr>`}${cells.map(([w, span = 1]) => `<w:tc><w:tcPr>${w ? `<w:tcW w:w="${parseInt(w)}" w:type="${w.endsWith("%") ? "pct" : "dxa"}"/>` : ""}<w:gridSpan w:val="${span}"/></w:tcPr><w:p/></w:tc>`).join("")}</w:tr>`;
+    const saved = (grid: number[], rows: string[], pr = FIXED): number[] | undefined => {
+      const parts = unzipSync(writeDocx(a4().paragraph("x").build()).bytes);
+      const columns = grid.length > 0 ? `<w:tblGrid>${grid.map((w) => `<w:gridCol w:w="${w}"/>`).join("")}</w:tblGrid>` : "";
+      parts["word/document.xml"] = strToU8(strFromU8(parts["word/document.xml"]!).replace("<w:body>", `<w:body><w:tbl><w:tblPr>${pr}</w:tblPr>${columns}${rows.join("")}</w:tbl>`));
+      return grids(documentXml(runImport(zipSync(parts)).doc))[0];
+    };
+    const three = row([["1200"], ["2400"], ["1800"]]);
+    // None, too few, too many, and one that doesn't say how wide it is.
+    for (const grid of [[], [1200, 2400], [1200, 2400, 1800, 1500], [1200, 0, 1800]]) expect(saved(grid, [three])).toEqual([1200, 2400, 1800]);
+    // The widest cell of a column counts, a merged one for what the others leave of it.
+    expect(saved([], [row([["1200"], ["2400"]]), row([["2400"], ["1200"]])])).toEqual([2400, 2400]);
+    expect(saved([], [row([["3000", 2], ["1500"]]), row([["1000"], ["2000"], ["1500"]])])).toEqual([1000, 2000, 1500]);
+    expect(saved([], [row([["3000", 2], ["1500"]]), row([[undefined], [undefined], [undefined]])])).toEqual([360, 2640, 1500]);
+    // Parts of a table that says how wide it is.
+    const six = '<w:tblW w:w="6000" w:type="dxa"/><w:tblLayout w:type="fixed"/>';
+    expect(saved([], [row([["1200"], ["1200"], ["2400"]])], six)).toEqual([1500, 1500, 3000]);
+    expect(saved([], [row([["1000%"], ["1500%"], ["2500%"]])], six)).toEqual([1200, 1800, 3000]);
+    // A row can't leave out what isn't there.
+    expect(saved([1200, 1200, 1200], [row([["1200"], ["1200"], ["1200"]]), row([["1200"]], '<w:gridAfter w:val="5"/>')])).toEqual([1200, 1200, 1200]);
+  });
+
   it("isn't trusted with nonsense", () => {
     const doc = read([2000, 2000], [2000, 2000]);
     for (const xml of ["<w:tblGrid", '<w:tblGrid w:w="9000"><w:gridCol w:w="-5"/><w:gridCol w:w="x"/></w:tblGrid>', 7 as unknown as string]) {
