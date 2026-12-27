@@ -339,15 +339,17 @@ export function insertText(text: string, origin: TransactionOrigin = "typing"): 
     if (!base || text.length === 0) return null;
     const op: Op = { type: "insertText", at: base.at, text };
     // A pending toggle at a collapsed caret styles the next typed text.
+    // What stands beside it is what is there once the selection is gone.
     const block = blockById(state.doc, base.at.blockId);
-    const inherited = block ? besideForm(state.doc, block, typingStyleAt(block.runs, base.at.offset)) : undefined;
+    const left = base.ops.length > 0 ? blockById(applyOps(state.doc, base.ops), base.at.blockId) : block;
+    const inherited = block && left ? besideForm(state.doc, block, typingStyleAt(left.runs, base.at.offset)) : undefined;
     // Latin, digits and signs typed behind Hebrew aren't from the right because what is before them is.
     let typed = inherited;
     if (typed?.rtl && !hasRtlChars(text)) {
       const { rtl: _, ...rest } = typed;
       typed = rest;
     }
-    if (typed && (state.pendingStyle || styleAtRuns(block!.runs, base.at.offset) !== typed)) {
+    if (typed && (state.pendingStyle || styleAtRuns(left!.runs, base.at.offset) !== typed)) {
       op.style = { ...typed, ...state.pendingStyle };
     }
     base.ops.push(op);
