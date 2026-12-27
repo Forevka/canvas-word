@@ -12,6 +12,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 
 ### Added
 - A content control's placeholder that was typed over shows again when the text is deleted, and what is typed has the colour of its paragraph. The builder's `caption` can make its words a placeholder.
+- **Insert, Date** (and Alt+Shift+D) puts in today as your own language and country write it, as a date that updates or as text.
+- **Centimetres** for the ruler and for page, margin and object sizes, unless your country uses inches. A length can be typed with its unit (2.5 cm, 1"), and File, Settings changes it. The field dialog is in plain words.
 - **`focus()`** puts the keyboard into the text, so people can type as soon as a document is open.
 - **`setDocumentTitle()`** tells the editor that the document has another name. Downloads kept the name from the time it was opened.
 - **Japanese and Traditional Chinese are no longer boxes in a PDF.** A second part of Noto Sans SC (6,603 characters,
@@ -268,8 +270,16 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     `head`, and what is done to a suggestion while a version is being restored
 
 ### Fixed
+- A font pasted from Word or a web page is named without quotation marks, and the inspector shows a font that its list lacks.
+- Letters as files are named after a column that differs in every row, or numbered, not after whatever column comes first.
+- Typing over the first words of a paragraph, right up to a cross-reference, lost the first letter and put the rest behind the
+  reference; before a page or merge field, what was typed became part of the field. The same went for "Replace" and
+  `replaceText` of `DocumentEditor`, there right behind a field too. All of it stays where it was typed now.
 - **A saved .docx lost the margins of its text boxes, and their text moved to the middle.** Both are written back as they came, also from
-  older (VML) text boxes. The page here still draws every box with the usual margins and its text in the middle.
+  older (VML) text boxes. The page here and the PDF draw them too.
+- **"Insert image" and the other Insert commands did nothing while a picture or drawing was selected.** A new picture now takes the
+  selected one's place, with its width and wrapping. Everything else goes behind the object and its caption, or says why it can't.
+  A picture inserted at the start of a paragraph, or in an empty one, no longer leaves an empty line above it.
 - Text with character scaling is broken into lines at the width it is drawn with, no longer at its unscaled width. The
   scaling widens or narrows the letters but not the letter spacing, as in Word, on screen, at the caret and in PDF.
 - **Lines switched off in a table of a table style stay off.** A table with "Table Grid" and no lines got the full
@@ -277,6 +287,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   of lines is now read as Word reads it, and written as "none" where the style would draw one.
 - **EMF, WMF and TIFF pictures of a .docx were left out, and gone in the file that was saved.** They stay in the document now, with a box
   that says what they are, and are there again in Word.
+- **Formulas can be copied and pasted**, between documents, to and from Word and from web pages: they were a character that
+  shows nothing, or missing. As plain text they are LaTeX. An object such as a formula of MathType can be moved and copied
+  in its document; anywhere else its name is pasted.
+- Footnotes and endnotes in the same paragraph no longer change the text beside them when both get other numbers and one
+  gets longer, from 9 to 10.
 - **Formulas of MathType and other embedded objects of a .docx were left out, and gone in the file that was saved.** They stay
   in their line now, as a box of the same size that says what they are, and can be opened in Word again. Together they can have 2 MB in
   a document; beyond that, and for linked objects, their picture stays, with a warning. ActiveX controls are still left out.
@@ -346,6 +361,13 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - Text is read wherever it stands in a Word file: in table rows and cells with a content control around them (a control around a cell is kept, inside of it), in custom XML, in text that was moved or has a direction of its own, behind phonetic guides, in tables in text boxes and in MACROBUTTON fields. All of it was lost silently. Where text still can't be shown, a warning says so: in cells that are merged with the one above, in WordArt, in old equation fields and in fields without an end.
 - Saving a Word file warns when somebody's own text stands inside a reference list of Zotero, Mendeley, EndNote or a similar program, which replaces it when it next refreshes the list.
 - A paragraph that makes room for a footnote no longer leaves a single line of itself at the top of the next page.
+- **A line or shape in a header no longer pushes the text off the pages.** One in front of or behind the text, such as the line
+  down the side of a letterhead, was given room in the header: a letter of one page had 54, all without its text. It
+  takes none now and stands where the file puts it, under the text of the page. Where a header or footer is too tall
+  itself, 40 % of the page is shown of it, as in Word, and the text keeps the rest. While you edit it, all of it is there.
+- A picture or shape that text runs beside takes no height in a header or footer either: it stands where the file has it, such as
+  two logos side by side, with the header's text beside it, and the text of the page runs round what hangs out of the header.
+- Shapes and pictures in old Word files (VML) float where the file puts them. They stood in the text and took its room.
 - **Text in tables in headers and footers shows.** In a footer all of it was missing, in a header some or all, on screen and in the PDF.
 - **Vertical text in a table cell is there however it is aligned.** Centred or right-aligned, it stood far off the page, on
   screen and in the PDF. It also takes the height that its row has, as in Word, and is broken to that, where it made the
@@ -640,6 +662,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - Cutting text says so if there was hidden text in it that isn't copied, not even for pasting it
   in the editor, as from one cell to another.
 - **Copied tables keep their looks in Word**: lines, shading, column widths, row heights, cell margins, and where the table and its text stand.
+- **A new table** has the caret in its first cell. It was below the table.
+- **Tab in the last cell of a table** goes to the first cell of the new row. It went to the last one, where the next Tab made another row.
+- **Pasted tables keep the padding of their cells, the height and colour of their rows and their indent**, and one from right to left has
+  its first column on the right. White text on a coloured row stays white. Widths in percent count too when some cells don't have one.
+  A dark cell with dark text, which had white between them on the page, comes without its colour.
 - **Pasted tables keep their lines, shading and column widths, and stay centred or on the right**, from Word, Google Docs, Excel and other documents here. A table without lines in Word has none here either, columns under merged cells are as wide as they were, and widths in percent stay in percent. A row of empty cells no longer appears below a table whose cells don't line up.
 - Double lines of a table are as thick in Word when copied, and double on a web page that is saved.
 - A paragraph style such as "Table heading" or "Table heading 1" made headings, in the outline, tables of contents, for screen readers, and in what is saved as a web page or Markdown. Only one whose name begins with "Heading" does now.

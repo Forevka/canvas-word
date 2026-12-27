@@ -226,12 +226,45 @@ describe("a document that somebody has tampered with", () => {
       const data: CarriedObject = { label: "Chart", widthPx: 10, heightPx: 10, align: "left", parts: {}, xml };
       return (await save({ ...blankDocument(), blocks: [{ kind: "custom", id: "c", revision: 0, customType: CARRIED_OBJECT, data }, p] })).text("word/document.xml");
     };
-    for (const inner of [field(" DDE", "AUTO cmd "), field(" &#68;DE cmd "), field(" INCLUDEPICTURE ", '"http:', '//example.com"'), `<w:fldSimple w:instr=" DDE x ">${run("<w:t>shown</w:t>")}</w:fldSimple>`]) {
+    for (const inner of [field(" DDE", "AUTO cmd "), field(" PAGE") + field("DDEAUTO cmd"), field(" SEQ a1") + field("DDE cmd"), run('<w:fldChar w:fldCharType="begin"/>') + run("<w:instrText> INCLUDEPICTURE &quot;</w:instrText>") + field(" QUOTE x ") + run("<w:instrText>&quot; </w:instrText>") + run('<w:fldChar w:fldCharType="end"/>'), field(" &#68;DE cmd "), field(" INCLUDEPICTURE ", '"http:', '//example.com"'), `<w:fldSimple w:instr=" DDE x ">${run("<w:t>shown</w:t>")}</w:fldSimple>`]) {
       const xml = await drawn(inner);
       expect(xml).toContain("shown");
       expect(xml).not.toMatch(/fldChar|instrText|fldSimple/);
     }
     for (const kept of [" PAGE ", ' LINK Excel.Sheet.12 "C:\\\\a.xlsx" ']) expect(await drawn(field(kept))).toContain("instrText");
+
+    // The cell of a row that a merged one covers: how its paragraph looks counts, and what stands in it nobody would see here.
+    const covered = (inner: string) => ({ cells: [{ id: "c", blocks: [{ ...p, id: "c1" }] }], props: { carried: { "w:tr": `<w:tr><w:tc><w:tcPr/><w:p><w:pPr><w:jc w:val="right"/></w:pPr>${inner}</w:p></w:tc></w:tr>` } } });
+    const rows = [{ cells: [{ id: "a", rowSpan: 2, blocks: [p] }, { id: "b", blocks: [{ ...p, id: "b1" }] }] }, covered(field(" DDEAUTO cmd "))];
+    const { text } = await save({ ...blankDocument(), blocks: [{ kind: "table", id: "t", revision: 0, rows }, { ...p, id: "end" }] });
+    expect(text("word/document.xml")).toMatch(/<w:vMerge w:val="continue"\/>(?:(?!<w:p>).)*<w:p><w:pPr><w:jc w:val="right"\/><\/w:pPr><\/w:p><\/w:tc>/);
+    expect(text("word/document.xml")).not.toMatch(/instrText|shown/);
+
+    // A formula's part that only a host or somebody who writes to the server can have given.
+    const formula = (omml: string) => ({ kind: "equation" as const, id: "e", revision: 0, align: "center" as const, equation: { root: { type: "row" as const, children: [{ type: "unknown" as const, omml }] }, display: true } });
+    const math = async (omml: string) => (await save({ ...blankDocument(), blocks: [formula(omml), p] })).text("word/document.xml");
+    for (const omml of [`<m:r>${field(" DDEAUTO cmd ")}</m:r>`, field(" &#68;&#68;EAUTO cmd "), field("<![CDATA[ DDEAUTO cmd ]]>"), field(" DD<!-- -->EAUTO cmd "), "<w:fldSimple w:instr=' DDEAUTO cmd '/>",
+      '<w:fldSimple w:instr = " DDEAUTO cmd "/>', `</m:oMath></m:oMathPara></w:p><w:p>${field(" DDEAUTO cmd ")}</w:p><w:p>`, '<w:altChunk r:id="rId1"/>']) {
+      const xml = await math(omml);
+      expect(xml, omml).not.toMatch(/EAUTO|instrText|fldSimple|altChunk/);
+      expect(xml, omml).toMatch(/<m:oMath><m:r>.*\?<\/m:t><\/m:r><\/m:oMath>/);
+    }
+  });
+
+  it("has no other document or web page that Word would read into it", async () => {
+    const chunk = (type: string) => ({ path: "word/chunk.html", contentType: "text/html", relType: `http://schemas.openxmlformats.org/officeDocument/2006/relationships/${type}`, base64: "PGI+eDwvYj4=" });
+    for (const [inner, type] of [['<w:altChunk r:id="rId5"/>', "aFChunk"], ['<w:altChunk r:id="rId5"/>', "image"], ['<w:p r:id="rId5"/>', "aFChunk"]]) {
+      const parts = { rId5: chunk(type!) };
+      const data: CarriedObject = { label: "Chart", widthPx: 10, heightPx: 10, align: "left", parts, xml: `<w:drawing><wp:inline><w:txbxContent>${inner}</w:txbxContent></wp:inline></w:drawing>` };
+      const equation = { root: { type: "row" as const, children: [{ type: "text" as const, text: "Object" }] }, display: false, object: { objectRef: "o", widthPx: 10, heightPx: 10 } };
+      const { files, text, warnings } = await save({
+        ...blankDocument(), sdts: { o: { type: "richText", object: { parts, xml: `<w:object><v:shape><v:textbox><w:txbxContent>${inner}</w:txbxContent></v:textbox></v:shape><o:OLEObject/></w:object>` } } },
+        blocks: [{ kind: "custom", id: "c", revision: 0, customType: CARRIED_OBJECT, data }, { ...(p as Paragraph), id: "q", runs: [{ text: "\uFFFC", style: { ...DEFAULT_CHAR_STYLE, equation } }] }],
+      });
+      expect(warnings).toContain("object-dropped");
+      expect(text("word/document.xml")).not.toMatch(/altChunk|OLEObject|w:drawing/);
+      expect(Object.keys(files).join()).not.toContain("chunk");
+    }
   });
 
   it("is told apart from XML that is only unusual", () => {

@@ -811,7 +811,8 @@ function continueCellXml(m: PendingMerge, read: XmlNode | undefined): string {
     if (b.left || b.right || b.bottom || none.length > 0) pr.push(bordersXml("w:tcBorders", b, none));
   }
   const p = read && childOf(read, "w:p");
-  return el("w:tc", undefined, el("w:tcPr", undefined, orderChildren(pr, TCPR_ORDER).join("")) + ((p && xmlOf(p, PLAIN)) ?? el("w:p")));
+  const pPr = p && childOf(p, "w:pPr"); // and nothing else: whoever can edit the document could have put it there
+  return el("w:tc", undefined, el("w:tcPr", undefined, orderChildren(pr, TCPR_ORDER).join("")) + el("w:p", undefined, (pPr && xmlOf(pPr, PLAIN)) ?? ""));
 }
 
 /** The continued cells of a row as the file had them, if there are still as many. */

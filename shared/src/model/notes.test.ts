@@ -22,6 +22,14 @@ describe("the numbers of notes", () => {
     expect(words(applyOps(after, renumberedNotes(three, after)))).toBe(want);
   });
 
+  it("leave the text beside them alone, with both kinds in one paragraph", () => {
+    const mark = (text: string, note: object) => ({ text, style: { ...DEFAULT_CHAR_STYLE, ...note } });
+    const both = (foot: string, end: string): Paragraph => ({ ...para("both"), runs: [mark("both", {}), mark(foot, { footnoteRef: "f" }), mark("and", {}), mark(end, { endnoteRef: "e" }), mark("after", {})] });
+    const before = doc(...Array.from({ length: 9 }, (_, i) => `p${i}[${i + 1}]`));
+    const after = { ...before, blocks: [...before.blocks, both("1", "7")] };
+    expect(words(applyOps(after, renumberedNotes(before, after)))).toMatch(/both10and1after$/);
+  });
+
   it("stay as they are while the notes are the same, unless all are to be right", () => {
     const wrong = doc("one[1]", "two[3]", "three[3]");
     expect(renumberedNotes(three, wrong)).toEqual([]);

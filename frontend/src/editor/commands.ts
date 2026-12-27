@@ -339,15 +339,17 @@ export function insertText(text: string, origin: TransactionOrigin = "typing"): 
     if (!base || text.length === 0) return null;
     const op: Op = { type: "insertText", at: base.at, text };
     // A pending toggle at a collapsed caret styles the next typed text.
+    // What stands beside it is what is there once the selection is gone.
     const block = blockById(state.doc, base.at.blockId);
-    const inherited = block ? besideForm(state.doc, block, typingStyleAt(block.runs, base.at.offset)) : undefined;
+    const left = base.ops.length > 0 ? blockById(applyOps(state.doc, base.ops), base.at.blockId) : block;
+    const inherited = block && left ? besideForm(state.doc, block, typingStyleAt(left.runs, base.at.offset)) : undefined;
     // Latin, digits and signs typed behind Hebrew aren't from the right because what is before them is.
     let typed = inherited;
     if (typed?.rtl && !hasRtlChars(text)) {
       const { rtl: _, ...rest } = typed;
       typed = rest;
     }
-    if (typed && (state.pendingStyle || styleAtRuns(block!.runs, base.at.offset) !== typed)) {
+    if (typed && (state.pendingStyle || styleAtRuns(left!.runs, base.at.offset) !== typed)) {
       op.style = { ...typed, ...state.pendingStyle };
     }
     base.ops.push(op);
@@ -1527,12 +1529,14 @@ export const fieldBaseStyle = (doc: EditorState["doc"], blockId: string, offset:
 
 /** Insert a built-in field at the caret: register its FieldDef and insert the
  *  fieldId-tagged result runs. */
-export function insertFieldCmd(spec: FieldSpec, resolvers?: CrossRefResolvers): Command {
+export function insertFieldCmd(spec: FieldSpec, resolvers?: CrossRefResolvers, locale?: string): Command {
   return (state) => {
     const base = withSelectionDeleted(state);
     if (!base) return null;
-    const baseStyle = fieldBaseStyle(state.doc, base.at.blockId, base.at.offset);
-    if (!baseStyle) return null;
+    const around = fieldBaseStyle(state.doc, base.at.blockId, base.at.offset);
+    if (!around) return null;
+    // A date is written in the language it was chosen in, which names its month.
+    const baseStyle = locale ? { ...around, lang: { ...around.lang, val: locale } } : around;
     const id = freshBlockId();
     const def: FieldDef = { id, instruction: buildInstruction(spec), name: spec.type, kind: "builtin", spec };
     const build = (r?: CrossRefResolvers): [Run[], Op[]] => {
@@ -2262,6 +2266,15 @@ function insertBlockAtCaret(state: EditorState, makeBlock: () => Block): Transac
     return tr([{ type: "insertBlock", index: end + 1, block }], nextSel, "command");
   }
 
+  // A picture at the start of a paragraph goes in front of it, without an empty line, and takes the
+  // place of an empty one. A break before the paragraph has to stay before the picture: split there.
+  if (block.kind === "image" && at.offset === 0 && here.kind === "paragraph" && !here.style.pageBreakBefore && !here.style.columnBreakBefore) {
+    const next = blocks[bi + 1];
+    const front: Op = { type: "insertBlock", index: bi, block };
+    if (textOfRuns(here.runs) !== "" || here.style.sectionBreak || next?.kind !== "paragraph") return tr([front], sel, "command");
+    return tr([{ type: "removeBlock", blockId: here.id }, front], caret(next.id, 0), "command");
+  }
+
   const tailId = freshBlockId();
   const ops: Op[] = [
     { type: "splitParagraph", at, newBlockId: tailId, ...secondHalf(blocks[bi]) },
@@ -2289,6 +2302,70 @@ export function insertImage(src: string, widthPx: number, heightPx: number, medi
       return img;
     });
 }
+
+/** Puts another picture where this one is, as wide as it was and as high as the new one's own
+ *  proportions make that, with the same wrapping. What told about the old picture goes with it. */
+export function replaceImage(blockId: string, src: string, widthPx: number, heightPx: number, mediaId?: string): Command {
+  return (state) => {
+    const loc = locateImage(state.doc, blockId);
+    if (!loc) return null;
+    const { crop: _crop, alt: _alt, externalSrc: _from, mediaId: _media, drawingId: _drawing, ...kept } = loc.image;
+    // A new id: a suggestion keeps the old picture, which is struck out, next to the new one.
+    const image: ImageBlock = { ...kept, id: freshBlockId(), revision: 0, src, heightPx: Math.round((kept.widthPx * heightPx * 100) / widthPx) / 100 };
+    if (mediaId) image.mediaId = mediaId;
+    if (loc.kind === "top") {
+      return tr([{ type: "removeBlock", blockId }, { type: "insertBlock", index: loc.index, block: image, where: loc.where }], state.selection, "command");
+    }
+    const table = state.doc.blocks[loc.bi] as TableBlock;
+    const row = table.rows[loc.ri]!;
+    const cells = row.cells.slice();
+    cells[loc.ci] = { ...cells[loc.ci]!, blocks: cells[loc.ci]!.blocks.map((b) => (b.id === blockId ? image : b)) };
+    return tr([{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { ...row, cells } }], state.selection, "command");
+  };
+}
+
+/** A caret right behind a selected picture, drawing, equation or other object, and behind its
+ *  captions: where what is inserted goes. Where no paragraph follows, an empty one is added. */
+export function caretBehindObject(objectId: string): Command {
+  return (state) => {
+    const top = containerOf(state.doc, objectId);
+    let list: readonly Block[] = [];
+    let at = -1;
+    let put: (index: number, paragraph: Paragraph) => Op | null = () => null;
+    if (top) {
+      list = containerBlocks(state.doc, top.where);
+      at = top.index;
+      put = (index, block) => ({ type: "insertBlock", index, block, where: top.where });
+    } else {
+      for (const table of state.doc.blocks) {
+        if (table.kind !== "table") continue;
+        table.rows.forEach((row, rowIndex) =>
+          row.cells.forEach((cell, ci) => {
+            const i = cell.blocks.findIndex((b) => b.id === objectId);
+            if (i < 0) return;
+            list = cell.blocks;
+            at = i;
+            put = (index, paragraph) => {
+              const cells = row.cells.slice();
+              cells[ci] = { ...cell, blocks: [...cell.blocks.slice(0, index), paragraph, ...cell.blocks.slice(index)] };
+              return { type: "setTableRow", tableId: table.id, rowIndex, row: { ...row, cells } };
+            };
+          }),
+        );
+      }
+    }
+    if (at < 0) return null;
+    let next = at + 1;
+    while (isCaption(list[next])) next++;
+    const after = list[next];
+    if (after?.kind === "paragraph") return tr([], caret(after.id, 0), "command");
+    const paragraph: Paragraph = { kind: "paragraph", id: freshBlockId(), revision: 0, runs: [{ text: "", style: { ...DEFAULT_CHAR_STYLE } }], style: { ...DEFAULT_PARA_STYLE } };
+    const op = put(next, paragraph);
+    return op && tr([op], caret(paragraph.id, 0), "command");
+  };
+}
+
+const isCaption = (b: Block | undefined): boolean => b?.kind === "paragraph" && /^caption$/i.test(b.style.namedStyle ?? "");
 
 /** Default size for a freshly-inserted shape (px). A modest box the user resizes. */
 export const SHAPE_DEFAULT_WIDTH_PX = 180;
@@ -2514,16 +2591,16 @@ export function insertTable(rows: number, cols: number): Command {
         indentLeftPx: 0,
       },
     });
-    return insertBlockAtCaret(state, () =>
-      withTableLines({
-        kind: "table",
-        id: freshBlockId(),
-        revision: 0,
-        rows: Array.from({ length: rows }, () => ({
-          cells: Array.from({ length: cols }, () => ({ id: freshBlockId(), blocks: [cellPara()] })),
-        })),
-      }),
-    );
+    const table = withTableLines({
+      kind: "table",
+      id: freshBlockId(),
+      revision: 0,
+      rows: Array.from({ length: rows }, () => ({
+        cells: Array.from({ length: cols }, () => ({ id: freshBlockId(), blocks: [cellPara()] })),
+      })),
+    });
+    const done = insertBlockAtCaret(state, () => table);
+    return done && { ...done, selectionAfter: caret(table.rows[0]!.cells[0]!.blocks[0]!.id, 0) };
   };
 }
 
@@ -2608,8 +2685,9 @@ const emptyCellLike = (proto: TableCell | undefined): TableCell => ({
 });
 
 /** "Below" is under the first row of a cell that is merged over several, as in Word: the cell
- *  gets larger. Where every cell goes on there, the row wouldn't show, so it comes after them. */
-export function insertTableRowCmd(side: "above" | "below"): Command {
+ *  gets larger. Where every cell goes on there, the row wouldn't show, so it comes after them.
+ *  The caret stays in its column, or goes to the start of the row to fill it in. */
+export function insertTableRowCmd(side: "above" | "below", caretAt: "column" | "start" = "column"): Command {
   return (state) => {
     const ctx = cellContext(state);
     const slot = ctx && slotOf(ctx);
@@ -2627,7 +2705,7 @@ export function insertTableRowCmd(side: "above" | "below"): Command {
       return { ...emptyCellLike(c), ...(colSpan > 1 ? { colSpan } : {}) };
     });
     const ends = proto.filter((c, i) => c !== beyond?.[i]);
-    const caretCell = cells[[...new Set(proto)].indexOf(ends.includes(slot.cell) ? slot.cell : ends[0])]!;
+    const caretCell = cells[caretAt === "start" ? 0 : [...new Set(proto)].indexOf(ends.includes(slot.cell) ? slot.cell : ends[0])]!;
     return tr(
       [lineOpFor(ctx.table, { type: "insertTableRow", tableId: ctx.table.id, rowIndex, row: { cells, ...props } })],
       caret(caretCell.blocks[0]!.id, 0),
@@ -3411,8 +3489,10 @@ export function insertImageInCell(src: string, widthPx: number, heightPx: number
     };
     // Content address so the bytes survive serialize/export (see insertImage).
     if (mediaId) img.mediaId = mediaId;
+    // At the start of the paragraph it goes in front, without an empty line. An empty paragraph
+    // stays here: the row is replaced as a whole, and what others type in it would be lost.
     const blocks = cell.blocks.slice();
-    blocks.splice(loc.pi + 1, 0, img);
+    blocks.splice(loc.pi + (sel.focus.offset === 0 ? 0 : 1), 0, img);
     const cells = row.cells.slice();
     cells[loc.ci] = { ...cell, blocks };
     return tr(
