@@ -75,7 +75,8 @@ describe("text that regular expressions could get lost in", () => {
         quickly(() => formatBibliography(record(all), { style }));
         quickly(() => formatCitation(items, record(all), { style }));
       }
-      quickly(() => toBibtex(all));
+      // One by one: all of them are 17 million characters, which takes seconds as it should.
+      for (const s of all) quickly(() => toBibtex([s]));
       quickly(() => toCslJson(all));
       quickly(() => [titleCase(text), sentenceCase(text)]);
       quickly(() => duplicateSources(all));
