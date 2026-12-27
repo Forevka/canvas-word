@@ -211,7 +211,7 @@ export interface PlacedBlock {
   lines: LineBox[];
   /** List marker ("•", "3.", "b)") — paint-only, drawn in the hanging indent on
    *  the first line. Never measured: markers cannot change line breaking. */
-  marker?: { text: string; style: CharStyle; x: number };
+  marker?: { text: string; style: CharStyle; x: number; /** The colour to strike it through in. */ struck?: string };
   /** TOC entry decoration: the target's page number right-aligned at numX with
    *  a dot leader, on line `lineIndex` of this chunk. Paint-only — resolved in
    *  an engine post-pass from the final page map, so it is never stale.
