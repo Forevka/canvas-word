@@ -15,7 +15,6 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   about 1.5 MB compressed) is fetched only for a document that has one of them; other documents fetch nothing more.
   Japanese is drawn with the Chinese shapes of its characters. Korean still needs a font of yours, and is warned about.
   The package is 3.2 MB larger for it (the font once for the browser, once for Node), 18.8 MB in all.
-  The package and its font budget grow by this file.
 - **Sources, citations and bibliographies.** Under **References**, "Citation" (Ctrl+Alt+C) finds a source by a word or
   two and cites it, with pages, words around it, several sources at once, or without the author. Right beside a
   citation it adds to that one: "(Smith, 2020; Jones, 2021)". "Bibliography" lists
