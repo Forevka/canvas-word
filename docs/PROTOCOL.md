@@ -101,7 +101,9 @@ Its `replaced` names the paragraphs and tables that say something else than righ
 from before the restore takes no text away in those, since its positions mean nothing there; what
 its author typed stays, and only that can still be deleted by them, unless the restored version
 doesn't have that paragraph: then it is lost, and the editor shows it to them so that they can copy
-it. Whoever has edits of their own waiting when such a `setDocument` arrives takes back what they
+it. `kept` says what those paragraphs still have of their text before: `length` letters of it, and the
+`stretches` of it (`was`: where in the old text, `is`: where in the new one). What was typed goes between the
+same words by that. Whoever has edits of their own waiting when such a `setDocument` arrives takes back what they
 decided about suggestions meanwhile and loads the comments and suggestions again. (An editor from
 before version 2 doesn't, so let people reload it after the update.)
 
