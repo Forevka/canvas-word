@@ -178,10 +178,16 @@ function linesOf(css: Css): CellBorders {
 
 function widthOf(css: Css, attribute: string): { widthPx?: number; widthPercent?: number } {
   const stated = css.get("width") ?? "";
-  const px = lengthPx(stated) ?? Number.parseFloat(attribute.endsWith("%") ? "" : attribute);
-  if (px > 0) return { widthPx: px };
+  const widthPx = sizePx(stated, attribute.endsWith("%") ? "" : attribute);
+  if (widthPx) return { widthPx };
   const percent = Number.parseFloat([stated, attribute].find((w) => w.endsWith("%")) ?? "");
-  return percent > 0 ? { widthPercent: percent } : {};
+  return percent > 0 ? { widthPercent: Math.min(100, percent) } : {};
+}
+
+/** A page can say any number, also one that is as good as endless. */
+function sizePx(stated: string | undefined, attribute: string): number | undefined {
+  const px = lengthPx(stated) ?? Number.parseFloat(attribute);
+  return px > 0 ? Math.min(px, 100_000) : undefined;
 }
 
 /** Whether text of this colour would be hard to read on a white page. */
@@ -596,10 +602,7 @@ class Reader {
   }
 
   private image(src: string, attr: (name: string) => string, css: Css): void {
-    const [widthPx, heightPx] = (["width", "height"] as const).map((side) => {
-      const n = lengthPx(css.get(side)) ?? Number.parseFloat(attr(side));
-      return n > 0 ? n : undefined;
-    });
+    const [widthPx, heightPx] = (["width", "height"] as const).map((side) => sizePx(css.get(side), attr(side)));
     if ((widthPx ?? 9) <= 2 || (heightPx ?? 9) <= 2) return; // a pixel that counts visitors
     if (!/^data:image\//i.test(src)) {
       this.missingImages++;

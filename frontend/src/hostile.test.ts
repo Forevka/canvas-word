@@ -167,6 +167,19 @@ describe("what is pasted", () => {
     expect(read([table, el("P", {}, el("SPAN", { style: "mso-tab-count:1000000000" }, text(" ")), text("b"))]).blocks).toHaveLength(2);
   });
 
+  it("may speak of endless widths", () => {
+    const target = blankDocument();
+    const caret = { blockId: target.blocks[0]!.id, offset: 0 };
+    const row = (...widths: string[]): ReturnType<typeof el> => el("TR", {}, ...widths.map((width) => el("TD", { width }, text("a"))));
+    for (const widths of [["1e999", "Infinity"], ["1e999%", "20%"], ["9".repeat(400), "50"]]) {
+      const pasted = read([el("TABLE", {}, row(...widths)), el("IMG", { src: "data:image/png;base64,AAAA", width: "1e999", height: "1e999" })]);
+      const blocks = pasted.blocks.map((b) => (b.kind === "image" ? { ...b, mediaId: "m" } : b));
+      const { ops } = insertPasted({ ...pasted, blocks })({ doc: target, selection: { anchor: caret, focus: caret } })!;
+      expect(JSON.stringify(ops)).not.toContain("null");
+      expect(JSON.stringify(ops)).toContain("colFractions");
+    }
+  });
+
   it("goes in as lines when a table would be nearly all gaps", () => {
     const target = blankDocument();
     const caret = { blockId: target.blocks[0]!.id, offset: 0 };
