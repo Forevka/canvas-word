@@ -1787,7 +1787,7 @@ function vmlAnchor(pict: XmlNode, shape: XmlNode): XmlNode | undefined {
     const said = style[`mso-position-${dir}-relative`] ?? (wrap && attr(wrap, tag === "H" ? "anchorx" : "anchory")) ?? "text";
     const relativeFrom = said === "text" ? text : VML_FROM[said] ?? (/^(?:page|margin|line)$/.test(said) ? said : text);
     const align = style[`mso-position-${dir}`] ?? "";
-    const where = aligned.test(align) ? `<wp:align>${align}</wp:align>` : `<wp:posOffset>${(vmlLengthToEmu(style[margin]) ?? 0) + Math.min(...ends.map((end) => end[i]))}</wp:posOffset>`;
+    const where = aligned.test(align) ? `<wp:align>${align}</wp:align>` : `<wp:posOffset>${within(-INT32, INT32, (vmlLengthToEmu(style[margin]) ?? 0) + Math.min(...ends.map((end) => end[i])))}</wp:posOffset>`;
     return `<wp:position${tag} relativeFrom="${relativeFrom}">${where}</wp:position${tag}>`;
   };
   const z = Math.round(Number(style["z-index"]) || 0);
@@ -1796,7 +1796,7 @@ function vmlAnchor(pict: XmlNode, shape: XmlNode): XmlNode | undefined {
   const wrapXml = kind === "wrapSquare" ? `<wp:wrapSquare wrapText="bothSides"/>` : kind === "wrapTight" || kind === "wrapThrough" ? `<wp:${kind} wrapText="bothSides">${polygon}</wp:${kind}>` : `<wp:${kind}/>`;
   return rootEl(
     parseXml(
-      `<wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="${Math.max(0, z < 0 ? z + VML_BEHIND : z)}" behindDoc="${z < 0 ? 1 : 0}" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>${place("H")}${place("V")}${wrapXml}</wp:anchor>`,
+      `<wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="${within(0, INT32, z < 0 ? z + VML_BEHIND : z)}" behindDoc="${z < 0 ? 1 : 0}" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>${place("H")}${place("V")}${wrapXml}</wp:anchor>`,
       "document.xml",
     ),
     "wp:anchor",
@@ -1804,6 +1804,9 @@ function vmlAnchor(pict: XmlNode, shape: XmlNode): XmlNode | undefined {
 }
 /** VML counts what lies behind the text from here down. */
 const VML_BEHIND = 503316480;
+/** The most that Word reads as a place. */
+const INT32 = 2 ** 31 - 1;
+const within = (least: number, most: number, n: number): number => Math.max(least, Math.min(most, n));
 
 /** Parse the first recognized VML drawn shape / text box in a w:pict into the
  *  shared `kind:"shape"` IR (geometry + fill + stroke + size + text body + where it floats). */

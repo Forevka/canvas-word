@@ -9,7 +9,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { writeDocx } from "../export/docx/writeDocx";
 import { renderPdf } from "../export/pdf/renderPdf";
 import { installMeasureHost } from "../export/shared/measureHost";
-import { CONTENT_TYPES_XML, documentXml, footerPartXml, headerPartXml, makeDocx, REL_TYPES, relsXml } from "../import/docx/fixture";
+import { CONTENT_TYPES_XML, documentXml, footerPartXml, headerPartXml, makeDocx, REL_TYPES, relsXml, simpleDocx } from "../import/docx/fixture";
 import { runImport } from "../import/docx/pipeline";
 import { createLayoutEngine } from "./engine";
 import type { Page, PlacedBlock } from "./layoutTree";
@@ -179,6 +179,35 @@ describe("a shape with text beside it in a header", () => {
     expect(textOf(pages[0]!.blocks)).toEqual(LINES);
     expect(textOf(pages[0]!.header)).toEqual(["Letterhead"]);
   });
+});
+
+describe("a header's picture that hangs into the page", () => {
+  const logo = square(160, ["column", at(0)]); // from 50 to 210
+  const row = (text: string, trPr = ""): string => `<w:tr>${trPr}<w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${p(text)}</w:tc></w:tr>`;
+  const withBody = (body: Document["blocks"]): Page[] => layout({ ...letter(p("Head", logo)), blocks: body });
+  const tableOf = (rows: string): Document["blocks"] => runImport(simpleDocx(`<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>${rows}</w:tbl>`)).doc.blocks;
+
+  it.each([["a long table", ""], ["one that repeats its first row", "<w:trPr><w:tblHeader/></w:trPr>"]])("has %s begin below it on every page", (_, header) => {
+    const pages = withBody(tableOf(row("first", header) + Array.from({ length: 120 }, (_, i) => row(`row ${i}`)).join("")));
+    expect(pages.length).toBeGreaterThan(2);
+    for (const page of pages) expect(Math.min(...page.blocks.map((b) => b.y))).toBeGreaterThanOrEqual(210);
+  });
+
+  it("has a picture begin below it that goes on to the next page, unless that one is too tall", () => {
+    const text = letter("", "", Array.from({ length: 30 }, (_, i) => `Line ${i}`)).blocks;
+    const picture = (heightPx: number) => ({ kind: "image" as const, id: "picture", revision: 0, src: "x", widthPx: 100, heightPx, align: "left" as const });
+    const place = (heightPx: number): (number | undefined)[] => withBody([...text, picture(heightPx)]).map((page) => page.blocks.find((b) => b.blockId === "picture")?.y);
+    expect(place(400)).toEqual([undefined, 210]);
+    expect(place(750)).toEqual([undefined, 100]);
+  });
+});
+
+it("limits the places of old Word shapes to what Word reads", () => {
+  const xml = (style: string): string => strFromU8(unzipSync(writeDocx(letter(p("Head", vml(style)))).bytes)["word/header1.xml"]!);
+  const far = xml("height:30pt;margin-left:99999999pt;margin-top:-99999999pt;z-index:1e30");
+  expect(far).toContain('relativeHeight="2147483647"');
+  expect(far).toContain("<wp:posOffset>2147483647</wp:posOffset>");
+  expect(far).toContain("<wp:posOffset>-2147483647</wp:posOffset>");
 });
 
 describe("a header or footer that is taller than the page", () => {

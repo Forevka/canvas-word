@@ -2103,6 +2103,7 @@ function layoutDocument(
     } else {
       hardPage();
     }
+    if (leastBelow !== undefined) goBelowFloats(leastBelow);
   };
 
   /** Re-stamp the current (empty) page with the active section's geometry instead
@@ -2595,6 +2596,14 @@ function layoutDocument(
   };
 
   const floatsAt = (yy: number): Float[] => floats.filter((f) => f.bottom > yy && yy >= (f.top ?? 0));
+  /** While something is placed that can't flow beside a float as text does: the height it needs
+   *  below one on the page that it goes on to. */
+  let leastBelow: number | undefined;
+  /** Below any float that is still there, or they would lie on top of each other (#201), unless
+   *  one of the header leaves less than `least` under it. */
+  const goBelowFloats = (least: number): void => {
+    for (const f of floatsAt(y)) if (f.top === undefined || f.bottom + least < contentBottom) y = Math.max(y, f.bottom);
+  };
 
   /** wp:anchor + wp:wrapNone: an absolutely-positioned behind/in-front image.
    *  Positioned at its offset from the relativeFrom origin; it does NOT advance
@@ -3160,14 +3169,14 @@ function layoutDocument(
       }
       y += over;
       toCome = over;
-      // It can't flow beside a float as text does, so it goes below any that is still there, or
-      // they would lie on top of each other (#201).
-      for (const f of floatsAt(y)) if (f.top === undefined || f.bottom + MIN_LINE < contentBottom) y = Math.max(y, f.bottom);
+      goBelowFloats(MIN_LINE);
+      leastBelow = m.kind === "table" ? MIN_LINE : neededOf(m.line);
       if (m.kind === "image") placeImage(m.block, m.line);
       else if (m.kind === "shape") placeShape(m.block, m.line);
       else if (m.kind === "equation") placeEquation(m.block, m.box, m.line);
       else if (m.kind === "custom") placeCustom(m.block, m.line);
       else placeTableChunked(m, bi);
+      leastBelow = undefined;
       toCome = 0;
       y += under;
       return;
