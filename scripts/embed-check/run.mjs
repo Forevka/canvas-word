@@ -534,6 +534,61 @@ try {
     });
   });
 
+  await step("with a picture selected, what the ribbon inserts goes behind it, and a new picture takes its place", async () => {
+    await page.evaluate(async () => {
+      window.b4 = new WordCanvas({ container: document.getElementById("b") });
+      window.h4 = await b4.whenReady();
+      const doc = h4.getDocument();
+      const p = doc.blocks.find((x) => x.kind === "paragraph");
+      const canvas = Object.assign(document.createElement("canvas"), { width: 40, height: 20 });
+      const picture = { id: "pic", kind: "image", src: canvas.toDataURL(), widthPx: 40, heightPx: 20, align: "left" };
+      window.start = (inCell) => {
+        const text = { ...p, id: "after", runs: [{ text: "After", style: p.runs[0].style }] };
+        const cell = { blocks: [{ ...picture }, { ...p, id: "in-cell", runs: [] }] };
+        const blocks = inCell ? [{ id: "tbl", kind: "table", columnWidthsPx: [200], rows: [{ cells: [cell] }] }, text] : [{ ...picture }, text];
+        return b4.setDocument({ ...doc, blocks, footnotes: {} });
+      };
+      window.kinds = () => h4.getDocument().blocks.map((x) => (x.kind === "paragraph" ? x.runs.map((r) => (r.style.footnoteRef ? "[note]" : r.text)).join("") : x.kind));
+    });
+    const ribbon = page.locator("#b .rib-panel.active");
+    const begin = async (tab = "insert", inCell = false) => {
+      await page.evaluate((c) => start(c), inCell);
+      await page.locator(`#b [data-ribbon-tab=${tab}]`).click();
+      await focus("b");
+      await page.keyboard.press("F6");
+    };
+
+    await begin("references");
+    await ribbon.getByTitle("Insert footnote (Ctrl+Alt+F)", { exact: true }).click();
+    assert.deepEqual(await page.evaluate(() => kinds()), ["image", "[note]After"]);
+    await page.keyboard.type("Said there");
+    assert.equal(await page.evaluate(() => Object.values(h4.getDocument().footnotes)[0][0].runs.map((r) => r.text).join("")), "Said there", "typing doesn't go into the note");
+
+    await begin();
+    await ribbon.getByTitle("Page break (Ctrl+Enter)", { exact: true }).click();
+    await page.locator("#b").getByText(/^Page \d of 2$/).first().waitFor();
+    assert.equal(await page.evaluate(() => kinds()[0]), "image");
+
+    await begin();
+    await ribbon.getByTitle("Insert table", { exact: true }).click();
+    await page.getByLabel("2 × 2 table", { exact: true }).click();
+    assert.deepEqual(await page.evaluate(() => kinds()), ["image", "table", "After"]);
+
+    await begin();
+    const chooser = page.waitForEvent("filechooser");
+    await ribbon.getByTitle("Insert image from your device", { exact: true }).click();
+    const png = await page.evaluate(() => Object.assign(document.createElement("canvas"), { width: 80, height: 80 }).toDataURL().split(",")[1]);
+    await (await chooser).setFiles({ name: "new.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+    await page.waitForFunction(() => h4.getDocument().blocks[0].heightPx !== 20);
+    assert.deepEqual(await page.evaluate(() => [kinds(), h4.getDocument().blocks[0].widthPx, h4.getDocument().blocks[0].heightPx]), [["image", "After"], 40, 40]);
+
+    await begin("insert", true);
+    await ribbon.getByTitle("Insert table", { exact: true }).click();
+    await page.getByText("That can't go into a table cell").first().waitFor();
+    assert.deepEqual(await page.evaluate(() => kinds()), ["table", "After"]);
+    await page.evaluate(() => b4.destroy());
+  });
+
   await step("Next goes to deleted rows too, and Accept leaves those alone that are elsewhere", async () => {
     await page.evaluate(async () => {
       window.b4 = new WordCanvas({ container: document.getElementById("b") });
