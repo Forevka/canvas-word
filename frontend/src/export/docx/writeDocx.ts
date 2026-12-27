@@ -3,7 +3,7 @@
 // caller (blob: URLs resolve only on the main thread).
 
 import { strToU8, zipSync, type Zippable } from "fflate";
-import { deriveCitations, fullPageToken, isCaptionStyle, partMarks, resolveReferences, soundDocument, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
+import { deriveCitations, fullPageToken, isCaptionStyle, parseFieldInstruction, partMarks, reachesOut, resolveReferences, soundDocument, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
 import { soundWatermark, watermarkSize } from "../../layout/watermark";
@@ -104,6 +104,12 @@ export function writeDocx(
   // Now, as a list can come after what it lists, which is written by then.
   for (const b of doc.blocks) if (b.kind === "paragraph" && b.style.tocEntry) ensureTocBookmark(b.style.tocEntry.targetId);
 
+  const reaching = Object.values(doc.fields ?? {}).filter((def) => reachesOut(def?.instruction));
+  for (const { instruction } of reaching) warnings.warn("field-as-text", parseFieldInstruction(instruction).name);
+  const fields = reaching.length > 0 ? Object.fromEntries(Object.entries(doc.fields!).filter(([, def]) => !reaching.includes(def))) : doc.fields;
+  const isToc = (instr: string | undefined): boolean => typeof instr === "string" && parseFieldInstruction(instr).name === "TOC";
+  const tocInstruction = isToc(doc.tocInstruction) ? doc.tocInstruction : undefined;
+
   const sdts = doc.sdts ?? {};
   const bodyRels = new RelManager();
   // Pictures of the body, of each header, and those that came with a chart share one folder.
@@ -127,7 +133,7 @@ export function writeDocx(
   const mode = { value: Number(said ?? 12), said: said !== undefined };
   const kerned = stylesKern(doc.stylesheet);
   const room = bodyRoom(doc);
-  const emptyToc = doc.tocInstruction !== undefined && !doc.blocks.some((b) => b.kind === "paragraph" && b.style.tocEntry && b.style.tocEntry.tocId === undefined)
+  const emptyToc = tocInstruction !== undefined && !doc.blocks.some((b) => b.kind === "paragraph" && b.style.tocEntry && b.style.tocEntry.tocId === undefined)
     ? doc.blocks.find((b) => b.kind === "paragraph" && b.id === doc.tocAnchorBlockId)
     : undefined;
   const bodyCtx: PartCtx = {
@@ -142,10 +148,10 @@ export function writeDocx(
     seenDrawingIds,
     pageOf,
     ...(emptyToc ? { emptyToc } : {}),
-    ...(doc.tocInstruction ? { tocInstruction: doc.tocInstruction } : {}),
-    ...(doc.tocs ? { tocs: doc.tocs } : {}),
+    ...(tocInstruction ? { tocInstruction } : {}),
+    ...(doc.tocs ? { tocs: Object.fromEntries(Object.entries(doc.tocs).filter(([, t]) => isToc(t?.instruction))) } : {}),
     captionStyles: new Set(doc.stylesheet?.styles.filter((s) => isCaptionStyle(doc, s.id)).map((s) => s.id)),
-    ...(doc.fields ? { fields: doc.fields } : {}),
+    ...(fields ? { fields } : {}),
     citing,
     ensureTocBookmark,
     noteIds: noteNumbers(doc.footnotes, doc.endnotes),
@@ -158,7 +164,7 @@ export function writeDocx(
   };
 
   // In a header or footer page numbers are written by their tokens, unless those don't say all.
-  const bandFields = doc.fields && Object.fromEntries(Object.entries(doc.fields).filter(([, def]) => (def?.spec?.type !== "PAGE" && def?.spec?.type !== "NUMPAGES") || fullPageToken("{page}{pages}", def.spec) !== "{page}{pages}"));
+  const bandFields = fields && Object.fromEntries(Object.entries(fields).filter(([, def]) => (def?.spec?.type !== "PAGE" && def?.spec?.type !== "NUMPAGES") || fullPageToken("{page}{pages}", def.spec) !== "{page}{pages}"));
 
   // Header/footer part factory — each band part gets its own rels + media.
   // Sections that have the same story, but for the ids of its blocks, refer to one part.

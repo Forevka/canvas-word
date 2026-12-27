@@ -143,5 +143,18 @@ export function isHostField(instr: string): boolean {
 /** Is it a field that is only kept? What it says is written by the program it belongs to. */
 export const isForeignField = (def: FieldDef | undefined): boolean => !!def && !def.spec && typeof def.instruction === "string" && isCustomFieldInstruction(def.instruction.slice(0, 100));
 
+const REACHING = "DDE|DDEAUTO|INCLUDE|INCLUDETEXT|INCLUDEPICTURE|LINK|IMPORT|DATABASE|HTMLACTIVEX|RD";
+const [REACHES, NAMES_ONE] = [new RegExp(`(?:^|\\{)[\\s"]*(?:${REACHING})(?![\\p{L}\\d_])`, "iu"), new RegExp(`(?<![\\p{L}\\d_])(?:${REACHING})(?![\\p{L}\\d_])`, "iu")];
+/** Whether a field, or one inside it, has Word start a program or fetch something from outside
+ *  the file. No document gets such a field from here, wherever the model has it from. What an
+ *  add-in says is its own data, often JSON, and only other ADDIN fields are written inside it. */
+export function reachesOut(instr: unknown): boolean {
+  if (typeof instr !== "string") return false;
+  const plain = instr.replace(/[^\P{C}\t\n\r]/gu, "");
+  return !/^\s*ADDIN\s/i.test(instr) && REACHES.test(plain);
+}
+/** The same for the instructions of several fields, one after the other. */
+export const nameReachingField = (instrs: string): boolean => NAMES_ONE.test(instrs.replace(/[^\P{C}\t\n\r]/gu, ""));
+
 /** One of those that Zotero, Mendeley, EndNote or another add-in of Word put in. */
 export const isAddinField = (def: FieldDef): boolean => !def.spec && typeof def.instruction === "string" && /^\s*ADDIN\s/i.test(def.instruction);

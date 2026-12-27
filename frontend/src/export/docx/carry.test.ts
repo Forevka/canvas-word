@@ -1,4 +1,4 @@
-import { mergeDocuments, blankDocument, CARRIED_OBJECT, type CarriedObject, type CustomBlock, type Document } from "@cw/shared";
+import { mergeDocuments, blankDocument, CARRIED_OBJECT, DEFAULT_CHAR_STYLE, type CarriedObject, type CustomBlock, type Document, type Paragraph } from "@cw/shared";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import { CORPUS } from "../../fidelity/corpus";
@@ -154,6 +154,36 @@ describe("a document that somebody has tampered with", () => {
     const { files, warnings } = await save({ ...blankDocument(), parts: [part] });
     expect(files["customXml/item1.xml"]).toBeUndefined();
     expect(warnings).toContain("part-dropped");
+  });
+
+  it("has no field that starts a program or fetches something, wherever it is", async () => {
+    const say = (instruction: string, kind: "builtin" | "custom" = "builtin") => ({ id: "f", instruction, name: "X", kind });
+    const style = { ...DEFAULT_CHAR_STYLE, fieldId: "f" };
+    const cell: Paragraph = { ...(p as Paragraph), id: "q", fieldId: "f", runs: [{ text: "result", style }] };
+    const evil = [' DDEAUTO c:\\\\cmd.exe "/k calc" ', " dde x ", ' "DDEAUTO" x ', " {INCLUDEPICTURE x} ", " IF { DDE x } = 1 a b ", ' MYCHART { QUOTE { includetext "http://example.com" } } ', ' LINK Excel.Sheet.12 "x" ', " \u0001DDE x "];
+    for (const instruction of evil) for (const kind of ["builtin", "custom"] as const) {
+      const { doc } = open("report");
+      const { files, warnings } = await save({ ...doc, section: { ...doc.section, header: [{ ...cell, id: "h" }] }, blocks: [cell, ...doc.blocks], fields: { ...doc.fields, f: say(instruction, kind) }, tocInstruction: instruction });
+      const xml = Object.entries(files).filter(([f]) => f.endsWith(".xml")).map(([, bytes]) => strFromU8(bytes)).join("");
+      expect(xml, instruction).not.toMatch(/instrText[^>]*>[^<]*(?:DDE|INCLUDE|LINK Excel)/i);
+      expect(xml.split("result").length, instruction).toBe(3);
+      expect(warnings).toContain("field-as-text");
+    }
+    for (const instruction of [' ADDIN ZOTERO_ITEM {"link":"x"} ', " LINKED x ", " MYCHART link "]) expect((await save({ ...blankDocument(), blocks: [cell], fields: { f: say(instruction) } })).text("word/document.xml")).toContain(instruction.replaceAll('"', "\""));
+
+    const run = (inner: string): string => `<w:r>${inner}</w:r>`;
+    const field = (...says: string[]): string => run('<w:fldChar w:fldCharType="begin"/>') + says.map((s) => run(`<w:instrText>${s}</w:instrText>`)).join("") + run('<w:fldChar w:fldCharType="separate"/>') + run("<w:t>shown</w:t>") + run('<w:fldChar w:fldCharType="end"/>');
+    const drawn = async (inner: string): Promise<string> => {
+      const xml = `<w:drawing><wp:inline><a:graphic><a:graphicData uri="x"><w:txbxContent><w:p>${inner}</w:p></w:txbxContent></a:graphicData></a:graphic></wp:inline></w:drawing>`;
+      const data: CarriedObject = { label: "Chart", widthPx: 10, heightPx: 10, align: "left", parts: {}, xml };
+      return (await save({ ...blankDocument(), blocks: [{ kind: "custom", id: "c", revision: 0, customType: CARRIED_OBJECT, data }, p] })).text("word/document.xml");
+    };
+    for (const inner of [field(" DDE", "AUTO cmd "), field(" &#68;DE cmd "), `<w:fldSimple w:instr=" INCLUDETEXT x ">${run("<w:t>shown</w:t>")}</w:fldSimple>`]) {
+      const xml = await drawn(inner);
+      expect(xml).toContain("shown");
+      expect(xml).not.toMatch(/fldChar|instrText|fldSimple/);
+    }
+    expect(await drawn(field(" PAGE "))).toContain("instrText");
   });
 
   it("is told apart from XML that is only unusual", () => {
