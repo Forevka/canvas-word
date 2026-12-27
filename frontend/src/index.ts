@@ -13,7 +13,7 @@ import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
 import { soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, onlyOnce, shareStyles, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes } from "@cw/shared";
 import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
-import { contentsUpToDate, displayDocument, isBibliography, isContentsEntry, sameShown, struckText, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
+import { displayDocument, isBibliography, isContentsEntry, sameShown, struckText, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { createLayoutEngine, rowMargins, type LayoutEngine } from "./layout/engine";
 import {
@@ -118,6 +118,7 @@ import {
   updateFieldCmd,
   type CrossRefResolvers,
   updateTocFieldCmd,
+  updateTocTextCmd,
   setTocSwitchesCmd,
   mergeCellsCmd,
   replaceFieldResultCmd,
@@ -186,7 +187,7 @@ import { firstStyle, type CitationEnv, type CitationsOptions } from "./ui/citati
 import type { SdtType } from "@cw/shared";
 import { mathToPlainText } from "@cw/shared";
 import { ICONS } from "./ui/icons";
-import { agreedDocument, type CellSelection, type Command, type EditMode, type EditorState, type Transaction } from "./editor/state";
+import { type CellSelection, type Command, type EditMode, type EditorState, type Transaction } from "./editor/state";
 import { UndoManager, type UndoEntry } from "./editor/undo";
 import { ChangeRecorder, type ChangeSink } from "./sync/changeRecorder";
 import type { Change, ChangeOrigin } from "@cw/shared";
@@ -378,7 +379,8 @@ export interface Editor {
   activeContentControlId(): string | null;
   /** Update every TOC entry's page number to its target's current page (the
    *  imported pre-calculated numbers are shown until the user asks for this), and
-   *  its text to what the heading says once all suggestions are accepted.
+   *  its text to what the heading says once all suggestions are accepted (contents that came with
+   *  a file follow suggestions only).
    *  Returns the count of entries that changed. */
   recalculateToc(): number;
   /** Drop all cached layout and re-lay-out + repaint. Call after a FontFace the
@@ -4512,13 +4514,7 @@ export function createEditor(
   const recalculateToc = (): number => {
     const before = doc;
     // Where the layout gives the number, only the text can be out of date.
-    if (doc.blocks.some(isContentsEntry) && !contentsUpToDate(doc, agreedDocument(state()))) {
-      dispatch((s) => {
-        const update = updateTocFieldCmd()(s);
-        const at = s.selection?.focus.blockId;
-        return update && (update.ops.some((o) => o.type === "removeBlock" && o.blockId === at) ? update : { ...update, selectionAfter: s.selection });
-      });
-    }
+    dispatch(updateTocTextCmd());
     const updated = doc.blocks.filter((b) => isContentsEntry(b) && !before.blocks.includes(b)).length;
     // The page-number mapping lives in the shared, headless core (also used by the
     // backend recalc route). The editor owns only the dispatch wrapping so the

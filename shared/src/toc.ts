@@ -408,6 +408,12 @@ function labelStart(e: Paragraph): number {
   return number && stored.startsWith(number) ? number.length + (/^\s/.test(stored.slice(number.length)) ? 1 : 0) : 0;
 }
 
+/** Was it read from a file? Such a line has a link of its own, one made here has none. What it says
+ *  can differ from its heading on purpose: Word leaves footnote numbers out, and people correct it. */
+export const isReadEntry = (e: Paragraph, from = 0): boolean => sliceRuns(e.runs, from, textOfRuns(e.runs).length).some((r) => r.style.link?.startsWith("#"));
+
+const unlinked = ({ link: _, ...style }: CharStyle): CharStyle => style;
+
 /** Do the contents of `doc` say what the headings of `agreed` say? */
 export function contentsUpToDate(doc: Document, agreed: Document): boolean {
   const entries = doc.blocks.filter(isContentsEntry);
@@ -421,17 +427,19 @@ export function contentsUpToDate(doc: Document, agreed: Document): boolean {
 /** The ops that let the contents of `doc` go along with its headings when suggestions have been
  *  settled in it. `views` are the same document with them open, and settled the other way. A
  *  line that says what its heading says in one of them says what it says now; one that says
- *  anything else was written by hand, or is out of date anyway. */
-export function contentsOps(doc: Document, views: readonly Document[]): Op[] {
+ *  anything else was written by hand, or is out of date anyway. With `agreed`, somebody asked for
+ *  it: the lines say what the headings say there, and those made here do so in any case. */
+export function contentsOps(doc: Document, views: readonly Document[], agreed?: Document): Op[] {
   const entries = doc.blocks.filter(isContentsEntry);
-  const lines = contentsLines(doc);
+  const lines = contentsLines(agreed ?? doc);
   const all = [lines, ...views.map((v) => contentsLines(v))].map((ls) => new Map(ls.map((l) => [l.targetId, l])));
   const now = all[0]!;
   const width = doc.section.pageWidthPx - doc.section.marginPx.left - doc.section.marginPx.right;
   /** A line that looks like the others of its level. */
   const entry = (line: ContentsLine): Paragraph => {
-    const like = entries.find((e) => e.style.tocEntry!.level === line.level);
-    const own = like && { char: like.runs[0]!.style, para: like.style };
+    // The level of a line from a file is a guess from its indent.
+    const like = entries.find((e) => all.every((v) => v.get(e.style.tocEntry!.targetId)?.level === line.level)) ?? entries.find((e) => e.style.tocEntry!.level === line.level);
+    const own = like && { char: unlinked(like.runs[0]!.style), para: like.style };
     const { char, para } = tocEntryStyle(own ? { levels: { [line.level]: own } } : {}, line.level, width);
     if (own) Object.assign(para, own.para.tabStops ? { tabStops: own.para.tabStops } : {});
     return { ...entryOf(line, char, para), id: `toc-${line.targetId}` };
@@ -445,7 +453,7 @@ export function contentsOps(doc: Document, views: readonly Document[]): Op[] {
     const [stored, from] = [textOfRuns(e.runs), labelStart(e)];
     const label = oneSpace(stored.slice(from));
     const line = now.get(targetId);
-    if (!all.some((v) => oneSpace(v.get(targetId)?.text ?? "") === label)) {
+    if (!all.some((v) => oneSpace(v.get(targetId)?.text ?? "") === label) && !(agreed && !isReadEntry(e, from))) {
       if (line) place.set(targetId, e);
       continue;
     }
@@ -464,7 +472,7 @@ export function contentsOps(doc: Document, views: readonly Document[]): Op[] {
       place.set(targetId, e);
       if (label === oneSpace(line.text)) continue;
       const { style } = sliceRuns(e.runs, from, stored.length)[0] ?? e.runs[0]!;
-      ops.push({ type: "setRuns", blockId: e.id, runs: [{ text: line.text, style }], range: { start: from, end: stored.length } });
+      ops.push({ type: "setRuns", blockId: e.id, runs: [{ text: line.text, style: unlinked(style) }], range: { start: from, end: stored.length } });
     }
   }
   if (!follow) return ops;

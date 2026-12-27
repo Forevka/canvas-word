@@ -8,6 +8,7 @@
 import { soundDocument, soundReview } from "../sound";
 import { contentsOps, isContentsEntry } from "../toc";
 import type { Document } from "../model/document";
+import type { Op } from "../model/ops";
 import type { ReviewLayer } from "./model";
 import { settleAll, withOps, type BakeMode, type Baked } from "./settle";
 
@@ -30,4 +31,11 @@ export function bakeSuggestions(model: Document, layer: ReviewLayer, mode: BakeM
   // The contents are text of their own, and would go on saying what is only suggested.
   const other = settleAll(doc, review, mode === "accept" ? "reject" : "accept");
   return withOps(settled, contentsOps(settled.doc, [doc, other.doc]));
+}
+
+/** The ops that make the contents say, line by line, what the headings say once all suggestions
+ *  are accepted. What else a file has in them stays. */
+export function contentsUpdate(doc: Document, review?: ReviewLayer): Op[] {
+  if (!review || review.suggestions.length === 0) return contentsOps(doc, [doc], doc);
+  return contentsOps(doc, [doc, settleAll(doc, review, "reject").doc], settleAll(doc, review, "accept").doc);
 }

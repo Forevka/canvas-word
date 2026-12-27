@@ -7,7 +7,7 @@ import {
   bakeReview, contentsLines, contentsUpToDate, countDocument, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, displayDocument, referenceTargets, rejectSuggestion, resolveReferences, struckText, textOfRuns,
   type Block, type Document, type Paragraph,
 } from "@cw/shared";
-import { applyNamedStyle, deleteBackward, insertText, insertTocCmd, splitParagraph, updateTocFieldCmd } from "../editor/commands";
+import { applyNamedStyle, deleteBackward, insertText, insertTocCmd, splitParagraph, updateTocFieldCmd, updateTocTextCmd } from "../editor/commands";
 import { insertCaptionCmd, insertCaptionListCmd, insertCrossReferenceCmd } from "../editor/referenceCommands";
 import type { Command } from "../editor/state";
 import { copyRange } from "../input/clipboard";
@@ -144,6 +144,84 @@ describe("a table of contents", () => {
     for (const { id } of [...w.review.suggestions]) if (w.review.suggestions.some((s) => s.id === id)) w.settle(id, rejectSuggestion);
     w.plainly(updateTocFieldCmd());
     expect(contents(w.doc)[0]).toBe("1 Heading struckhead");
+  });
+});
+
+describe("\"Recalculate TOC page numbers\"", () => {
+  const line = (id: string, says: string, targetId: string, level: number, indentLeftPx: number): Paragraph => {
+    const e = p(id, says, `TOC${level}`);
+    e.runs[0]!.style = { ...DEFAULT_CHAR_STYLE, color: "#0000ff", underline: true, link: `#_Toc${targetId}` };
+    return { ...e, style: { ...e.style, indentLeftPx, tabStops: [{ posPx: 509, align: "right", leader: "dot" }], tocEntry: { targetId, level } } };
+  };
+  /** As from a file: the level of "two" is wrong, "note" has a footnote number that Word leaves out,
+   *  "typed" was corrected by hand, and "left" isn't listed. */
+  const fromFile = (): Document => ({
+    ...doc(
+      line("l1", "Heading struckhead", "one", 1, 0), line("l2", "Second heading", "two", 1, 9), line("l3", "A note", "note", 1, 0), line("l4", "5.\tTyped: heading", "typed", 1, 0),
+      p("start", "Start"), p("one", "Heading struckhead", "Heading1"), p("text", "Body text"), p("two", "Second heading", "Heading2"), p("end", "Last"),
+      p("note", "A note10", "Heading1"), p("typed", "Typed heading", "Heading1"), p("left", "Left out", "Heading1"),
+    ),
+    tocInstruction: ' TOC \\o "1-3" \\h ',
+  });
+  const lines = (d: Document): Paragraph[] => d.blocks.filter((b): b is Paragraph => b.kind === "paragraph" && b.style.tocEntry !== undefined);
+
+  it("leaves contents from a file as they are", () => {
+    const w = new Writer(fromFile());
+    const before = w.doc;
+    w.plainly(updateTocTextCmd());
+    expect(w.doc).toBe(before);
+    w.select("one", 0);
+    w.apply([{ type: "insertText", at: { blockId: "one", offset: 0 }, text: "My " }]);
+    w.plainly(updateTocTextCmd());
+    expect(lines(w.doc)).toEqual(lines(before));
+  });
+
+  it.each(Object.entries(EDITS))("changes in contents from a file only what is suggested, with %s", (_name, edit) => {
+    const w = new Writer(fromFile());
+    const before = lines(w.doc);
+    const listed = headings(w.doc);
+    edit(w);
+    w.plainly(updateTocTextCmd());
+    const now = lines(w.doc);
+    for (const id of ["l3", "l4"]) expect(now.find((e) => e.id === id)).toBe(before.find((e) => e.id === id));
+    const agreed = bakeReview(w.doc, w.review, "accept");
+    const own = contentsLines(agreed).filter((l) => !["note", "typed", "left"].includes(l.targetId));
+    expect(now.filter((e) => !["l3", "l4"].includes(e.id)).map((e) => [e.style.tocEntry!.targetId, text(e)])).toEqual(own.map((l) => [l.targetId, l.text]));
+    for (const e of now) {
+      expect(e.style.tabStops).toEqual(before[0]!.style.tabStops);
+      expect(e.runs[0]!.style).toMatchObject({ color: "#0000ff", underline: true });
+      const { link } = e.runs[0]!.style;
+      if (link) expect(link).toBe(`#_Toc${e.style.tocEntry!.targetId}`);
+    }
+    const again = w.doc;
+    w.plainly(updateTocTextCmd());
+    expect(w.doc).toBe(again);
+    // Rejected one by one: what the button wrote goes back as well.
+    for (const { id } of [...w.review.suggestions]) if (w.review.suggestions.some((s) => s.id === id)) w.settle(id, rejectSuggestion);
+    expect(headings(w.doc)).toEqual(listed);
+    w.plainly(updateTocTextCmd());
+    const at = (id: string): string | undefined => lines(w.doc).filter((e) => e.style.tocEntry!.targetId === id).map(text).join();
+    if (now.some((e) => e.style.tocEntry!.targetId === "one")) expect(at("one")).toBe("Heading struckhead");
+    if (now.some((e) => e.style.tocEntry!.targetId === "two")) expect(at("two")).toBe("Second heading");
+  });
+
+  it.each(Object.entries(EDITS))("lists the headings anew in contents made here, with %s", (_name, edit) => {
+    const w = new Writer(paper());
+    w.select("start", 0);
+    w.plainly(insertTocCmd());
+    edit(w);
+    w.plainly(updateTocTextCmd());
+    expect(contents(w.doc)).toEqual(headings(bakeReview(w.doc, w.review, "accept")));
+  });
+
+  it("puts the caret in contents that are left", () => {
+    const w = new Writer(fromFile());
+    w.select("one", 0, 18);
+    w.run(deleteBackward());
+    const state = { doc: w.doc, suggested: w.review, selection: { anchor: { blockId: "l1", offset: 9 }, focus: { blockId: "l1", offset: 9 } } };
+    const t = updateTocTextCmd()(state as Parameters<Command>[0])!;
+    expect(t.ops).toEqual([{ type: "removeBlock", blockId: "l1" }]);
+    expect(t.selectionAfter?.focus).toEqual({ blockId: "l2", offset: 0 });
   });
 });
 

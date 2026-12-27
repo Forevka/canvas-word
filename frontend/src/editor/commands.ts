@@ -3,7 +3,7 @@
 
 import type { Block, CellBorder, CellBorders, CharStyle, EquationBlock, FieldDef, FieldSpec, ImageBlock, MathEquation, ParaStyle, Paragraph, Run, RowProps, SdtProps, SectionBreakType, SdtType, ShapeBlock, ShapeGroupChild, ShapePreset, ShapeTextBody, TableBlock, TableCell, TableRow, TableStyle, TocOptions, TocSwitches, Watermark } from "@cw/shared";
 import { bakeTableStyleRows, DEFAULT_TBL_LOOK, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "@cw/shared";
-import { buildTocParagraphs, keepTocBreaks, sameContent, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isForeignField, isMergeField, resolveReferences } from "@cw/shared";
+import { buildTocParagraphs, contentsUpdate, contentsUpToDate, isContentsEntry, isReadEntry, keepTocBreaks, sameContent, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isForeignField, isMergeField, resolveReferences } from "@cw/shared";
 import type { BookmarkRange, DocPosition, DocSelection, GridRect, GridSlot } from "@cw/shared";
 import { insertedSpacing, isCollapsed, BAND_CONTAINERS } from "@cw/shared";
 import type { ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
@@ -1132,6 +1132,28 @@ function tocOptionsFromExisting(doc: EditorState["doc"]): TocOptions {
  *  Distinct from insertTocCmd, which (re)builds with the caller's/default look. */
 export function updateTocFieldCmd(): Command {
   return (state) => insertTocCmd(tocOptionsFromExisting(state.doc))(state);
+}
+
+/** The part of "Recalculate TOC page numbers" that isn't numbers. Contents made here are listed anew
+ *  if they are out of date; those of a file only go along with suggestions, line by line. */
+export function updateTocTextCmd(): Command {
+  return (state) => {
+    const { doc, selection } = state;
+    const entries = doc.blocks.filter(isContentsEntry);
+    if (entries.length === 0) return null;
+    if (doc.tocInstruction === undefined && !entries.some((e) => isReadEntry(e))) {
+      const update = contentsUpToDate(doc, agreedDocument(state)) ? null : updateTocFieldCmd()(state);
+      const removed = update?.ops.some((o) => o.type === "removeBlock" && o.blockId === selection?.focus.blockId);
+      return update && (removed ? update : { ...update, selectionAfter: selection });
+    }
+    const ops = contentsUpdate(doc, state.suggested);
+    if (ops.length === 0) return null;
+    const changed = new Set(ops.map((o) => ("blockId" in o ? o.blockId : undefined)));
+    const inside = selection && [selection.anchor, selection.focus].some((p) => changed.has(p.blockId));
+    const start = inside && entries.find((e) => !ops.some((o) => o.type === "removeBlock" && o.blockId === e.id));
+    const caret = start ? { blockId: start.id, offset: 0 } : null;
+    return tr(ops, !inside ? selection : caret && { anchor: caret, focus: caret }, "command");
+  };
 }
 
 /** Apply edited TOC field switches (`\o` level range, `\h`, `\z`, `\u`, `\p`, …):
