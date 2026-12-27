@@ -155,3 +155,49 @@ describe("a note with a mark of its own", () => {
     expect(words(runImport(file(p(r("a"), own(2, "")))).doc)).toBe("a1");
   });
 });
+
+  const thrice = (bytes: Uint8Array): Uint8Array[] => [1, 2, 3].map(() => (bytes = writeDocx(runImport(bytes).doc).bytes));
+  const t = (text: string): string => `<w:t xml:space="preserve">${text}</w:t>`;
+
+  it.each(["* ", "*****", "(note)", "[1]", "1a", "12"])("is saved whole: %s", (mark) => {
+    const body = p(r("b"), own(2, t(mark)), r("c"));
+    for (const bytes of thrice(file(body))) expect(bodyOf(bytes)).toBe(body);
+  });
+
+  it("is saved whole with a tab or a line break in it", () => {
+    for (const between of ["<w:tab/>", "<w:br/>"]) {
+      const body = p(own(2, `${t("*")}${between}${t("x")}`), r("c"));
+      for (const bytes of thrice(file(body))) expect(bodyOf(bytes)).toBe(body);
+    }
+  });
+
+  it("isn't what is typed behind it", () => {
+    const { doc: opened } = runImport(file(p(r("b"), own(2, t("(note)")), r("c"))));
+    const { blocks: [typed] } = applyOp(opened, { type: "insertText", at: { blockId: first(opened).id, offset: 7 }, text: "new" }).doc;
+    expect((typed as Paragraph).runs.map((x) => [x.text, x.style.noteMark])).toEqual([["b", undefined], ["(note)", true], ["newc", undefined]]);
+  });
+
+  it("ends at a page break and at the next note in its run", () => {
+    const page = '<w:br w:type="page"/>';
+    for (const bytes of thrice(file(p(own(2, `${star}${page}${t("x")}`))))) {
+      expect(bodyOf(bytes).match(/<w:footnoteReference/g)).toHaveLength(1);
+      expect(strFromU8(unzipSync(bytes)["word/document.xml"]!)).toContain("<w:pageBreakBefore/>");
+      expect(bodyOf(bytes)).toContain(r("x"));
+    }
+    for (const bytes of thrice(file(p(own(2, `${star}<w:footnoteReference w:id="1"/>${t("x")}`))))) expect(bodyOf(bytes)).toBe(p(own(2, star), counted(1), r("x")));
+  });
+
+  it("or a number stays in a control that holds nothing else", () => {
+    for (const note of [counted(1), own(2, star), own(1, star, "end")]) {
+      const body = p(r("a"), control(note, "<w:richText/>"), r("b"));
+      for (const bytes of thrice(file(body))) expect(bodyOf(bytes)).toContain(note);
+    }
+  });
+
+  it("or a number is referred to once, whatever is bold in it", () => {
+    const { doc: opened } = runImport(file(p(r("a"), counted(1), own(2, t("**")), r("b"))));
+    const { blocks: [q] } = opened;
+    const split = (q as Paragraph).runs.flatMap((x) => (x.style.footnoteRef === undefined ? [x] : [{ ...x, text: x.style.noteMark ? "*" : "1" }, { text: x.style.noteMark ? "*" : "0", style: { ...x.style, bold: true } }]));
+    const body = bodyOf(writeDocx({ ...opened, blocks: [{ ...(q as Paragraph), runs: split }] }).bytes);
+    expect(body).toBe(p(r("a"), counted(1), own(2, star), r("*"), r("b")));
+  });

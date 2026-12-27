@@ -3,7 +3,7 @@
 // caller (blob: URLs resolve only on the main thread).
 
 import { strToU8, zipSync, type Zippable } from "fflate";
-import { bodyParagraphs, deriveCitations, fullPageToken, isCaptionStyle, isCounted, noteFromFile, noteRefsIn, partMarks, resolveReferences, soundDocument, textOfRuns, withPageNumbers, type Block, type Document, actsOnOpening, parseFieldInstruction } from "@cw/shared";
+import { bodyParagraphs, deriveCitations, fullPageToken, isCaptionStyle, isCounted, noteFromFile, noteRefsIn, partMarks, resolveReferences, soundDocument, textOfRuns, withOneReference, withPageNumbers, type Block, type Document, actsOnOpening, parseFieldInstruction } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
 import { soundWatermark, watermarkSize } from "../../layout/watermark";
@@ -34,7 +34,7 @@ export function writeDocx(
 ): ExportResult {
   // What captions, cross-references and lists read now becomes the result of their fields.
   const pageOf = pagesInWord(soundDocument(model), tocPages);
-  const doc = withPageNumbers(resolveReferences(partMarks(model)).doc, pageOf);
+  const doc = withPageNumbers(resolveReferences(withOneReference(partMarks(model))).doc, pageOf);
   setAutoIgnored(doc.sumParagraphSpacing === true);
   const warnings = new WarningSink();
   const parts: Record<string, string | Uint8Array> = {};

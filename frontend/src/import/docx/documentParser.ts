@@ -721,7 +721,7 @@ function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: Fi
         ctx.inlineSdtStack.push(sdtId);
         const start = out.length;
         walkInlines(children(content), out, ctx, field);
-        if (out.slice(start).every((x) => x.kind === "run" && !x.text)) {
+        if (out.slice(start).every((x) => x.kind === "run" && !x.text && x.props.footnoteId === undefined && x.props.endnoteId === undefined)) {
           out.splice(start, out.length, { kind: "run", text: " ", props: { ...firstRunProps(content), vanish: true }, sdtPath: [...ctx.inlineSdtStack], ...(field.resultFieldId ? { fieldId: field.resultFieldId } : {}) }); // see holdsEmptySdt
         }
         ctx.inlineSdtStack.pop();
@@ -828,7 +828,8 @@ function firstRunProps(container: XmlNode): IRRunProps {
  *  and emit a break marker. */
 function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState): void {
   const rPr = el(r, "w:rPr");
-  let props = rPr ? decodeRunProps(rPr) : {};
+  const base = rPr ? decodeRunProps(rPr) : {};
+  let props = base;
   // Snapshot the open inline-control ancestry onto every run this w:r produces.
   const startIdx = out.length;
   const sdtPath = ctx.inlineSdtStack.length ? [...ctx.inlineSdtStack] : undefined;
@@ -845,14 +846,21 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
     }
     text = "";
   };
-  /** A note's number, or the mark of its own that the rest of the run is. */
-  const noteMark = (note: Pick<IRRunProps, "footnoteId" | "endnoteId">, node: XmlNode): void => {
+  /** A note's number, or the mark of its own that the rest of the run is, up to another note or a page break. */
+  const noteMark = (note: Pick<IRRunProps, "footnoteId" | "endnoteId">, node: XmlNode, behind: XmlNode[]): void => {
     const own = attr(node, "w:customMarkFollows");
-    if (own !== undefined && !isOff(own) && (textOf(el(r, "w:t") ?? r).trim() || el(r, "w:sym"))) props = { ...props, ...note, noteMark: true };
-    else out.push({ kind: "run", text: "", props: { ...props, ...note } });
+    const end = behind.findIndex((n) => /^w:(?:foot|end)noteReference$/.test(n.tagName) || startsPage(n));
+    const mark = behind.slice(0, end < 0 ? undefined : end);
+    const has = mark.some((n) => n.tagName === "w:sym" || (n.tagName === "w:t" && textOf(n).trim() !== ""));
+    if (own !== undefined && !isOff(own) && has) props = { ...base, ...note, noteMark: true };
+    else {
+      props = base;
+      out.push({ kind: "run", text: "", props: { ...base, ...note } });
+    }
   };
   const walkContent = (nodes: XmlNode[]): void => {
     for (const node of nodes) {
+  const startsPage = (n: XmlNode): boolean => n.tagName === "w:br" && /^(?:page|column)$/.test(attr(n, "w:type") ?? "");
       switch (node.tagName) {
         case "w:t":
           if (!field.suppressResult) text += textOf(node);
@@ -866,6 +874,7 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
             flush();
             out.push({ kind: "break", [brType]: true });
           } else if (!field.suppressResult) text += "\v";
+            props = base;
           break;
         }
         case "w:cr":
@@ -963,7 +972,7 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
           const fnId = attr(node, "w:id");
           if (fnId !== undefined) {
             flush();
-            noteMark({ footnoteId: fnId }, node);
+            noteMark({ footnoteId: fnId }, node, nodes.slice(nodes.indexOf(node) + 1));
           }
           break;
         }
@@ -972,7 +981,7 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
           const enId = attr(node, "w:id");
           if (enId !== undefined) {
             flush();
-            noteMark({ endnoteId: enId }, node);
+            noteMark({ endnoteId: enId }, node, nodes.slice(nodes.indexOf(node) + 1));
           }
           break;
         }
