@@ -2643,7 +2643,8 @@ export function createEditor(
     // What somebody else deleted and brought back is theirs, and stays: still as a suggestion.
     const left = new Set(review.suggestions.flatMap((s) => (s.kind === "insert" && blockById(doc, s.anchor.start.blockId) ? [s.id] : [])));
     replayReview(entry.reviewInverses?.filter((op) => op.type !== "removeSuggestion" || !left.has(op.id)), entry.reviewOps);
-    afterMutation(fitSelection(entry.selectionBefore));
+    putBlank(); // it can be where the caret goes
+    afterMutation(fitSelection(entry.selectionBefore) ?? endOfStory());
     followCaret();
   };
 
@@ -2658,7 +2659,8 @@ export function createEditor(
     entry.inverseOps = inverses;
     recorder.record([...definitionOps(before, [applied, entry.reviewOps]), ...applied], "redo", entry.selectionAfter, Date.now());
     replayReview(entry.reviewOps, entry.reviewInverses);
-    afterMutation(fitSelection(entry.selectionAfter));
+    putBlank(); // it can be where the caret goes
+    afterMutation(fitSelection(entry.selectionAfter) ?? endOfStory());
     followCaret();
   };
 
