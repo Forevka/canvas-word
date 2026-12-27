@@ -172,6 +172,20 @@ describe("what refers to text that is suggested to go", () => {
     expect(shown(w, "end")).toBe("LastHeading struckhead");
   });
 
+  it("leaves it out once, where Word can't have the deletion as a suggestion", async () => {
+    const heading = p("one", "Heading struckhead", "Heading1");
+    const inControl = { text: " of a control", style: { ...DEFAULT_CHAR_STYLE, sdtPath: ["c"] } };
+    const w = new Writer({ ...doc(p("start", "Start"), { ...heading, runs: [...heading.runs, inControl] }, p("end", "Last")), sdts: { c: { type: "richText" } } });
+    w.select("one", 0, 8);
+    w.run(deleteBackward());
+    w.select("end", 4);
+    w.plainly(insertCrossReferenceCmd(referenceTargets(w.doc, bakeReview(w.doc, w.review, "accept")).find((t) => t.blockId === "one")!, "text"));
+    const { bytes, warnings } = await runExport(w.doc, "docx", {}, undefined, undefined, w.review);
+    expect(warnings.map((x) => x.code)).toContain("review-in-controls");
+    const xml = strFromU8(unzipSync(bytes)["word/document.xml"]!);
+    expect(xml.slice(xml.indexOf("REF _Ref")).replace(/<[^>]*>/g, "")).toContain("struckhead of a control");
+  });
+
   it("leaves it out: a list of figures", () => {
     const w = new Writer(doc(p("a", "Text"), p("b", "More")));
     w.select("a", 4);

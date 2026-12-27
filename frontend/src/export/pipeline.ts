@@ -6,7 +6,7 @@ import { partMarks, soundDocument, type Block, type Document, type StruckText } 
 import type { ExportFormat, ExportResult, ImageBytes } from "./types";
 import { renderPdf } from "./pdf/renderPdf";
 import { writeDocx } from "./docx/writeDocx";
-import { installMeasureHost } from "./shared/measureHost";
+import { installMeasureHost, loadCjkFor } from "./shared/measureHost";
 import { registerCustomFontBytes, clearCustomFontBytes } from "./shared/fontRegistry";
 import {
   createFontRegistry,
@@ -104,6 +104,7 @@ async function runExportInner(
   // pass's custom fonts to a per-job registry, just like the PDF path.
   if (!hasTocEntries(doc) && !hasPageReferences(doc) && !tablesInUnequalColumns(doc)) return writeDocx(doc, images, undefined, undefined, struck);
   await installMeasureHost(); // idempotent; awaited BEFORE the synchronous font span
+  if (cjkOpts.cjkFallback !== "") await loadCjkFor(doc);
   const fontReg = createFontRegistry();
   if (fonts) fontReg.register(fonts.defs);
   setActiveFontRegistry(fontReg);

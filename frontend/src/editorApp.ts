@@ -17,7 +17,7 @@ import { createLayoutEngine } from "./layout/engine";
 import { stressDoc } from "./model/stressDoc";
 import { importDocx, type ImportResult, type ImportPhase } from "./import/docx/importDocx";
 import { exportDocument, type ExportFormat, type ExportWarning } from "./export/exportDocument";
-import { loadArabicFallbackFont, loadCjkFallbackFont, loadHebrewFallbackFont, loadEditorFonts } from "./export/shared/editorFonts";
+import { loadArabicFallbackFont, loadCjkFallbackFont, watchForMoreCjk, loadHebrewFallbackFont, loadEditorFonts } from "./export/shared/editorFonts";
 import { ARABIC_FONT_FAMILY, CJK_FONT_FAMILY, HEBREW_FONT_FAMILY } from "./fonts/clones";
 import { fontsProgress } from "./app/loadProgress";
 import { uuid } from "./app/uuid";
@@ -813,6 +813,7 @@ const fontArrived = (family: string): void => {
 // interim system substitute. A custom fallback family is already loaded eagerly by
 // loadEditorFonts; an explicit "" opt-out skips this entirely.
 if (config.cjk.fallbackFont === CJK_FONT_FAMILY) {
+  teardown.signal.addEventListener("abort", watchForMoreCjk(() => fontArrived(CJK_FONT_FAMILY)));
   void loadCjkFallbackFont().then((ok) => {
     // The fetch is uncancellable; if the editor was destroyed while it was in
     // flight, skip — refreshFonts() would touch a torn-down editor/root.
@@ -4382,7 +4383,7 @@ if (toolbar) {
     // directly (the sample document has no separate stylesheet entry for them).
     const labelLevel = (label: string | undefined): number | null => {
       if (!label) return null;
-      const m = /(?:^|\s)heading\s*([1-9])/i.exec(label);
+      const m = /^\s*heading\s*([1-9])/i.exec(label);
       if (m) return Number(m[1]);
       if (/^\s*title\s*$/i.test(label)) return 0;
       if (/^\s*heading\s*$/i.test(label)) return 1; // "Heading" with no number, but not "Table heading"

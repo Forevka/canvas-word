@@ -153,6 +153,7 @@ function collectBlockIds(blocks: readonly Block[], into: Map<string, string>): v
 function cloneChar(style: CharStyle, ctx: Ctx): CharStyle {
   const s: CharStyle = { ...style };
   if (s.sdtPath) s.sdtPath = normSdtPath(s.sdtPath.map((id) => remap(ctx.sdts, id)));
+  if (s.equation?.object) s.equation = { ...s.equation, object: { ...s.equation.object, objectRef: remap(ctx.sdts, s.equation.object.objectRef) } };
   if (s.fieldId) s.fieldId = remap(ctx.fields, s.fieldId);
   if (s.footnoteRef) s.footnoteRef = remap(ctx.footnotes, s.footnoteRef);
   if (s.endnoteRef) s.endnoteRef = remap(ctx.endnotes, s.endnoteRef);

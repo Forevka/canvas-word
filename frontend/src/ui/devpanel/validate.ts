@@ -28,6 +28,7 @@ export function validateDocument(doc: Document): Diagnostic[] {
   const visitRun = (r: Run, blockId: string): void => {
     for (const id of r.style.sdtPath ?? []) usedSdt.add(id);
     if (r.style.fieldId) usedField.add(r.style.fieldId);
+    if (r.style.equation?.object) usedSdt.add(r.style.equation.object.objectRef);
     if (r.style.charStyleId && !styleIds.has(r.style.charStyleId)) {
       out.push({ severity: "warning", code: "charstyle-missing", message: `Run references missing character style "${r.style.charStyleId}"`, blockId });
     }

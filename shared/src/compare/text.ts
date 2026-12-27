@@ -26,6 +26,8 @@ const WORD = /[\p{L}\p{M}\p{N}_]+(?:[.,'’][\p{L}\p{M}\p{N}_]+)*|\s+|[^\p{L}\p{
 export interface TokenKeys {
   note(kind: "footnote" | "endnote", id: string): string;
   field(id: string): FieldDef | undefined;
+  /** What an object of another program holds: all that is said of it here is what kind it is. */
+  object(id: string): string;
 }
 
 /** Fields that say something else in every copy without anybody having changed them. */
@@ -64,6 +66,7 @@ function atomKey(style: CharStyle, text: string, keys: TokenKeys): string {
     const code = def?.instruction.replace(/\\\*\s*(?:CHAR|MERGE)FORMAT\b/gi, "").trim().replace(/\s+/g, " ") ?? "";
     return isComputed(def) ? `field ${code}` : `field ${code} ${text}`;
   }
+  if (style.equation?.object) return `object ${keys.object(style.equation.object.objectRef)}`;
   return style.equation ? `formula ${formulaKey(style.equation.root)}` : JSON.stringify(style.symbol) + text;
 }
 
