@@ -76,6 +76,7 @@ const whole = (): Document => {
   special.runs = special.runs.map((r) =>
     r.style.footnoteRef || r.style.endnoteRef ? { ...r, text: "1" } : r.style.equation?.object ? object : /^pages?$/.test(r.style.fieldId ?? "") ? { ...r, style: { ...r.style, fieldId: `${r.style.fieldId}2` } } : r);
   doc.blocks.find((b) => b.id === "custom")!.id = "chart"; // not that of a field
+  doc.blocks.find((b) => b.id === "own")!.id = "chart2"; // nor that of a note
   return soundDocument(JSON.parse(JSON.stringify(doc).replaceAll(',"omml":"<m:r/>","mathml":"<mi/>"', "")) as Document); // which only a host could write
 };
 const around = (doc: Document, ...blocks: Block[]): Document => ({ ...doc, blocks: [line("first", say("First")), ...blocks, line("end", say("End"))] });
