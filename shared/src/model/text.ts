@@ -42,7 +42,10 @@ export const isHiddenParagraph = (p: Paragraph): boolean =>
 /** An empty paragraph that is there only for a page break: it ends the page, and what follows
  *  begins the next one. */
 export const isPageBreakOnly = (p: Paragraph): boolean =>
-  p.style.pageBreakOnly !== undefined && p.style.pageBreakBefore === true && p.runs.every((r) => r.text.length === 0);
+  p.style.pageBreakOnly !== undefined && p.style.pageBreakOnly !== "start" && p.style.pageBreakBefore === true && p.runs.every((r) => r.text.length === 0);
+
+/** An empty paragraph that is there only so that what follows, a picture, begins a new page. */
+export const isPageStart = (p: Paragraph): boolean => p.style.pageBreakOnly === "start" && p.runs.every((r) => r.text.length === 0);
 
 const paragraphsInBlocks = (
   blocks: Block[],

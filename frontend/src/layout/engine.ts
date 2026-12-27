@@ -13,7 +13,7 @@ import {
 } from "@chenglou/pretext/rich-inline";
 import type { Block, CellBorder, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, ObjectSpacing, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop, Token } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
-import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, resolveSections, sameSheet, sliceRuns, turnedBox } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, isPageStart, resolveSections, sameSheet, sliceRuns, turnedBox } from "@cw/shared";
 import { displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type DisplayDocument, type References, type ShownRange, type StruckText, noteFromFile, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, resolveStyle, textOfRuns, makesRoom, verticalRowHeights, withTableLines, numberedParagraph } from "@cw/shared";
 import { pagedBands, type PagedBands } from "./pageReferences";
 import { placeLists } from "./derivedText";
@@ -3186,11 +3186,13 @@ function layoutDocument(
     spaceOn = page;
     spaceIn = colIdx;
     const full = limitY === Infinity && endsSection(block) && y + spaceOver + neededTotal(lines, 0) > bottomY() && colHasContent();
-    if (full || (block.style.pageBreakOnly === "end" && isPageBreakOnly(block))) {
+    if (full || isPageStart(block) || (block.style.pageBreakOnly === "end" && isPageBreakOnly(block))) {
       const under = y;
+      const atTop = isPageStart(block) && !colHasContent();
       y = Math.min(y, bottomY());
       placeParagraph(block, lines.map((l) => ({ ...l, height: 0 })));
       y = under;
+      if (atTop) colStartCount = page.blocks.length; // there is still nothing on this page
       return;
     }
     y += spaceOver;

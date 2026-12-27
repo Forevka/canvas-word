@@ -44,8 +44,8 @@ const plain = table(FIXED, [3000], cell(3000));
 describe("a file that is saved again and again", () => {
   it.each([
     ["a picture in a field", p(begin, picture, end), 3],
-    ["text around a picture in a field", p(text("a"), begin, picture, end, text("b")), 5],
-    ["two pictures in a field", p(begin, picture, picture, end), 4],
+    ["text around a picture in a field", p(text("a"), begin, picture, end, text("b")), 3],
+    ["two pictures in a field", p(begin, picture, picture, end), 3],
     ["a picture in a field that begins and ends beside it", p(begin) + p(picture) + p(end), 5],
     ["a table in a field", p(begin) + plain + p(end), 5],
     ["a table in a field, and text beside it", p(text("a"), begin) + plain + p(end, text("b")), 5],

@@ -320,6 +320,11 @@ This version is for people who write long and shared documents: a thesis, a repo
 - **A PDF or print went out with an outdated table of contents or list of figures, and nobody was told.** The PDF and Print buttons
   ask first now, with "Update" and "Leave as it is"; somebody who can only read gets a note. Documents that were opened from a
   .docx with an earlier version aren't asked about. The numbers of notes in a heading are no longer in the contents, as in Word.
+- **A picture in a line of text no longer divides its paragraph in the saved file.** A letterhead with a logo beside its text came back
+  as two or three paragraphs, which moved the pages. It is written as one again, with the line breaks beside the picture, as long as the
+  picture and the text stay side by side and look alike. On the page the picture still has a line of its own.
+- **"Page break before" on a paragraph with a picture in its line** came back on each of its parts, and every save added a page break.
+  In front of a picture it was lost, or moved to the text behind it. A floating picture in front of a page break stays on its page.
 - **The box "Open | Resolve" no longer covers the line above while you write in commented text.** It comes with a click and
   goes with the next key, and no longer comes where the commented words are gone.
 - **You see at a glance which comments are open.** Resolved ones kept their colour in the text. Now only their grey dot at the
