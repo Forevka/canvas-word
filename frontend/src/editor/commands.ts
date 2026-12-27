@@ -2228,6 +2228,70 @@ export function insertImage(src: string, widthPx: number, heightPx: number, medi
     });
 }
 
+/** Puts another picture where this one is, as wide as it was and as high as the new one's own
+ *  proportions make that, with the same wrapping. What told about the old picture goes with it. */
+export function replaceImage(blockId: string, src: string, widthPx: number, heightPx: number, mediaId?: string): Command {
+  return (state) => {
+    const loc = locateImage(state.doc, blockId);
+    if (!loc) return null;
+    const { crop: _crop, alt: _alt, externalSrc: _from, mediaId: _media, drawingId: _drawing, ...kept } = loc.image;
+    // A new id: a suggestion keeps the old picture, which is struck out, next to the new one.
+    const image: ImageBlock = { ...kept, id: freshBlockId(), revision: 0, src, heightPx: Math.round((kept.widthPx * heightPx * 100) / widthPx) / 100 };
+    if (mediaId) image.mediaId = mediaId;
+    if (loc.kind === "top") {
+      return tr([{ type: "removeBlock", blockId }, { type: "insertBlock", index: loc.index, block: image, where: loc.where }], state.selection, "command");
+    }
+    const table = state.doc.blocks[loc.bi] as TableBlock;
+    const row = table.rows[loc.ri]!;
+    const cells = row.cells.slice();
+    cells[loc.ci] = { ...cells[loc.ci]!, blocks: cells[loc.ci]!.blocks.map((b) => (b.id === blockId ? image : b)) };
+    return tr([{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { ...row, cells } }], state.selection, "command");
+  };
+}
+
+/** A caret right behind a selected picture, drawing, equation or other object, and behind its
+ *  captions: where what is inserted goes. Where no paragraph follows, an empty one is added. */
+export function caretBehindObject(objectId: string): Command {
+  return (state) => {
+    const top = containerOf(state.doc, objectId);
+    let list: readonly Block[] = [];
+    let at = -1;
+    let put: (index: number, paragraph: Paragraph) => Op | null = () => null;
+    if (top) {
+      list = containerBlocks(state.doc, top.where);
+      at = top.index;
+      put = (index, block) => ({ type: "insertBlock", index, block, where: top.where });
+    } else {
+      for (const table of state.doc.blocks) {
+        if (table.kind !== "table") continue;
+        table.rows.forEach((row, rowIndex) =>
+          row.cells.forEach((cell, ci) => {
+            const i = cell.blocks.findIndex((b) => b.id === objectId);
+            if (i < 0) return;
+            list = cell.blocks;
+            at = i;
+            put = (index, paragraph) => {
+              const cells = row.cells.slice();
+              cells[ci] = { ...cell, blocks: [...cell.blocks.slice(0, index), paragraph, ...cell.blocks.slice(index)] };
+              return { type: "setTableRow", tableId: table.id, rowIndex, row: { ...row, cells } };
+            };
+          }),
+        );
+      }
+    }
+    if (at < 0) return null;
+    let next = at + 1;
+    while (isCaption(list[next])) next++;
+    const after = list[next];
+    if (after?.kind === "paragraph") return tr([], caret(after.id, 0), "command");
+    const paragraph: Paragraph = { kind: "paragraph", id: freshBlockId(), revision: 0, runs: [{ text: "", style: { ...DEFAULT_CHAR_STYLE } }], style: { ...DEFAULT_PARA_STYLE } };
+    const op = put(next, paragraph);
+    return op && tr([op], caret(paragraph.id, 0), "command");
+  };
+}
+
+const isCaption = (b: Block | undefined): boolean => b?.kind === "paragraph" && /^caption$/i.test(b.style.namedStyle ?? "");
+
 /** Default size for a freshly-inserted shape (px). A modest box the user resizes. */
 export const SHAPE_DEFAULT_WIDTH_PX = 180;
 export const SHAPE_DEFAULT_HEIGHT_PX = 120;
