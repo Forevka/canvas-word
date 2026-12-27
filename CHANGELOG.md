@@ -351,6 +351,7 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   out of view. Whatever moves it by keyboard now brings it into view, also where the page around the editor scrolls,
   and above a phone's keyboard. Page Up and Page Down take the caret along, and select with Shift. What somebody else
   writes no longer scrolls your page.
+- A click below a table went into the table if a row of exact height cut off some of its text.
 - Ctrl+Delete and Ctrl+Backspace delete a word. They did nothing.
 - **Paragraphs and sections moved while suggesting were gone in Word**, whether the change was accepted or rejected there, and opened
   here again the text was doubled. A saved .docx now has them at both places, as Word's own moves where it can show them so, and
