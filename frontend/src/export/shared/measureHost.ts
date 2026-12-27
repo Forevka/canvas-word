@@ -13,9 +13,10 @@
 
 import { setMeasureContext } from "../../layout/metrics";
 import { FontkitMeasureContext } from "./fontkitContext";
-import { builtinsRegistered, registerFont } from "./fontRegistry";
+import { builtinsRegistered, registerFont, resolveFont } from "./fontRegistry";
+import { lacksCjk } from "../../fonts/cjkMore";
 import { loadBundledFont } from "./bundledFonts";
-import { ARABIC_FONT_FILE, CJK_FONT_FILE, FONT_FILES, HEBREW_FONT_FILE, MATH_FONT_FILE, SYMBOL_FONT_FILE } from "../../fonts/clones";
+import { ARABIC_FONT_FILE, CJK_FONT_FAMILY, CJK_FONT_FILE, CJK_MORE_FONT_FAMILY, CJK_MORE_FONT_FILE, FONT_FILES, HEBREW_FONT_FILE, MATH_FONT_FILE, SYMBOL_FONT_FILE } from "../../fonts/clones";
 
 /** Fonts this process was handed: see provideFonts. */
 const provided = new Map<string, Uint8Array>();
@@ -40,6 +41,19 @@ async function readFontBytes(file: string): Promise<Uint8Array> {
     // not Node
   }
   return loadBundledFont(file);
+}
+
+/** Load the second CJK font if `content` has a character for it. Call after installMeasureHost, and
+ *  before the layout. A font that fails to load leaves the character to the usual warning. */
+export async function loadCjkFor(content: unknown): Promise<void> {
+  if (!resolveFont(CJK_MORE_FONT_FAMILY, false, false).substituted) return; // it is there
+  const { font } = resolveFont(CJK_FONT_FAMILY, false, false);
+  if (!lacksCjk(content, (c) => font.hasGlyphForCodePoint(c))) return;
+  try {
+    registerFont(CJK_MORE_FONT_FILE, await readFontBytes(CJK_MORE_FONT_FILE));
+  } catch (e) {
+    console.warn(`[wordcanvas] CJK font ${CJK_MORE_FONT_FILE} failed to load; some Chinese or Japanese characters will be boxes`, e);
+  }
 }
 
 let installPromise: Promise<void> | null = null;

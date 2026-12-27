@@ -18,7 +18,7 @@ import type {
   TabStop, TextWatermark, TocEntryRef,
 } from "./model/document";
 import type { ListDefinition, ListLevel } from "./model/lists";
-import type { MathEquation, MathNode, MathRow, MathVariant } from "./model/math";
+import type { EmbeddedObject, MathEquation, MathNode, MathRow, MathVariant } from "./model/math";
 import type { DocPosition } from "./model/position";
 import type { NamedStyle, Stylesheet } from "./model/stylesheet";
 import type { TableCondProps, TableStyle } from "./model/tableStyles";
@@ -200,7 +200,8 @@ const mathNodes: Rule<MathNode> = either<MathNode>("type", {
   phantom: shape<Math_<"phantom">>({ type: word, child: mathNode }, { type: always("phantom"), child: noNode }),
   unknown: shape<Math_<"unknown">>({ type: word, omml: text, mathml: text }, { type: always("unknown") }),
 });
-const equation = shape<MathEquation>({ root: row, display: flag }, { root: always<MathRow>({ type: "row", children: [] }), display: no });
+const embedded = shape<EmbeddedObject>({ objectRef: text, widthPx: size, heightPx: size, raisePx: size }, { objectRef: none, widthPx: always(1), heightPx: always(1) });
+const equation = shape<MathEquation>({ root: row, display: flag, object: embedded }, { root: always<MathRow>({ type: "row", children: [] }), display: no });
 
 const charRules: Rules<CharStyle> = {
   fontFamily: text, fontFamilyComplexScript: text, fontFamilyEastAsia: text, lang: shape<RunLang>({ val: text, eastAsia: text, bidi: text }, {}), noProof: flag,
@@ -393,6 +394,7 @@ const contentControl = shape<SdtProps>(
   {
     carried, type: word, alias: text, tag: text, placeholder: flag, listItems: list(shape<{ display: string; value: string }>({ display: text, value: text }, { display: none, value: none })),
     dateFormat: text, checked: flag, checkedSymbol: symbolOf("val"), uncheckedSymbol: symbolOf("val"), lockContent: flag, lockControl: flag,
+    object: shape<NonNullable<SdtProps["object"]>>({ xml: text, parts: carriedParts }, { xml: none, parts: always({}) }),
   },
   { type: always("richText") },
 );

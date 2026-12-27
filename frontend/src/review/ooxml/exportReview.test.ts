@@ -9,7 +9,7 @@ import { sampleDoc } from "../../model/sampleDoc";
 import { intercept } from "../intercept";
 import { runExport } from "./exportReview";
 import { runImport } from "./importReview";
-import { CASES, del, p, r, row, table, wordText } from "./word";
+import { by, CASES, del, ins, p, r, row, table, wordText } from "./word";
 
 type Reviewed = { doc: Document; review: ReviewLayer };
 const open = (bytes: Uint8Array): Reviewed & { warnings: string[] } => {
@@ -511,6 +511,34 @@ describe("tracked changes for Word", () => {
       const { bytes, xml } = await save(now);
       expect(xml.match(/<w:trPr>(?:(?!<\/w:trPr>).)*<w:del [^>]*w:author="[^"]*"/gs)).toHaveLength(2);
       expect(both(open(bytes))).toEqual(both(now));
+    });
+  });
+
+  describe("of rows that leave out their first columns", () => {
+    const gap = '<w:gridBefore w:val="1"/>';
+    const [came, went] = [`${gap}<w:ins ${by()}/>`, `${gap}<w:del ${by()}/>`];
+    const plain = row([r("a"), r("b")]);
+    const rowMarks = (xml: string): string[] => [...xml.matchAll(/<w:trPr>(?:(?!<\/w:trPr>).)*?<w:(ins|del) /gs)].map((m) => m[1]!);
+    it.each([
+      ["rows", table(plain, row([ins("c")], came), row([del("d")], went), plain), ["ins", "del"]],
+      ["a new table that begins with one", table(row([ins("c")], came), row([ins("d"), ins("e")], `<w:ins ${by()}/>`)), ["ins", "ins"]],
+      ["a removed table that begins with one", table(row([del("c")], went), row([del("d"), del("e")], `<w:del ${by()}/>`)), ["del", "del"]],
+    ])("%s", async (_name, body, marks) => {
+      const first = open(makeDocx({ "[Content_Types].xml": CONTENT_TYPES_XML, "word/document.xml": documentXml(p(r("before")) + body + p(r("after"))) }));
+      const { bytes, xml, warnings } = await save(first);
+      expect(rowMarks(xml)).toEqual(marks);
+      expect(warnings).toEqual([]);
+      expect(summary(open(bytes))).toEqual(summary(first));
+      expect(both(open(bytes))).toEqual(both(first));
+    });
+    it.each([["added above", insertTableRowCmd("above"), "ins"], ["added below", insertTableRowCmd("below"), "ins"], ["deleted", deleteTableRowCmd(), "del"]] as const)("one %s in the editor", async (_name, command, mark) => {
+      const doc = start(p(r("before")) + table(plain, row([r("c")], gap), plain) + p(r("after")));
+      const caret = { blockId: (doc.blocks[1] as TableBlock).rows[1]!.cells[1]!.blocks[0]!.id, offset: 0 };
+      const now = suggest(doc, (d) => command({ doc: d, selection: { anchor: caret, focus: caret } } as never)!.ops);
+      const { bytes, xml } = await save(now);
+      expect(rowMarks(xml)).toEqual([mark]);
+      expect(both(open(bytes))).toEqual(both(now));
+      expect(both(now)[1]).toEqual(texts(doc.blocks));
     });
   });
 

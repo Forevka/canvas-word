@@ -45,6 +45,7 @@ import type {
 import type { Carried, NamedStyle, Stylesheet } from "@cw/shared";
 import type { ListDefinition, ListLevel, ListNumberFormat } from "@cw/shared";
 import type { TableCond, TableCondProps, TableStyle } from "@cw/shared";
+import { isEastAsianFamily } from "../../fonts/naturalHeights";
 import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, isHiddenParagraph, normalizeRuns, objectSpacing, textOfRuns } from "@cw/shared";
 import { cellBordersFromIR, mergeBorders, paraBordersFromIR, resolveCellBorders, runBorderFromIR, tableBordersFromIR, type BorderSources, type CellPosition } from "./borders";
 import { carriedAnchor } from "./anchor";
@@ -69,7 +70,7 @@ import type {
   IRTable,
   IRTableCell,
 } from "./types";
-import { WarningSink } from "./types";
+import { EMBEDDED_SKIPPED, WarningSink } from "./types";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 import { emuToPx, halfPointsToPx, marginTwipsToPx, round2, round4, twipsToPx } from "./units";
 
@@ -616,7 +617,26 @@ export function createMapper(
         }
         case "mathInline": {
           // Inline equation → a single-U+FFFC run with CharStyle.equation.
-          runs.push(formula(inline.root, inline));
+          const run = formula(inline.root, inline);
+          if (inline.object) {
+            const { xml, widthEmu, heightEmu, raiseHalfPoints, picture, led } = inline.object;
+            const parts = media.partsFor(xml);
+            if (!parts) {
+              warnings.add("embedded-skipped", EMBEDDED_SKIPPED);
+              const image = picture?.kind === "image" ? mapImage(picture, media, style.align) : undefined;
+              if (image) pushBlock(image, inline, true);
+              break;
+            }
+            warnings.add("embedded-kept", "Objects of other programs, such as formulas of MathType, can't be shown or edited here. They stay in the document and are there again in Word.");
+            if (led) warnings.add("embedded-address-removed", "An object of another program led to an address or a file outside of this document. That was removed, so that Word doesn't go there. The object is kept.");
+            let n = Object.keys(sdts).length;
+            while (`object${n}` in sdts) n++;
+            sdts[`object${n}`] = { type: "richText", object: { xml, parts } };
+            run.style.equation!.object = {
+              objectRef: `object${n}`, widthPx: round2(emuToPx(widthEmu)), heightPx: round2(emuToPx(heightEmu)), ...(raiseHalfPoints ? { raisePx: round2(halfPointsToPx(raiseHalfPoints)) } : {}),
+            };
+          }
+          runs.push(run);
           trailingBreak = false;
           lineOpen = true;
           break;
@@ -999,6 +1019,10 @@ export function createMapper(
     startCol: number;
     colSpan: number;
     gap?: boolean;
+    /** A cell right below can continue it. */
+    merges?: boolean;
+    /** The last one that continues it, which has the line below it. */
+    last?: IRTableCell;
   }
 
   /** Collapse the OOXML border/shading cascade onto one placed cell. Borders are
@@ -1027,7 +1051,9 @@ export function createMapper(
     if (shd === null) p.cell.shadingCleared = true;
     else if (shd) p.cell.shading = shd;
     if (hasBorderInfo) {
-      const src: BorderSources = { cell: p.ir?.borders, table: mergeBorders(ir.borders, ir.rows[p.startRow]?.borders), style: styled.borders };
+      const { bottom: _, ...borders } = p.ir?.borders ?? {};
+      const bottom = (p.last ?? p.ir)?.borders?.bottom;
+      const src: BorderSources = { cell: { ...borders, ...(bottom ? { bottom } : {}) }, table: mergeBorders(ir.borders, ir.rows[p.startRow]?.borders), style: styled.borders };
       p.cell.borders = resolveCellBorders(src, pos);
     }
   }
@@ -1078,48 +1104,39 @@ export function createMapper(
       return cell;
     };
 
-    // owner[col] = the cell currently spanning down into column `col` (HTML
-    // rowspan). A w:vMerge="continue" cell is dropped and bumps its owner's
-    // rowSpan; the row simply omits a cell for those columns.
-    const owner = new Array<TableCell | undefined>(width);
+    // owner[col] = the last cell in column `col` (HTML rowspan). A w:vMerge="continue"
+    // cell is dropped and bumps its owner's rowSpan; the row simply omits a cell for
+    // those columns.
+    const owner = new Array<PlacedCell | undefined>(width);
     const placedRows: PlacedCell[][] = ir.rows.map((irRow, ri) => {
       const placed: PlacedCell[] = [];
       let col = 0;
+      const place = (p: Omit<PlacedCell, "startRow" | "startCol">): void => {
+        const cell = { ...p, startRow: ri, startCol: col };
+        placed.push(cell);
+        owner.fill(cell, col, col + p.colSpan);
+        col += p.colSpan;
+      };
       // The columns that a row leaves out are a cell without borders here (see `isGap`).
       const gap = (columns: number | undefined): void => {
-        if (!columns) return;
-        const cell: TableCell = { id: id(), blocks: [emptyParagraph()], borders: {}, ...(columns > 1 ? { colSpan: columns } : {}) };
-        placed.push({ cell, ir: null, startRow: ri, startCol: col, colSpan: columns, gap: true });
-        for (let k = 0; k < columns; k++) owner[col + k] = cell;
-        col += columns;
+        if (columns) place({ cell: { id: id(), blocks: [emptyParagraph()], borders: {}, ...(columns > 1 ? { colSpan: columns } : {}) }, ir: null, colSpan: columns, gap: true });
       };
       gap(irRow.gapBefore);
       for (const irCell of irRow.cells) {
         if (col >= width) break; // overflow beyond the declared grid — drop
         const span = Math.max(1, Math.min(irCell.gridSpan, width - col));
-        if (irCell.vMergeContinue) {
+        const above = owner[col];
+        // Without one as wide right above it, Word shows it as a cell of its own.
+        if (irCell.vMerge === "continue" && above?.merges && above.startCol === col && above.colSpan === span && above.startRow + (above.cell.rowSpan ?? 1) === ri) {
           if (irCell.blocks.some(saysAnything)) warnings.add("merged-cell-text", "Cells that are merged with the one above them had text, which Word doesn't show either. It was left out.");
-          const o = owner[col];
-          if (o) o.rowSpan = (o.rowSpan ?? 1) + 1;
-          else warnings.add("cell-vmerge-orphan", "A merged-cell continuation had no cell above to extend.");
-          col += span; // owner[col..] persists so deeper continuations find it
-          continue;
-        }
-        const cell = buildCell(irCell, ri, col);
-        placed.push({ cell, ir: irCell, startRow: ri, startCol: col, colSpan: span });
-        for (let k = 0; k < span && col + k < width; k++) owner[col + k] = cell;
-        col += span;
+          above.cell.rowSpan = (above.cell.rowSpan ?? 1) + 1;
+          above.last = irCell;
+          col += span;
+        } else place({ cell: buildCell(irCell, ri, col), ir: irCell, colSpan: span, merges: !!irCell.vMerge });
       }
-      if (irRow.gapAfter && col + irRow.gapAfter <= width) gap(irRow.gapAfter);
-      // Genuinely short row (not rowspan holes): pad the trailing columns.
-      // More than a table in Word has are one cell: thousands of rows would make millions.
-      const span = width - col > 100 ? width - col : 1;
-      while (col < width) {
-        const cell: TableCell = { id: id(), blocks: [emptyParagraph()], ...(span > 1 ? { colSpan: span } : {}) };
-        placed.push({ cell, ir: null, startRow: ri, startCol: col, colSpan: span });
-        owner[col] = cell;
-        col += span;
-      }
+      // A row can end early without saying so.
+      if (col < width) irRow.props = { ...irRow.props, carried: { "w:gridAfter": `<w:gridAfter w:val="${width - col}"/>`, ...irRow.props?.carried } };
+      gap(width - col);
       return placed;
     });
 
@@ -1398,17 +1415,24 @@ function mapUnderlineStyle(raw: string): UnderlineStyle | undefined {
   return UNDERLINE_STYLE_MAP[raw];
 }
 
+/** A font that somebody chose for East Asian text, as far as its name says: one we know, one named in
+ *  such letters (Word writes "\uff2d\uff33 \uff30\u660e\u671d" for MS PMincho), or of a common family. */
+const namesEastAsianFont = (family: string): boolean =>
+  isEastAsianFamily(family) || /[\u1100-\u11ff\u3040-\u9fff\uac00-\ud7af\uff00-\uffef]|mincho|meiryo|hiragino|mingliu|dengxian|batang|gulim|dotum|gungsuh/i.test(family);
+
 /** Shared run-property mapping for full CharStyle and partial style-gallery patches. */
 function applyRunProps(style: Partial<CharStyle>, props: IRRunProps): void {
   // ascii is the Latin slot the model lays out; hAnsi is its high-ANSI twin (used
   // when ascii is absent). cs/eastAsia are preserved for round-trip only, and only
   // when they name a DISTINCT face: Word writes w:cs (and often w:eastAsia) equal to
-  // w:ascii for plain Latin runs, which carries no extra information.
+  // w:ascii for plain Latin runs, which carries no extra information. An East Asian face named
+  // for both is one that was chosen: left out, the saved run would take the document's default
+  // for East Asian text (MS PMincho came back as MS Mincho).
   const latinFont = props.fontAscii ?? props.fontHAnsi;
   if (props.fontAscii) style.fontFamily = `${props.fontAscii}, serif`;
   else if (props.fontHAnsi) style.fontFamily = `${props.fontHAnsi}, serif`;
   if (props.fontCs && props.fontCs !== latinFont) style.fontFamilyComplexScript = `${props.fontCs}, serif`;
-  if (props.fontEastAsia && props.fontEastAsia !== latinFont) style.fontFamilyEastAsia = `${props.fontEastAsia}, serif`;
+  if (props.fontEastAsia && (props.fontEastAsia !== latinFont || namesEastAsianFont(props.fontEastAsia))) style.fontFamilyEastAsia = `${props.fontEastAsia}, serif`;
   if (props.letterSpacingTwips !== undefined) style.letterSpacingPx = round2(twipsToPx(props.letterSpacingTwips));
   if (props.sizeHalfPoints !== undefined) style.fontSizePx = round2(halfPointsToPx(props.sizeHalfPoints));
   if (props.bold !== undefined) style.bold = props.bold;
@@ -1494,6 +1518,7 @@ export function mapSdts(ir: Record<string, IRSdtProps>): Record<string, SdtProps
     if (p.lockContent) props.lockContent = true;
     if (p.lockControl) props.lockControl = true;
     if (p.carried) props.carried = p.carried;
+    if (p.object) props.object = p.object;
     out[id] = props;
   }
   return out;

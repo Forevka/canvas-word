@@ -333,7 +333,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
         const total = widths.reduce((a, b) => a + b, 0);
         out.colFractions = widths.map((w) => w / total);
         if (t.percent) out.preferredWidth = { type: "pct", value: t.percent };
-        else if (total < width) out.preferredWidth = { type: "px", value: Math.round(total) };
+        else if (total < width) out.preferredWidth = { type: "px", value: Math.max(1, Math.round(total)) };
       }
       return out;
     };

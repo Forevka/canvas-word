@@ -60,7 +60,19 @@ describe("a Word document", () => {
     const [ragged] = read(`<w:tbl><w:tr>${cell().repeat(500)}</w:tr>${`<w:tr>${cell()}</w:tr>`.repeat(2000)}</w:tbl><w:p/>`);
     expect(cells(ragged!).slice(0, 3)).toEqual([500, 2, 2]);
     const [short] = read(`<w:tbl><w:tr>${cell().repeat(4)}</w:tr><w:tr>${cell()}</w:tr></w:tbl><w:p/>`);
-    expect(cells(short!)).toEqual([4, 4]);
+    expect(cells(short!)).toEqual([4, 2]);
+  });
+
+  it("may have rows that are very wide together, without losing a cell", () => {
+    const wide = (text: string, columns = 1e9): string => `<w:tc><w:tcPr><w:gridSpan w:val="${columns}"/></w:tcPr><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
+    const many = Array.from({ length: 1200 }, (_, i) => `t${i}`);
+    const [table] = read(`<w:tbl>
+      <w:tr>${wide("a")}${wide("b")}${wide("c")}</w:tr>
+      <w:tr><w:trPr><w:gridBefore w:val="1000000000"/><w:gridAfter w:val="1000000000"/></w:trPr>${wide("d")}${wide("e", 1)}</w:tr>
+      <w:tr>${many.map((t) => wide(t, 1)).join("")}</w:tr></w:tbl><w:p/>`) as [TableBlock];
+    const texts = table.rows.map((r) => r.cells.flatMap((c) => c.blocks).flatMap((b) => (b.kind === "paragraph" ? b.runs.map((x) => x.text) : [])).filter(Boolean));
+    expect(texts).toEqual([["a", "b", "c"], ["d", "e"], many]);
+    expect(table.rows.map((r) => r.cells.reduce((n, c) => n + (c.colSpan ?? 1), 0))).toEqual([1000, 1000, 1000]);
   });
 
   it("may have very many blocks, and empty sections", () => {
@@ -165,6 +177,19 @@ describe("what is pasted", () => {
   it("may speak of a billion columns and tabs", () => {
     const table = el("TABLE", {}, el("COL", { span: "1000000000" }), el("TR", {}, el("TD", { colspan: "1000000000" }, text("a"))));
     expect(read([table, el("P", {}, el("SPAN", { style: "mso-tab-count:1000000000" }, text(" ")), text("b"))]).blocks).toHaveLength(2);
+  });
+
+  it("may speak of endless widths", () => {
+    const target = blankDocument();
+    const caret = { blockId: target.blocks[0]!.id, offset: 0 };
+    const row = (...widths: string[]): ReturnType<typeof el> => el("TR", {}, ...widths.map((width) => el("TD", { width }, text("a"))));
+    for (const widths of [["1e999", "Infinity"], ["1e999%", "20%"], ["9".repeat(400), "50"]]) {
+      const pasted = read([el("TABLE", {}, row(...widths)), el("IMG", { src: "data:image/png;base64,AAAA", width: "1e999", height: "1e999" })]);
+      const blocks = pasted.blocks.map((b) => (b.kind === "image" ? { ...b, mediaId: "m" } : b));
+      const { ops } = insertPasted({ ...pasted, blocks })({ doc: target, selection: { anchor: caret, focus: caret } })!;
+      expect(JSON.stringify(ops)).not.toContain("null");
+      expect(JSON.stringify(ops)).toContain("colFractions");
+    }
   });
 
   it("goes in as lines when a table would be nearly all gaps", () => {

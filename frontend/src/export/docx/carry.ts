@@ -1,6 +1,6 @@
 // Writes back what the importer kept without understanding it (import/docx/carry.ts).
 import { strFromU8 } from "fflate";
-import { base64ToBytes, CARRIED_OBJECT, nameReachingField, type Carried, type CarriedObject, type CarriedPart } from "@cw/shared";
+import { base64ToBytes, CARRIED_OBJECT, nameReachingField, type Carried, type CarriedObject, type CarriedPart, type SdtProps } from "@cw/shared";
 import { CARRY, PLAIN, xmlOf } from "../../import/docx/carry";
 import { parseXml } from "../../import/docx/xml";
 import type { RelManager } from "./relationships";
@@ -106,12 +106,13 @@ const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;"
 /** What the exporter writes itself. */
 export const OWN_PARTS: ReadonlySet<string> = new Set(["document", "styles", "numbering", "settings", "footnotes", "endnotes", "comments", "commentsExtended"].map((n) => `word/${n}.xml`));
 
-/** A chart or the like: the drawing that its paragraph has. */
-export function objectXml(data: unknown, { rels, parts: writer, nextId, seenDrawingIds }: { rels: RelManager; parts?: PartWriter; nextId: () => number; seenDrawingIds: Set<string> }): string | undefined {
+interface Into { rels: RelManager; parts?: PartWriter; nextId: () => number; seenDrawingIds: Set<string> }
+
+/** Its XML with the parts it refers to in the file, or undefined if that isn't possible. */
+function withParts(o: { xml: string; parts: Record<string, CarriedPart> } | undefined, tag: string, { rels, parts: writer }: Into): string | undefined {
   if (!writer) return undefined;
-  const o = data as CarriedObject;
-  let xml = typeof o?.xml === "string" ? clean(o.xml, "w:drawing", ROOT) : undefined;
-  if (!xml) return undefined;
+  let xml = typeof o?.xml === "string" ? clean(o.xml, tag, ROOT) : undefined;
+  if (!o || !xml) return undefined;
   // Text in it has its fields as Word wrote them, or as somebody else did.
   const said = [...xml.matchAll(/<(?:[^\s<>/:]+:)?(?:instrText|delInstrText)\b[^>]*>([^<]*)|\s(?:[^\s<>/:=]+:)?instr="([^"]*)"/g)].map((m) => m[1] ?? ` ${m[2]} `).join("");
   if (nameReachingField(said)) xml = xml.replace(/<((?:[^\s<>/:]+:)?(?:fldChar|instrText|delInstrText))\b[^>]*?(?:\/>|>[^]*?<\/\1>)|<\/?(?:[^\s<>/:]+:)?fldSimple\b[^>]*>/g, "");
@@ -123,8 +124,38 @@ export function objectXml(data: unknown, { rels, parts: writer, nextId, seenDraw
   }
   // All references get their new ids, and there must be none without.
   let missing = false;
-  xml = xml.replace(/(\br:[A-Za-z]+=")([^"]*)(")/g, (_, a: string, id: string, b: string) => ((missing ||= !ids.has(id)), a + (ids.get(id) ?? "") + b));
-  if (missing) return undefined;
+  const out = xml.replace(/(\br:[A-Za-z]+=")([^"]*)(")/g, (_, a: string, id: string, b: string) => ((missing ||= !ids.has(id)), a + (ids.get(id) ?? "") + b));
+  return missing ? undefined : out;
+}
+
+/** The frame for pictures in VML. A file has it once, in the first object of all. */
+const PICTURE_FRAME = '<v:shapetype id="_x0000_t75" coordsize="21600,21600" o:spt="75" o:preferrelative="t" path="m@4@5l@4@11@9@11@9@5xe" filled="f" stroked="f"><v:stroke joinstyle="miter"/><v:formulas><v:f eqn="if lineDrawn pixelLineWidth 0"/><v:f eqn="sum @0 1 0"/><v:f eqn="sum 0 0 @1"/><v:f eqn="prod @2 1 2"/><v:f eqn="prod @3 21600 pixelWidth"/><v:f eqn="prod @3 21600 pixelHeight"/><v:f eqn="sum @0 0 1"/><v:f eqn="prod @6 1 2"/><v:f eqn="prod @7 21600 pixelWidth"/><v:f eqn="sum @8 21600 0"/><v:f eqn="prod @7 21600 pixelHeight"/><v:f eqn="sum @10 21600 0"/></v:formulas><v:path o:extrusionok="f" gradientshapeok="t" o:connecttype="rect"/><o:lock v:ext="edit" aspectratio="t"/></v:shapetype>';
+
+/** An object of another program: the w:object of its run. */
+export function embeddedXml(o: SdtProps["object"], into: Into): string | undefined {
+  let xml = withParts(o, "w:object", into);
+  if (!xml || !/<o:OLEObject\b/.test(xml)) return undefined;
+  const seen = into.seenDrawingIds;
+  // Of the shapes, each has a number of its own, also after the object was copied.
+  for (const [, id] of xml.matchAll(/<v:(?!shapetype\b)\w+\b[^>]*?\sid="(_x0000_[is]\d+)"/g)) {
+    let now = id!;
+    while (seen.has(now)) now = `${id!.slice(0, 8)}${100_000 + into.nextId()}`;
+    seen.add(now);
+    if (now !== id) xml = xml.replace(new RegExp(`(["#])${id}"`, "g"), (_, a: string) => `${a}${now}"`);
+  }
+  if (xml.includes('<v:shapetype id="_x0000_t75"')) seen.add("_x0000_t75");
+  else if (xml.includes('"#_x0000_t75"') && !seen.has("_x0000_t75")) {
+    seen.add("_x0000_t75");
+    xml = xml.replace(/^<w:object\b[^>]*>/, (all) => all + PICTURE_FRAME);
+  }
+  return xml;
+}
+
+/** A chart or the like: the drawing that its paragraph has. */
+export function objectXml(data: unknown, into: Into): string | undefined {
+  const { nextId, seenDrawingIds } = into;
+  let xml = withParts(data as CarriedObject, "w:drawing", into);
+  if (!xml) return undefined;
   // Each drawing in a document has a number of its own, also after it was copied.
   xml = xml.replace(/(<wp:docPr\b[^>]*?\sid=")[^"]*(")/g, (_, a: string, b: string) => a + nextId() + b);
   xml = xml.replace(/ wp14:anchorId="([^"]*)"/g, (all, id: string) => (seenDrawingIds.has(id) ? "" : (seenDrawingIds.add(id), all)));
