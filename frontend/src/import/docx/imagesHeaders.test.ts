@@ -29,6 +29,10 @@ const image = (b: unknown): ImageBlock => {
 const text = (p: Paragraph): string => p.runs.map((r) => r.text).join("");
 const codes = (r: ReturnType<typeof runImport>): string[] => r.warnings.map((w) => w.code);
 
+/** 624 px of text: two columns of 300 px, 24 px apart. */
+const COLUMNS =
+  `<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:num="2" w:space="360"/></w:sectPr>`;
+
 /** document.xml + rels + a PNG media part. */
 function docxWithImage(body: string, extra: Record<string, string | Uint8Array> = {}): Uint8Array {
   return makeDocx({
@@ -94,7 +98,7 @@ describe("images — embedded", () => {
     expect(codes(r)).not.toContain("images-anchored"); // faithful float, no warning
   });
 
-  it.each<[string, string, number, string, "left" | "right"]>([
+  it.each<[string, string, number, string, "left" | "right", number?, string?]>([
     ["dragged to the right", "column", 4_572_000, "", "right"],
     ["at the left", "column", 0, "", "left"],
     ["at the left of a line in the middle", "column", 0, '<w:pPr><w:jc w:val="center"/></w:pPr>', "left"],
@@ -102,12 +106,16 @@ describe("images — embedded", () => {
     ["just left of the middle, from the edge of the page", "page", 3_300_000, "", "left"],
     ["in the right margin", "rightMargin", 0, "", "right"],
     ["in the left margin", "leftMargin", 100_000, "", "left"],
-  ])("puts a wrapped picture on the side where Word has it: %s", (_what, from, offset, pPr, side) => {
+    ["wider than the text", "column", 0, "", "left", 700 * 9525],
+    ["at the left of the second column", "margin", 324 * 9525, "", "left", 914_400, COLUMNS],
+    ["at the right of the first column", "margin", 200 * 9525, "", "right", 914_400, COLUMNS],
+    ["at the right of its column", "column", 200 * 9525, "", "right", 914_400, COLUMNS],
+  ])("puts a wrapped picture on the side where Word has it: %s", (_what, from, offset, pPr, side, width = 914_400, section = "") => {
     const anchor =
       `<w:drawing><wp:anchor><wp:positionH relativeFrom="${from}"><wp:posOffset>${offset}</wp:posOffset></wp:positionH>` +
-      `<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="914400" cy="457200"/><wp:wrapSquare wrapText="bothSides"/>` +
+      `<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="${width}" cy="457200"/><wp:wrapSquare wrapText="bothSides"/>` +
       `<a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rId10"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing>`;
-    const img = image(runImport(docxWithImage(`<w:p>${pPr}<w:r>${anchor}<w:t>wrapped text</w:t></w:r></w:p>`)).doc.blocks[0]);
+    const img = image(runImport(docxWithImage(`<w:p>${pPr}<w:r>${anchor}<w:t>wrapped text</w:t></w:r></w:p>${section}`)).doc.blocks[0]);
     expect([img.wrap, img.align]).toEqual(["square", side]);
     expect(anchorAsRead(img)).toBeDefined(); // and is saved where it was
   });

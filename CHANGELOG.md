@@ -405,7 +405,7 @@ This version is for people who write long and shared documents: a thesis, a repo
   letters from the first cell only. It does end when somebody puts a row or column of theirs in between.
 - **Suggestions and comments stay marked while a header is written.** Before, the first letter in a header or footer took all
   marks from the text until the document was loaded again, and deleted words read as if they were still agreed. What is
-  suggested in a header now has its mark outside of editing it, too.
+  suggested in a header now has its mark outside of editing it, too, unless there is a page number in the same paragraph.
 - **A picture or text box that was dragged to the right in Word is at the right.** With text flowing beside it, it was put at
   the left, or on a line of its own if its paragraph was centered. The text begins beside it on that side now, on screen and
   in the PDF. Its exact distance is only kept for Word, as before, and in table cells it still goes to the left.

@@ -57,16 +57,25 @@ const KEPT = /^(?:wp:(?:simplePos|position[HV]|effectExtent|wrap\w+)|mc:Alternat
 export const carriedAnchor = (xml: string, align: ImageBlock["align"]): Carried => ({ "wp:anchor": xml, "wp:align": align });
 
 /** Text only flows beside what stands at the left or right here. In Word it can be dragged anywhere, and
- *  the file then has a distance: the side is that of the page's half that the middle of it is in. */
+ *  the file then has a distance: the side is the one whose edge is nearer. */
 export function toItsSide(b: Block, { pageWidthPx, marginPx, columns }: SectionProps): void {
   const xml = b.kind === "image" || b.kind === "shape" ? b.carried?.["wp:anchor"] : undefined;
   if ((b.kind !== "image" && b.kind !== "shape") || b.wrap !== "square" || typeof xml !== "string") return;
   const { from, offset } = said(xml, "H") ?? {};
   if (offset === undefined) return;
   const text = pageWidthPx - marginPx.left - marginPx.right;
-  const room = from !== "column" || !columns ? text : (columns.cols?.[0]?.widthPx ?? (text - columns.gapPx * (columns.count - 1)) / columns.count);
-  const start = { page: -marginPx.left, leftMargin: -marginPx.left, rightMargin: text }[from as string] ?? 0;
-  b.align = start + offset + b.widthPx / 2 > room / 2 ? "right" : "left";
+  const each = columns ? (text - columns.gapPx * (columns.count - 1)) / columns.count : text;
+  const widths = columns?.cols ?? Array.from({ length: columns?.count ?? 1 }, () => ({ widthPx: each, spaceAfterPx: columns?.gapPx ?? 0 }));
+  let left = ({ page: -marginPx.left, leftMargin: -marginPx.left, rightMargin: text }[from as string] ?? 0) + offset;
+  let i = 0;
+  // From the edge of the page or the text: in which column is it?
+  if (from !== "column") for (; i < widths.length - 1; i++) {
+    const { widthPx, spaceAfterPx } = widths[i]!;
+    if (left + b.widthPx / 2 < widthPx + spaceAfterPx / 2) break;
+    left -= widthPx + spaceAfterPx;
+  }
+  const right = (widths[i]?.widthPx ?? text) - left - b.widthPx;
+  b.align = Math.abs(left) > Math.abs(right) ? "right" : "left";
   b.carried = { ...b.carried, ...carriedAnchor(xml, b.align) };
 }
 
