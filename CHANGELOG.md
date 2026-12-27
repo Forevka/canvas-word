@@ -22,8 +22,8 @@ This version is for people who write long and shared documents: a thesis, a repo
 
 - Existing documents get other line and page breaks, as lines are now as high as in Word. See "Changed".
 - Update the server before the editor. With a new editor and an old server, a comment that is opened again is closed after a reload.
-Upgrading a server needs `migrate`, which only adds a table and columns: a 0.13 server runs on the same database, so you can go back.
-It doesn't show what is new in documents, such as watermarks and sources, and a copy that it makes lacks them ([DEPLOY.md](docs/DEPLOY.md#going-back-to-an-earlier-server-version)).
+- Upgrading a server needs `migrate`, which only adds a table and columns: a 0.13 server runs on the same database, so you can go back.
+  It doesn't show what is new in documents, such as watermarks and sources, and a copy that it makes lacks them ([DEPLOY.md](docs/DEPLOY.md#going-back-to-an-earlier-server-version)).
 
 ### Added
 - A content control's placeholder that was typed over shows again when the text is deleted, and what is typed has the colour of its paragraph. The builder's `caption` can make its words a placeholder.
