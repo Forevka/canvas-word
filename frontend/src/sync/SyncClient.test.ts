@@ -1,6 +1,6 @@
 // The connection state machine, against a scripted socket and a fake clock. Whether
 // collaborators converge is tested with real ones: backend/integration.
-import { applyEdit, applyOps, emptyReview, mappersOn, mapReviewAnchorsAll, PROTOCOL_VERSION, textOfRuns, transformOps, WS_CLOSE, type Change, type CommentThread, type Document, type Op, type Paragraph, type ReviewLayer, type ReviewOp } from "@cw/shared";
+import { applyEdit, applyOps, applyReviewOp, emptyReview, mappersOn, mapReviewAnchorsAll, PROTOCOL_VERSION, textOfRuns, transformOps, WS_CLOSE, type Change, type CommentThread, type Document, type Op, type Paragraph, type ReviewLayer, type ReviewOp } from "@cw/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onlineBadge } from "./onlineBadge";
 import { SyncClient, type ConnectionStatus, type SyncClientOptions, type SyncEditor } from "./SyncClient";
@@ -813,6 +813,28 @@ describe("comments", () => {
     expect(sentId(again)).toBe(id);
     again.deliver({ type: "reviewAck", reviewId: id });
     expect(client.status()).toEqual({ state: "online", pending: 0 });
+  });
+
+  it("have their replies in the server's order, and are open again after one that came last", async () => {
+    const reply = (id: string): ReviewOp => ({ type: "addComment", threadId: "t", c: { id, author: { id, firstName: id, lastName: "" }, createdAt: 0, body: [] } });
+    const at = { blockId: "p", offset: 0 };
+    const question: ReviewOp = { type: "addThread", t: { id: "t", status: "open", anchor: { start: at, end: at }, comments: [] } };
+    let layer = applyReviewOp(emptyReview("d"), question).layer;
+    const apply = (op: ReviewOp): void => void (layer = applyReviewOp(layer, op).layer);
+    start({}, { applyRemoteReviewOp: apply });
+    const ws = await admit();
+    const say = (id: string): void => (apply(reply(id)), client.localReviewOp(reply(id)));
+    const hear = (id: string, op: ReviewOp): void => ws.deliver({ type: "review", review: { id, dependsOnSeq: 0, op } });
+    const shown = () => [layer.threads[0]!.status, ...layer.threads[0]!.comments.map((c) => c.id)];
+    say("ours");
+    say("ours too");
+    hear("1", { type: "setThreadStatus", threadId: "t", status: "resolved" }); // stored before ours
+    hear("2", reply("theirs"));
+    expect(shown()).toEqual(["open", "theirs", "ours", "ours too"]);
+    for (const { review } of ws.of("review")) ws.deliver({ type: "reviewAck", reviewId: (review as { id: string }).id });
+    hear("3", reply("later"));
+    hear("4", { type: "setThreadStatus", threadId: "t", status: "resolved" });
+    expect(shown()).toEqual(["resolved", "theirs", "ours", "ours too", "later"]);
   });
 
   it("confirmed while the overlay is being fetched are still in it", async () => {

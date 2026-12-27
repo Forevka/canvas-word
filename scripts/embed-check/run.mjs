@@ -953,6 +953,34 @@ try {
     await page.evaluate(() => b.destroy());
   });
 
+  await step("the box of a comment comes with a click, and is gone while somebody types", async () => {
+    await page.evaluate(async () => {
+      window.b = new WordCanvas({ container: document.getElementById("b") });
+      window.h = await b.whenReady();
+    });
+    const box = page.getByRole("toolbar", { name: "Review" });
+    const click = async () => {
+      const at = await page.evaluate(() => { const r = __cw.editor.getSelectionAnchorRect(); return [r.left + r.width / 2, r.top + r.height / 2]; });
+      await page.mouse.click(...at);
+      await page.waitForTimeout(600); // the next one isn't a double click
+    };
+    await page.locator("#b").getByLabel("Document editor").focus();
+    for (const k of ["Control+Home", "Shift+End", "Control+Alt+m", ..."Why", "Control+Enter", "Control+Home", "Shift+End"]) await page.keyboard.press(k);
+    await click();
+    await box.waitFor();
+    await page.keyboard.type("Qa");
+    await box.waitFor({ state: "hidden" });
+    await page.keyboard.press("ArrowLeft");
+    await page.waitForTimeout(100);
+    assert(!(await box.isVisible()), "an arrow brought the box back");
+    await page.keyboard.press("Shift+End");
+    await click();
+    await box.getByText("Resolve").click();
+    await box.waitFor({ state: "hidden" });
+    assert.equal(await page.evaluate(() => h.getReview().threads[0].status), "resolved");
+    await page.evaluate(() => b.destroy());
+  });
+
   await step("features that the host leaves out are offered nowhere, and the others everywhere", async () => {
     // All that is offered for making one of these, by where it is found. Whoever adds a way adds it here.
     const REMOVABLE = [

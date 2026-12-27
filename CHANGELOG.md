@@ -267,6 +267,12 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     `head`, and what is done to a suggestion while a version is being restored
 
 ### Fixed
+- **The box "Open | Resolve" no longer covers the line above while you write in commented text.** It comes with a click and
+  goes with the next key, and no longer comes where the commented words are gone.
+- **You see at a glance which comments are open.** Resolved ones kept their colour in the text. Now only their grey dot at the
+  edge stays, and the Review pane still lists them and goes to them.
+- **A reply to a comment that was resolved meanwhile opens it again.** It went unseen into the resolved one. Everybody also has the
+  replies in the same order now: until a reload, your own came before those of others that were sent earlier.
 - **A saved .docx lost the margins of its text boxes, and their text moved to the middle.** Both are written back as they came, also from
   older (VML) text boxes. The page here still draws every box with the usual margins and its text in the middle.
 - Text with character scaling is broken into lines at the width it is drawn with, no longer at its unscaled width. The

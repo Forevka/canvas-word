@@ -954,7 +954,16 @@ export class SyncClient {
     this.reviewBuffer = this.reviewBuffer.filter((e) => e.dependsOnSeq > this.version);
     for (const env of ready) {
       const op = soundReviewOp(env.op);
-      if (op) this.opts.editor.applyRemoteReviewOp(mapReviewOpAnchors(op, ...this.since(env.dependsOnSeq)));
+      if (!op) continue;
+      const { editor } = this.opts;
+      editor.applyRemoteReviewOp(mapReviewOpAnchors(op, ...this.since(env.dependsOnSeq)));
+      if (!("threadId" in op)) continue;
+      // What we have said there and isn't stored yet comes after it for everybody else.
+      for (const { env: { op: own } } of this.outboundReview.values()) {
+        if (!("threadId" in own) || own.threadId !== op.threadId) continue;
+        if (own.type === "addComment") editor.applyRemoteReviewOp({ type: "removeComment", threadId: own.threadId, commentId: own.c.id });
+        editor.applyRemoteReviewOp(own);
+      }
     }
   }
 

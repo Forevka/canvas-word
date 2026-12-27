@@ -128,7 +128,8 @@ export function applyReviewOp(layer: ReviewLayer, op: ReviewOp): ReviewApplyResu
         ? t.comments.map((c) => (c.id === op.c.id ? op.c : c))
         : [...t.comments, op.c];
       return {
-        layer: replaceThread(layer, op.threadId, (th) => ({ ...th, comments })),
+        // An answer to a resolved comment opens it again, or nobody would see it.
+        layer: replaceThread(layer, op.threadId, (th) => ({ ...th, status: "open", comments })),
         inverse: { type: "removeComment", threadId: op.threadId, commentId: op.c.id },
       };
     }
@@ -258,7 +259,10 @@ export function applyReviewOps(layer: ReviewLayer, ops: readonly ReviewOp[]): Re
         comments.set(t.id, own);
         if (op.type === "removeComment") own.delete(op.commentId);
         else if (op.type === "editComment") own.change(op.commentId, (c) => ({ ...c, body: op.body }));
-        else if (!own.change(op.c.id, () => op.c)) own.put(op.c);
+        else {
+          threads.put({ ...t, status: "open" });
+          if (!own.change(op.c.id, () => op.c)) own.put(op.c);
+        }
       }
     }
   }

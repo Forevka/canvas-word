@@ -6649,13 +6649,19 @@ if (!readonly) {
     }),
   );
 
+  // The box of a comment covers the line above. Whoever writes in the commented text needs to
+  // see that line, so it comes with a click and goes with the next key.
+  let clicked = false;
+  app.addEventListener("pointerdown", () => { clicked = true; }, { capture: true, signal: teardown.signal });
+  for (const type of ["keydown", "beforeinput"]) app.addEventListener(type, () => { clicked = false; }, { capture: true, signal: teardown.signal });
+
   // Review bar (priority 26) — caret inside a comment thread or a suggestion.
   manager.register(
     createReviewContextToolbar({
       review: () => {
         const at = editor.reviewAtCaret();
-        if (!at || editor.getMode() !== "view") return at;
-        return access === "comment" && at.kind === "comment" ? at : null; // accepting changes the text
+        if (editor.getMode() !== "view") return at?.kind === "comment" && !clicked ? null : at;
+        return access === "comment" && at?.kind === "comment" ? at : null; // accepting changes the text
       },
       hasRangeSelection: isRangeSelection,
       anchorRect: () => editor.getSelectionAnchorRect(),
@@ -6669,8 +6675,8 @@ if (!readonly) {
           editor.focus();
         },
         open: (id) => editor.revealReview(id), // navigates to the thread — don't steal focus
-        resolve: (id, resolved) => {
-          editor.resolveThread(id, resolved);
+        resolve: (id) => {
+          editor.resolveThread(id);
           editor.focus();
         },
       },

@@ -481,7 +481,7 @@ export interface Editor {
   caretInEmptyParagraph(): boolean;
   /** The review item (comment thread or tracked-change suggestion) whose range
    *  contains the caret, or null. Drives the review context toolbar. */
-  reviewAtCaret(): { kind: "comment" | "suggestion"; id: string; resolved?: boolean } | null;
+  reviewAtCaret(): { kind: "comment" | "suggestion"; id: string } | null;
   /** The footnote/endnote whose marker sits at the caret, or null. Drives the
    *  footnote/endnote context toolbar. */
   noteAtCaret(): { kind: "footnote" | "endnote"; id: string } | null;
@@ -5418,11 +5418,12 @@ export function createEditor(
       const b = blockById(doc, selection.focus.blockId);
       return b?.kind === "paragraph" && textOfRuns(b.runs).length === 0;
     },
-    reviewAtCaret: (): { kind: "comment" | "suggestion"; id: string; resolved?: boolean } | null => {
+    reviewAtCaret: (): { kind: "comment" | "suggestion"; id: string } | null => {
       const suggestion = suggestionAtCaret();
       if (suggestion) return { kind: "suggestion", id: suggestion.id };
-      for (const t of review.threads) if (caretIn(t.anchor)) return { kind: "comment", id: t.id, resolved: t.status === "resolved" };
-      return null;
+      // Only what is marked there: an open one whose words are still in the text.
+      const thread = review.threads.find((t) => t.status === "open" && !isCollapsed({ anchor: t.anchor.start, focus: t.anchor.end }) && caretIn(t.anchor));
+      return thread ? { kind: "comment", id: thread.id } : null;
     },
     noteAtCaret: (): { kind: "footnote" | "endnote"; id: string } | null =>
       selection ? noteAtPosition(doc, selection.focus) : null,

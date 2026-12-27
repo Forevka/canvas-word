@@ -112,3 +112,14 @@ it("marks the place of a deleted block, and not the block beside it", () => {
   const a = last.blocks[0]!;
   expect(Math.abs(last.bar.y - (a.y + a.lines.at(-1)!.y + a.lines.at(-1)!.height))).toBeLessThan(3);
 });
+
+it("marks the words of an open comment, and leaves a resolved one its pin", () => {
+  const e = new Suggesting({ ...blankDocument(), blocks: [p("a", "Price and terms")] } as Document);
+  const drawn = (status: "open" | "resolved") => {
+    const thread = { id: "t", status, anchor: { start: { blockId: "a", offset: 0 }, end: { blockId: "a", offset: 5 } }, comments: [] };
+    const { comments, pins } = decorate({ ...e.review, threads: [thread] }, createLayoutEngine().layout(e.doc));
+    return [comments.length, pins.map((pin) => pin.resolved)];
+  };
+  expect(drawn("open")).toEqual([1, [false]]);
+  expect(drawn("resolved")).toEqual([0, [true]]);
+});
