@@ -239,6 +239,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     look at it works as before: two servers can then take a reply to a thread that is just being deleted
 
 ### Fixed
+- **Lines switched off in a table of a table style stay off.** A table with "Table Grid" and no lines got the full
+  black grid after one save. What the table, a cell or the style's header row, total row, columns and stripes say
+  of lines is now read as Word reads it, and written as "none" where the style would draw one.
 - **Enter after a page break no longer starts another page.** After Ctrl+Enter every new paragraph had a page break of its own.
   The same goes for a column break, for pasting several lines there, and for a picture or table put into that paragraph.
   "Page break before" isn't repeated either, whether it comes from a Word file or from a style.

@@ -1002,6 +1002,7 @@ export function createMapper(
     hasBorderInfo: boolean,
     width: number,
     rowCount: number,
+    conds: ReadonlyMap<TableCell, TableLayer["lines"]>,
   ): void {
     const rowSpan = p.cell.rowSpan ?? 1;
     const pos: CellPosition = {
@@ -1018,7 +1019,7 @@ export function createMapper(
     if (shd === null) p.cell.shadingCleared = true;
     else if (shd) p.cell.shading = shd;
     if (hasBorderInfo) {
-      const src: BorderSources = { cell: p.ir?.borders, table: mergeBorders(ir.borders, ir.rows[p.startRow]?.borders), style: styled.borders };
+      const src: BorderSources = { conds: conds.get(p.cell), cell: p.ir?.borders, table: mergeBorders(ir.borders, ir.rows[p.startRow]?.borders), style: styled.borders };
       p.cell.borders = resolveCellBorders(src, pos);
     }
   }
@@ -1032,6 +1033,7 @@ export function createMapper(
     // every row sums to the full width before we drop them.
     const width = ir.rows.reduce((most, r) => Math.max(most, r.cells.reduce((s, c) => s + Math.max(1, c.gridSpan), (r.gapBefore ?? 0) + (r.gapAfter ?? 0))), 1);
 
+    const conds = new Map<TableCell, TableLayer["lines"]>();
     const buildCell = (irCell: IRTableCell, row: number, col: number): TableCell => {
       const around = inCell;
       const layer = (inCell = tableLayers(ir.styleId, ir.look, row, col, ir.rows.length, width));
@@ -1049,6 +1051,7 @@ export function createMapper(
       }
       inCell = around;
       const cell: TableCell = { id: id(), blocks: blocks.length > 0 ? blocks : [emptyParagraph()] };
+      if (layer.lines.length > 0) conds.set(cell, layer.lines);
       if (irCell.gridSpan > 1) cell.colSpan = irCell.gridSpan;
       // Cell-margin cascade: this cell's w:tcMar over the table's w:tblCellMar
       // over that of its style and Word's defaults, resolved per side (a cell may set only top/bottom).
@@ -1123,8 +1126,9 @@ export function createMapper(
       !!styled.borders ||
       !!ir.borders ||
       !!ir.bordersSpecified ||
+      placedRows.some((row) => row.some((p) => conds.has(p.cell))) ||
       ir.rows.some((r) => r.borders || r.cells.some((c) => c.borders || c.bordersSpecified));
-    for (const row of placedRows) for (const p of row) if (!p.gap) styleCell(p, ir, styled, hasBorderInfo, width, ir.rows.length);
+    for (const row of placedRows) for (const p of row) if (!p.gap) styleCell(p, ir, styled, hasBorderInfo, width, ir.rows.length, conds);
 
     const rows: TableRow[] = placedRows.map((row, ri) => {
       const out: TableRow = { cells: row.map((p) => p.cell) };

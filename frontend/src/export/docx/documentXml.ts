@@ -30,7 +30,7 @@ import type {
   TableRow,
 } from "@cw/shared";
 import type { BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
-import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isAddinField, isBibliography, isForeignField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox, withTableLines } from "@cw/shared";
+import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isAddinField, isBibliography, isForeignField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox, withTableLines, buildTableGrid } from "@cw/shared";
 import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
 import { HOLDS, indentXml, listPlace, LOOSE, PLAIN, xmlOf } from "../../import/docx/carry";
@@ -620,14 +620,14 @@ function drawingIdAttrs(drawingId: { anchorId?: string; editId?: string } | unde
 // Tables
 
 /** `none`: what isn't there though the table has it. */
-function bordersXml(tag: string, b: CellBorders | TableBorders, none: readonly Side[] = []): string {
+function bordersXml(tag: string, b: CellBorders | TableBorders, none: readonly (Side | keyof TableBorders)[] = []): string {
   // CT_TblBorders / CT_TcBorders share the top/left/bottom/right prefix; the two
   // interior edges (insideH/insideV) follow and exist only on table-level borders.
   const inside = b as TableBorders;
-  const side = (e: Side): string => (!b[e] && none.includes(e) ? el(`w:${e}`, { "w:val": "nil" }) : borderEdgeXml(e, b[e]));
+  const side = (e: keyof TableBorders): string => (!inside[e] && none.includes(e) ? el(`w:${e}`, { "w:val": "nil" }) : borderEdgeXml(e, inside[e]));
   const inner =
     side("top") + side("left") + side("bottom") + side("right") +
-    borderEdgeXml("insideH", inside.insideH) + borderEdgeXml("insideV", inside.insideV);
+    side("insideH") + side("insideV");
   // Always emit the element when a borders object is present, even with no edges:
   // an empty <w:tcBorders/> is the author's explicit "no borders", which the
   // importer keys on (bordersSpecified) to suppress the renderer's gray default
@@ -764,6 +764,22 @@ function rowPrXml(props: RowProps | undefined, gaps: { before: TableCell | undef
  *  column would make the importer bump rowSpan once PER column) and the owner's
  *  borders (so Word draws the merged region's sides/bottom rather than its gray
  *  gridlines). */
+/** The edges of a table (w:tblBorders) along which no cell has a line. */
+function linelessEdges(table: TableBlock): (keyof TableBorders)[] {
+  const { slots, rows, cols } = buildTableGrid(table);
+  const lined = new Set<keyof TableBorders>();
+  for (const slot of slots.flat()) {
+    if (!slot) continue;
+    const { cell, originRow, originCol, rowSpan, colSpan } = slot;
+    const b = cell.borders ?? {};
+    if (b.top) lined.add(originRow === 0 ? "top" : "insideH");
+    if (b.bottom) lined.add(originRow + rowSpan >= rows ? "bottom" : "insideH");
+    if (b.left) lined.add(originCol === 0 ? "left" : "insideV");
+    if (b.right) lined.add(originCol + colSpan >= cols ? "right" : "insideV");
+  }
+  return (["top", "left", "bottom", "right", "insideH", "insideV"] as const).filter((e) => !lined.has(e));
+}
+
 function tableXml(source: TableBlock, ctx: PartCtx): string {
   const table = withTableLines(source);
   const colCount = Math.max(
@@ -777,13 +793,10 @@ function tableXml(source: TableBlock, ctx: PartCtx): string {
   const widthAt = (col: number, span: number): number | undefined =>
     mode === "fixed" && !asRead ? widths.slice(col, col + span).reduce((a, b) => a + b, 0) : undefined;
 
-  // A cell's lines are all it has here. In Word it has those of the table where it says nothing.
-  const none = ({ borders }: TableCell, row: number, rows: number, col: number, span: number): Side[] => {
-    const of = table.defaultBorders;
-    if (!borders || !of) return [];
-    const theirs = { top: row === 0 ? of.top : of.insideH, bottom: row + rows >= table.rows.length ? of.bottom : of.insideH, left: col === 0 ? of.left : of.insideV, right: col + span >= colCount ? of.right : of.insideV };
-    return (["top", "left", "bottom", "right"] as const).filter((e) => !borders[e] && theirs[e]);
-  };
+  // A cell's lines are all it has here. In Word, where it says nothing, it has those of the table,
+  // of the row's own table properties and of the table style: so say what it hasn't.
+  const beneath = table.styleId !== undefined || Object.keys(table.defaultBorders ?? {}).length > 0 || table.rows.some((r) => r.props?.carried?.["exceptions"]);
+  const none = ({ borders }: TableCell): Side[] => (borders && beneath ? (["top", "left", "bottom", "right"] as const).filter((e) => !borders[e]) : []);
 
   // Active vertical merges, indexed by their START column (covered columns stay
   // undefined — we emit one gridSpan'd continue cell and skip past them).
@@ -805,7 +818,7 @@ function tableXml(source: TableBlock, ctx: PartCtx): string {
 
   const rowsXml: string[] = [];
   let continued: XmlNode[] | undefined;
-  for (const [at, row] of table.rows.entries()) {
+  for (const row of table.rows) {
     continued = continuedAsRead(row.props, pending.filter((m) => m && m.remaining > 0).length);
     let col = 0;
     const out: string[] = [];
@@ -819,11 +832,11 @@ function tableXml(source: TableBlock, ctx: PartCtx): string {
       col = emitContinues(col, out);
       const span = cell.colSpan ?? 1;
       if (cell.rowSpan && cell.rowSpan > 1) {
-        const without = none(cell, at, cell.rowSpan, col, span);
+        const without = none(cell);
         out.push(cellXml(cell, ctx, true, widthAt(col, span), without));
         pending[col] = { remaining: cell.rowSpan - 1, span, cell, width: widthAt(col, span), none: without };
       } else {
-        out.push(cellXml(cell, ctx, false, widthAt(col, span), none(cell, at, 1, col, span)));
+        out.push(cellXml(cell, ctx, false, widthAt(col, span), none(cell)));
       }
       col += span;
     }
@@ -861,7 +874,8 @@ function tableXml(source: TableBlock, ctx: PartCtx): string {
   // borders/shd precede w:tblLayout and the cell-margin default follows it. Emitting
   // them at tblPr level round-trips the table-wide defaults (cells keep their own
   // overrides) instead of losing them to the resolved per-cell copies.
-  const bordersEl = table.defaultBorders ? bordersXml("w:tblBorders", table.defaultBorders) : "";
+  // "None" for the whole table, where no cell along an edge has a line and the style could give one.
+  const bordersEl = table.defaultBorders ? bordersXml("w:tblBorders", table.defaultBorders, table.styleId === undefined ? [] : linelessEdges(table)) : "";
   const shdEl = table.defaultShading ? shdFillXml(table.defaultShading) : "";
   // A cell that says nothing has the padding it is laid out with here. In Word it would have none.
   const cellMar = table.defaultCellMargin ?? (table.rows.some((r) => r.cells.some((c) => !c.margin)) ? DEFAULT_CELL_MARGIN : undefined);

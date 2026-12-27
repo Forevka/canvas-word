@@ -14,7 +14,7 @@
 // Theme indirections (w:asciiTheme, w:themeColor) are translated to concrete
 // values here, after merging — any layer may carry the reference.
 
-import { activeConds, cellCondFlags, type Carried } from "@cw/shared";
+import { activeConds, cellCondFlags, type Carried, type TableCond } from "@cw/shared";
 import { carry, CARRY } from "./carry";
 import { decodeBorders, decodeCellMargin, decodeShdFill, mergeBorders } from "./borders";
 import { decodeParaProps, decodeRunProps } from "./props";
@@ -64,6 +64,8 @@ export interface TblCondDef {
  *  paragraphs. */
 export interface TableLayer {
   key: string;
+  /** Lines of the conditions that hold for the cell, the more specific later. */
+  lines: { cond: TableCond; borders: IRBorders }[];
   run: IRRunProps;
   para: IRParaProps;
   marginTwips: Required<IRCellMargin>;
@@ -211,7 +213,7 @@ export function createTableLayers(data: StylesData): TableLayers {
     if (known) return known;
     const own = data.styles.get(data.defaultTableStyleId ?? "")?.name?.toLowerCase() === "normal table";
     const standard = own && chain.some((s) => s.id === data.defaultTableStyleId);
-    const layer: TableLayer = { key, run: {}, para: {}, marginTwips: { ...(standard ? WORD_PADDING : chain.length > 0 ? NO_PADDING : UNSTYLED_PADDING) } };
+    const layer: TableLayer = { key, lines: [], run: {}, para: {}, marginTwips: { ...(standard ? WORD_PADDING : chain.length > 0 ? NO_PADDING : UNSTYLED_PADDING) } };
     const add = (c: { rPr: IRRunProps; pPr: IRParaProps; marginTwips?: IRCellMargin }): void => {
       layer.run = mergeRun(layer.run, c.rPr);
       layer.para = mergeProps(layer.para, c.pPr);
@@ -219,7 +221,18 @@ export function createTableLayers(data: StylesData): TableLayers {
     };
     // Word doesn't heed what its own default style says about padding.
     for (const s of chain) add(own && s.id === data.defaultTableStyleId ? { rPr: s.rPr, pPr: s.pPr } : s);
-    for (const cond of activeConds(flags)) for (const s of chain) if (s.tblStylePr?.[cond]) add(s.tblStylePr[cond]);
+    for (const cond of activeConds(flags)) {
+      let lines: IRBorders | undefined;
+      for (const s of chain) {
+        const said = s.tblStylePr?.[cond];
+        if (!said) continue;
+        add(said);
+        lines = mergeBorders(lines, said.borders);
+      }
+      // Word draws no stripes for a style that doesn't say how wide they are.
+      const stripe = cond.endsWith("Horz") ? "rowBandSize" : cond.endsWith("Vert") ? "colBandSize" : undefined;
+      if (lines && cond !== "wholeTable" && (!stripe || chain.some((s) => s[stripe]))) layer.lines.push({ cond, borders: lines });
+    }
     layers.set(key, layer);
     return layer;
   };
