@@ -60,6 +60,7 @@ export * from "./review";
 export * from "./shareOps";
 export * from "./older";
 export * from "./definitions";
+export * from "./excerpt";
 export { isPossibleOp, soundDocument, soundReview, soundReviewOp } from "./sound";
 export * from "./documentText";
 export * from "./compare";

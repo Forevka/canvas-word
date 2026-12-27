@@ -604,11 +604,23 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   `acceptSuggestion` and the like. The server refused it anyway.
 - Undoing a rejected insertion, or an accepted deletion, brings back the suggestion, not only its text.
 - Text copied from a PDF's table of contents had each page number before its entry.
+- **Cut and paste keeps notes, comments and suggestions.** Text that was cut and pasted elsewhere lost its footnotes, its
+  comments, and who had suggested what. Now they move with it, copies bring them along, also into another document or tab,
+  and one undo takes a paste back. On a server that knows its users, a suggestion that you copy is yours where you paste it; nobody
+  is told of a copied comment, or mentioned again. While suggesting, what you paste is a suggestion like any other. Other programs get
+  none of it: no comments, and no text that somebody suggested to delete.
+- **Tables and texts that are linked in Word stay linked.** A linked Excel table, or text from another file, lost its link when the
+  document was opened (the fields LINK and INCLUDETEXT, INCLUDEPICTURE with a file on the computer, and DATABASE around a table).
+- **No field that acts by itself when Word opens the file gets into one**: DDE and DDEAUTO are saved as the text they show, and
+  INCLUDEPICTURE with an address on another computer as its picture, with the warning `field-as-text`.
+  What is pasted brings only fields that the editor makes itself, those of add-ins such as Zotero, and those the document has.
+- A field of the host around a table alone got an empty paragraph above and below it with each time the document was saved.
 - **Copied text has suggestions as made.** A price that somebody suggested to change from 1500 to 1800 was copied as "15001800".
 - **Copied text is in Word what it is here.** Selecting all of a document with a footnote lost every heading, list and table; now footnotes and endnotes come along, and Word takes them for notes. Numbered headings stay headings with their numbers, a list goes on with the right one, "1.1" and "a)" stay as they are, and a list that begins at a deeper level has no empty items above. A table of contents has its page numbers. Headings and lists in table cells are kept, and so are tables that a selection begins or ends in. Hidden text isn't copied. As plain text, lists have their numbers, too.
 - Text that is selected from within a table, or into one, is copied without the cells that aren't marked. They came along with their whole row. A selection from note to note no longer brings a note that was deleted.
 - **Copied text can't carry code from a document along**: a font name with a quotation mark could, and so could a link that begins with `javascript:`. Fonts with a space in their name arrive, too.
-- Cutting text says so if there was hidden text in it, which isn't copied.
+- Cutting text says so if there was hidden text in it that isn't copied, not even for pasting it
+  in the editor, as from one cell to another.
 - **Copied tables keep their looks in Word**: lines, shading, column widths, row heights, cell margins, and where the table and its text stand.
 - **Pasted tables keep their lines, shading and column widths, and stay centred or on the right**, from Word, Google Docs, Excel and other documents here. A table without lines in Word has none here either, columns under merged cells are as wide as they were, and widths in percent stay in percent. A row of empty cells no longer appears below a table whose cells don't line up.
 - Double lines of a table are as thick in Word when copied, and double on a web page that is saved.
