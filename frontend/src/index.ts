@@ -189,6 +189,7 @@ import { mathToPlainText } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import type { CellSelection, Command, EditMode, EditorState, Transaction } from "./editor/state";
 import { UndoManager, type UndoEntry } from "./editor/undo";
+import { endPast, selectionPast } from "./sync/caret";
 import { ChangeRecorder, type ChangeSink } from "./sync/changeRecorder";
 import type { Change, ChangeOrigin } from "@cw/shared";
 import {
@@ -528,8 +529,9 @@ export interface Editor {
   getChangeHead(): number;
   /** Show `next`, which differs from the current document by a collaborator's edit;
    *  `via` is that edit as ops on the current document, for moving the caret, comments
-   *  and undo history along. Not recorded, and not undoable here. */
-  applyRemote(next: Document, via: Op[]): void;
+   *  and undo history along. Not recorded, and not undoable here. `ownEnd`: where what this user
+   *  typed last ends, before it. A caret there stays in front of what others put right there. */
+  applyRemote(next: Document, via: Op[], ownEnd?: DocPosition | null): void;
   /** A version was restored for this user, and nothing has changed since. `takeBack` undoes
    *  that (see UndoEntry). */
   restored(takeBack: (changed: boolean) => void): void;
@@ -2580,9 +2582,10 @@ export function createEditor(
     followCaret();
   };
 
-  const applyRemote = (next: Document, via: Op[]): void => {
+  const applyRemote = (next: Document, via: Op[], ownEnd: DocPosition | null = null): void => {
     const before = doc;
     let sel = selection;
+    const backwards = sel !== null && comparePositions(tree, sel.anchor, sel.focus, scope()) > 0;
     let at = doc;
     for (const op of via) {
       const res = tryApplyEdit(at, op);
@@ -2590,7 +2593,8 @@ export function createEditor(
       at = res.doc;
       rebasePeers(res.mapPosition); // peers' carets travel with the remote edit too
       rebaseReviewLayer(res.mapPosition); // remote insert shifts everyone's pins
-      if (sel) sel = { ...sel, anchor: res.mapPosition(sel.anchor), focus: res.mapPosition(sel.focus) };
+      if (sel) sel = selectionPast(sel, op, res.mapPosition, ownEnd, backwards);
+      if (ownEnd) ownEnd = endPast(ownEnd, op, res.mapPosition);
     }
     if (via.some((op) => op.type === "setDocument")) undoMgr.clear();
     else undoMgr.rebase(via);

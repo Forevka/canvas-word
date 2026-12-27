@@ -33,6 +33,8 @@ import {
   applyReviewOp,
   currentSiteId,
   freshId,
+  insertedBy,
+  mappersOf,
   mapReviewAnchorsAll,
   mappersOn,
   isCollapsedAnchor,
@@ -43,6 +45,7 @@ import {
   WS_CLOSE,
   WS_MSG,
   type Change,
+  type DocPosition,
   type DocSelection,
   type Document,
   type MapPosition,
@@ -54,6 +57,7 @@ import {
   soundReviewOp,
 } from "@cw/shared";
 import type { ReviewOpEnvelope } from "../index";
+import { endPast } from "./caret";
 import { rightsIn, type DocumentRights, type DocumentRole } from "./collab";
 import { opsOf, pastOthers, placeEdits, undoing, type Edit } from "./edits";
 
@@ -62,7 +66,7 @@ export interface SyncEditor {
   getDocument(): Document;
   /** Show `next`, which differs by a collaborator's change. `via` is that change in
    *  terms of the current document, for moving carets and anchors along. */
-  applyRemote(next: Document, via: Op[]): void;
+  applyRemote(next: Document, via: Op[], ownEnd?: DocPosition | null): void;
   /** Replace the review overlay with the server's. */
   seedReview(layer: ReviewLayer): void;
   /** Apply a review op (suggestion/comment) from a collaborator. */
@@ -218,6 +222,8 @@ export class SyncClient {
   private inflight: { id: string; edits: Edit[]; sentOn?: WebSocket } | null = null;
   private buffer: Edit[] = [];
   private lastEdit = 0;
+  /** What we typed last, in the document as it is shown: text put right behind it continues it. */
+  private typed: { start: DocPosition; end: DocPosition } | null = null;
   /** How many edits may be sent as one change: fewer after one with several was refused. */
   private together = Infinity;
   private readonly opts: SyncClientOptions;
@@ -795,7 +801,9 @@ export class SyncClient {
   }
 
   private show(via: Op[]): void {
-    this.opts.editor.applyRemote(applyOps(this.confirmed, this.pendingOps()), via);
+    const ownEnd = this.typed?.end ?? null;
+    this.typedPast(via);
+    this.opts.editor.applyRemote(applyOps(this.confirmed, this.pendingOps()), via, ownEnd);
   }
 
   /** With nothing pending the visible document is the confirmed one; use the same
@@ -809,12 +817,37 @@ export class SyncClient {
   /** Feed local edits (the editor's recorded ops) into the sync pipeline. */
   localEdit(ops: Op[]): void {
     if (ops.length === 0) return;
+    ops = ops.map((op) => this.continuing(op));
     // A comment waiting on the buffer will be sent after all of it.
     const next = this.moveAnchors("buffer", null, ops);
-    this.buffer.push({ no: ++this.lastEdit, ops: [...ops] });
+    this.buffer.push({ no: ++this.lastEdit, ops });
     this.keepLatest(next);
     this.flush();
     this.notify();
+  }
+
+  /** `op`, saying so if it continues what we typed. A server of version 1 would order it otherwise. */
+  private continuing(op: Op): Op {
+    const put = insertedBy(op);
+    if (!put || put.length === 0) {
+      this.typedPast([op]);
+      return op;
+    }
+    const { at, length } = put;
+    const before = this.typed?.end.blockId === at.blockId && this.typed.end.offset === at.offset ? this.typed : null;
+    this.typed = { start: before?.start ?? at, end: { ...at, offset: at.offset + length } };
+    return before && this.serverProtocol > 1 ? ({ ...op, continues: true } as Op) : op;
+  }
+
+  /** Our text goes along with other edits. */
+  private typedPast(ops: readonly Op[]): void {
+    for (const op of ops) {
+      if (!this.typed) return;
+      const [mapPosition] = mappersOf([op]);
+      const [start, end] = [mapPosition!(this.typed.start), endPast(this.typed.end, op, mapPosition!)];
+      const from = start.blockId === end.blockId ? start.offset : 0; // it was divided
+      this.typed = op.type !== "setDocument" && from < end.offset ? { start: { ...end, offset: from }, end } : null;
+    }
   }
 
   private get canSend(): boolean {

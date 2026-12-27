@@ -266,6 +266,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     `head`, and what is done to a suggestion while a version is being restored
 
 ### Fixed
+- **Two people who write at the same spot no longer get their letters mixed**, such as "BAravo lpha": each one's text stays in one
+  piece, one after the other. Also in tables, headers and notes. The server has to be updated too; a tab that still
+  has an older editor can get its own text divided until it is reloaded. A selection no longer grows by what somebody else writes right behind it.
 - Text with character scaling is broken into lines at the width it is drawn with, no longer at its unscaled width. The
   scaling widens or narrows the letters but not the letter spacing, as in Word, on screen, at the caret and in PDF.
 - **Lines switched off in a table of a table style stay off.** A table with "Table Grid" and no lines got the full
