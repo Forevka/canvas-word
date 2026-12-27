@@ -7,6 +7,7 @@ import { freshId } from "../ids";
 import {
   BAND_CONTAINERS, type Block, type CharStyle, type Document, type FieldDef, type ImageBlock, type Paragraph, type ParaStyle, type Run, type SectionBreakType, type SectionPatch, type SectionProps, type TableBlock, type TableRow, type Watermark,
 } from "../model/document";
+import type { CarriedPart } from "../model/carried";
 import type { ListDefinition } from "../model/lists";
 import { foldRegistries, reconcileSource } from "../model/merge";
 import { gridColumnCount, normalizeRuns, sliceRuns } from "../model/ops";
@@ -120,9 +121,22 @@ class Comparer {
     }
     this.imageKey = (b) => opts.imageKeys?.[b.src] ?? b.mediaId ?? b.externalSrc ?? b.src;
     const field = (id: string) => this.b.fields[id];
+    const held = new Map<string, string>();
+    const object = (sdts: Document["sdts"]) => {
+      const known = new Map<string, string>(); // it can be in many places, and be large
+      return (id: string): string => {
+        let key = known.get(id);
+        if (key === undefined) {
+          const inside = JSON.stringify(heldBy(sdts?.[id]?.object?.parts));
+          if (!held.has(inside)) held.set(inside, String(held.size));
+          known.set(id, (key = held.get(inside)!));
+        }
+        return key;
+      };
+    };
     this.keys = {
-      a: { field, note: (kind, id) => `${kind} ${id}` },
-      b: { field, note: (kind, id) => `${kind} ${this.notes[kind].get(id) ?? `new ${id}`}` },
+      a: { field, object: object(before.sdts), note: (kind, id) => `${kind} ${id}` },
+      b: { field, object: object(this.b.sdts), note: (kind, id) => `${kind} ${this.notes[kind].get(id) ?? `new ${id}`}` },
     };
   }
 
@@ -778,6 +792,9 @@ const shorten = (text: string): string => {
   const t = text.slice(0, length);
   return t.length > EXCERPT ? `${t.slice(0, EXCERPT).trimEnd()}…` : t;
 };
+
+/** The bytes of an object's parts. What they are called and its own XML say nothing: Word numbers them anew. */
+const heldBy = (parts: Record<string, CarriedPart> = {}): unknown[] => Object.values(parts).map((p) => [p.text ?? p.base64, heldBy(p.parts)]);
 
 /** The pictures in it that have no content address, for {@link CompareOptions.imageKeys}. */
 export function* unnamedImages(doc: Document): Generator<{ src: string }> {

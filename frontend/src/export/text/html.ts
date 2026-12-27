@@ -4,6 +4,7 @@
 import type { Block, CharStyle, Document, ImageBlock, ListNumberFormat, ParaStyle, Paragraph, Run, TableBlock } from "@cw/shared";
 import { bytesToBase64, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, resolveStyle, withTableLines, type Stylesheet } from "@cw/shared";
 import { headingLevelOf } from "../../a11y/mirror";
+import { oldPicture } from "../../media/oldPictures";
 import { serializeMathml } from "../../mathml/serialize";
 import { border, byLink, cellCss, color, isContents, isRule, px, read, shapeText, visibleRuns, withoutPageNumber, type Marker, type Reading } from "./common";
 
@@ -214,6 +215,8 @@ ${body}${this.notes()}
   private image(b: ImageBlock): string {
     const bytes = this.options.images?.[b.src];
     if (!bytes) return b.alt ? `<p>[${esc(b.alt)}]</p>\n` : "";
+    const old = oldPicture(bytes); // no browser shows it
+    if (old) return `<p>[${esc(b.alt || old.label)}]</p>\n`;
     const css = b.wrap === "square" && b.align !== "center" ? [`float:${b.align}`, `margin:4px ${b.align === "left" ? "16px 8px 0" : "0 8px 16px"}`] : [`text-align:${b.align}`];
     const turned = b.rotation ? ` style="transform:rotate(${b.rotation}deg)"` : "";
     return `<figure${styleAttr(css)}><img src="data:${imageType(bytes)};base64,${bytesToBase64(bytes)}" width="${Math.round(b.widthPx)}" height="${Math.round(b.heightPx)}" alt="${esc(b.alt ?? "")}"${turned}></figure>\n`;
