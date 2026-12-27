@@ -7,11 +7,13 @@
 
 import { describe, expect, it } from "vitest";
 import { parse, isElementNode, type TNode } from "txml/txml";
-import type { MathEquation } from "@cw/shared";
+import { mathToPlainText, type MathEquation } from "@cw/shared";
 import { serializeMathml } from "./serialize";
 import { parseMathml } from "./parse";
 import { mathmlToOmml } from "./toOmml";
 import { ommlToMathml } from "./fromOmml";
+import { latexToMath } from "./latex";
+import { mathToLatex } from "./toLatex";
 
 /** Re-parse a serialized equation and re-serialize: the canonical form must be a
  *  fixed point (parse∘serialize∘parse == parse). */
@@ -190,6 +192,28 @@ describe("OMML -> AST -> OMML round-trip (import then re-export)", () => {
     expect(root.children[1]).toMatchObject({ type: "number", text: "2" });
   });
 
+  it("takes what was typed in one go apart, as Word shows it", () => {
+    const run = (text: string, rPr = "") => ommlToMathml(firstEl(`<m:oMath><m:r>${rPr}<m:t xml:space="preserve">${text}</m:t></m:r></m:oMath>`)).children;
+    expect(run("2ab+1.5=x")).toEqual([
+      { type: "number", text: "2" }, { type: "ident", text: "a" }, { type: "ident", text: "b" }, { type: "op", text: "+" },
+      { type: "number", text: "1.5" }, { type: "op", text: "=" }, { type: "ident", text: "x" },
+    ]);
+    // Upright letters are a name, and normal text stays whole, with its spaces.
+    expect(run("sin", '<m:rPr><m:sty m:val="p"/></m:rPr>')).toEqual([{ type: "ident", text: "sin", variant: "normal" }]);
+    expect(run("if x > 0", "<m:rPr><m:nor/></m:rPr>")).toEqual([{ type: "text", text: "if x > 0" }]);
+  });
+
+  it("keeps normal text, and names of several letters upright", () => {
+    const again = (mathml: string) => ommlToMathml(firstEl(ommlOf(mathml))).children;
+    expect(again("<math><mtext>if x &gt; 0</mtext></math>")).toEqual([{ type: "text", text: "if x > 0" }]);
+    expect(again("<math><mi>rank</mi></math>")).toEqual([{ type: "ident", text: "rank", variant: "normal" }]);
+  });
+
+  it("shows a fraction in one line with its stroke", () => {
+    const [n] = ommlToMathml(firstEl('<m:oMath><m:f><m:fPr><m:type m:val="lin"/></m:fPr><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den></m:f></m:oMath>')).children;
+    expect(mathToPlainText(n!)).toBe("a/b");
+  });
+
   it("classifies operator characters as operators", () => {
     const root = ommlToMathml(firstEl("<m:oMath><m:r><m:t>+</m:t></m:r></m:oMath>"));
     expect(root.children[0]).toMatchObject({ type: "op", text: "+" });
@@ -366,5 +390,28 @@ describe("OMML -> AST -> OMML round-trip (import then re-export)", () => {
     const space = root.children.find((c) => c.type === "space") as { widthEm?: number } | undefined;
     expect(space).toBeTruthy();
     expect(space!.widthEm).toBeGreaterThan(0);
+  });
+});
+
+describe("functions and the limits of sums, as Word has them", () => {
+  const roundtrip = (omml: string): string => mathmlToOmml({ root: ommlToMathml(firstEl(`<m:oMath>${omml}</m:oMath>`)), display: false });
+  const run = (t: string, sty = ""): string => `<m:r>${sty && `<m:rPr><m:sty m:val="${sty}"/></m:rPr>`}<m:t>${t}</m:t></m:r>`;
+
+  it("a function stays one, and nobody sees the sign that says it", () => {
+    const func = `<m:func><m:fName>${run("sin", "p")}</m:fName><m:e>${run("x")}</m:e></m:func>`;
+    expect(roundtrip(func)).toContain(func);
+    const root = ommlToMathml(firstEl(`<m:oMath>${func}</m:oMath>`));
+    expect(mathToPlainText(root)).toBe("sinx");
+    expect(serializeMathml({ root, display: false })).toContain("<mo>\u2061</mo>");
+    expect(mathToLatex(root)).toBe("\\sin x");
+    // Written as LaTeX it is the same.
+    expect(mathmlToOmml({ root: latexToMath("\\sin x"), display: false })).toContain(func);
+    expect(mathmlToOmml({ root: latexToMath("\\sin(x)"), display: false })).not.toContain("m:func");
+  });
+
+  it("limits stay around an integral and beside a sum", () => {
+    const nary = (chr: string, at: string): string => `<m:nary><m:naryPr><m:chr m:val="${chr}"/><m:limLoc m:val="${at}"/></m:naryPr><m:sub>${run("a")}</m:sub><m:sup>${run("b")}</m:sup><m:e>${run("x")}</m:e></m:nary>`;
+    for (const [chr, at] of [["∫", "undOvr"], ["∑", "subSup"]] as const) expect(roundtrip(nary(chr, at))).toContain(nary(chr, at));
+    for (const [chr, at] of [["∫", "subSup"], ["∑", "undOvr"]] as const) expect(ommlToMathml(firstEl(`<m:oMath>${nary(chr, at)}</m:oMath>`)).children[0]).not.toHaveProperty("around");
   });
 });

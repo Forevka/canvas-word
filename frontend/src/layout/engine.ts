@@ -32,6 +32,7 @@ import { baseLevelFor, effectiveAlign, visualOrder, paragraphLevels } from "./bi
 import { setActiveFontRegistry, type CustomFontRegistry } from "../fonts/customRegistry";
 import { equationBox, EQUATION_DISPLAY_PX } from "./math/equationLayout";
 import type { MathBox } from "./math/mathBox";
+import { WORD_MATH } from "./math/wordMath";
 import { firstFamilyToken, MATH_FONT_FAMILY } from "../fonts/clones";
 import { naturalHeight } from "../fonts/naturalHeights";
 
@@ -39,8 +40,8 @@ import { naturalHeight } from "../fonts/naturalHeights";
  *  block's `scale` (drag-to-resize, default 1) rides on the font size, so the whole
  *  equation — glyphs, fractions, spacing — grows/shrinks uniformly and its measured
  *  box tracks the resize with no extra geometry work. */
-const eqBox = (b: EquationBlock): MathBox =>
-  equationBox(b.equation, MATH_FONT_FAMILY, EQUATION_DISPLAY_PX * (b.scale ?? 1));
+const eqBox = (b: EquationBlock, width?: number): MathBox =>
+  equationBox(b.equation, MATH_FONT_FAMILY, EQUATION_DISPLAY_PX * (b.scale ?? 1), width);
 
 /** Fallback box height for a custom block whose type isn't registered (a visible
  *  placeholder is painted so a missing `registerBlockType` is obvious). */
@@ -675,13 +676,13 @@ function textExtent(p: ParaStyle, style: CharStyle, text = ""): Extent {
 }
 
 /** Word's lines are as high as this for the letters of an equation (Cambria Math). */
-const EQUATION_HEIGHT = { ascent: 1.036, descent: 0.26 };
+const EQUATION_HEIGHT = { ascent: WORD_MATH.lineAscent, descent: WORD_MATH.lineDescent };
 
 function equationExtent(p: ParaStyle, box: { ascent: number; descent: number }, size: number): Extent {
   const { ascent, descent } = EQUATION_HEIGHT;
   const cut = spacingCut(p) * size;
   return {
-    above: Math.max(box.ascent, ascent * size) - cut * ascent,
+    above: Math.max(box.ascent + WORD_MATH.leading * size, ascent * size) - cut * ascent,
     below: Math.max(box.descent, descent * size) - cut * descent,
     font: (ascent + descent) * size,
   };
@@ -798,7 +799,7 @@ function objectLine(b: ImageBlock | ShapeBlock | EquationBlock | CustomBlock, ab
   above += effectAbovePx + effectBelowPx;
   // The line of an equation is as high as one of text at least.
   const least = b.kind === "equation" ? size : 0;
-  const box = lineBoxOf(p, { above: Math.max(above, least * ascent, small ? size * (ascent + descent) : 0) - cut * ascent, below: Math.max(below, least * descent) - cut * descent, font: (ascent + descent) * size });
+  const box = lineBoxOf(p, { above: Math.max(above + least * WORD_MATH.leading, least * ascent, small ? size * (ascent + descent) : 0) - cut * ascent, below: Math.max(below, least * descent) - cut * descent, font: (ascent + descent) * size });
   const top = box.ascent - above;
   return { height: box.height, top: top + effectAbovePx, ...(box.leading ? { leading: box.leading } : {}), ...(p.lineRule === "exact" && top < 0 ? { cut: true } : {}) };
 }
@@ -1021,6 +1022,8 @@ interface RawLine {
   paragraphEnd?: boolean;
   lineBreak?: boolean;
   squeezed?: boolean;
+  /** Only a formula: see PreparedSegment.apart. */
+  centred?: boolean;
   /** Tab-stop line with absolute fragment x baked in — never bidi-reordered. */
   tabbed?: boolean;
 }
@@ -1433,7 +1436,7 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache,
     let produced = false;
 
     for (;;) {
-      const indent = first ? firstIndent : 0;
+      const indent = first && (!seg.apart || mark) ? firstIndent : 0;
       const lineMaxWidth = contentWidth - indent;
       const bl = breakNextLine(p, seg, lineMaxWidth, cursor, runStarts, runCursors, mayBeSqueezed(p));
       if (bl === null) break;
@@ -1445,6 +1448,7 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache,
         lineMaxWidth,
         ...lineBoxOf(p.style, first ? highest(bl.extent, marker) : bl.extent),
         lastOfSegment: false,
+        ...(seg.apart ? { centred: true } : {}),
       });
       cursor = bl.end;
       first = false;
@@ -1504,7 +1508,7 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache,
     const slack = rl.lineMaxWidth - rl.width;
     let startX = rl.indent;
     if (mark && rtlBase && lines.length === 0) startX -= mark.width; // the mark is on the right
-    if (align === "center") startX += slack / 2;
+    if (align === "center" || rl.centred) startX += slack / 2;
     else if (align === "right") startX += slack;
     // Justify works on the VISUAL fragment order (bidi reorder already ran), so it
     // distributes slack across the line's gaps edge-to-edge regardless of direction.
@@ -1836,7 +1840,7 @@ function layoutDocument(
       // occupy their box height (issue #217).
       measured.push({ kind: "shape", block, line: objectLine(block, block.anchor ? 0 : block.heightPx) });
     } else if (block.kind === "equation") {
-      const box = eqBox(block);
+      const box = eqBox(block, colWidth);
       measured.push({ kind: "equation", block, box, line: objectLine(block, box.ascent, box.descent) });
     } else if (block.kind === "custom") {
       measured.push({ kind: "custom", block, line: objectLine(block, measureCustom(block, colWidth)) });
@@ -1884,7 +1888,6 @@ function layoutDocument(
     };
     if (sec.pageColorHex !== undefined) p.pageColorHex = sec.pageColorHex;
     if (sec.pageBorders !== undefined) p.pageBorders = sec.pageBorders;
-    if (colSeparatorsX.length) p.columnSeparatorsX = colSeparatorsX.slice();
     return p;
   };
 
@@ -2108,8 +2111,6 @@ function layoutDocument(
     else delete page.pageColorHex;
     if (sec.pageBorders !== undefined) page.pageBorders = sec.pageBorders;
     else delete page.pageBorders;
-    if (colSeparatorsX.length) page.columnSeparatorsX = colSeparatorsX.slice();
-    else delete page.columnSeparatorsX;
     pageSections[page.index] = sec;
     pageRegions[page.index] = [regionAt(contentTop, 0)];
     noteWidth = contentWidth;
@@ -2638,8 +2639,9 @@ function layoutDocument(
 
   const placeEquation = (eqb: EquationBlock, box: MathBox, line: ObjectLine): void => {
     while (y + neededOf(line) > bottomY() && colHasContent()) newPage();
+    if (unequal) box = eqBox(eqb, colWidth);
     const align = eqb.align ?? "center";
-    const slack = colWidth - box.width;
+    const slack = Math.max(0, colWidth - box.width); // a wide one begins at the margin
     const x = colX() + (align === "center" ? slack / 2 : align === "right" ? slack : 0);
     page.blocks.push({
       blockId: eqb.id,
@@ -2787,7 +2789,7 @@ function layoutDocument(
 
       for (;;) {
         const snapshot = runCursors.slice();
-        const indent = first ? p.style.indentFirstLinePx : 0;
+        const indent = first && !seg.apart ? p.style.indentFirstLinePx : 0;
         const indents = indentOf(p) + indent + rightIndentOf(p);
         let top = y;
         let box = lineBoxAt(top);
@@ -2846,7 +2848,7 @@ function layoutDocument(
         }
         const slack = box.width - indents - bl.width;
         let startX = box.x0 - colX() + indent;
-        if (palign === "center") startX += slack / 2;
+        if (palign === "center" || seg.apart) startX += slack / 2;
         else if (palign === "right") startX += slack;
         for (const rf of bl.frags) rf.frag.x += startX;
         let frags = bl.frags;
@@ -3295,11 +3297,11 @@ function layoutDocument(
     const regions = pageRegions[pg.index]!;
     if (regions.length === 1 && regions[0]!.boxes.length === 1) continue;
     pg.regions = regions.map((r, i) => ({ sectionIndex: r.index, top: r.top, bottom: regions[i + 1]?.top ?? pg.contentBottomPx, columns: r.boxes }));
-    if (regions.length === 1) continue;
-    delete pg.columnSeparatorsX;
+    // As in Word: as long as the longest column, and none where nothing is to the right of it.
     const rules = regions.flatMap((r, i) => {
-      const bottom = lowestOf(pg.blocks, r.from, regions[i + 1]?.from);
-      return r.rules.map((x) => ({ x, top: r.top, bottom }));
+      const blocks = pg.blocks.slice(r.from, regions[i + 1]?.from);
+      const bottom = lowestOf(blocks, 0);
+      return r.rules.filter((x) => lowestOf(blocks.filter((b) => b.x > x), 0) > 0).map((x) => ({ x, top: r.top, bottom }));
     });
     if (rules.length > 0) pg.columnRules = rules;
   }
@@ -3430,7 +3432,6 @@ function layoutDocument(
       let epage = pages[pages.length - 1]!;
       const newEndnotePage = (): void => {
         epage = mkPage();
-        delete epage.columnSeparatorsX; // endnotes are a full-width single-column story
         pages.push(epage);
         pageNotes.push([]);
         pageReserved.push(0);
@@ -3439,7 +3440,6 @@ function layoutDocument(
       let bottom = epage.contentBottomPx;
       if (epage === lastTextPage && textEnds !== undefined) [ey, bottom] = [textEnds, bottom - reserved];
       else if (epage.blocks.length > 0 || pageNotes[epage.index]!.length > 0) newEndnotePage();
-      else delete epage.columnSeparatorsX; // reused last page → drop its column rules too
       let begun = false; // the separator is on the page
       spaceParagraphs(enRefs.flatMap(([id]) => ens[id]!));
       for (const [id, numText] of enRefs) {
@@ -3932,9 +3932,9 @@ function layoutBand(
       });
       y += line.height + spaceOf(b).under;
     } else if (b.kind === "equation") {
-      const box = eqBox(b);
+      const box = eqBox(b, width);
       const align = b.align ?? "center";
-      const slack = width - box.width;
+      const slack = Math.max(0, width - box.width);
       const x = originX + (align === "center" ? slack / 2 : align === "right" ? slack : 0);
       const line = objectLine(b, box.ascent, box.descent);
       y += spaceOf(b).over;
@@ -4614,7 +4614,7 @@ function measureTable(
         const line = cellObjectLine(b, innerWidth, scale);
         h += spaceOf(b).over + line.height + spaceOf(b).under;
         if (b.kind === "equation") {
-          const box = eqBox(b);
+          const box = eqBox(b, innerWidth);
           return { kind: "equation", block: b, box, width: box.width, height: box.ascent + box.descent, line };
         }
         if (b.kind === "custom") return { kind: "custom", block: b, width: innerWidth, height: measureCustom(b, innerWidth), line };
@@ -5181,7 +5181,7 @@ function placeTable(
           }
         } else if (it.kind === "equation") {
           const align = it.block.align ?? "center";
-          const slack = innerWidth - it.width;
+          const slack = Math.max(0, innerWidth - it.width);
           const ix = cx + mgn.left + (align === "center" ? slack / 2 : align === "right" ? slack : 0);
           py += over;
           blocks.push({

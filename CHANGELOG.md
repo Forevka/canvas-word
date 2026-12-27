@@ -203,8 +203,17 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   look: one that you make here has 16.5 pt and had that of the text in Word, also after you had resized it. From a file it is read
   where Word looks, and without a size an equation is as large as the text of its paragraph; it always had 16.5 pt. Those in a file saved by an earlier
   version are now as large here as they were in Word all the time, but one that was resized keeps its size.
+- **Formulas typed in Word look here as there.** Word keeps what is typed in one go together, such as "2a+b", and its letters stood upright here,
+  without space around the signs. A fraction in one line has its stroke, and normal text in a formula stays that when saved.
+- **Formulas take as much room as in Word**, so that lines and pages with them end where Word's do: letters, fractions, roots, sums, integrals,
+  brackets, braces, matrices and the space between them have Word's size and place. A formula with nothing beside it on its line is large and
+  in the middle, also when it is in the text of a paragraph. The numbers of equations written with `#` in Word stand at the margin. A new
+  equation is as large as the text at the caret. Functions such as sin, and limits of a sum or an integral that stand where they usually
+  don't, stay so in a `.docx`.
 - **A page number in a list of figures, or a date, keeps its look when Word updates it.** It took that of the default style. Lines with
   fields in text smaller than usual, as in tables of contents, were also higher in Word than here.
+- **A line between columns is as long as the longest column**, and there is none beside an empty one, as in Word. It went down to the end of
+  the page.
 - **Footnotes and endnotes stand where Word puts them**, so pages with notes can hold other lines than before. The number is raised, right in
   front of the text, without an indent. A footnote that doesn't fit below its number goes on at the bottom of the next page, at least two
   lines on both; before, the text with its number moved. Above the notes is one line of the default style. On a page with footnotes

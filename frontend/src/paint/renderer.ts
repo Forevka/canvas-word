@@ -977,17 +977,6 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     for (const block of page.struck ?? []) paintStruck(ctx, block, page.index);
 
     // 3a. column separator rules (w:cols/@w:sep) — thin vertical lines in gaps.
-    if (page.columnSeparatorsX) {
-      ctx.strokeStyle = theme.columnSeparator;
-      ctx.lineWidth = 1;
-      for (const x of page.columnSeparatorsX) {
-        const sx = Math.round(x) + 0.5;
-        ctx.beginPath();
-        ctx.moveTo(sx, page.contentTopPx);
-        ctx.lineTo(sx, page.contentBottomPx);
-        ctx.stroke();
-      }
-    }
     for (const rule of page.columnRules ?? []) {
       ctx.strokeStyle = theme.columnSeparator;
       ctx.lineWidth = 1;

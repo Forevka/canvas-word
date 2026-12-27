@@ -308,9 +308,7 @@ export interface Page {
   watermark?: PlacedWatermark;
   /** The page's parts, top to bottom. Present when it has columns or more than one section. */
   regions?: PageRegion[];
-  /** X positions (page coords) of column separator lines; absent = none. */
-  columnSeparatorsX?: number[];
-  /** Separator lines of a page with several parts, each as tall as its columns. */
+  /** Separator lines, each as tall as its columns; absent = none. */
   columnRules?: { x: number; top: number; bottom: number }[];
   /** Footnote separator rule (present only on pages carrying notes). */
   footnoteRuleY?: number;

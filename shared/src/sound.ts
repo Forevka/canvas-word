@@ -195,7 +195,7 @@ const mathNodes: Rule<MathNode> = either<MathNode>("type", {
   radical: shape<Math_<"radical">>({ type: word, radicand: mathNode, index: mathNode }, { type: always("radical"), radicand: noNode }),
   fenced: shape<Math_<"fenced">>({ type: word, open: text, close: text, separators: text, child: mathNode }, { type: always("fenced"), open: none, close: none, child: noNode }),
   limit: shape<Math_<"limit">>({ type: word, base: mathNode, under: mathNode, over: mathNode, accent: flag, accentUnder: flag }, { type: always("limit"), base: noNode }),
-  nary: shape<Math_<"nary">>({ type: word, op: text, sub: mathNode, sup: mathNode, body: mathNode, hideOp: flag }, { type: always("nary"), op: none, body: noNode }),
+  nary: shape<Math_<"nary">>({ type: word, op: text, sub: mathNode, sup: mathNode, body: mathNode, hideOp: flag, around: flag }, { type: always("nary"), op: none, body: noNode }),
   matrix: shape<Math_<"matrix">>({ type: word, rows: list(nodes), colAlign: list(word), equations: word }, { type: always("matrix"), rows: always([]) }),
   phantom: shape<Math_<"phantom">>({ type: word, child: mathNode }, { type: always("phantom"), child: noNode }),
   unknown: shape<Math_<"unknown">>({ type: word, omml: text, mathml: text }, { type: always("unknown") }),

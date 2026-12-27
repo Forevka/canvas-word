@@ -452,7 +452,12 @@ function drawMathBoxPdf(ctx: PaintCtx, box: MathBox, originX: number, baselineY:
   const { doc } = ctx;
   const family = firstFamily(MATH_FONT_FAMILY);
   for (const r of box.rules) doc.rect(originX + r.x, baselineY + r.y, r.w, r.h).fill(color);
-  for (const g of box.glyphs) drawText(ctx, g.text, family, g, g.sizePx, color, originX + g.x, baselineY + g.y);
+  for (const g of box.glyphs) {
+    const [x, y] = [originX + g.x, baselineY + g.y];
+    if (g.stretch !== undefined) doc.save().scale(g.stretch, 1, { origin: [x, y] });
+    drawText(ctx, g.text, family, g, g.sizePx, color, x, y);
+    if (g.stretch !== undefined) doc.restore();
+  }
 }
 
 function paintLine(ctx: PaintCtx, block: PlacedBlock, line: LineBox, baselineY: number): void {

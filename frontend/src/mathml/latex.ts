@@ -54,7 +54,7 @@ export const BIG: Record<string, string> = {
 };
 
 // Function names — multi-letter identifiers, rendered upright.
-const FUNCS = new Set([
+export const FUNCS = new Set([
   "sin", "cos", "tan", "cot", "sec", "csc", "sinh", "cosh", "tanh", "coth",
   "arcsin", "arccos", "arctan", "log", "ln", "lg", "exp", "lim", "limsup",
   "liminf", "max", "min", "sup", "inf", "det", "gcd", "deg", "dim", "ker",
@@ -213,6 +213,9 @@ function tokenize(src: string): Tok[] {
   return out;
 }
 
+const isFunction = (n: MathNode): boolean =>
+  n.type === "script" ? isFunction(n.base) : n.type === "ident" && n.variant === "normal" && (n.text === "lim" || FUNCS.has(n.text));
+
 // ── Parser ───────────────────────────────────────────────────────────────────
 
 class Parser {
@@ -239,7 +242,8 @@ class Parser {
       const node = this.parseAtom();
       if (node) out.push(node);
     }
-    return out;
+    // \sin x: what stands between the two says that the one is a function of the other.
+    return out.flatMap((n, i) => (isFunction(n) && out[i + 1] && out[i + 1]!.type !== "op" ? [n, { type: "op" as const, text: "\u2061" }] : [n]));
   }
 
   private applyScript(out: MathNode[], kind: "^" | "_"): void {
