@@ -10,7 +10,7 @@ import {
   applyEdit, applyOp, applyStylePatchToRuns, blockById, byParagraph, containerOf, insertRunsInRuns, isFormField, isPageLayout, isParagraphLook, locateParagraph, newestFirst, paragraphAt, rangesOf, rebaseReview, replaceParagraphAt, sliceRuns, soundDocument, soundReview, statesBefore, structuralRejectOps, textOfRuns, userDisplayName, struckText,
   type Block, type BookmarkRange, type CharStyle, type CommentThread, type DocPosition, type Document, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type Suggestion, type TableRow, type UserInfo, type StruckText,
 } from "@cw/shared";
-import { CONTROL_OPENED } from "../../export/docx/documentXml";
+import { CONTROL_OPENED, textControlAt } from "../../export/docx/documentXml";
 import { runExport as exportPlain, type CjkExportConfig } from "../../export/pipeline";
 import type { ExportFormat, ExportResult, ExportWarning, ImageBytes } from "../../export/types";
 import type { CustomFontPayload } from "../../fonts/customRegistry";
@@ -576,10 +576,11 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
     before ??= doc;
     before = applyOp(before, { type: "setRuns", blockId: id, runs: applyStylePatchToRuns(blockById(before, id)!.runs, from, to, look) }).doc;
   }
+  const controls = Object.fromEntries(Object.entries(doc.sdts ?? {}).filter(([, props]) => !isFormField(props)));
   for (const thread of review.threads) {
     if (thread.comments.length === 0) continue;
     const [first, last] = [paragraphs.get(thread.anchor.start.blockId), paragraphs.get(thread.anchor.end.blockId)];
-    if ((first && inControl(first)) || (last && inControl(last))) warn("comments-in-controls", "Comments in paragraphs with content controls are attached to the whole paragraph.");
+    if ((first && textControlAt(first.runs, thread.anchor.start.offset, controls)) || (last && textControlAt(last.runs, thread.anchor.end.offset, controls))) warn("comments-in-controls", "Comments on a part of a content control that holds only text are attached to all of it.");
     if (first && last) put({ kind: "comment", author: thread.comments[0]!.author, at: 0, thread }, thread.anchor.start, thread.anchor.end);
     else warn("comments-outside-body", "Word has no comments in headers, footers and notes, so those were left out.");
   }
@@ -589,7 +590,8 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
 
 // ---- 3. from bookmarks to Word's markup -----------------------------------------------------
 
-const RUN_TEXT: Record<string, (n: XmlEl) => number> = { "w:t": (n) => n.children.join("").length, "w:tab": () => 1, "w:br": () => 1, "w:sym": () => 1, "w:footnoteReference": () => 1, "w:endnoteReference": () => 1 };
+const lengthOfNote = (n: XmlEl): number => (attrOf(n, "w:customMarkFollows") ? 0 : 1); // the mark is text
+const RUN_TEXT: Record<string, (n: XmlEl) => number> = { "w:t": (n) => n.children.join("").length, "w:tab": () => 1, "w:br": () => 1, "w:sym": () => 1, "w:footnoteReference": lengthOfNote, "w:endnoteReference": lengthOfNote };
 const lengthOfRun = (r: XmlEl): number => elsOf(r).reduce((n, c) => n + (RUN_TEXT[c.tagName]?.(c) ?? 0), 0);
 
 function rewrite(bytes: Uint8Array, before: Uint8Array | undefined, marks: Mark[], prefix: string, warn: Warn): Uint8Array {

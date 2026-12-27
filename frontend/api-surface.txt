@@ -572,6 +572,7 @@
 ./builder interface CaptionOptions.above?
 ./builder interface CaptionOptions.bookmark?
 ./builder interface CaptionOptions.chapterLevel?
+./builder interface CaptionOptions.placeholder?
 ./builder type CellContent
 ./builder type CellOptions
 ./builder interface CellSpec
@@ -617,6 +618,7 @@
 ./builder interface CharStyle.letterSpacingPx?
 ./builder interface CharStyle.link?
 ./builder interface CharStyle.noProof?
+./builder interface CharStyle.noteMark?
 ./builder interface CharStyle.outline?
 ./builder interface CharStyle.positionPx?
 ./builder interface CharStyle.rtl?
@@ -924,6 +926,7 @@
 ./builder interface SdtProps.lockContent?
 ./builder interface SdtProps.lockControl?
 ./builder interface SdtProps.placeholder?
+./builder interface SdtProps.prompt?
 ./builder interface SdtProps.tag?
 ./builder interface SdtProps.type
 ./builder type SdtType
@@ -1173,6 +1176,7 @@
 ./query interface CharStyle.letterSpacingPx?
 ./query interface CharStyle.link?
 ./query interface CharStyle.noProof?
+./query interface CharStyle.noteMark?
 ./query interface CharStyle.outline?
 ./query interface CharStyle.positionPx?
 ./query interface CharStyle.rtl?
@@ -1430,6 +1434,7 @@
 ./query interface SdtProps.lockContent?
 ./query interface SdtProps.lockControl?
 ./query interface SdtProps.placeholder?
+./query interface SdtProps.prompt?
 ./query interface SdtProps.tag?
 ./query interface SdtProps.type
 ./query type SdtType

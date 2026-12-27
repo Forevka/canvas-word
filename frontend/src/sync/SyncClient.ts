@@ -33,6 +33,8 @@ import {
   applyReviewOp,
   currentSiteId,
   freshId,
+  insertedBy,
+  mappersOf,
   mapReviewAnchorsAll,
   mappersOn,
   isCollapsedAnchor,
@@ -43,6 +45,7 @@ import {
   WS_CLOSE,
   WS_MSG,
   type Change,
+  type DocPosition,
   type DocSelection,
   type Document,
   type MapPosition,
@@ -54,6 +57,7 @@ import {
   soundReviewOp,
 } from "@cw/shared";
 import type { ReviewOpEnvelope } from "../index";
+import { endPast, type PeerSelection } from "./caret";
 import { rightsIn, type DocumentRights, type DocumentRole } from "./collab";
 import { opsOf, pastOthers, placeEdits, undoing, type Edit } from "./edits";
 import { lostText, takesParagraphs } from "./lostText";
@@ -63,13 +67,13 @@ export interface SyncEditor {
   getDocument(): Document;
   /** Show `next`, which differs by a collaborator's change. `via` is that change in
    *  terms of the current document, for moving carets and anchors along. */
-  applyRemote(next: Document, via: Op[]): void;
+  applyRemote(next: Document, via: Op[], ownEnd?: DocPosition | null, by?: string): void;
   /** Replace the review overlay with the server's. */
   seedReview(layer: ReviewLayer): void;
   /** Apply a review op (suggestion/comment) from a collaborator. */
   applyRemoteReviewOp(op: ReviewOp): void;
   /** Upsert a peer's caret (the editor rebases it through edits + renders it). */
-  setPeerPresence(siteId: string, user: UserInfo | undefined, selection: DocSelection | null): void;
+  setPeerPresence(siteId: string, user: UserInfo | undefined, selection: PeerSelection | null): void;
   /** Remove a peer's caret (they left). */
   removePeer(siteId: string): void;
 }
@@ -156,8 +160,8 @@ interface ServerMsg {
   review?: ReviewOpEnvelope;
   siteId?: string;
   user?: UserInfo;
-  selection?: DocSelection | null;
-  entries?: Array<{ siteId: string; user?: UserInfo; selection?: DocSelection | null }>;
+  selection?: PeerSelection | null;
+  entries?: Array<{ siteId: string; user?: UserInfo; selection?: PeerSelection | null }>;
   role?: DocumentRole;
   history?: boolean;
   comments?: boolean;
@@ -222,6 +226,8 @@ export class SyncClient {
   private inflight: { id: string; edits: Edit[]; sentOn?: WebSocket } | null = null;
   private buffer: Edit[] = [];
   private lastEdit = 0;
+  /** What we typed last, in the document as it is shown: text put right behind it continues it. */
+  private typed: { start: DocPosition; end: DocPosition } | null = null;
   /** How many edits may be sent as one change: fewer after one with several was refused. */
   private together = Infinity;
   private readonly opts: SyncClientOptions;
@@ -412,6 +418,7 @@ export class SyncClient {
       case WS_MSG.Ready:
         this.confirmsReview = true;
         this.serverProtocol = msg.protocol ?? 1;
+        if (this.serverProtocol < 2) this.continueNothing();
         if (msg.maxMessage) this.maxMessage = msg.maxMessage;
         if (msg.role) this.opts.onRole?.(msg.role, rightsIn(msg));
         this.scheduleRenewal(msg.expiresAt);
@@ -740,7 +747,7 @@ export class SyncClient {
     if (this.inflight) this.inflight.edits = placed;
     this.buffer = placeEdits(applyOps(this.confirmed, opsOf(placed)), buffer).filter((e) => e.ops.length > 0);
     if (this.buffer.length === 0) this.bufferGone();
-    this.show(via);
+    this.show(via, change.siteId);
     this.shareConfirmed();
     this.opts.onRemote?.(change);
     const lost = mine && lostText(saved, mine, undoing(saved, pending), via, applyOps(this.confirmed, this.pendingOps()));
@@ -802,8 +809,10 @@ export class SyncClient {
     return [...opsOf(this.inflight?.edits), ...opsOf(this.buffer)];
   }
 
-  private show(via: Op[]): void {
-    this.opts.editor.applyRemote(applyOps(this.confirmed, this.pendingOps()), via);
+  private show(via: Op[], by?: string): void {
+    const ownEnd = this.typed?.end ?? null;
+    this.typedPast(via);
+    this.opts.editor.applyRemote(applyOps(this.confirmed, this.pendingOps()), via, ownEnd, by);
   }
 
   /** With nothing pending the visible document is the confirmed one; use the same
@@ -817,12 +826,49 @@ export class SyncClient {
   /** Feed local edits (the editor's recorded ops) into the sync pipeline. */
   localEdit(ops: Op[]): void {
     if (ops.length === 0) return;
+    ops = ops.map((op) => this.continuing(op));
     // A comment waiting on the buffer will be sent after all of it.
     const next = this.moveAnchors("buffer", null, ops);
-    this.buffer.push({ no: ++this.lastEdit, ops: [...ops] });
+    this.buffer.push({ no: ++this.lastEdit, ops });
     this.keepLatest(next);
     this.flush();
     this.notify();
+  }
+
+  /** `op`, saying so if it continues what we typed. A server of version 1 would order it otherwise. */
+  private continuing(op: Op): Op {
+    const put = insertedBy(op);
+    if (!put || put.length === 0) {
+      this.typedPast([op]);
+      return op;
+    }
+    const { at, length } = put;
+    const before = this.typed?.end.blockId === at.blockId && this.typed.end.offset === at.offset ? this.typed : null;
+    this.typed = { start: before?.start ?? at, end: { ...at, offset: at.offset + length } };
+    return before && this.serverProtocol > 1 ? ({ ...op, continues: true } as Op) : op;
+  }
+
+  /** A server of version 1 has come back meanwhile: what waits is ordered as it does that, or a deletion
+   *  of ours would take what somebody else put there. */
+  private continueNothing(): void {
+    for (const e of [...(this.inflight?.edits ?? []), ...this.buffer]) {
+      e.ops = e.ops.map((op) => {
+        if ((op.type !== "insertText" && op.type !== "insertRuns") || !op.continues) return op;
+        const { continues: _, ...rest } = op;
+        return rest;
+      });
+    }
+  }
+
+  /** Our text goes along with other edits. */
+  private typedPast(ops: readonly Op[]): void {
+    for (const op of ops) {
+      if (!this.typed) return;
+      const [mapPosition] = mappersOf([op]);
+      const [start, end] = [mapPosition!(this.typed.start), endPast(this.typed.end, op, mapPosition!)];
+      const from = start.blockId === end.blockId ? start.offset : 0; // it was divided
+      this.typed = op.type !== "setDocument" && from < end.offset ? { start: { ...end, offset: from }, end } : null;
+    }
   }
 
   private get canSend(): boolean {
@@ -884,7 +930,9 @@ export class SyncClient {
     if (this.presenceTimer) return;
     this.presenceTimer = setTimeout(() => {
       this.presenceTimer = null;
-      this.sendMsg({ type: WS_MSG.Presence, siteId: currentSiteId(), user: this.opts.user, selection: this.lastSelection });
+      const ahead = this.inflight || this.buffer.length > 0;
+      const selection = this.lastSelection && ahead ? { ...this.lastSelection, ahead: true } : this.lastSelection;
+      this.sendMsg({ type: WS_MSG.Presence, siteId: currentSiteId(), user: this.opts.user, selection });
     }, PRESENCE_THROTTLE_MS);
   }
 
@@ -1011,7 +1059,7 @@ export class SyncClient {
 
   // ---- presence ---------------------------------------------------------------
 
-  private applyPeer(siteId: string, user: UserInfo | undefined, selection: DocSelection | null): void {
+  private applyPeer(siteId: string, user: UserInfo | undefined, selection: PeerSelection | null): void {
     if (siteId === currentSiteId()) return; // never show our own caret
     const isNew = !this.peers.has(siteId);
     this.peers.set(siteId, user);

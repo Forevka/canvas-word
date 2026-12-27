@@ -4,7 +4,7 @@
 
 import { fontSchemeId } from "../../import/docx/theme";
 import { strToU8, zipSync, type Zippable } from "fflate";
-import { deriveCitations, fullPageToken, isCaptionStyle, partMarks, resolveReferences, soundDocument, textOfRuns, withPageNumbers, type Block, type Document, type StruckText, noteFromFile, actsOnOpening, parseFieldInstruction } from "@cw/shared";
+import { deriveCitations, fullPageToken, isCaptionStyle, partMarks, resolveReferences, soundDocument, textOfRuns, withPageNumbers, type Block, type Document, type StruckText, noteFromFile, actsOnOpening, parseFieldInstruction, bodyParagraphs, isCounted, noteRefsIn, withOneReference } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
 import { soundWatermark, watermarkSize } from "../../layout/watermark";
@@ -39,7 +39,7 @@ export function writeDocx(
 ): ExportResult {
   // What captions, cross-references and lists read now becomes the result of their fields.
   const pageOf = pagesInWord(soundDocument(model), tocPages);
-  const doc = withPageNumbers(resolveReferences(partMarks(model), struck).doc, pageOf);
+  const doc = withPageNumbers(withOneReference(resolveReferences(partMarks(model), struck).doc), pageOf);
   setAutoIgnored(doc.sumParagraphSpacing === true);
   const warnings = new WarningSink();
   const parts: Record<string, string | Uint8Array> = {};
@@ -163,6 +163,7 @@ export function writeDocx(
     citing,
     ensureTocBookmark,
     noteIds: noteNumbers(doc.footnotes, doc.endnotes),
+    ownMarks: new Set((["footnoteRef", "endnoteRef"] as const).flatMap((key) => noteRefsIn(bodyParagraphs(doc), key).filter((r) => !isCounted(r)).map((r) => r.id))),
     parts: carriedParts,
     mode,
     kerned,
@@ -260,7 +261,7 @@ export function writeDocx(
     const notes = doc[kind];
     if (!notes || Object.keys(notes).length === 0) continue;
     const [rels, media] = [new RelManager(), new MediaManager(images, place)];
-    parts[`word/${kind}.xml`] = notesXml(notes, { ...bodyCtx, rels, media });
+    parts[`word/${kind}.xml`] = notesXml(notes, { ...bodyCtx, rels, media, inNote: true });
     writeReferences(`${kind}.xml`, rels, media);
     overrides.push([`/word/${kind}.xml`, CT[kind]]);
     bodyRels.add(REL[kind], `${kind}.xml`);

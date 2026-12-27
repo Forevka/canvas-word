@@ -14,7 +14,7 @@ import {
 import type { Block, CellBorder, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, ObjectSpacing, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
 import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, resolveSections, sameSheet, sliceRuns, turnedBox } from "@cw/shared";
-import { displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type DisplayDocument, type References, type ShownRange, type StruckText, noteFromFile, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, resolveStyle, textOfRuns, makesRoom, verticalRowHeights, withTableLines } from "@cw/shared";
+import { displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type DisplayDocument, type References, type ShownRange, type StruckText, noteFromFile, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, resolveStyle, textOfRuns, makesRoom, verticalRowHeights, withTableLines, numberedParagraph } from "@cw/shared";
 import { pagedBands, type PagedBands } from "./pageReferences";
 import { placeLists } from "./derivedText";
 // Section resolution moved to the shared model core; re-export so existing
@@ -704,7 +704,8 @@ function markerExtent(p: Paragraph): Extent {
 }
 
 /** The number of a footnote or an endnote. As in Word it is raised, and the note's first line goes on right after it, and
- *  after a space if the note was made here. The text of one from a file has its own, if there is any. */
+ *  after a space if the note was made here. The text of one from a file has its own, if there is any. A note with a
+ *  mark of its own has no number: `text` is "". */
 interface NoteMark {
   text: string;
   style: CharStyle;
@@ -716,13 +717,24 @@ function noteMark(text: string, p: Paragraph, id: string): NoteMark {
   const { fontFamily, fontSizePx, color, kerningMinPx } = p.runs[0]?.style ?? DEFAULT_CHAR_STYLE;
   const own: CharStyle = { fontFamily, fontSizePx, color, bold: false, italic: false, underline: false, strikethrough: false, ...(kerningMinPx === undefined ? {} : { kerningMinPx }) };
   const style: CharStyle = { ...own, verticalAlign: "super" };
-  const space = noteFromFile(id) || /^\s/.test(textOfRuns(p.runs)) ? 0 : measureTextWidth(" ", charStyleToFont(own));
+  const space = !text || noteFromFile(id) || p.runs.some((r) => r.style.noteMark) || /^\s/.test(textOfRuns(p.runs)) ? 0 : measureTextWidth(" ", charStyleToFont(own));
   return { text, style, width: measureTextWidth(text, charStyleToFont(style)) + space };
+}
+
+/** What stands before a note's number, such as a bracket, on the note's first line. Nothing if it
+ *  has a tab in it or goes on on the next line: then the number comes first. */
+function beforeNumber(p: Paragraph, line: readonly InlineFragment[]): InlineFragment[] {
+  const before = p.runs.filter((r) => r.style.noteMark && r.text !== "");
+  if (before.length === 0 || before.some((r) => /[\t\v]/.test(r.text))) return [];
+  const those = line.filter((f) => f.style.noteMark);
+  return those.length < line.length || p.runs.every((r) => r.style.noteMark || r.text === "") ? those : [];
 }
 
 /** Where it stands: before the first letter, or after it in text from right to left. If a tab
  *  comes between them, where the line begins. */
 function noteMarkX(mark: NoteMark, x: number, line: LineBox | undefined, p: Paragraph, width: number): number {
+  const before = beforeNumber(p, line?.fragments ?? []);
+  if (before.length > 0) return x + (baseLevelFor(p.style.direction) === 1 ? Math.min(...before.map((f) => f.x)) - mark.width : Math.max(...before.map((f) => f.x + f.width)));
   const at = textOfRuns(p.runs).startsWith("\t") ? [] : (line?.fragments ?? []);
   if (baseLevelFor(p.style.direction) === 1) return x + (at.length > 0 ? Math.max(...at.map((f) => f.x + f.width)) + mark.width : width) - measureTextWidth(mark.text, charStyleToFont(mark.style));
   return x + (at.length > 0 ? Math.min(...at.map((f) => f.x)) - mark.width : p.style.indentFirstLinePx);
@@ -1500,6 +1512,8 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache,
     // distributes slack across the line's gaps edge-to-edge regardless of direction.
     else if (align === "justify" && (rl.squeezed || !rl.lastOfSegment)) justifyLine(rl.frags, slack, rl.squeezed);
     for (const rf of rl.frags) rf.frag.x += startX;
+    // The room for the number is where the line begins.
+    if (mark && lines.length === 0) for (const f of beforeNumber(p, rl.frags.map((rf) => rf.frag))) f.x += rtlBase ? mark.width : -mark.width;
     const box: LineBox = { y, height: rl.height, ascent: rl.ascent, fragments: rl.frags.map((rf) => rf.frag) };
     if (rl.leading !== undefined) box.leading = rl.leading;
     if (rl.emptyOffset !== undefined) box.emptyOffset = rl.emptyOffset;
@@ -1948,17 +1962,20 @@ function layoutDocument(
   interface NoteMeasure {
     paras: { p: Paragraph; lines: LineBox[] }[];
     mark: NoteMark;
+    /** The one that the number is in. */
+    numbered: Paragraph;
   }
   const noteMeasure = (id: string, numText: string, width = noteWidth): NoteMeasure | null => {
     const paras = fns[id];
     if (!paras || paras.length === 0) return null;
-    const mark = getLines.noteMark(numText, paras[0]!, id);
+    const numbered = numberedParagraph(paras);
+    const mark = getLines.noteMark(numText, paras[numbered]!, id);
     spaceParagraphs(paras);
     const out = paras.map((p, i) => {
-      const lines = getLines(p, noteWidthOf(p, width), i === 0 ? mark : undefined);
+      const lines = getLines(p, noteWidthOf(p, width), i === numbered ? mark : undefined);
       return { p, lines };
     });
-    return { paras: out, mark };
+    return { paras: out, mark, numbered: paras[numbered]! };
   };
   /** Its lines from `from` up to `to`, by paragraph. */
   const linesOfPart = (m: NoteMeasure, from: number, to: number): { p: Paragraph; lines: LineBox[]; first: number; over: number; under: number }[] => {
@@ -2011,7 +2028,7 @@ function layoutDocument(
   /** Add a fragment's note to `out`, unless it is placed already: [refId, markerText] */
   const addRef = (out: [string, string][], f: InlineFragment): void => {
     const id = f.style.footnoteRef;
-    if (id && fns[id] && !placedNotes.has(id) && !out.some(([o]) => o === id)) out.push([id, f.text]);
+    if (id && fns[id] && !placedNotes.has(id) && !out.some(([o]) => o === id)) out.push([id, f.style.noteMark ? "" : f.text]);
   };
   /** New (unplaced) refs inside lines[i..i+take): [refId, markerText][] */
   const refsInLines = (lines: LineBox[], i: number, take: number): [string, string][] => {
@@ -3367,7 +3384,7 @@ function layoutDocument(
           firstLineIndex: np.first,
           lines: np.lines.map((l) => ({ ...l, y: l.y - np.lines[0]!.y })),
         };
-        if (from === 0 && np.p === m.paras[0]!.p) placed.marker = { text: m.mark.text, style: m.mark.style, x: noteMarkX(m.mark, placed.x, np.lines[0], np.p, noteWidthOf(np.p, width)) };
+        if (m.mark.text && np.first === 0 && np.p === m.numbered) placed.marker = { text: m.mark.text, style: m.mark.style, x: noteMarkX(m.mark, placed.x, np.lines[0], np.p, noteWidthOf(np.p, width)) };
         decorate(
           placed,
           np.p,
@@ -3396,9 +3413,9 @@ function layoutDocument(
         if (b.kind === "paragraph") {
           for (const r of b.runs) {
             const id = r.style.endnoteRef;
-            if (id && ens[id] && !seenEn.has(id)) {
+            if (id && ens[id]?.length && !seenEn.has(id)) {
               seenEn.add(id);
-              enRefs.push([id, r.text]);
+              enRefs.push([id, r.style.noteMark ? "" : r.text]);
             }
           }
         } else if (b.kind === "table") {
@@ -3428,9 +3445,10 @@ function layoutDocument(
       let begun = false; // the separator is on the page
       spaceParagraphs(enRefs.flatMap(([id]) => ens[id]!));
       for (const [id, numText] of enRefs) {
-        const mark = getLines.noteMark(numText, ens[id]![0]!, id);
+        const numbered = ens[id]![numberedParagraph(ens[id]!)]!;
+        const mark = getLines.noteMark(numText, numbered, id);
         for (const p of ens[id]!) {
-          const first = p === ens[id]![0];
+          const first = p === numbered;
           const lines = getLines(p, noteWidthOf(p), first ? mark : undefined);
           for (let i = 0; i < lines.length; ) {
             const over = i === 0 ? spaceOf(p).over : 0;
@@ -3454,7 +3472,7 @@ function layoutDocument(
               firstLineIndex: i,
               lines: some.map((l) => ({ ...l, y: l.y - some[0]!.y })),
             };
-            if (first && i === 0) placed.marker = { text: mark.text, style: mark.style, x: noteMarkX(mark, placed.x, lines[0], p, noteWidthOf(p)) };
+            if (first && i === 0 && mark.text) placed.marker = { text: mark.text, style: mark.style, x: noteMarkX(mark, placed.x, lines[0], p, noteWidthOf(p)) };
             decorate(placed, p, noteWidthOf(p), totalHeight(some));
             epage.blocks.push(placed);
             ey = top + totalHeight(some);
@@ -3985,6 +4003,8 @@ function cutCell(cell: PlacedTableCell, limit: number): PlacedTableCell {
  *  its text body (lIns/rIns 91440 EMU, tIns/bIns 45720 EMU, ÷ 9525 EMU/px). */
 const SHAPE_TEXT_INSET_X = 9.6;
 const SHAPE_TEXT_INSET_Y = 4.8;
+/** Word's largest page, in px. */
+const MAX_INSET = 2112;
 
 /** The bottom of the last PAINTED content in a laid-out band (shape text sub-flow):
  *  the deepest line/object bottom, in the band's local frame. Unlike the band's
@@ -4034,27 +4054,32 @@ function placedShapeOf(sb: ShapeBlock, width = sb.widthPx, height = sb.heightPx)
   if (sb.rotation) shape.rotation = sb.rotation;
   // Text box body (editable for a top-level shape, read-only when cell-nested,
   // #235): lay the paragraphs out as a fixed-width sub-flow inside the box (minus
-  // the bodyPr insets), reusing the band/cell sub-flow layout, then vertically
-  // center them (wps:bodyPr anchor="ctr", which the export emits). Coords stay LOCAL
+  // its insets), reusing the band/cell sub-flow layout, then place them as its anchor
+  // says; without one they are centered, as the export says of such a box. Coords stay LOCAL
   // to the shape box; painters translate into place. When the text is taller than
   // the box it's hard-clipped — flag `overflow` so the canvas painter can show an
   // indicator (F3), since there's no shrink-to-fit / auto-grow.
   if (sb.text && sb.text.blocks.length > 0) {
-    const innerW = Math.max(1, width - 2 * SHAPE_TEXT_INSET_X);
+    const { insetsPx, anchor = "ctr" } = sb.text;
+    const inset = (v: number | undefined, usual: number): number => (v !== undefined && Number.isFinite(v) ? Math.max(-MAX_INSET, Math.min(MAX_INSET, v)) : usual);
+    const left = inset(insetsPx?.left, SHAPE_TEXT_INSET_X);
+    const top = inset(insetsPx?.top, SHAPE_TEXT_INSET_Y);
+    const bottom = inset(insetsPx?.bottom, SHAPE_TEXT_INSET_Y);
+    const innerW = Math.max(1, width - left - inset(insetsPx?.right, SHAPE_TEXT_INSET_X));
     const { placed, height: textH, anchors } = layoutBand(sb.text.blocks, innerW, 0, PROBE_PAGE, 1, new PrepareCache(), true);
     for (const [b, a] of anchors) {
       b.x += a.offsetXPx;
       b.y += a.offsetYPx;
     }
-    const avail = height - 2 * SHAPE_TEXT_INSET_Y;
-    const offsetY = SHAPE_TEXT_INSET_Y + Math.max(0, (avail - textH) / 2);
+    const spare = Math.max(0, height - top - bottom - textH);
+    const offsetY = top + (anchor === "ctr" ? spare / 2 : anchor === "b" ? spare : 0);
     // Overflow = the PAINTED text is clipped by the box (painters clip to the full box,
     // [0, height]). Measure the last painted line's bottom — not `textH`, which also
     // counts trailing paragraph spacing that paints nothing — so a box whose glyphs fit
     // (but whose text height, incl. that spacing, exceeds the box) shows no false
     // indicator. The epsilon absorbs float noise at the edge.
     const clipped = offsetY + bandContentBottom(placed) > height + 0.5;
-    shape.text = { blocks: placed, offsetX: SHAPE_TEXT_INSET_X, offsetY, ...(clipped ? { overflow: true } : {}) };
+    shape.text = { blocks: placed, offsetX: left, offsetY, ...(clipped ? { overflow: true } : {}) };
   }
   return shape;
 }
