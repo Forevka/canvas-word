@@ -50,6 +50,13 @@ describe("no answer", () => {
     expect(Date.now() - start).toBeGreaterThan(limits.document);
   });
 
+  it("from a server that isn't there is told in plain words, and so is one that only fails", async () => {
+    answer = (res) => res.writeHead(502, { "content-type": "text/html" }).end("<h1>Bad Gateway</h1>");
+    await expect(new Backend(url, undefined, limits).request("d", "/x")).rejects.toThrow("the server has a problem (502)");
+    answer = (res) => res.destroy();
+    await expect(new Backend(url, undefined, limits).request("d", "/x")).rejects.toThrow("the server can't be reached");
+  });
+
   it("of getAuthToken fails, and the next request asks for a token anew", async () => {
     answer = (res) => res.end("{}");
     let asked = 0;

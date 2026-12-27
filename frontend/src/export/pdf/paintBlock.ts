@@ -11,7 +11,7 @@ import type { MathBox } from "../../layout/math/mathBox";
 import { isHuge } from "../../media/imageSize";
 import { oldPicture } from "../../media/oldPictures";
 import { checkPng } from "./png";
-import { drawnFamily, MATH_FONT_FAMILY } from "../../fonts/clones";
+import { drawnFamily, KERNED, MATH_FONT_FAMILY } from "../../fonts/clones";
 import { JOINED_SCRIPT, levelsFor, visualOrder } from "../../layout/bidi";
 import {
   cellBorderDash,
@@ -146,6 +146,8 @@ function directions(text: string, level: number): { text: string; rtl: boolean }
  *  `spaced` is the letter spacing of the run and the width that the text was laid out with. */
 function drawText(ctx: PaintCtx, text: string, family: string, s: { bold?: boolean; italic?: boolean }, sizePx: number, color: string, x: number, baselineY: number, wordSpacing = 0, level = 0, spaced?: { px: number; width: number; hang: number }): void {
   const segments = (t: string) => ctx.textSegments?.(t, family, !!s.bold, !!s.italic) ?? [{ text: t, pdfkitName: ctx.font(family, !!s.bold, !!s.italic), widthAt: () => 0 }];
+  const kerned = family.endsWith(KERNED);
+  const width = (t: string): number => segments(t).reduce((w, seg) => w + seg.widthAt(sizePx), 0);
   // Tc is added after every glyph, and a mark that no letter has ready made is a glyph of its own.
   // Such text, and joined letters as on screen, is not spaced: its spaces are, and the whole is stretched.
   const stretched = !!spaced && (JOINED_SCRIPT.test(text) || /\p{M}/u.test(text.normalize("NFC")));
@@ -158,21 +160,24 @@ function drawText(ctx: PaintCtx, text: string, family: string, s: { bold?: boole
   const segs = directions(text, level).flatMap(({ text: t, rtl }) => {
     // A font that shifts a glyph makes pdfkit place the next one itself, without the letter spacing:
     // letters of a right-to-left script are placed one at a time.
-    const own = inColors(t).flatMap((piece) => {
+    const own = inColors(t).flatMap((piece, p, pieces) => {
       const words = wordSpacing ? piece.text.match(/[^ ]* |[^ ]+/g)! : [piece.text];
       const parts = spacing && RTL_CHAR.test(t) ? words.flatMap((w) => [...graphemes.segment(w)].map((g) => g.segment)) : words;
       return parts.flatMap((part, n) => {
-        // Kerning goes on across a space, and is in the width of the space only if the next letter is there.
-        const next = !rtl && part.endsWith(" ") ? /^[\p{L}\p{N}\p{P}]\p{M}*/u.exec(parts[n + 1] ?? "")?.[0] : undefined;
-        const both = next ? segments(part + next) : [];
-        // Counted here: a face without a non-breaking space draws an ordinary one, which isn't widened.
-        return (both.at(-1)?.text === next && next ? both.slice(0, -1) : segments(part)).map((seg, i, all) => ({ ...seg, rtl, color: piece.color ?? color, spaces: i === all.length - 1 && part.endsWith(" ") ? 1 : 0 }));
+        // Kerning goes on across a space, to the letter that follows here or after a tick.
+        const next = kerned && !rtl && /[ \u00a0]$/.test(part) ? /^[\p{L}\p{N}\p{P}]\p{M}*/u.exec(parts[n + 1] ?? pieces[p + 1]?.text ?? "")?.[0] : undefined;
+        const kern = next ? width(part + next) - width(part) - width(next) : 0;
+        return segments(part).map((seg, i, all) => {
+          const last = i === all.length - 1;
+          // Counted here: a face without a non-breaking space draws an ordinary one, which isn't widened.
+          return { ...seg, rtl, color: piece.color ?? color, spaces: last && part.endsWith(" ") ? 1 : 0, kern: last ? kern : 0 };
+        });
       });
     });
     return rtl ? own.reverse() : own;
   });
   if (stretched) {
-    const laid = segs.reduce((w, seg) => w + seg.widthAt(sizePx) + seg.spaces * wordSpacing, 0);
+    const laid = segs.reduce((w, seg) => w + seg.widthAt(sizePx) + seg.kern + seg.spaces * wordSpacing, 0);
     ctx.doc.save().scale(spaced!.width / (laid || spaced!.width), 1, { origin: [x, baselineY] });
   }
   for (const seg of segs) {
@@ -187,7 +192,7 @@ function drawText(ctx: PaintCtx, text: string, family: string, s: { bold?: boole
     // A ligature would get one spacing where its letters were given one each.
     const features = spacing ? { features: { liga: false, clig: false, dlig: false }, characterSpacing: spacing } : turns ? { features: [] } : {};
     ctx.doc.font(seg.pdfkitName).fontSize(sizePx).fillColor(seg.color).text(drawn, x, baselineY, { lineBreak: false, baseline: "alphabetic", ...(features as { characterSpacing?: number }) });
-    x += seg.widthAt(sizePx) + seg.spaces * wordSpacing + (spacing && spacing * countGraphemes(seg.text));
+    x += seg.widthAt(sizePx) + seg.kern + seg.spaces * wordSpacing + (spacing && spacing * countGraphemes(seg.text));
   }
   if (stretched) ctx.doc.restore();
 }

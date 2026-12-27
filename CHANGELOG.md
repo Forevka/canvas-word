@@ -621,6 +621,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   very old version made the document slow to open for everybody, and more than some 125,000 steps in one change kept its
   comments from loading at all. Snapshots are also written after 2,000 steps, and a comment that comes late is stored
   where its text is by then. If that text is gone, the answer is 409.
+- A connection that gave no answer while somebody was writing was shown as "Saving…" for about 40 seconds; it is given up after 15.
+  Back after more time away than a token lasts, the editor waited up to half a minute more before it connected.
+- When a shared document couldn't be opened, the message went away after eight seconds and an empty page stayed. It stays too now, says when
+  reloading may help, and leaves `?collab` in the address then. After a loss of access the message no longer speaks of a token.
 - An edit by somebody else at the moment a document was opened could stop the connection until the page was loaded again.
 - Text with a NUL character or half an emoji could not be stored in Postgres, and the editor sent it again without end. Such
   characters are replaced now.
