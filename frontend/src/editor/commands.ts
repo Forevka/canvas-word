@@ -397,7 +397,7 @@ export function splitAtFormField(doc: EditorState["doc"], pos: DocPosition): Com
 }
 
 /** As `command`, but a text field of a form that would lose all its text is empty then, as in
- *  Word, and isn't gone. */
+ *  Word, and isn't gone; and a control that had a placeholder shows it again. */
 export function keepingFormField(command: Command): Command {
   return (state) => {
     const done = command(state);
@@ -405,10 +405,14 @@ export function keepingFormField(command: Command): Command {
     if (op?.type !== "deleteRange") return done;
     const style = styleOfCharAt(blockById(state.doc, op.blockId)?.runs ?? [], op.start);
     const id = style && innermostSdtId(style);
-    if (id === undefined || !isFormField(state.doc.sdts?.[id]) || state.doc.sdts![id]!.type !== "plainText") return done;
-    const [all, more] = findSdtRanges(state.doc, id);
+    const props = id === undefined ? undefined : state.doc.sdts?.[id];
+    if (!props || (props.type !== "plainText" && props.type !== "richText") || props.lockContent) return done;
+    const form = isFormField(props);
+    if (form ? props.type !== "plainText" : !props.placeholder && props.prompt === undefined) return done;
+    const [all, more] = findSdtRanges(state.doc, id!);
     if (more || all?.start !== op.start || all.end !== op.end) return done;
-    return setSdtContent(id, FORM_BLANK, { placeholder: true })(state);
+    const shown = props.placeholder ? textOfRuns(blockById(state.doc, op.blockId)!.runs).slice(op.start, op.end) : props.prompt!;
+    return setSdtContent(id!, form ? FORM_BLANK : shown, { placeholder: true })(state);
   };
 }
 
@@ -1685,6 +1689,20 @@ export function wrapImageInContentControl(blockId: string, type: SdtType = "rich
 
 /** Replace a control's content with `text` (dropdown pick, date pick, first
  *  typed character into a placeholder). Clears the placeholder flag. */
+const PLACEHOLDER_GRAY = "#767676";
+
+/** The text colour of a paragraph's style. */
+function styleColor(doc: EditorState["doc"], p: Paragraph): string {
+  const styles = doc.stylesheet?.styles ?? [];
+  let style = styles.find((s) => s.id === (p.style.namedStyle ?? doc.stylesheet?.defaultStyleId));
+  for (let depth = 0; style && depth < 20; depth++) {
+    if (style.char.color) return style.char.color;
+    const basedOn = style.basedOn;
+    style = styles.find((s) => s.id === basedOn);
+  }
+  return "#202124";
+}
+
 export function setSdtContent(id: string, text: string, patch: Partial<SdtProps> = {}): Command {
   return (state) => {
     const props = state.doc.sdts?.[id];
@@ -1695,15 +1713,15 @@ export function setSdtContent(id: string, text: string, patch: Partial<SdtProps>
     const base = styleAtRuns(block.runs, range.start + 1) ?? DEFAULT_CELL_CHAR;
     // Preserve the control's full ancestry up to and including `id`.
     const path = ancestryThrough(base.sdtPath, id) ?? [id];
+    // What replaces a placeholder looks like the text of its paragraph; a placeholder is gray.
+    const filling = props.placeholder === true && patch.placeholder !== true && !isFormField(props);
+    const emptied = patch.placeholder === true && !isFormField(props);
+    const style: CharStyle = { ...base, color: filling ? styleColor(state.doc, block) : emptied ? PLACEHOLDER_GRAY : base.color, sdtPath: path };
+    if (filling && style.charStyleId === "PlaceholderText") delete style.charStyleId;
     const ops: Op[] = [
       { type: "deleteRange", blockId: range.blockId, start: range.start, end: range.end },
-      {
-        type: "insertText",
-        at: { blockId: range.blockId, offset: range.start },
-        text,
-        style: { ...base, color: props.placeholder && !isFormField(props) ? "#202124" : base.color, sdtPath: path },
-      },
-      { type: "setSdtProps", id, props: { ...props, placeholder: false, ...patch } },
+      { type: "insertText", at: { blockId: range.blockId, offset: range.start }, text, style },
+      { type: "setSdtProps", id, props: { ...props, placeholder: false, ...(filling ? { prompt: textOfRuns(block.runs).slice(range.start, range.end) } : {}), ...patch } },
     ];
     return tr(ops, caret(range.blockId, range.start + text.length), "command");
   };

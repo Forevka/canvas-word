@@ -301,6 +301,8 @@ export interface CaptionOptions {
   chapterLevel?: number;
   /** A name for the label and number, for `crossReference(name)` to show: "Figure 1". */
   bookmark?: string;
+  /** The text after the number is a placeholder: one click selects it, without the number. */
+  placeholder?: boolean;
 }
 
 /** 1, 1.1, 1.1.1; I., A., 1.; or Chapter 1, 1.1. */

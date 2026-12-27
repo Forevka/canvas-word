@@ -209,6 +209,8 @@ export interface SdtProps {
   tag?: string;
   /** Content is currently the gray placeholder — typing replaces it whole. */
   placeholder?: boolean;
+  /** What the placeholder said, to show again when what replaced it is deleted. */
+  prompt?: string;
   /** Dropdown / combo box choices (w:listItem). */
   listItems?: { display: string; value: string }[];
   /** Date display format (w:date/@w:fullDate format, e.g. "M/d/yyyy"). */

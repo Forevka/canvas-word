@@ -395,7 +395,7 @@ const tableStyles = map(
 );
 const contentControl = shape<SdtProps>(
   {
-    carried, type: word, alias: text, tag: text, placeholder: flag, listItems: list(shape<{ display: string; value: string }>({ display: text, value: text }, { display: none, value: none })),
+    carried, type: word, alias: text, tag: text, placeholder: flag, prompt: text, listItems: list(shape<{ display: string; value: string }>({ display: text, value: text }, { display: none, value: none })),
     dateFormat: text, checked: flag, checkedSymbol: symbolOf("val"), uncheckedSymbol: symbolOf("val"), lockContent: flag, lockControl: flag,
     object: shape<NonNullable<SdtProps["object"]>>({ xml: text, parts: carriedParts }, { xml: none, parts: always({}) }),
   },

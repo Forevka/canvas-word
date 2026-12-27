@@ -104,7 +104,7 @@ const tableStyle: Required<TableStyle> = {
   rowBandSize: 1, colBandSize: 1, carried: { "w:tblInd": "<w:tblInd/>" },
 };
 const control: Required<SdtProps> = {
-  carried: { "w:id": '<w:id w:val="1"/>' }, type: "dropDown", alias: "Choice", tag: "choice", placeholder: false, listItems: [{ display: "One", value: "1" }], dateFormat: "yyyy", checked: true,
+  carried: { "w:id": '<w:id w:val="1"/>' }, type: "dropDown", alias: "Choice", tag: "choice", placeholder: false, prompt: "Choose", listItems: [{ display: "One", value: "1" }], dateFormat: "yyyy", checked: true,
   checkedSymbol: { font: "MS Gothic", val: "2612" }, uncheckedSymbol: { font: "MS Gothic", val: "2610" }, lockContent: false, lockControl: false,
   object: { xml: '<w:object r:id="rId1"/>', parts: { rId1: { path: "word/embeddings/oleObject1.bin", contentType: "application/octet-stream", relType: "oleObject", text: "", base64: "AA==", parts: {} } } },
 };

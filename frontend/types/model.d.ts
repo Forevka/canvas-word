@@ -744,6 +744,8 @@ export interface SdtProps {
   alias?: string;
   tag?: string;
   placeholder?: boolean;
+  /** What the placeholder said, to show again when what replaced it is deleted. */
+  prompt?: string;
   listItems?: { display: string; value: string }[];
   dateFormat?: string;
   checked?: boolean;
