@@ -60,6 +60,16 @@ describe("something malformed", () => {
     expect(await send(docId, { type: "ofALaterVersion" })).toBe(200);
   });
 
+  it("about what a restored version left of the text isn't taken from an editor", async () => {
+    const { store, send } = await setup();
+    const { docId } = await store.createDocument(blank);
+    for (const more of [{ replaced: ["p"], kept: 5 }, { replaced: ["p"], kept: [null] }, { replaced: 5 }]) {
+      expect(await send(docId, { type: "setDocument", doc: blank.doc, ...more })).toBe(200);
+    }
+    for (const { ops } of await store.getChanges(docId, 0)) expect(ops).toEqual([{ type: "setDocument", doc: blank.doc }]);
+    expect(await send(docId, { type: "insertText", at: { blockId: last, offset: 0 }, text: "x" })).toBe(200);
+  });
+
   it("in a comment is refused", async () => {
     const { store, call } = await setup();
     const { docId } = await store.createDocument(blank);

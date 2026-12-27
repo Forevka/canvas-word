@@ -531,6 +531,14 @@ try {
     await until("it to be painted", async () => (at = await black()) !== null);
     await bob.mouse.click(at!.x, at!.y);
     assert.equal(await selected(), false);
+    // As after another window.
+    await bob.evaluate(async () => {
+      const at = document.activeElement as HTMLElement;
+      at.blur();
+      at.focus();
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    assert.equal(await selected(), false);
     await bob.keyboard.press("Control+Alt+m");
     await bob.locator('[role="status"]', { hasText: "Select the text to comment on first" }).waitFor();
     assert.equal(await bob.locator(".cw-comment-bubble textarea").count(), 0);

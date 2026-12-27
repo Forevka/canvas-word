@@ -31,6 +31,12 @@ function validate(change: Change): void {
   if (!ok) throw new RefusedError(400, "malformed change");
 }
 
+/** Only a version that the server restores says what it left of the text before. */
+const asTheirs = (change: Change): Change => ({
+  ...change,
+  ops: change.ops.map((op) => (op.type === "setDocument" ? { type: op.type, doc: op.doc } : op)),
+});
+
 /** Documents whose last checkpoint is remembered. For others only the regular ones count. */
 const REMEMBERED = 1_000;
 /** How many changes a late comment is moved past before others get their turn. */
@@ -120,7 +126,7 @@ export class Documents {
   private submitInTurn(store: ChangeStore, docId: string, p: Principal, change: Change): Promise<{ change: Change; repeated: boolean }> {
     return this.inOrder(docId, async () => {
       validate(change);
-      const checked = authoriseChange(p, storable(change));
+      const checked = authoriseChange(p, storable(asTheirs(change)));
       const head = await store.getHead(docId);
       if (head !== null && change.baseVersion > head) {
         throw new RefusedError(409, "the change was made on a version this server does not have");

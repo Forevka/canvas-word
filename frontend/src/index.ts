@@ -878,6 +878,7 @@ export function createEditor(
   const deletedView = createDeletedView();
   let tree: LayoutTree = engine.layout(doc, undefined, { arrange: deletedView.of(doc, review), struck: struckText(review) });
   let selection: DocSelection | null = null;
+  let clickedObject = false; // by somebody who can't select it
   let cellSelection: CellSelection | null = null; // rectangular table-cell selection
   let pendingStyle: Partial<CharStyle> | null = null;
   let activeStory: BandScope | null = null; // header/footer story-edit scope
@@ -1416,6 +1417,7 @@ export function createEditor(
     }
     if (next) next = outsideCitations(doc, next, selection?.focus ?? null);
     selection = next;
+    if (next) clickedObject = false;
     cellSelection = null; // a text caret/selection supersedes a cell selection
     pendingStyle = null; // moving the caret drops the pending typing style
     refreshSelectionVisuals();
@@ -1811,7 +1813,6 @@ export function createEditor(
   /** Set the PRIMARY object selection (the one bearing the resize/rotate frame)
    *  WITHOUT touching the F5 multi-select set — the shared core of `selectObject`
    *  and the multi-select toggle. */
-  let clickedObject = false; // by somebody who can't select it
   const setPrimaryObject = (blockId: string | null): void => {
     // View-only: never raise the image frame (resize handles) — clearing (null)
     // still runs so any stale frame can be torn down. The text that was selected isn't any
@@ -3293,8 +3294,6 @@ export function createEditor(
       if (edges) setSelection({ anchor: edges.start, focus: edges.start });
     }),
   );
-
-  proxy.el.addEventListener("blur", () => (clickedObject = false));
 
   const controller = createSelectionController({
     container,
