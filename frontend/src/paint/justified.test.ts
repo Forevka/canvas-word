@@ -1,0 +1,43 @@
+// A justified line with non-breaking spaces on a canvas that, as browsers do, gives them the word
+// spacing too. They keep their own width, as in Word and in the PDF.
+import { describe, expect, it } from "vitest";
+import { fillJustified, justifiedWidth } from "./paintStyle";
+
+/** Every character 10 px wide; spaces of both kinds take the word spacing. */
+function canvas() {
+  const drawn: [string, number][] = [];
+  const ctx = {
+    wordSpacing: "0px",
+    measureText(text: string) {
+      return { width: 10 * text.length + parseFloat(this.wordSpacing) * (text.match(/[ \u00a0]/g)?.length ?? 0) };
+    },
+    fillText(text: string, x: number) {
+      drawn.push([text, x]);
+    },
+  };
+  return { ctx: ctx as unknown as CanvasRenderingContext2D, drawn };
+}
+
+const TEXT = "ab\u00a0cd ef";
+
+describe("non-breaking spaces on a justified line", () => {
+  it("are not widened where the text is measured", () => {
+    expect(justifiedWidth(canvas().ctx, TEXT, 7)).toBe(80 + 7);
+    expect(justifiedWidth(canvas().ctx, "ab cd", 7)).toBe(50 + 7);
+  });
+
+  it("are not widened where it is drawn, from either end", () => {
+    const left = canvas();
+    fillJustified(left.ctx, TEXT, 100, 0, 7, false);
+    expect(left.drawn).toEqual([["ab", 100], ["cd ef", 130]]);
+    const right = canvas();
+    fillJustified(right.ctx, TEXT, 500, 0, 7, true);
+    expect(right.drawn).toEqual([["ab", 500], ["cd ef", 470]]);
+  });
+
+  it("leaves a line that is not justified in one piece", () => {
+    const c = canvas();
+    fillJustified(c.ctx, TEXT, 0, 0, 0, false);
+    expect(c.drawn).toEqual([[TEXT, 0]]);
+  });
+});
