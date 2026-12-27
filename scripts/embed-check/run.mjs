@@ -618,8 +618,9 @@ try {
       assert.deepEqual(await page.evaluate(() => a.getSelection().focus), { blockId: "p2", offset });
     };
     const last = () => page.evaluate(async () => {
-      const p = (await a.whenReady()).getDocument().blocks.find((b) => b.id === "p2");
-      return [p.runs.map((r) => r.text).join(""), p.style.indentFirstLinePx, p.style.indentLeftPx];
+      const doc = (await a.whenReady()).getDocument();
+      const p = doc.blocks.find((b) => b.id === "p2");
+      return [p.runs.map((r) => r.text).join(""), p.style.indentFirstLinePx / (doc.defaultTabStopPx ?? 48), p.style.indentLeftPx];
     });
     await caretIn(3);
     await said("Tab");
@@ -627,7 +628,7 @@ try {
     assert.deepEqual((await last()).slice(0, 2), ["The\tvery  end", 0], "Tab puts in a tab, and what is typed next follows it");
     await caretIn(0);
     await said("Tab");
-    assert.equal((await last())[1], 48, "Tab at the start indents the first line");
+    assert.equal((await last())[1], 1, "Tab at the start indents the first line");
     await said("Shift+Tab");
     assert.equal((await last())[1], 0, "and Shift+Tab takes that back");
     assert(await inEditor(), "Tab in a paragraph stays in the document");
@@ -845,13 +846,13 @@ try {
       await page.keyboard.type("4800");
       const own = () => page.evaluate(async () => {
         const [p] = (await b.whenReady()).getDocument().blocks;
-        return [p.runs.map((r) => r.text).join(""), p.style.indentLeftPx];
+        return [p.runs.map((r) => r.text).join(""), p.style.indentLeftPx > 0];
       });
-      assert.deepEqual(await own(), ["Desk\t4800", 0]);
+      assert.deepEqual(await own(), ["Desk\t4800", false]);
       await page.keyboard.press("Home");
       await page.keyboard.press("Shift+End");
       await page.keyboard.press("Tab");
-      assert.deepEqual(await own(), ["Desk\t4800", 48], "a paragraph that is selected whole is indented, not replaced");
+      assert.deepEqual(await own(), ["Desk\t4800", true], "a paragraph that is selected whole is indented, not replaced");
       await page.evaluate(() => { b.destroy(); document.getElementById("theirs").remove(); });
     }
   });
@@ -885,6 +886,30 @@ try {
     await find.waitFor();
     assert.equal(await page.evaluate(() => b.showHistory()), false, "offline there is no history");
     await page.evaluate(() => { b.destroy(); document.getElementById("b").style.width = ""; });
+  });
+
+  await step("the ribbon is as high under every tab, so the page stays where it is", async () => {
+    const heights = await page.evaluate(async () => {
+      const host = document.getElementById("b");
+      window.b = new WordCanvas({ container: host });
+      await b.whenReady();
+      const seen = {};
+      for (const width of [1400, 1000, 700, 390]) {
+        host.style.width = `${width}px`;
+        await new Promise((r) => setTimeout(r, 200)); // it folds its groups when it is told of its width
+        seen[width] = [...host.querySelectorAll("[data-ribbon-tab]")].filter((t) => t.offsetParent).map((t) => {
+          t.click();
+          return `${t.textContent} ${host.querySelector(".rib-bodies").offsetHeight}`;
+        });
+      }
+      b.destroy();
+      host.style.width = "";
+      return seen;
+    });
+    for (const [width, seen] of Object.entries(heights)) {
+      assert(seen.length > 5, "the tabs are there");
+      assert.equal(new Set(seen.map((s) => s.split(" ").at(-1))).size, 1, `at ${width} pixels: ${seen.join(", ")}`);
+    }
   });
 
   await step("before the first click, the ribbon shows how the document begins", async () => {

@@ -288,6 +288,7 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   button. As in Word, at the start of a paragraph it indents the first line and then the whole paragraph, Shift+Tab
   takes that back, several selected paragraphs are indented together, and a numbered heading becomes one of the next level.
   Ctrl+Tab puts a tab into a cell, where the browser doesn't take it for itself. Escape and then Tab still leaves the document.
+- The ribbon is equally high under every tab. Home was 12 pixels higher, so the page moved when the tab changed and a click landed a line off.
 - **A page number is one thing.** Backspace after one left "{page" in the text, typing over a double-clicked one gave "{pageX", and
   copying gave "{page}". It goes, is selected and is passed by the arrow keys as a whole now, also the number of pages and
   the date in headers and footers. What is copied, and a text, HTML or Markdown file, has the number that stands on the page.

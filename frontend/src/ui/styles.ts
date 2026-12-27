@@ -182,7 +182,7 @@ const CSS = `
 .rib-bodies {
   background: #fff; border-top: 1px solid #e1dfdd; border-bottom: 1px solid #e1dfdd;
 }
-.rib-panel { display: none; align-items: stretch; min-height: 94px; padding: 0 2px; }
+.rib-panel { display: none; align-items: stretch; min-height: 106px; padding: 0 2px; } /* as high as Home, or the page moves with every tab */
 .rib-panel.active { display: flex; }
 
 /* --- group: stacked controls + caption, divider on the right --- */
@@ -651,13 +651,15 @@ const CSS = `
    The pointer:coarse half of the mobile @media block below carries the same body
    rules for touch devices regardless of width. */
 .cw-toolbar.compact .rib-panel {
-  min-height: 0; overflow-x: auto; overflow-y: hidden;
+  min-height: 0; overflow-x: scroll; overflow-y: hidden;
   flex-wrap: nowrap; -webkit-overflow-scrolling: touch;
 }
+.cw-toolbar.compact .rib-panel::before { content: ""; flex: none; height: 88px; } /* as high as Home, with the bar below it */
 .cw-toolbar.compact .rib-label { display: none; }
 .cw-toolbar.compact .rib-group { padding: 4px 6px; }
-.cw-toolbar.compact .rib-panel::-webkit-scrollbar { height: 8px; }
-.cw-toolbar.compact .rib-panel::-webkit-scrollbar-thumb { background: #c1c1c1; border-radius: 4px; }
+/* whatever the width: a bar that is there already doesn't become thinner when it gets narrow */
+.rib-panel::-webkit-scrollbar { height: 8px; }
+.rib-panel::-webkit-scrollbar-thumb { background: #c1c1c1; border-radius: 4px; }
 
 /* ===== Status bar ================================================== */
 .cw-statusbar {
@@ -757,7 +759,8 @@ const CSS = `
 /* Layout: genuinely narrow viewports only. */
 @media (max-width: 760px) {
   /* Ribbon body: single scrollable row instead of a tall multi-group block. */
-  .rib-panel { min-height: 0; overflow-x: auto; overflow-y: hidden; flex-wrap: nowrap; -webkit-overflow-scrolling: touch; }
+  .rib-panel { min-height: 0; overflow-x: scroll; overflow-y: hidden; flex-wrap: nowrap; -webkit-overflow-scrolling: touch; }
+  .rib-panel::before { content: ""; flex: none; height: 88px; }
   .rib-label { display: none; }
   .rib-group { padding: 4px 6px; }
 
@@ -809,6 +812,7 @@ const CSS = `
    controls and the ribbon does not widen into an overflow. */
 @media (any-pointer: coarse) and (max-width: 760px) {
   .cw-toolbar button.rib-btn { min-width: 40px; height: 40px; }
+  .rib-panel::before, .cw-toolbar.compact .rib-panel::before { height: 130px; } /* Home with these buttons */
   .cw-toolbar button.rib-btn svg { width: 18px; height: 18px; }
   .rib-tab { padding: 9px 14px; font-size: 14px; }
   .cw-toolbar select, .cw-toolbar input[type="number"] { height: 36px; font-size: 14px; }
