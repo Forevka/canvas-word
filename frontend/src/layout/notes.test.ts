@@ -65,6 +65,13 @@ describe("a footnote", () => {
         expect(marker!.x).toBeCloseTo(x + bracket!.x + bracket!.width, 3);
         expect(Math.min(...rest.map((f) => f.x)) + x).toBeGreaterThan(marker!.x + 1);
       }
+      // From right to left all of it is the other way round.
+      const rtl = placed([{ ...before("("), style: { ...PARA, direction: "rtl" }, runs: [{ text: "(", style: { ...CHAR, noteMark: true } }, { text: ") \u05e9\u05dc\u05d5\u05dd", style: { ...CHAR } }] }]);
+      const [first, ...after] = [...rtl.lines[0]!.fragments].sort((a, b) => b.x - a.x);
+      expect(first!.style.noteMark).toBe(true);
+      expect(first!.x + first!.width).toBeCloseTo(624, 0);
+      expect(rtl.marker!.x).toBeLessThan(rtl.x + first!.x);
+      expect(rtl.marker!.x).toBeGreaterThanOrEqual(rtl.x + Math.max(...after.map((f) => f.x + f.width)) - 0.01);
       // With a tab before it, it comes first.
       const tabbed = placed([before("(\t")]);
       expect(tabbed.marker!.x).toBeLessThanOrEqual(tabbed.x + tabbed.lines[0]!.fragments[0]!.x);
