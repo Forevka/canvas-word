@@ -1,6 +1,6 @@
 // Something malformed in any place of a stored document must not keep people from opening it,
 // saving it or taking it out as a file. EVERY_PLACE=all goes through all of them (some
-// minutes), otherwise a part is.
+// minutes), EVERY_PLACE=1/3 through the first of three shares, otherwise a few are.
 import "./layout/test-canvas-setup";
 import { createHash } from "node:crypto";
 import { strFromU8, unzipSync } from "fflate";
@@ -21,7 +21,7 @@ import { getPages } from "./layout/pages";
 import { recalcToc } from "./recalc/recalcToc";
 import { runExport } from "./review/ooxml/exportReview";
 
-const ALL = process.env.EVERY_PLACE === "all";
+const [, SHARE, SHARES] = /^(\d+)\/(\d+)$/.exec((process.env.EVERY_PLACE ?? "").replace("all", "1/1")) ?? [];
 const WRONG = [undefined, null, true, "constructor", "", {}, [], [null], 1e12, -1, 0, 0.5];
 
 /** What goes wrong or takes long with each kind of wrong value in each place, or in one of `part` of them. */
@@ -40,7 +40,7 @@ async function problems<T>(whole: T, sound: (v: T) => T, part: number, steps: Re
   let n = 0;
   for (const at of places(whole)) {
     for (const v of WRONG) {
-      if (!ALL && n++ % part) continue;
+      if (n++ % Number(SHARES ?? part) !== Number(SHARE ?? 1) - 1) continue;
       const malformed = withAt(whole, at, v);
       const name = `${at.join(".")} = ${JSON.stringify(v)}`;
       const good = sound(malformed);
@@ -81,11 +81,11 @@ describe("a document with something malformed in it", () => {
   };
   it.each(Object.entries(uses))("can be used all the same: %s", async (name, use) => {
     expect(await problems(everyPlace(), soundDocument, 61, { [name]: use })).toEqual([]);
-  }, ALL ? 3_000_000 : 60_000);
+  }, SHARE ? 3_000_000 : 60_000);
 
   it("can be made into a PDF", async () => {
     expect(await problems(everyPlace(), soundDocument, 797, { pdf: (doc) => renderPdf(doc) })).toEqual([]);
-  }, ALL ? 3_000_000 : 60_000);
+  }, SHARE ? 3_000_000 : 60_000);
 
   it("can be edited when that is in the way of every edit", () => {
     for (const [at, v] of [[["bookmarks", "_Ref1"], null], [["footnotes", "fn"], null], [["blocks", 5, "text"], {}], [["blocks", 6, "rows"], null], [["blocks", 2], null]] as const) {
@@ -102,7 +102,7 @@ describe("a document with something malformed in it", () => {
       docx: (review) => runExport(doc, "docx", {}, undefined, undefined, review),
     };
     expect(await problems(everyReview(), soundReview, 29, steps)).toEqual([]);
-  }, ALL ? 3_000_000 : 60_000);
+  }, SHARE ? 3_000_000 : 60_000);
 
   it.each([
     ["a deleted table with nothing in a cell", ["suggestions", 4, "structural", "inverse", "block", "rows", 0, "cells", 0, "blocks"], []],
