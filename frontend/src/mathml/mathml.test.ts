@@ -267,14 +267,14 @@ describe("OMML -> AST -> OMML round-trip (import then re-export)", () => {
     expect(back).toContain("<m:t>,</m:t>");
   });
 
-  it("multi-operand delimiter defaults the separator to a comma when m:sepChr is absent (#18)", () => {
+  it("multi-operand delimiter has the separator of Word, a bar, when m:sepChr is absent (#18)", () => {
     const omml =
       "<m:oMath><m:d><m:dPr><m:begChr m:val=\"(\"/><m:endChr m:val=\")\"/></m:dPr>" +
       "<m:e><m:r><m:t>a</m:t></m:r></m:e><m:e><m:r><m:t>b</m:t></m:r></m:e></m:d></m:oMath>";
     const root = ommlToMathml(firstEl(omml));
     expect(root.children[0]).toMatchObject({
       type: "fenced",
-      child: { type: "row", children: [{}, { type: "op", text: "," }, {}] },
+      child: { type: "row", children: [{}, { type: "op", text: "|" }, {}] },
     });
   });
 
@@ -357,6 +357,53 @@ describe("OMML -> AST -> OMML round-trip (import then re-export)", () => {
       expect(omml).toContain(`<m:scr m:val="${variant}"/>`);
       expect(ommlToMathml(firstEl(omml)).children[0]).toMatchObject({ type: "ident", text: ch, variant });
     }
+  });
+
+  const run = (t: string): string => `<m:r><m:t>${t}</m:t></m:r>`;
+  const again = (omml: string): string => mathmlToOmml({ display: true, root: ommlToMathml(firstEl(`<m:oMath>${omml}</m:oMath>`)) });
+
+  it.each([
+    ["a bar over", `<m:bar><m:barPr><m:pos m:val="top"/></m:barPr><m:e>${run("A")}${run("B")}</m:e></m:bar>`],
+    ["a bar under", `<m:bar><m:barPr><m:pos m:val="bot"/></m:barPr><m:e>${run("A")}${run("B")}</m:e></m:bar>`],
+    ["a brace over", `<m:groupChr><m:groupChrPr><m:chr m:val="⏞"/><m:pos m:val="top"/><m:vertJc m:val="bot"/></m:groupChrPr><m:e>${run("A")}</m:e></m:groupChr>`],
+    ["a brace under", `<m:groupChr><m:groupChrPr><m:chr m:val="⏟"/><m:pos m:val="bot"/><m:vertJc m:val="top"/></m:groupChrPr><m:e>${run("A")}</m:e></m:groupChr>`],
+    ["a brace over with a limit under", `<m:limLow><m:e><m:groupChr><m:groupChrPr><m:chr m:val="⏞"/><m:pos m:val="top"/><m:vertJc m:val="bot"/></m:groupChrPr><m:e>${run("A")}</m:e></m:groupChr></m:e><m:lim>${run("n")}</m:lim></m:limLow>`],
+  ])("%s is saved as Word has it", (_, omml) => {
+    expect(again(omml)).toBe(`<m:oMath>${omml}</m:oMath>`);
+  });
+
+  it("a brace that an earlier version saved as a small limit is as wide as its base again", () => {
+    expect(again(`<m:limLow><m:e>${run("A")}</m:e><m:lim>${run("⏟")}</m:lim></m:limLow>`)).toContain("<m:groupChr>");
+  });
+
+  it("a bar that says nothing about its place is below, as in Word", () => {
+    for (const props of ["", "<m:barPr/>"])
+      expect(ommlToMathml(firstEl(`<m:oMath><m:bar>${props}<m:e>${run("A")}</m:e></m:bar></m:oMath>`)).children[0]).toMatchObject({ type: "limit", under: { type: "op", text: "_" } });
+  });
+
+  it("bookmarks, ends of comments and spelling marks are no part of a formula", () => {
+    const marks = '<w:bookmarkStart w:id="1" w:name="a"/><w:proofErr w:type="spellStart"/><w:commentRangeEnd w:id="2"/><w:bookmarkEnd w:id="1"/>';
+    expect(again(`${marks}${run("A")}${marks}`)).toBe(`<m:oMath>${run("A")}</m:oMath>`);
+  });
+
+  it("a phantom shows what it doesn't hide", () => {
+    const phantom = (props: string): string => `<m:phant>${props}<m:e>${run("A")}</m:e></m:phant>`;
+    for (const props of ["", '<m:phantPr><m:zeroDesc m:val="1"/></m:phantPr>', '<m:phantPr><m:show m:val="1"/></m:phantPr>', "<m:phantPr><m:show/></m:phantPr>"])
+      expect(again(phantom(props))).toBe(`<m:oMath>${run("A")}</m:oMath>`);
+    expect(again(phantom('<m:phantPr><m:show m:val="0"/></m:phantPr>'))).toContain('<m:show m:val="0"/>');
+  });
+
+  it("numbered rows of a web page keep their formulas, with the number at the end", () => {
+    const td = (s: string): string => `<mtd>${s}</mtd>`;
+    const { root } = parseMathml(`<math><mtable><mlabeledtr>${td("<mtext>(1)</mtext>")}${td("<mi>a</mi>")}${td("<mi>b</mi>")}</mlabeledtr><mtr>${td("<mi>c</mi>")}</mtr></mtable></math>`);
+    const [ident, none] = [(text: string) => ({ type: "ident", text }), { type: "row", children: [] }];
+    expect(root.children[0]).toMatchObject({ type: "matrix", equations: "numbered", rows: [[ident("a"), ident("b"), { type: "text", text: "(1)" }], [ident("c"), none, none]] });
+  });
+
+  it("a whole run of Word in a document stored by 0.13 keeps its slanted letters", () => {
+    const saved = (text: string): string => mathmlToOmml({ display: true, root: { type: "row", children: [{ type: "ident", text }] } });
+    expect(saved("2x+y=")).toBe(`<m:oMath>${run("2x+y=")}</m:oMath>`);
+    expect(saved("sin")).toContain('<m:sty m:val="p"/>');
   });
 
   it("phantom round-trips through OMML (wrapper preserved, not flattened)", () => {

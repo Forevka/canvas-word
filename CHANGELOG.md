@@ -342,6 +342,8 @@ This version is for people who write long and shared documents: a thesis, a repo
   of lines is now read as Word reads it, and written as "none" where the style would draw one.
 - **EMF, WMF and TIFF pictures of a .docx were left out, and gone in the file that was saved.** They stay in the document now, with a box
   that says what they are, and are there again in Word.
+- Bars and braces over or under a part of a formula were saved as a short dash or a small brace in the middle.
+- In a formula from Word, P(A|B) could become P(A,B), a bar below could move above, and text that Word shows could be invisible. A bookmark, comment or spelling mark in one became a "?" in the saved file.
 - **Formulas can be copied and pasted**, between documents, to and from Word and from web pages: they were a character that
   shows nothing, or missing. As plain text they are LaTeX. An object such as a formula of MathType can be moved and copied
   in its document; anywhere else its name is pasted.

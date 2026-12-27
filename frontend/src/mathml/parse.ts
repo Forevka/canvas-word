@@ -161,12 +161,21 @@ function accentFlags(n: TNode, slots: { over?: boolean; under?: boolean }): { ac
 }
 
 function matrixFrom(rowEls: TNode[]): MathMatrix {
-  const rows: MathNode[][] = [];
+  const rows: { cells: MathNode[]; number?: MathNode | undefined }[] = [];
   for (const tr of rowEls) {
-    if (local(tr.tagName) !== "mtr") continue;
-    rows.push(childEls(tr).filter((td) => local(td.tagName) === "mtd").map((td) => collapse(childEls(td))));
+    const tag = local(tr.tagName);
+    if (tag !== "mtr" && tag !== "mlabeledtr") continue;
+    const cells = childEls(tr).filter((td) => local(td.tagName) === "mtd").map((td) => collapse(childEls(td)));
+    rows.push(tag === "mtr" ? { cells } : { number: cells[0], cells: cells.slice(1) }); // its number comes first
   }
-  return { type: "matrix", rows };
+  if (!rows.some((r) => r.number)) return { type: "matrix", rows: rows.map((r) => r.cells) };
+  const columns = rows.reduce((most, r) => Math.max(most, r.cells.length), 0);
+  return {
+    type: "matrix",
+    rows: rows.map(({ cells, number }) => [...cells, ...Array.from({ length: columns - cells.length }, emptyMathRow), number ?? emptyMathRow()]),
+    colAlign: [...Array.from({ length: columns }, (_, i) => (columns === 1 ? "center" as const : i % 2 ? "left" as const : "right" as const)), "right"],
+    equations: "numbered",
+  };
 }
 
 function parseEm(w: string | undefined): number | undefined {

@@ -5,6 +5,7 @@
 
 import type { MathMatrix, MathNode } from "@cw/shared";
 import { boxHeight, emptyBox, hbox, type MathBox, overlayCentered, ruleBox, shiftBox, spaceBox } from "./mathBox";
+import { BAR, BRACES } from "../../mathml/marks";
 import type { MathFont } from "./mathFont";
 import { styledMathText } from "./mathAlpha";
 import { bracketSize, drawnSign, INTEGRALS, integralSlant, operatorSize, ROOTS, WORD_MATH as W } from "./wordMath";
@@ -375,8 +376,6 @@ function fencedBox(open: string, close: string, childN: MathNode, ctx: MathLayou
 
 // ── Under / over limits ──────────────────────────────────────────────────────
 
-/** A bar over or under, as Word, MathML and LaTeX write it. */
-const BAR = /^[‾¯_\u0304\u0305\u0332]$/;
 /** Accents that stand right over an "x", and an arrow. */
 const ACCENTS = "ˆ˜˙¨ˇ˘´`˚→";
 /** How else they are written: as on a keyboard, or as Word does, to combine with a letter. */
@@ -384,8 +383,6 @@ const ACCENT_OF: Record<string, string> = {
   "^": "ˆ", "\u0302": "ˆ", "~": "˜", "\u0303": "˜", "\u0307": "˙", "\u0308": "¨", "\u030c": "ˇ", "\u0306": "˘",
   "\u0301": "´", "\u0300": "`", "\u030a": "˚", "\u20d7": "→",
 };
-/** As wide as what they embrace. */
-const BRACES = "⏞⏟⏜⏝⎴⎵";
 /** The middle of what our font draws of one, above and below the baseline. */
 const DRAWN_BRACE = { over: 0.707, under: 0.181 };
 

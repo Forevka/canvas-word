@@ -7,6 +7,7 @@
 
 import { isEmptyMathRow, type MathEquation, type MathNode, type MathVariant } from "@cw/shared";
 import { el, escapeText } from "../export/docx/xmlWrite";
+import { BAR, isMark } from "./marks";
 
 /** Serialize an equation to OMML. Inline math -> `m:oMath`; display math ->
  *  `m:oMathPara` wrapping it (Word's block-equation container). `look`: the `w:rPr` of its
@@ -117,14 +118,29 @@ function nodesXml(nodes: MathNode[], look: string): string {
   return out.join("");
 }
 
+const sole = (n: MathNode | undefined): MathNode | undefined => (n?.type === "row" && n.children.length === 1 ? n.children[0] : n);
+
+/** `e` with something over or under it. In a limit, a bar or a brace would be small and in the middle. */
+function limitXml(e: string, what: MathNode, over: boolean, look: string): string {
+  const mark = sole(what);
+  const pos = el("m:pos", { "m:val": over ? "top" : "bot" });
+  if (isMark(mark)) {
+    if (BAR.test(mark.text)) return el("m:bar", undefined, propsXml("m:barPr", look, pos) + e);
+    return el("m:groupChr", undefined, propsXml("m:groupChrPr", look, el("m:chr", { "m:val": mark.text }) + pos + el("m:vertJc", { "m:val": over ? "bot" : "top" })) + e);
+  }
+  const tag = over ? "m:limUpp" : "m:limLow";
+  return el(tag, undefined, propsXml(`${tag}Pr`, look) + e + wrapIn(look)("m:lim", what));
+}
+
 function nodeXml(n: MathNode, look: string): string {
   const wrap = wrapIn(look);
   switch (n.type) {
     case "row":
       return nodesXml(n.children, look);
     case "ident": {
-      // A name of several letters stands upright, unless it says otherwise.
-      const { sty, scr } = runPropsFor(n.variant ?? ([...n.text].length > 1 ? "normal" : undefined));
+      // A name of several letters stands upright, unless it says otherwise. What has more in it than
+      // letters is a whole run of Word ("2x+y="), as documents stored by 0.13 have them.
+      const { sty, scr } = runPropsFor(n.variant ?? (/^[\p{L}\p{M}]{2,}$/u.test(n.text) ? "normal" : undefined));
       return runXml(look, n.text, sty, scr);
     }
     case "number": {
@@ -173,14 +189,12 @@ function nodeXml(n: MathNode, look: string): string {
         const accPr = propsXml("m:accPr", look, el("m:chr", { "m:val": firstChar(n.over) || "̂" }));
         return el("m:acc", undefined, accPr + wrap("m:e", n.base));
       }
-      const lower = n.under
-        ? el("m:limLow", undefined, propsXml("m:limLowPr", look) + wrap("m:e", n.base) + wrap("m:lim", n.under))
-        : undefined;
-      if (n.over) {
-        const e = lower ? el("m:e", undefined, lower) : wrap("m:e", n.base);
-        return el("m:limUpp", undefined, propsXml("m:limUppPr", look) + e + wrap("m:lim", n.over));
-      }
-      return lower ?? wrap("m:e", n.base);
+      // What is as wide as the base goes on it first, and the limit of both around that.
+      const sides: [MathNode | undefined, boolean][] = [[n.under, false], [n.over, true]];
+      if (isMark(sole(n.over)) && !isMark(sole(n.under))) sides.reverse();
+      let out: string | undefined;
+      for (const [what, over] of sides) if (what) out = limitXml(out === undefined ? wrap("m:e", n.base) : el("m:e", undefined, out), what, over, look);
+      return out ?? wrap("m:e", n.base);
     }
     case "nary": {
       const naryPr = propsXml(
