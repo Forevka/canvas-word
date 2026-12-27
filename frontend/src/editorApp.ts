@@ -2950,6 +2950,15 @@ if (toolbar) {
     editor.focus();
   });
   const breakBtn = btn(ICONS.sectionBreak, "Section break", () => menuUnder(breakBtn, sectionBreakMenu(editor)), true);
+  group(insert, "Header & Footer");
+  btn(ICONS.header, "Header", () => editor.openHeaderFooter("header"));
+  btn(ICONS.footer, "Footer", () => editor.openHeaderFooter("footer"));
+  const pageNumberMenu = (): MenuEntry[] => [
+    { kind: "item", label: "In the Header", onClick: () => editor.insertPageNumber("header") },
+    { kind: "item", label: "In the Footer", onClick: () => editor.insertPageNumber("footer") },
+    { kind: "item", label: "At the Caret", onClick: () => { editor.insertPageNumber("caret"); editor.focus(); } },
+  ];
+  const pageNumberBtn = btn(ICONS.pageNumber, "Page number", () => menuUnder(pageNumberBtn, pageNumberMenu()), true);
   group(insert, "Tables");
   const insTableBtn = btn(ICONS.table, "Insert table", () => {}, true);
   insTableBtn.addEventListener("click", () => tableGridPopover(insTableBtn));
@@ -5849,6 +5858,9 @@ if (toolbar) {
         { kind: "item", label: "Table", onClick: () => editor.dispatch(insertTable(3, 3)) },
         { kind: "item", label: "Picture…", onClick: () => pickAndInsertImage() },
         { kind: "item", label: "Page break", onClick: () => editor.dispatch(insertPageBreak()) },
+        { kind: "item", label: "Header", onClick: () => editor.openHeaderFooter("header") },
+        { kind: "item", label: "Footer", onClick: () => editor.openHeaderFooter("footer") },
+        { kind: "submenu", label: "Page number", items: pageNumberMenu() },
         { kind: "item", label: "Table of contents", onClick: () => editor.dispatch(insertTocCmd()) },
         { kind: "item", label: "Footnote", onClick: () => editor.dispatch(insertFootnoteCmd()) },
         { kind: "item", label: "Citation…", feature: "citations", onClick: () => editor.openCitation() },
