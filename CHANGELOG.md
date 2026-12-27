@@ -279,6 +279,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   piece, one after the other. Also in tables, headers and notes. The server has to be updated too; a tab that still
   has an older editor can get its own text divided until it is reloaded. A selection no longer grows by what somebody else writes right behind it.
 - Somebody else's caret no longer stands some letters too far to the right after they typed fast.
+- **GIF and WebP pictures were grey boxes in a PDF and in print.** They are drawn now when the PDF is made in the browser; on a server they
+  still are boxes, with the warning `image-format-unsupported`. PNGs with a small palette and transparency, with one transparent colour, or
+  interlaced with few colours came out wrong, on a server too.
+- **When a picture can't be drawn in a PDF, in print or in letters, the editor says so.** Letters also say which characters no font has.
 - A font pasted from Word or a web page is named without quotation marks, and the inspector shows a font that its list lacks.
 - Letters as files are named after a column that differs in every row, or numbered, not after whatever column comes first.
 - Typing over the first words of a paragraph, right up to a cross-reference, lost the first letter and put the rest behind the
