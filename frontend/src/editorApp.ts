@@ -17,7 +17,7 @@ import { createLayoutEngine } from "./layout/engine";
 import { stressDoc } from "./model/stressDoc";
 import { importDocx, type ImportResult, type ImportPhase } from "./import/docx/importDocx";
 import { exportDocument, type ExportFormat, type ExportWarning } from "./export/exportDocument";
-import { loadArabicFallbackFont, loadCjkFallbackFont, watchForMoreCjk, loadHebrewFallbackFont, loadEditorFonts } from "./export/shared/editorFonts";
+import { loadArabicFallbackFont, loadCjkFallbackFont, watchForMoreCjk, dropPendingCjk, loadHebrewFallbackFont, loadEditorFonts } from "./export/shared/editorFonts";
 import { ARABIC_FONT_FAMILY, CJK_FONT_FAMILY, HEBREW_FONT_FAMILY } from "./fonts/clones";
 import { fontsProgress } from "./app/loadProgress";
 import { uuid } from "./app/uuid";
@@ -1120,6 +1120,7 @@ const replaceDocument = (next: typeof doc): void => {
   // at revision 0, so the new document collides with the old one and would render
   // the two merged unless we clear first.
   engine.reset();
+  dropPendingCjk();
   doc = next;
   // The outgoing document's media (bytes + blob: URLs) would otherwise stay
   // resident for the rest of the session — the editor was just rebuilt (fresh
@@ -6999,6 +7000,7 @@ const handle: EditorHandle = {
   getDocId: () => collabId,
   getShareLink: () => shareLink,
   getSelection: () => editor.getSelection(),
+  focus: () => editor.focus(),
   insertText: (text) => editor.dispatch(insertTextCmd(text)),
   getMode: () => editor.getMode(),
   setMode: (mode) => editor.setMode(mode),

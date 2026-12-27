@@ -29,7 +29,7 @@ import type {
   TableCondOverrides,
   TableRow,
 } from "@cw/shared";
-import type { TableStyle, BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
+import type { TableStyle, BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec, ShapeTextBody } from "@cw/shared";
 import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, gridColumnCount, inRange, isAddinField, isBibliography, isForeignField, isFormField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, normSdtPath, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox, mathToPlainText, resolveTableStyle, withTableLines, verticalRowHeights } from "@cw/shared";
 import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
@@ -1119,13 +1119,13 @@ function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
       const plain = atStart(breaksInside ? paragraphXml(broken(p), ctx) : captioned ? keptWithNextXml(b, ctx) : blockXml(b, ctx), (breaksInside ? PAGE_BREAK : "") + lead);
       lead = "";
       const xml = b === ctx.emptyToc ? atEnd(atStart(plain, fldRun("begin") + instrRun(ctx.tocInstruction!) + fldRun("separate")), fldRun("end"), () => "")! : plain;
-      // The beginning and the end of a field must be in a paragraph. A picture is in one; beside
-      // a table they get one of their own.
+      // The beginning and the end of a field must be in a paragraph. Beside a table they get
+      // one of their own, which is read as part of the field again. A picture has one.
       const edges = (b as Block).kind === "paragraph" ? undefined : ctx.edges?.get(b);
       const marks = (end: boolean): string => (edges ?? []).filter((e) => !!e.end === end).map((e) => e.xml).join("");
-      const begun = atStart(xml, marks(false));
-      const ends = marks(true);
-      parts.push(ends === "" ? begun : (atEnd(begun, ends, () => "") ?? begun + el("w:p", undefined, ends)));
+      const own = (runs: string): string => (runs ? el("w:p", undefined, runs) : "");
+      const within = edges && (b as Block).kind === "image" ? atEnd(atStart(xml, marks(false)), marks(true), () => "") : undefined;
+      parts.push(within ?? own(marks(false)) + xml + own(marks(true)));
     }
   }
   return parts.join("");
@@ -1346,7 +1346,9 @@ function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]>
       if (def.endsAfter && (z.kind !== "paragraph" || to === lengthOf(z)) && after?.kind === "paragraph" && !after.style.tocEntry) put(after, { offset: 0, xml: ends, end: true });
       else put(z, { offset: to, xml: ends, end: true });
     };
-    if (!tagged.some(Boolean)) {
+    // A picture or a table is all in the field.
+    const holds = blocks.map((b, i) => !!tagged[i] || (b.fieldId === id && b.kind !== "paragraph"));
+    if (!holds.some(Boolean)) {
       for (let i = 0; i < blocks.length; i++) {
         if (blocks[i]!.fieldId !== id) continue;
         const first = i;
@@ -1364,8 +1366,6 @@ function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]>
       }
       continue;
     }
-    // A picture or a table is all in the field.
-    const holds = blocks.map((b, i) => !!tagged[i] || (b.fieldId === id && b.kind !== "paragraph"));
     for (let i = holds.indexOf(true); i >= 0; i = host ? holds.indexOf(true, i + 1) : -1) {
       let first = i;
       for (let next = i + 1; next < blocks.length; next++) {
@@ -1612,6 +1612,18 @@ function custGeomXml(path: import("@cw/shared").ShapePath): string {
 const WPS_URI = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
 const WPG_URI = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
 
+const TEXT_ANCHORS = new Set(["t", "ctr", "b", "just", "dist"]);
+
+/** The margins and vertical place of a text box, as they came. A side the model doesn't say is left
+ *  to Word; a box made here stands in the middle. */
+function bodyPrAttrs(text: ShapeTextBody | undefined): Record<string, string | number> {
+  const attrs: Record<string, string | number> = { rot: 0 };
+  const sides = [["lIns", text?.insetsPx?.left], ["tIns", text?.insetsPx?.top], ["rIns", text?.insetsPx?.right], ["bIns", text?.insetsPx?.bottom]] as const;
+  for (const [name, px] of sides) if (typeof px === "number" && Number.isFinite(px)) attrs[name] = Math.max(-20_116_800, Math.min(20_116_800, pxToEmu(px)));
+  attrs.anchor = text?.anchor && TEXT_ANCHORS.has(text.anchor) ? text.anchor : "ctr";
+  return attrs;
+}
+
 /** One DrawingML preset shape as a `wps:wsp` with an explicit a:xfrm (a:off/a:ext in
  *  EMU): the shape geometry (a:prstGeom + a:avLst), fill (a:solidFill/a:noFill),
  *  outline (a:ln + a:prstDash) and an optional wps:txbx text body. Used for a
@@ -1684,7 +1696,7 @@ function wspXml(
       el("wps:cNvSpPr") +
       spPr +
       txbxXml +
-      el("wps:bodyPr", { rot: 0, anchor: "ctr" }),
+      el("wps:bodyPr", bodyPrAttrs(shape.text)),
   );
 }
 

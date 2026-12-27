@@ -1134,6 +1134,8 @@ export interface EditorHandle {
   getShareLink(): string | null;
   /** The current selection/caret, or null when the editor isn't focused. */
   getSelection(): DocSelection | null;
+  /** Put the keyboard into the text: at the caret, or at the start if there is none yet. */
+  focus(): void;
   /** Insert plain text at the caret, replacing any selection. */
   insertText(text: string): void;
   // ---- review layer (track changes + comments) ----------------------------
@@ -1256,6 +1258,8 @@ export declare class WordCanvas {
   resolveThread(threadId: string, resolved?: boolean): Promise<void>;
   /** Current selection/caret. Returns null before ready or when unfocused. */
   getSelection(): DocSelection | null;
+  /** Put the keyboard into the text: at the caret, or at the start if there is none yet. */
+  focus(): Promise<void>;
   /** Insert plain text at the caret (replacing any selection). */
   insertText(text: string): Promise<void>;
   getDocId(): string | null;

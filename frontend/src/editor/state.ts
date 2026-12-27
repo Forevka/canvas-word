@@ -1,7 +1,7 @@
 // Layer 5: editor core. One-way data flow:
 // input -> command -> transaction -> applyOp* -> new EditorState -> layout -> paint (rAF).
 
-import type { CharStyle, Document, ReviewLayer } from "@cw/shared";
+import type { CharStyle, Document, ReviewLayer, ReviewOp } from "@cw/shared";
 import type { DocSelection } from "@cw/shared";
 import type { Op } from "@cw/shared";
 
@@ -46,6 +46,8 @@ export interface Transaction {
   /** The same if the text it deletes stays, because that is only suggested. */
   selectionIfKept?: DocSelection;
   origin: TransactionOrigin;
+  /** Comments and suggestions that come with it, placed in the document as it is then. */
+  reviewOps?: ReviewOp[];
 }
 
 /** Commands are pure (state) -> Transaction | null. Keymap entries and toolbar
