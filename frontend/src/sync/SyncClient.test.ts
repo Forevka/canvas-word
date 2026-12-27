@@ -977,7 +977,7 @@ describe("text that others take away before it is saved", () => {
   const join: Op = { type: "mergeParagraphs", firstBlockId: "p", second: { blockId: "q", offset: 3, length: 7, style: {} as never } };
 
   /** What we are told is lost of `ours`, typed in "one" and "new one", when `theirs` arrives. */
-  const lost = async (ours: Op[], theirs: Op[]) => {
+  const lost = async (ours: Op[], ...theirs: Op[][]) => {
     let shown = says({ p: "one", q: "new one" });
     const told: unknown[] = [];
     start({ startDocument: shown, onLost: (text, change, by) => told.push([text, change.id, by?.firstName]) }, { getDocument: () => shown, applyRemote: (next) => (shown = next) });
@@ -987,7 +987,7 @@ describe("text that others take away before it is saved", () => {
       shown = applyEdit(shown, op).doc;
       client.localEdit([op]);
     }
-    ws.deliver({ type: "change", change: { ...remote(0), siteId: "server", userId: "ann", ops: theirs } });
+    for (const [seq, ops] of theirs.entries()) ws.deliver({ type: "change", change: { ...remote(seq), siteId: "server", userId: "ann", ops } });
     await tick();
     return told;
   };
@@ -996,6 +996,12 @@ describe("text that others take away before it is saved", () => {
     expect(await lost([typed("q", 3, " mine"), typed("q", 8, ", too")], [restored({ p: "one" })])).toEqual([["mine, too", "r0", "Ann"]]);
     expect(await lost([typed("q", 0, "This "), typed("q", 12, ".")], [gone])).toEqual([["This \u2026 .", "r0", "Ann"]]);
     expect(await lost([split, typed("n", 0, "Mine")], [restored({ p: "one" })])).toEqual([["Mine", "r0", "Ann"]]);
+  });
+
+  it("is told also where others had divided the paragraph before we heard of it, and of several at once", async () => {
+    const ours = [typed("q", 7, " mine"), typed("p", 3, "!")];
+    expect(await lost(ours, [split], [restored({ p: "one", q: "new" })])).toEqual([["mine", "r1", "Ann"]]);
+    expect(await lost(ours, [restored({ z: "other" })])).toEqual([["!\nmine", "r0", "Ann"]]);
   });
 
   it("is nothing where only text of others goes, or ours is still there", async () => {
