@@ -699,7 +699,8 @@ function markerExtent(p: Paragraph): Extent {
 }
 
 /** The number of a footnote or an endnote. As in Word it is raised, and the note's first line goes on right after it, and
- *  after a space if the note was made here. The text of one from a file has its own, if there is any. */
+ *  after a space if the note was made here. The text of one from a file has its own, if there is any. A note with a
+ *  mark of its own has no number: `text` is "". */
 interface NoteMark {
   text: string;
   style: CharStyle;
@@ -711,7 +712,7 @@ function noteMark(text: string, p: Paragraph, id: string): NoteMark {
   const { fontFamily, fontSizePx, color, kerningMinPx } = p.runs[0]?.style ?? DEFAULT_CHAR_STYLE;
   const own: CharStyle = { fontFamily, fontSizePx, color, bold: false, italic: false, underline: false, strikethrough: false, ...(kerningMinPx === undefined ? {} : { kerningMinPx }) };
   const style: CharStyle = { ...own, verticalAlign: "super" };
-  const space = noteFromFile(id) || /^\s/.test(textOfRuns(p.runs)) ? 0 : measureTextWidth(" ", charStyleToFont(own));
+  const space = !text || noteFromFile(id) || /^\s/.test(textOfRuns(p.runs)) ? 0 : measureTextWidth(" ", charStyleToFont(own));
   return { text, style, width: measureTextWidth(text, charStyleToFont(style)) + space };
 }
 
@@ -3433,7 +3434,7 @@ function layoutDocument(
               firstLineIndex: i,
               lines: some.map((l) => ({ ...l, y: l.y - some[0]!.y })),
             };
-            if (first && i === 0) placed.marker = { text: mark.text, style: mark.style, x: noteMarkX(mark, placed.x, lines[0], p, noteWidthOf(p)) };
+            if (first && i === 0 && mark.text) placed.marker = { text: mark.text, style: mark.style, x: noteMarkX(mark, placed.x, lines[0], p, noteWidthOf(p)) };
             decorate(placed, p, noteWidthOf(p), totalHeight(some));
             epage.blocks.push(placed);
             ey = top + totalHeight(some);

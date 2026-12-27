@@ -53,6 +53,18 @@ describe("a footnote", () => {
     expect(gap("fn_a", " Note")).toBe(none);
   });
 
+  it("or an endnote with a mark of its own has no number, and no space in its place", () => {
+    for (const [ref, all] of [["footnoteRef", "footnotes"], ["endnoteRef", "endnotes"]] as const) {
+      const at = (more: Partial<CharStyle>): { x: number; marker: boolean } => {
+        const placed = layout([para("p", "x", {}, { [ref]: "n", ...more })], { [all]: { n: [para("note", "* Note")] } }).pages[0]!.blocks.find((b) => b.blockId === "note")!;
+        return { x: placed.x + placed.lines[0]!.fragments[0]!.x, marker: placed.marker !== undefined };
+      };
+      expect(at({ noteMark: true })).toEqual({ x: 96, marker: false });
+      expect(at({}).marker).toBe(true);
+      expect(at({}).x).toBeGreaterThan(96);
+    }
+  });
+
   it("has its number where the line begins if a tab comes after it, and else right before the text", () => {
     const marked = (text: string, style: Partial<ParaStyle>): { mark: number; first: number } => {
       const placed = layout([para("p", "x", {}, { footnoteRef: "n" })], { footnotes: { n: [para("note", text, style)] } }).pages[0]!.blocks.find((b) => b.blockId === "note")!;
