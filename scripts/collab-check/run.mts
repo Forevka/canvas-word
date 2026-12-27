@@ -596,6 +596,48 @@ try {
     await ada.locator(".cw-ver-modal button", { hasText: "Restore" }).click();
     await until("the old text everywhere", async () => (await text(ada)) === before && (await text(cy)) === before);
     await ada.locator(".cw-ver-modal").waitFor({ state: "detached" });
+    await clickText(cy);
+    await cy.keyboard.press("Control+z"); // Cy's last edit was made in another text
+    await new Promise((r) => setTimeout(r, 500));
+    assert.deepEqual([await text(cy), await text(ada)], [before, before]);
+  });
+
+  await step("somebody whose unsaved text has no place in a restored version is shown it", async () => {
+    let down = false;
+    let drop = (): void => {};
+    const page = await open("cy", docId, (p) =>
+      p.routeWebSocket(/\/ws\?/, (ws) => {
+        if (down) return void ws.close();
+        const server = ws.connectToServer();
+        drop = () => void Promise.all([ws.close(), server.close()]);
+      }));
+    await ada.locator(".cw-versions button", { hasText: "Name this version" }).click();
+    await ada.locator(".cw-input-modal input").fill("Without the new part");
+    await ada.locator(".cw-input-modal button", { hasText: "Save" }).click();
+    const row = ada.locator(".cw-versions-row", { hasText: "Without the new part" });
+    await row.waitFor();
+    const before = await text(ada);
+    await clickText(ada);
+    await ada.keyboard.press("Control+End");
+    await ada.keyboard.press("Enter");
+    await ada.keyboard.type("NEWPART");
+    await until("the new paragraph", async () => (await text(page)).endsWith("NEWPART"));
+    down = true;
+    drop();
+    await until("the lost connection", async () => /Reconnecting|Offline/.test(await badge(page)));
+    await type(page, " CYALONE");
+    await row.click();
+    await ada.locator(".cw-ver-modal button", { hasText: "Restore" }).click();
+    await until("the old text", async () => (await text(ada)) === before);
+    down = false;
+    const notice = page.locator('[role="status"]', { hasText: "restored an earlier version" });
+    await until("the message", () => notice.isVisible());
+    assert.match(await notice.innerText(), /^\W*(?!Somebody|You)\S.* restored an earlier version\. This text of yours has no place in it any more:\s+CYALONE\s/);
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/lost-text.png` });
+    await notice.getByRole("button", { name: "Close" }).click();
+    assert(!(await notice.isVisible()), "the message is still there");
+    assert.equal(await text(page), before);
+    await page.context().close();
   });
 
   await step("somebody without a right to the past reads along, and catches up after a lost connection", async () => {

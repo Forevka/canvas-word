@@ -177,6 +177,9 @@ export interface PlacedTableCell {
    *  translate(originX, originY) then rotate(angle). angle = +π/2 (tbRl, 90° CW) or
    *  −π/2 (btLr, 90° CCW). Absent = horizontal text (the common case). */
   rotation?: { angle: number; originX: number; originY: number };
+  /** The heights (as w:trHeight has them) of the rows that it covers, where its vertical text makes
+   *  them higher than Word would. Dividing the table may stretch those on later pages. */
+  rowRoom?: number[];
 }
 
 export interface PlacedTableRow {
@@ -249,6 +252,9 @@ export interface PlacedBlock {
   /** The last piece of a paragraph that a suggestion joined with the next. */
   joined?: Struck;
 }
+
+/** Whether a picture or shape stands in front of or behind the text, taking no room in it. */
+export const isFloating = (b: PlacedBlock): boolean => !!(b.image?.behind || b.image?.front || b.shape?.behind || b.shape?.front);
 
 /** A stretch of a page that one section fills: its columns side by side, from `top` to
  *  `bottom`. */

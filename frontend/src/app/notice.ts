@@ -18,14 +18,19 @@ let gone = 0;
 /** How many editors were destroyed so far: what one of them asked for needs no message any more. */
 export const editorsGone = (): number => gone;
 
-/** `showNotice` for one editor: its messages go when it does, and it shows no more after that. */
+/** `showNotice` for one editor: its messages go when it does, and it shows no more after that.
+ *  Only what somebody wrote and is nowhere else stays, or comes even then. */
 export function noticesOf(editor: AbortSignal): typeof showNotice {
   const open = new Set<() => void>();
   editor.addEventListener("abort", () => {
     gone++;
     for (const close of [...open, ...ofNobody]) close();
   }, { once: true });
-  return (...args) => (editor.aborted ? () => {} : show(open, ...args));
+  const unsaved = new Set<() => void>();
+  return (...args) => {
+    if (typeof args[3] === "string") return show(unsaved, ...args);
+    return editor.aborted ? () => {} : show(open, ...args);
+  };
 }
 
 function ensureHost(): HTMLDivElement {

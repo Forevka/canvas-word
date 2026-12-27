@@ -126,7 +126,7 @@ describe("what is inserted in a header", () => {
   it("can be a picture in a cell, and a picture can be deleted", () => {
     const table = run(withHeader(p("h", "x")), insertTable(1, 2), "h");
     const cell = (table.section.header![0] as Extract<Block, { kind: "table" }>).rows[0]!.cells[1]!.blocks[0]!.id;
-    expect(read(run(table, insertImageInCell(PNG, 9, 9), cell).section.header)).toBe("<|/[image]>/x");
+    expect(read(run(table, insertImageInCell(PNG, 9, 9), cell).section.header)).toBe("<|[image]/>/x");
     const pictured = run(withHeader(p("h", "x")), insertImage(PNG, 20, 20), "h");
     const gone = deleteImage(pictured.section.header![0]!.id)(state(pictured, "h"))!;
     expect(read(applyOps(pictured, gone.ops).section.header)).toBe("x");

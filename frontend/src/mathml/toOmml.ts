@@ -5,7 +5,7 @@
 // The `m:` namespace must be declared on the document root (see WML_NS in
 // export/docx/xmlWrite.ts) for the produced markup to be valid.
 
-import { isEmptyMathRow, type MathEquation, type MathNode, type MathVariant } from "@cw/shared";
+import { isEmptyMathRow, withoutActingFields, type MathEquation, type MathNode, type MathVariant } from "@cw/shared";
 import { el, escapeText } from "../export/docx/xmlWrite";
 
 /** Serialize an equation to OMML. Inline math -> `m:oMath`; display math ->
@@ -204,6 +204,6 @@ function nodeXml(n: MathNode, look: string): string {
       return el("m:phant", undefined, phantPr + wrap("m:e", n.child));
     }
     case "unknown":
-      return n.omml ?? runXml(look, "?", "p");
+      return n.omml === undefined || /altChunk/.test(n.omml) ? runXml(look, "?", "p") : withoutActingFields(n.omml);
   }
 }

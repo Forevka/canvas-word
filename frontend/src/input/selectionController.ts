@@ -921,12 +921,11 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
       }
       case "ArrowUp":
       case "ArrowDown": {
-        const goalX = sel.goalX ?? caretRect(tree, sel.focus, sc)?.x ?? 0;
         const next = positionOnAdjacentLine(
           tree,
           sel.focus,
           ev.key === "ArrowUp" ? "up" : "down",
-          goalX,
+          sel.goalX,
           sc,
         );
         if (next) applyMove(next.position, ev.shiftKey, next.goalX);
