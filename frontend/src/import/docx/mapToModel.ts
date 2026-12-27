@@ -8,7 +8,7 @@
 //   inline images    → block-level ImageBlock (paragraph splits around it)
 //   images in cells  → ImageBlock inside the cell's block list (incl. anchored/floating)
 
-import { type MathRow, BIBLIOGRAPHY_BLOCK, CARRIED_OBJECT, type CarriedObject } from "@cw/shared";
+import { type MathRow, BIBLIOGRAPHY_BLOCK, CARRIED_OBJECT, type CarriedObject, CUT_AS_IN_WORD } from "@cw/shared";
 import type {
   Block,
   BookmarkRange,
@@ -1177,6 +1177,7 @@ export function createMapper(
         if (irProps.carried) props.carried = irProps.carried;
         if (Object.keys(props).length > 0) out.props = props;
       }
+      if (out.cells.some((c) => c.textDirection && c.textDirection !== "lrTbV")) out.props = { ...out.props, carried: { ...out.props?.carried, [CUT_AS_IN_WORD]: "" } };
       return out;
     });
     const table: TableBlock = { kind: "table", id: id(), revision: 0, rows };
