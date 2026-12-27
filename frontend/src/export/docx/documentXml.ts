@@ -54,8 +54,15 @@ import { el, escapeText, textEl, WML_NS, XML_DECL } from "./xmlWrite";
 import { mathmlToOmml } from "../../mathml/toOmml";
 
 /** A run says all of its look, also that it isn't kerned where the styles are. */
-const rPrXml = (s: CharStyle, ctx: Pick<PartCtx, "kerned">): string =>
-  runPropsXml(ctx.kerned && s.kerningMinPx === undefined ? { ...s, kerningMinPx: 0 } : s);
+const rPrXml = (s: CharStyle, ctx: Pick<PartCtx, "kerned" | "theme">): string => {
+  // Text from a document with another theme (merged in, or pasted) has its fonts by name.
+  let own = s;
+  if (s.carried && s.carried["theme"] !== ctx.theme) {
+    const { carried: _, ...rest } = s;
+    own = rest;
+  }
+  return runPropsXml(ctx.kerned && own.kerningMinPx === undefined ? { ...own, kerningMinPx: 0 } : own);
+};
 
 export interface ExportBookmarkMark {
   id: number;
@@ -86,6 +93,8 @@ export interface PartCtx {
   tableStyles?: Record<string, TableStyle> | undefined;
   /** The styles have text kerned (stylesKern). */
   kerned: boolean;
+  /** The theme of the document that is written, see fontSchemeId. */
+  theme?: string;
   /** What a paragraph begins with. */
   lead?: { blockId: string; xml: string };
   rels: RelManager;

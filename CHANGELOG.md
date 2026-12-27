@@ -298,6 +298,7 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - Hebrew and Arabic typed in the editor are saved marked as written from the right, so that Word orders them, and the
   numbers and signs among them, as seen here.
 - Text whose font comes from the theme is saved referring to the theme again, until another font is chosen. Japanese
+- Text whose font comes from the theme is saved referring to the theme again, until another font is chosen. Text merged or pasted into a document with another theme is saved with the names of its fonts, and a Japanese or Chinese font that is chosen is now set for the Japanese or Chinese text too. Japanese
   headings opened and saved kept their look in Word only so.
 - Spaced Arabic on a justified line with non-breaking spaces no longer starts outside the margin on screen.
 - Word refused a saved file in which a bookmark ended inside a content control for plain text, a date or a choice, behind
