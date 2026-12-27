@@ -723,7 +723,7 @@ function continuedAsRead(props: RowProps | undefined, count: number): XmlNode[] 
 
 /** Whether a cell stands for columns that a row leaves out, because it did when it was read and
  *  nothing has been done to it since. Those of a file have a margin, unlike it. */
-function isGap({ blocks, borders, margin, shading, rowSpan }: TableCell): boolean {
+export function isGap({ blocks, borders, margin, shading, rowSpan }: TableCell): boolean {
   const [only, ...more] = blocks;
   return more.length === 0 && only?.kind === "paragraph" && textOfRuns(only.runs) === "" && !rowSpan && !shading && !margin && !!borders && Object.keys(borders).length === 0;
 }
