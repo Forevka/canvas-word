@@ -126,11 +126,12 @@ const until = async (what: string, cond: () => Promise<boolean>, ms = 15_000): P
   }
 };
 /** Click into the first line. The page is the tall, wide canvas (the ribbon has some
- *  too), and a document that was only just set is painted a frame later. */
+ *  too), and a document that was only just set, or scrolled, is painted a frame later. */
 const clickText = async (p: Page): Promise<void> => {
   const find = (): Promise<{ x: number; y: number } | null> =>
     p.locator("#editor").evaluate((h) => {
-      const r = [...h.querySelectorAll("canvas")].map((c) => c.getBoundingClientRect()).find((c) => c.width > 500 && c.height > 500);
+      h.querySelector(".cw-app")!.scrollTop = 0;
+      const r = [...h.querySelectorAll("canvas")].map((c) => c.getBoundingClientRect()).find((c) => c.width > 500 && c.height > 500 && c.y > 0);
       return r ? { x: r.x, y: r.y } : null;
     });
   let box = await find();
