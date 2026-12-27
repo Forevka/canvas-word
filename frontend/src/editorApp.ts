@@ -464,17 +464,18 @@ if (collabId !== null && backend) {
   } catch (e) {
     if (runtime.signal?.aborted) return;
     // Dead or refused — don't hang the whole load. Drop collab state, strip ?collab
-    // (so a reload doesn't re-fail), and show a blank page nobody can type into:
-    // whatever they wrote there would not be the document they asked for.
+    // (so a reload doesn't re-fail, unless it may help), and show a blank page nobody can
+    // type into: whatever they wrote there would not be the document they asked for.
     console.error("[collab] load failed", e);
-    showNotice(`Could not open the shared document: ${e instanceof Error ? e.message : String(e)}`, "warning");
     const status = e instanceof AuthError || e instanceof BackendError ? e.status : undefined;
+    const later = status === undefined || status >= 500; // it may well open then
+    showNotice(`Could not open the shared document: ${e instanceof Error ? e.message : String(e)}.${later ? " Reload the page to try again." : ""}`, "warning", 0);
     runtime.onEvent?.({ type: "loadError", docId: collabId, message: e instanceof Error ? e.message : String(e), ...(status ? { status } : {}) });
     if (e instanceof AuthError) reportAuthError(collabId, e.status, e.message);
     collabId = null;
     shareLink = null;
     access = "none";
-    setCollabParam(null);
+    if (!later) setCollabParam(null);
     doc = blankDoc();
   } finally {
     busy.done();
@@ -1007,7 +1008,11 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
               editor.setMode(mode);
             },
           });
-        } else showNotice(`This document is no longer connected: ${message}. Download a copy to keep unsaved changes.`, "warning", 0);
+        } else {
+          const why = code === 401 || code === WS_CLOSE.Unauthorized ? "you may have to sign in again, or can't open it any more"
+            : code === 403 || code === WS_CLOSE.Forbidden ? "you can't open it any more" : message;
+          showNotice(`This document is no longer connected: ${why}.${s.status().pending > 0 ? " Download a copy to keep unsaved changes." : ""}`, "warning", 0);
+        }
       } else if (op) {
         takeBack(docId, op, code, message);
       } else {
@@ -2815,6 +2820,7 @@ if (toolbar) {
   // sample (correct font/weight/size/color) instead of damped CSS. Recreated on
   // rebuild so removed cards' surfaces are torn down.
   let galleryChild: ReturnType<typeof editor.createChild> | null = null;
+  let galleryEditor: typeof editor | null = null; // the one it draws with
   let styleMgr: StyleManagerHandle | null = null;
   let devPanel: DevPanelHandle | null = null;
   let pageLayoutDlg: PageLayoutHandle | null = null;
@@ -2872,7 +2878,7 @@ if (toolbar) {
   };
   const rebuildStyleGallery = (): void => {
     galleryChild?.destroy();
-    galleryChild = editor.createChild();
+    galleryChild = (galleryEditor = editor).createChild();
     styleGallery.textContent = "";
     styleCards.clear();
     const sheet = stylesheet();
@@ -5907,7 +5913,7 @@ if (toolbar) {
     // A .docx import swaps the whole stylesheet — rebuild the gallery so
     // imported style ids (Heading 1, …) resolve instead of sticking on Normal.
     const sheet = editor.getDocument().stylesheet ?? null;
-    if (sheet !== lastStylesheet) {
+    if (sheet !== lastStylesheet || galleryEditor !== editor) {
       lastStylesheet = sheet;
       rebuildStyleGallery();
       styleMgr?.refresh();
