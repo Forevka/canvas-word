@@ -30,7 +30,7 @@ import type {
   TableRow,
 } from "@cw/shared";
 import type { TableStyle, BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
-import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isAddinField, isBibliography, isForeignField, isFormField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, normSdtPath, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox, gridColumnCount, resolveTableStyle, withTableLines } from "@cw/shared";
+import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, gridColumnCount, inRange, isAddinField, isBibliography, isForeignField, isFormField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, normSdtPath, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox, resolveTableStyle, withTableLines } from "@cw/shared";
 import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
 import { HOLDS, indentXml, listPlace, LOOSE, PLAIN, xmlOf, LINES_READ } from "../../import/docx/carry";

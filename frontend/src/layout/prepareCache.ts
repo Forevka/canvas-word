@@ -19,7 +19,7 @@ import { clearCache, prepareWithSegments } from "@chenglou/pretext";
 import { clearAnalysisCaches, isCJK, setAnalysisLocale } from "@chenglou/pretext/analysis";
 import type { CharStyle, Paragraph, Run } from "@cw/shared";
 import { charStyleToFont, measureTextWidth } from "./metrics";
-import { firstFamilyToken, KERNED, MATH_FONT_FAMILY } from "../fonts/clones";
+import { firstFamilyToken, KERNED, MATH_FONT_FAMILY, CJK_FONT_FAMILY } from "../fonts/clones";
 import { EAST_ASIAN_FAMILY, isEastAsianFamily } from "../fonts/naturalHeights";
 import { clearEquationBoxes, equationBox } from "./math/equationLayout";
 import { SMALL_CAPS_SCALE, widthScale } from "../paint/paintStyle";
@@ -35,6 +35,10 @@ import { SMALL_CAPS_SCALE, widthScale } from "../paint/paintStyle";
 // The CJK fallback family active for the CURRENT layout pass (null = leave CJK runs
 // untouched, so the browser's system fallback renders them on screen).
 let activeCjkFallback: string | null = null;
+
+/** Told of the text that the bundled CJK fallback may be asked to draw: the editor fetches more of
+ *  that font when it has to. */
+export const cjkText: { seen?: (text: string) => void } = {};
 
 /** Set the CJK fallback family for the upcoming layout pass. The engine calls this
  *  synchronously at layout() top; `""`/whitespace is treated as "no fallback". */
@@ -159,6 +163,7 @@ export function scriptSplitRuns(runs: DisplayRun[]): DisplayRun[] {
   let changed = false;
   for (const run of runs) {
     const runFamily = firstFamilyToken(run.style.fontFamily);
+    if (cjkFam === CJK_FONT_FAMILY) cjkText.seen?.(run.text);
     const needsCjk = cjkFam && runFamily !== cjkFam && hasCjk(run.text);
     const needsArabic = arabicFam && runFamily !== arabicFam && hasArabic(run.text);
     const needsHebrew = hebrewFam && runFamily !== hebrewFam && hasHebrew(run.text);

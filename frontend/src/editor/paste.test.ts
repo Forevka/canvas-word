@@ -110,6 +110,7 @@ describe("insertPasted", () => {
     const widths = (rows: PastedTable["rows"], percent?: number): TableBlock => paste(start(""), [{ kind: "table", rows, ...(percent ? { percent } : {}) }], {}, { maxImageWidthPx: 600 }).doc.blocks.find((b) => b.kind === "table") as TableBlock;
     expect(widths([[c(150, { colSpan: 2 }), c(250, { colSpan: 2 })], [c(50, { rowSpan: 2 }), c(200, { colSpan: 2 }), c(150)], [c(0), c(100), c(150)]])).toMatchObject({ colFractions: [0.125, 0.25, 0.25, 0.375], preferredWidth: { value: 400 } });
     expect(widths([[c(0, { widthPercent: 30 }), c(0, { widthPercent: 70 })]], 80)).toMatchObject({ colFractions: [0.3, 0.7], preferredWidth: { type: "pct", value: 80 } });
+    expect(widths([[c(0.1), c(0.1)]]).preferredWidth).toEqual({ type: "px", value: 1 });
     for (const open of [[[c(150, { colSpan: 2 })], [c(0), c(0)]], [[c(50, { colSpan: 2 })], [c(80), c(0)]]]) expect(widths(open).colFractions).toBeUndefined();
   });
 
