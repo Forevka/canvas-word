@@ -533,12 +533,15 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
   /** What was deleted where that can't be tracked: it is taken out, as the warnings say. */
   const deleted: { blockId: string; from: number; to: number }[] = [];
   const withoutDeleted = (d: Document): Document => {
-    let last: (typeof deleted)[number] | undefined;
-    for (const x of [...deleted].sort((a, b) => (a.blockId === b.blockId ? b.from - a.from : a.blockId < b.blockId ? -1 : 1))) {
-      const end = last?.blockId === x.blockId ? Math.min(x.to, last.from) : x.to;
-      if (end > x.from) d = applyEdit(d, { type: "deleteRange", blockId: x.blockId, start: x.from, end }).doc;
-      last = x;
+    // Somebody may have deleted a word and then the sentence around it: each letter goes once.
+    const united: typeof deleted = [];
+    for (const x of [...deleted].sort((a, b) => (a.blockId === b.blockId ? a.from - b.from : a.blockId < b.blockId ? -1 : 1))) {
+      const last = united.at(-1);
+      if (last?.blockId === x.blockId && x.from <= last.to) last.to = Math.max(last.to, x.to);
+      else united.push({ ...x });
     }
+    // Last first, so that places stay.
+    for (const { blockId, from, to } of united.reverse()) if (to > from) d = applyEdit(d, { type: "deleteRange", blockId, start: from, end: to }).doc;
     return d;
   };
   const earlier: [blockId: string, from: number, to: number, look: ReturnType<typeof formatBefore>][] = [];

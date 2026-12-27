@@ -317,6 +317,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **A .docx in which only the end of a picture's paragraph was deleted, with changes tracked, couldn't be opened.**
 - **Tracked changes, bookmarks and the ends of comments behind a text box in the same paragraph were lost** when a .docx was opened.
   Tracked changes inside a text box are accepted, and a warning says so now.
+- **Text that was deleted twice with changes tracked, such as a word and then its sentence, came back in part** in a saved .docx, where
+  it is in a header, a note or a paragraph with a content control.
+- Page breaks that were added or deleted in Word with changes tracked are accepted, and a warning says so. A deleted one came back as
+  normal content. A warning also names fields of which Word tracks only a part. Of two comments with the same id, in a damaged file, both stay.
 - **A paragraph next to a deleted or added one got the style of that one in a saved .docx**, once the change was accepted or rejected in
   Word, if the file had come from Word with that change. Bookmarks in a deleted heading are on it again, too.
 - **Text deleted while suggesting in a header, a footnote or beside a content control was normal text again in a saved .docx**. Word's
