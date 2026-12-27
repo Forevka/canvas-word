@@ -143,6 +143,7 @@ import {
   sdtStackAtPosition,
   setAlignment,
   adjustIndentCmd,
+  isParagraphSelected,
   tabIndent,
   steppedFontSize,
   stepFontSize as stepFontSizeCmd,
@@ -2187,7 +2188,7 @@ export function createEditor(
     if (selectedFormField({ doc, selection })) return true;
     const block = blockById(doc, focus.blockId);
     const atStart = isCollapsed(selection) && focus.offset === 0 && !!block && (backward || !!block.style.list || textOfRuns(block.runs).length > 0);
-    if (!character && (atStart || anchor.blockId !== focus.blockId)) dispatch(tabIndent(backward ? -1 : 1));
+    if (!character && (atStart || anchor.blockId !== focus.blockId || isParagraphSelected({ doc, selection }))) dispatch(tabIndent(backward ? -1 : 1));
     else if (!backward) dispatch(insertText("\t"));
     return true;
   };

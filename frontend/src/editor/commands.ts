@@ -855,14 +855,20 @@ function listLevelOps(state: EditorState, p: Paragraph, delta: 1 | -1): Op[] {
 
 const DEFAULT_TAB_STOP_PX = 48; // as in layout/engine.ts
 
-/** Tab and Shift+Tab at the start of a paragraph or with several selected, as in Word: a list
+/** Is all of one paragraph selected, as after a triple click? */
+export function isParagraphSelected(state: EditorState): boolean {
+  const [only, more] = selectedSegments(state);
+  return !!only && !more && only.start === 0 && only.end > 0 && only.end === textOfRuns(only.block.runs).length;
+}
+
+/** Tab and Shift+Tab at the start of a paragraph or with all of it or several selected, as in Word: a list
  *  item changes its level, another paragraph its first line and then all of it. */
 export function tabIndent(direction: 1 | -1): Command {
   return (state) => {
     const covered = selectedSegments(state);
-    const several = covered.length > 1;
+    const several = covered.length > 1 || isParagraphSelected(state);
     // Selected up to the start of a paragraph: that one isn't meant.
-    if (several && covered[covered.length - 1]!.end === 0) covered.pop();
+    if (covered.length > 1 && covered[covered.length - 1]!.end === 0) covered.pop();
     const step = state.doc.defaultTabStopPx ?? DEFAULT_TAB_STOP_PX;
     const sheet = sheetOf(state);
     const ops = covered.flatMap(({ block }): Op[] => {

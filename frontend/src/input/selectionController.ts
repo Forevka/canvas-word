@@ -853,8 +853,9 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
         return;
       }
     }
-    // Not from a button over the page, such as those of a comment.
-    const over = (ev.target as Element | null)?.closest?.("button, a, [role=dialog], [role=menu], [role=listbox]");
+    // Not from a button over the page, such as those of a comment. A dialog around the editor is the host's.
+    const near = (ev.target as Element | null)?.closest?.("button, a, [role=dialog], [role=menu], [role=listbox]");
+    const over = !!near && near !== container && container.contains(near);
     if (ev.key === "Tab" && !ev.altKey && !ev.metaKey && !(ctrl && ev.shiftKey) && !leaving && !over) {
       if (deps.onTab(ev.shiftKey, ctrl)) {
         deps.followCaret();

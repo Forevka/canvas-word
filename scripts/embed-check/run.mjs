@@ -729,6 +729,39 @@ try {
     assert.deepEqual(opened, { scrolled: 0, fits: true });
   });
 
+  await step("Tab stays in the text of an editor in a dialog of the page", async () => {
+    for (const modal of [false, true]) {
+      await page.evaluate(async (modal) => {
+        const box = document.createElement(modal ? "dialog" : "div");
+        box.id = "theirs";
+        if (!modal) box.setAttribute("role", "dialog");
+        box.style.cssText = "position:fixed;inset:20px;width:900px;height:600px;z-index:9;background:#fff";
+        const host = box.appendChild(document.createElement("div"));
+        host.style.height = "100%";
+        document.body.append(box);
+        if (modal) box.showModal();
+        window.b = new WordCanvas({ container: host });
+        const doc = (await b.whenReady()).getDocument();
+        const p = doc.blocks.find((x) => x.kind === "paragraph" && x.runs.length > 0);
+        await b.setDocument({ ...doc, blocks: [{ ...p, id: "own", style: { ...p.style, list: undefined, indentLeftPx: 0, indentFirstLinePx: 0 }, runs: [{ ...p.runs[0], text: "Desk" }] }] });
+      }, modal);
+      await page.evaluate(() => b.focus());
+      await page.keyboard.press("Control+End");
+      await page.keyboard.press("Tab");
+      await page.keyboard.type("4800");
+      const own = () => page.evaluate(async () => {
+        const [p] = (await b.whenReady()).getDocument().blocks;
+        return [p.runs.map((r) => r.text).join(""), p.style.indentLeftPx];
+      });
+      assert.deepEqual(await own(), ["Desk\t4800", 0]);
+      await page.keyboard.press("Home");
+      await page.keyboard.press("Shift+End");
+      await page.keyboard.press("Tab");
+      assert.deepEqual(await own(), ["Desk\t4800", 48], "a paragraph that is selected whole is indented, not replaced");
+      await page.evaluate(() => { b.destroy(); document.getElementById("theirs").remove(); });
+    }
+  });
+
   await step("a ribbon without room for a group has a button for it, and its menus work by keyboard", async () => {
     await page.evaluate(async () => {
       const host = document.getElementById("b");
