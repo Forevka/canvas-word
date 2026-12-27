@@ -16,6 +16,7 @@ interface FakeContainer {
   handlers: Record<string, (ev: unknown) => void>;
   addEventListener(type: string, fn: (ev: unknown) => void): void;
   removeEventListener(): void;
+  contains(e: unknown): boolean;
 }
 
 beforeAll(() => {
@@ -36,6 +37,7 @@ async function setup(over: Record<string, unknown> = {}) {
     handlers: {},
     addEventListener(type, fn) { this.handlers[type] = fn; },
     removeEventListener() {},
+    contains: (e) => (e as { inside?: boolean }).inside === true,
   };
   const cycleObjectFocus = vi.fn(() => true);
   const nudgeSelectedObject = vi.fn(() => true);
@@ -125,11 +127,34 @@ describe("object keyboard routing (E2/E3)", () => {
     expect(cycleObjectFocus).toHaveBeenLastCalledWith(true);
   });
 
-  it("Tab falls through to cell navigation when no object is selected", async () => {
+  it("Tab goes to the text when no object is selected", async () => {
     const { keydown, cycleObjectFocus, onTab } = await setup({ hasSelectedObject: () => false });
     keydown(key("Tab"));
     expect(cycleObjectFocus).not.toHaveBeenCalled();
-    expect(onTab).toHaveBeenCalledWith(false);
+    expect(onTab).toHaveBeenCalledWith(false, false);
+  });
+
+  it("Tab leaves the text after Escape, and from a button over the page", async () => {
+    const { keydown, onTab } = await setup({ say: () => {}, followCaret: () => {}, onTab: vi.fn(() => true) });
+    const taken = (k: string, mods = {}, more = {}): boolean => {
+      const ev = { ...key(k, mods), ...more };
+      keydown(ev);
+      return ev.preventDefault.mock.calls.length > 0;
+    };
+    expect([taken("Tab"), taken("Tab", { shiftKey: true })]).toEqual([true, true]);
+    expect([taken("Escape"), taken("Tab"), taken("Tab")]).toEqual([false, false, true]);
+    expect([taken("Escape"), taken("Shift", { shiftKey: true }), taken("Tab", { shiftKey: true })]).toEqual([false, false, false]);
+    expect([taken("Tab", {}, { target: { matches: () => false, closest: () => ({ inside: true }) } }), taken("Tab", { altKey: true })]).toEqual([false, false]);
+    expect(taken("Tab", { ctrlKey: true })).toBe(true);
+    expect(onTab).not.toHaveBeenCalledWith(false, true); // the spy that setup made isn't the one in use
+  });
+
+  it("Tab goes to the text also if the editor is in a dialog of the page", async () => {
+    for (const host of ["[role=dialog]", "dialog"]) {
+      const { keydown, onTab } = await setup();
+      keydown({ ...key("Tab"), target: { matches: () => false, closest: (s: string) => (s.split(", ").includes(host) ? {} : null) } });
+      expect(onTab).toHaveBeenCalledWith(false, false);
+    }
   });
 
   it("arrows nudge a selected object by 1px, 10px with Shift", async () => {

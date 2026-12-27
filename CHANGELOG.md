@@ -299,6 +299,15 @@ This version is for people who write long and shared documents: a thesis, a repo
     `head`, and what is done to a suggestion while a version is being restored
 
 ### Fixed
+- **The Tab key puts in a tab.** Outside lists and tables it left the document, and what was typed next was lost or pressed a
+  button. As in Word, at the start of a paragraph it indents the first line and then the whole paragraph, Shift+Tab
+  takes that back, several selected paragraphs are indented together, and a numbered heading becomes one of the next level.
+  Ctrl+Tab puts a tab into a cell, where the browser doesn't take it for itself. Escape and then Tab still leaves the document.
+- The ribbon is equally high under every tab. Home was 12 pixels higher, so the page moved when the tab changed and a click landed a line off.
+- **A page number is one thing.** Backspace after one left "{page" in the text, typing over a double-clicked one gave "{pageX", and
+  copying gave "{page}". It goes, is selected and is passed by the arrow keys as a whole now, also the number of pages and
+  the date in headers and footers. What is copied, and a text, HTML or Markdown file, has the number that stands on the page.
+  Change case leaves it alone, it counts as one digit, and screen readers and suggestions call it "page number".
 - Where a heading had suggestions, the table of contents ran the old and the new words together, also in the PDF, and went on
   doing so after "Accept all". Now the contents, cross-references and lists of figures say what will be there once all is
   accepted, as in Word, and so does the Headings pane; a file or print without the suggestions has its headings as they are
@@ -769,6 +778,8 @@ This version is for people who write long and shared documents: a thesis, a repo
   very old version made the document slow to open for everybody, and more than some 125,000 steps in one change kept its
   comments from loading at all. Snapshots are also written after 2,000 steps, and a comment that comes late is stored
   where its text is by then. If that text is gone, the answer is 409.
+- With line spacing above single, the line through deleted text sat so low that the text looked underlined, and the lines under inserted and
+  misspelled words were too low as well. Text that is raised or lowered was struck through near its top, on screen and in the PDF.
 - A connection that gave no answer while somebody was writing was shown as "Saving…" for about 40 seconds; it is given up after 15.
   Back after more time away than a token lasts, the editor waited up to half a minute more before it connected.
 - When a shared document couldn't be opened, the message went away after eight seconds and an empty page stayed. It stays too now, says when

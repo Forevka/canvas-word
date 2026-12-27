@@ -46,6 +46,7 @@ import {
   type BandScope,
   type Rect,
 } from "./layout/geometry";
+import { tokensOn } from "./layout/tokens";
 import type { LayoutTree, Page, PlacedBlock } from "./layout/layoutTree";
 import { getPages } from "./layout/pages";
 import { computeTocEdits } from "./recalc/recalcToc";
@@ -151,6 +152,8 @@ import {
   sdtStackAtPosition,
   setAlignment,
   adjustIndentCmd,
+  isParagraphSelected,
+  tabIndent,
   steppedFontSize,
   stepFontSize as stepFontSizeCmd,
   toggleVerticalAlign,
@@ -2246,19 +2249,27 @@ export function createEditor(
     window.addEventListener("mouseup", onUp);
   };
 
-  // ---- Tab navigation between table cells ----------------------------------
+  // ---- Tab ------------------------------------------------------------------
 
-  const tabInTable = (backward: boolean): boolean => {
+  const onTab = (backward: boolean, character: boolean): boolean => {
     if (!selection) return false;
-    // Lists win: Tab at the START of a list paragraph changes its level.
-    if (isCollapsed(selection) && selection.focus.offset === 0) {
-      const blk = doc.blocks.find((b) => b.id === selection!.focus.blockId);
-      if (blk?.kind === "paragraph" && blk.style.list) {
-        dispatch(changeListLevel(backward ? -1 : 1));
-        return true;
-      }
-    }
-    const loc = locateParagraph(doc, selection.focus.blockId);
+    if (!character && tabInTable(backward)) return true;
+    if (mode === "view") return false;
+    const { anchor, focus } = selection;
+    // What asks for a text, or is chosen from a list, isn't filled in with a tab.
+    const field = isCollapsed(selection) && besideFormChoice(doc, focus) ? null : sdtAtCaret()?.props;
+    if (field && (field.placeholder || field.lockContent || field.type === "dropDown" || field.type === "checkbox")) return true;
+    if (selectedFormField({ doc, selection })) return true;
+    const block = blockById(doc, focus.blockId);
+    const atStart = isCollapsed(selection) && focus.offset === 0 && !!block && (backward || !!block.style.list || textOfRuns(block.runs).length > 0);
+    if (!character && (atStart || anchor.blockId !== focus.blockId || isParagraphSelected({ doc, selection }))) dispatch(tabIndent(backward ? -1 : 1));
+    else if (!backward) dispatch(insertText("\t"));
+    return true;
+  };
+
+  /** From cell to cell. */
+  const tabInTable = (backward: boolean): boolean => {
+    const loc = selection && locateParagraph(doc, selection.focus.blockId);
     if (loc?.kind !== "cell") return false;
     const table = containerListOf(doc, loc.where)[loc.bi] as TableBlock;
     const flat: { ri: number; ci: number }[] = [];
@@ -3322,7 +3333,7 @@ export function createEditor(
       // the CLAMPED final position (ox/oy), matching what F2 actually committed.
       if (!transient && shp?.anchor) mirror.announce(describeShapeMoved(shp, ox, oy));
     },
-    onTab: tabInTable,
+    onTab,
     followCaret,
     movePage,
     say: (message) => mirror.announce(message),
@@ -3455,17 +3466,18 @@ export function createEditor(
   // serializes as an HTML table + tab-separated text; otherwise the text range.
   const clipboardPayload = (cut = false): Copied | null => {
     let copied: (Flavors & { id?: string }) | null;
+    const show = tokensOn(tree, scope());
     if (selectedObject) {
       const { html, text } = copyObjects(doc, review, new Set(allSelectedObjectIds()));
       const id = uuid();
       copied = { html: `<div data-cw-copy="${id}">${html}</div>`, text, id };
     } else if (cellSelection) {
       const { tableId, anchor: a, focus: f } = cellSelection;
-      copied = copyCells(doc, review, tableId, { r0: a.row, c0: a.col, r1: f.row, c1: f.col });
+      copied = copyCells(doc, review, tableId, { r0: a.row, c0: a.col, r1: f.row, c1: f.col }, show);
     } else {
       const o = orderedSelection();
       const pages = new Map(tree.pages.flatMap((p) => p.blocks.flatMap((b) => (b.toc ? [[b.blockId, b.toc.numText] as const] : []))));
-      copied = o && copyRange(doc, review, o[0], o[1], pages);
+      copied = o && copyRange(doc, review, o[0], o[1], pages, show);
     }
     if (!copied) return null;
     const own = ownPayload(cut);

@@ -31,6 +31,9 @@ import {
   typingStyleAt,
   textOfBlock,
   textOfRuns,
+  keepTokens,
+  TOKEN,
+  tokensIn,
   words,
 } from "@cw/shared";
 import type { DocFragment } from "../input/clipboard";
@@ -102,9 +105,12 @@ export function orderedRange(state: EditorState, sel: DocSelection): [DocPositio
  *  field) or written by another program (Zotero)? Then it is one piece for typing: what is typed into it would be lost. */
 const isOnePiece = (def: FieldDef | undefined): boolean => isDerivedField(def?.spec) || isMergeField(def) || (def?.kind === "builtin" && isForeignField(def));
 
-/** The field of that kind a place is inside of, or the number of a note. */
+/** The field of that kind a place is inside of, a page number, or the number of a note. */
 function wholeFieldAround(doc: EditorState["doc"], at: DocPosition): { start: number; end: number } | null {
-  const runs = blockById(doc, at.blockId)?.runs ?? [];
+  const p = blockById(doc, at.blockId);
+  const runs = p?.runs ?? [];
+  const token = p && tokensIn(doc, p).find((t) => t.start < at.offset && at.offset < t.end);
+  if (token) return token;
   const note = at.offset > 0 ? noteOf(styleOfCharAt(runs, at.offset)) : undefined;
   if (note !== undefined && note === noteOf(styleOfCharAt(runs, at.offset - 1))) {
     let [start, end] = [at.offset - 1, at.offset + 1];
@@ -512,8 +518,11 @@ export function insertFragment(fragment: DocFragment): Command {
 }
 
 /** The field of that kind that has the character before `offset`. */
-function wholeFieldEnding(doc: EditorState["doc"], blockId: string, offset: number): SdtRange | undefined {
-  const id = styleOfCharAt(blockById(doc, blockId)?.runs ?? [], offset - 1)?.fieldId;
+function wholeFieldEnding(doc: EditorState["doc"], blockId: string, offset: number): { start: number; end: number } | undefined {
+  const p = blockById(doc, blockId);
+  const token = p && tokensIn(doc, p).find((t) => t.start < offset && offset <= t.end);
+  if (token) return token;
+  const id = styleOfCharAt(p?.runs ?? [], offset - 1)?.fieldId;
   if (id === undefined || !isOnePiece(doc.fields?.[id])) return undefined;
   return findFieldRanges(doc, id).find((r) => r.blockId === blockId && r.start < offset && offset <= r.end);
 }
@@ -875,16 +884,60 @@ export function changeListLevel(delta: 1 | -1): Command {
   return (state) => {
     const sel = state.selection;
     if (!sel) return null;
-    const paragraphs = selectedTopLevelParagraphs(state).filter((p) => p.style.list);
-    if (paragraphs.length === 0) return null;
-    const ops: Op[] = paragraphs.map((p) => ({
-      type: "setParaStyle",
-      blockId: p.id,
-      patch: {
-        list: { listId: p.style.list!.listId, level: Math.max(0, Math.min(8, p.style.list!.level + delta)) },
-      },
-    }));
-    return tr(ops, sel, "command");
+    const ops = selectedSegments(state).flatMap((s) => (s.block.style.list ? listLevelOps(state, s.block, delta) : []));
+    return ops.length ? tr(ops, sel, "command") : null;
+  };
+}
+
+/** A numbered heading becomes the heading of the new level, as in Word. */
+function listLevelOps(state: EditorState, p: Paragraph, delta: 1 | -1): Op[] {
+  const list = p.style.list!;
+  const level = Math.max(0, Math.min(8, list.level + delta));
+  if (level === list.level) return [];
+  const sheet = sheetOf(state);
+  const listOf = (styleId: string): ParaStyle["list"] => resolveStyle(sheet, styleId).para.list;
+  if (p.style.namedStyle !== undefined && listOf(p.style.namedStyle)?.listId === list.listId) {
+    const next = sheet.styles.find((s) => {
+      const own = styleType(s) === "paragraph" ? listOf(s.id) : undefined;
+      return own?.listId === list.listId && own.level === level;
+    });
+    if (next) {
+      const { char, para } = resolveStyle(sheet, next.id);
+      return restyleOps(p, char, para, next.id, sheet);
+    }
+  }
+  return [{ type: "setParaStyle", blockId: p.id, patch: { list: { listId: list.listId, level } } }];
+}
+
+const DEFAULT_TAB_STOP_PX = 48; // as in layout/engine.ts
+
+/** Is all of one paragraph selected, as after a triple click? */
+export function isParagraphSelected(state: EditorState): boolean {
+  const [only, more] = selectedSegments(state);
+  return !!only && !more && only.start === 0 && only.end > 0 && only.end === textOfRuns(only.block.runs).length;
+}
+
+/** Tab and Shift+Tab at the start of a paragraph or with all of it or several selected, as in Word: a list
+ *  item changes its level, another paragraph its first line and then all of it. */
+export function tabIndent(direction: 1 | -1): Command {
+  return (state) => {
+    const covered = selectedSegments(state);
+    const several = covered.length > 1 || isParagraphSelected(state);
+    // Selected up to the start of a paragraph: that one isn't meant.
+    if (covered.length > 1 && covered[covered.length - 1]!.end === 0) covered.pop();
+    const step = state.doc.defaultTabStopPx ?? DEFAULT_TAB_STOP_PX;
+    const sheet = sheetOf(state);
+    const ops = covered.flatMap(({ block }): Op[] => {
+      if (block.style.list) return listLevelOps(state, block, direction);
+      const { indentFirstLinePx: first = 0, indentLeftPx: left = 0, namedStyle } = block.style;
+      const byStyle = (namedStyle !== undefined && resolveStyle(sheet, namedStyle).para.indentLeftPx) || 0;
+      let patch: Partial<ParaStyle> | null = null;
+      if (direction > 0) patch = !several && first === 0 ? { indentFirstLinePx: step } : { indentLeftPx: left + step };
+      else if (left > 0 && (several || first <= 0 || left > byStyle)) patch = { indentLeftPx: Math.max(0, left - step) };
+      else if (first > 0) patch = { indentFirstLinePx: Math.max(0, first - step) };
+      return patch ? [{ type: "setParaStyle", blockId: block.id, patch }] : [];
+    });
+    return ops.length ? tr(ops, state.selection, "command") : null;
   };
 }
 
@@ -3919,7 +3972,10 @@ export function changeCaseCmd(mode: CaseMode): Command {
     const ops: Op[] = segments.map((s) => ({
       type: "setRuns",
       blockId: s.block.id,
-      runs: mapTextInRuns(s.block.runs, s.start, s.end, (t) => applyCase(t, mode)),
+      runs: mapTextInRuns(s.block.runs, s.start, s.end, (t) => {
+        const changed = applyCase(t, mode);
+        return changed.length === t.length ? keepTokens(t, changed) : changed;
+      }),
     }));
     return tr(ops, sel, "command");
   };
@@ -3939,7 +3995,7 @@ export function cycleCase(): Command {
     }
     if (!range) return null;
     const inRange = { ...state, selection: range };
-    const text = selectedSegments(inRange).map((s) => textOfRuns(s.block.runs).slice(s.start, s.end)).join(" ");
+    const text = selectedSegments(inRange).map((s) => textOfRuns(s.block.runs).slice(s.start, s.end)).join(" ").replace(TOKEN, "");
     const mode: CaseMode = text === text.toLowerCase() ? "title" : text === text.toUpperCase() ? "lower" : "upper";
     const change = changeCaseCmd(mode)(inRange);
     return change && { ...change, selectionAfter: sel };

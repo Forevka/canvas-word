@@ -76,6 +76,14 @@ export function showShortcutsCheatsheet(surfaces: SurfaceManager, extraGroups: S
       ],
     },
     {
+      title: "Tab key",
+      items: [
+        { chord: "Tab", label: "Tab, indent or next cell" },
+        { chord: "Shift+Tab", label: "Less indent or cell before" },
+        { chord: "Escape, then Tab", label: "Leave the document" },
+      ],
+    },
+    {
       title: "Getting around",
       items: [
         { chord: "Alt+F10", label: "Go to the ribbon" },

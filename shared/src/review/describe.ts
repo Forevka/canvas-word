@@ -6,6 +6,7 @@ import { everyBlock } from "../compare/compareDocuments";
 import type { Block, Document, Run, TableRow } from "../model/document";
 import { blockExists, textOfRuns } from "../model/text";
 import { sliceRuns } from "../model/ops";
+import { TOKEN, tokenName, withTokenNames } from "../tokens";
 import { linesOf, type Axis } from "../model/tableLines";
 import { rangesOf, type ReviewLayer, type Suggestion } from "./model";
 import { isPageLayout } from "./pageLayout";
@@ -63,14 +64,14 @@ function titleOfAll(doc: Document, all: readonly Suggestion[]): string {
 
 /** Without the numbers of notes, and what stands for a formula. */
 const textOf = (runs: readonly Run[]): string =>
-  runs.map((r) => (isNote(r) ? "" : r.text)).join("").replaceAll("\uFFFC", "");
+  runs.map((r) => (isNote(r) ? "" : r.style.fieldId !== undefined ? r.text.replace(TOKEN, tokenName) : r.text)).join("").replaceAll("\uFFFC", "");
 
 /** What is in one paragraph of a suggestion. If that is only a note, it is what the note says. */
 const wordsOf = (doc: Document, runs: readonly Run[]): string =>
   runs.every(isNote) ? runs.map(({ style: s }) => textOfBlocks((s.footnoteRef ? doc.footnotes?.[s.footnoteRef] : doc.endnotes?.[s.endnoteRef!]) ?? [], textOf)).join("\n") : textOf(runs);
 
 const textsOf = (doc: Document, all: readonly Suggestion[], kind: "insert" | "delete"): { id: string; at: number; text: string }[] =>
-  all.filter((s) => s.kind === kind).flatMap((s) => rangesOf(s).flatMap((r) => stretches(doc, r))).map(({ p, from, to }) => ({ id: p.id, at: from, text: wordsOf(doc, sliceRuns(p.runs, from, to)) }));
+  all.filter((s) => s.kind === kind).flatMap((s) => rangesOf(s).flatMap((r) => stretches(doc, r))).map(({ p, from, to }) => ({ id: p.id, at: from, text: wordsOf(doc, withTokenNames(doc, p, sliceRuns(p.runs, from, to))) }));
 
 /** What a row or column has of its own: a merged cell that goes on beside it stays. */
 function textOfLine(rows: readonly TableRow[], axis: Axis, index: number): string {

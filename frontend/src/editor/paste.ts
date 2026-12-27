@@ -42,6 +42,7 @@ import {
   type TableRow,
   insertedSpacing,
   withTableLines,
+  pageToken,
 } from "@cw/shared";
 import { struckIn, unstruck } from "../review/struck";
 import { DEFAULT_CELL_MARGIN } from "../import/docx/tableWidth";
@@ -141,6 +142,7 @@ function withOwnFields(pasted: Pasted, { doc, shared }: EditorState, citations =
   const { ops, tags } = addSourceOps(doc, (citations && pasted.sources) || [], shared, true);
   if (!pasted.fields) return { pasted, ops };
   const ids = new Map<string, string>();
+  const tokens = new Map<string, string>();
   for (const [old, instruction] of Object.entries(pasted.fields)) {
     const spec = parseFieldSpec(parseFieldInstruction(instruction), DEFAULT_CHAR_STYLE);
     const id = freshId();
@@ -159,6 +161,7 @@ function withOwnFields(pasted: Pasted, { doc, shared }: EditorState, citations =
     const def = spec.type === "CITATION"
       ? citationDef(id, itemsOf(spec).map((it) => ({ ...it, tag: tags.get(it.tag) ?? it.tag })), spec.lcid)
       : { id, instruction, name: spec.type, kind: "builtin" as const, spec };
+    if (spec.type === "PAGE" || spec.type === "NUMPAGES") tokens.set(id, pageToken(spec));
     ops.push({ type: "setField", id, def });
   }
   const own = <B extends PastedBlock>(b: B): B => {
@@ -166,7 +169,8 @@ function withOwnFields(pasted: Pasted, { doc, shared }: EditorState, citations =
     if (b.kind !== "text") return b;
     const runs = b.runs.map(({ text, style: { fieldId, ...style } }) => {
       const id = fieldId !== undefined ? ids.get(fieldId) : undefined;
-      return { text, style: id !== undefined ? { ...style, fieldId: id } : style };
+      const token = id !== undefined ? tokens.get(id) : undefined; // the number was that of the page it came from
+      return { text: token ?? text, style: id !== undefined ? { ...style, fieldId: id } : style };
     });
     return { ...b, runs };
   };

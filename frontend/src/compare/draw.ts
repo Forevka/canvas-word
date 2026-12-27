@@ -4,7 +4,8 @@
 
 import type { CompareMark, CompareSide, Comparison } from "@cw/shared";
 import type { LayoutTree, Page, PlacedBlock, PlacedTableCell } from "../layout/layoutTree";
-import { xWithinFrag, type Rect } from "../layout/geometry";
+import { strikesOf, xWithinFrag, type Rect } from "../layout/geometry";
+import { MARK_PX } from "../paint/paintStyle";
 import type { ReviewDecorations } from "../paint/renderer";
 
 export const COMPARE_COLORS = { ins: "#1e7e34", del: "#c5221f", move: "#7b3fb5", format: "#1a66c2", current: "#f29900" } as const;
@@ -26,7 +27,7 @@ interface BlockMarks {
   look?: number;
 }
 
-type MarkFn = (rect: Rect, change: number, side?: CompareSide, frame?: boolean, tint?: boolean) => void;
+type MarkFn = (rect: Rect, change: number, side?: CompareSide, frame?: boolean, tint?: boolean, strike?: Rect) => void;
 
 const PARAGRAPH_END_PX = 7;
 const FRAME_PX = 2;
@@ -54,7 +55,7 @@ export function drawComparison(c: Comparison, tree: LayoutTree, current = -1): C
     c.changes[change]?.kind === "move" ? COMPARE_COLORS.move : side ? COMPARE_COLORS[side] : COMPARE_COLORS.format;
 
   for (const page of tree.pages) {
-    const mark: MarkFn = (rect, change, side, frame = false, tint = true) => {
+    const mark: MarkFn = (rect, change, side, frame = false, tint = true, strike = { ...rect, y: rect.y + (rect.height - MARK_PX) / 2, height: MARK_PX }) => {
       const color = colorOf(change, side);
       if (!places[change] || (side === "ins" && !arrived.has(change))) places[change] = rect;
       if (side === "ins") arrived.add(change);
@@ -66,8 +67,8 @@ export function drawComparison(c: Comparison, tree: LayoutTree, current = -1): C
           { ...rect, height: FRAME_PX, color }, { ...rect, y: y + height - FRAME_PX, height: FRAME_PX, color },
           { ...rect, width: FRAME_PX, color }, { ...rect, x: x + width - FRAME_PX, width: FRAME_PX, color },
         );
-        if (side === "del") d.deletes.push({ ...rect, color });
-      } else if (side) (side === "ins" ? d.inserts : d.deletes).push({ ...rect, color });
+      } else if (side === "ins") d.inserts.push({ ...rect, color });
+      if (side === "del") d.deletes.push({ ...strike, color });
       d.changeBars.push({ pageIndex: page.index, x: page.marginPx.left - 9, y: rect.y, width: 2.5, height: rect.height, color });
     };
     for (const blocks of [page.header, page.blocks, page.footer]) for (const b of blocks ?? []) draw(b, page, undefined, undefined, mark);
@@ -100,23 +101,27 @@ export function drawComparison(c: Comparison, tree: LayoutTree, current = -1): C
     }
     b.lines.forEach((line) => {
       const y = b.y + line.y;
+      const strikes = strikesOf(line);
+      const letters = (x: number, width: number): Rect => ({ ...box(x, y, width, line.height), ...(line.leading && !cell?.rotation ? { leading: line.leading } : {}) });
+      const strike = (x: number, width: number, piece: number): Rect => box(x, y + strikes[piece]!.y, width, MARK_PX);
       let right = line.fragments.length > 0 ? 0 : b.x;
-      for (const f of line.fragments) {
+      for (const [i, f] of line.fragments.entries()) {
         right = Math.max(right, b.x + f.x + f.width);
         if (whole) {
-          mark(box(b.x + f.x, y, f.width, line.height), whole.change, whole.side, false, !inside); // its cell has the tint
+          mark(letters(b.x + f.x, f.width), whole.change, whole.side, false, !inside, strike(b.x + f.x, f.width, i)); // its cell has the tint
           continue;
         }
         for (const m of marks?.text ?? []) {
           const [from, to] = [Math.max(m.start, f.startOffset), Math.min(m.end, f.endOffset)];
           if (from >= to) continue;
           const [x1, x2] = [xWithinFrag(f, from), xWithinFrag(f, to)];
-          mark(box(b.x + Math.min(x1, x2), y, Math.abs(x2 - x1), line.height), m.change, m.type === "text" ? m.side : undefined);
+          const [x, width] = [b.x + Math.min(x1, x2), Math.abs(x2 - x1)];
+          mark(letters(x, width), m.change, m.type === "text" ? m.side : undefined, false, true, strike(x, width, i));
         }
         if (marks?.look !== undefined) mark(box(b.x + f.x, y, f.width, line.height), marks.look);
       }
       const end = marks?.end;
-      if (end && !whole && line.paragraphEnd) mark(box(right, y, PARAGRAPH_END_PX, line.height), end.change, end.side);
+      if (end && !whole && line.paragraphEnd) mark(letters(right, PARAGRAPH_END_PX), end.change, end.side, false, true, strike(right, PARAGRAPH_END_PX, strikes.length - 1));
     });
   }
 

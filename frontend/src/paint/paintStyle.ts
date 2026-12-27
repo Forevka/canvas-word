@@ -139,6 +139,9 @@ export function fillJustified(ctx: CanvasRenderingContext2D, text: string, x: nu
   }
 }
 
+/** The size (px) that the letters of a run are drawn at. */
+export const drawnSize = (s: CharStyle): number => (s.verticalAlign ? Math.round(s.fontSizePx * SUB_SUPER_SCALE) : s.fontSizePx);
+
 /** Horizontal glyph scale factor for a run (OOXML w:w). 1 = no scaling. The
  *  layout reserves the scaled advance; the painters stretch the glyphs to match. */
 export function widthScale(style: CharStyle): number {
@@ -174,8 +177,11 @@ export const SMALL_CAPS_SCALE = 0.78;
 export const decorationThickness = (fontSizePx: number): number => Math.max(1, fontSizePx / 14);
 /** Underline distance below the baseline (the run's vShift is added by the caller). */
 export const UNDERLINE_OFFSET_PX = 1.5;
-/** Strikethrough offset relative to the baseline (above it). */
+/** Strikethrough offset relative to the baseline (above it), for letters drawn at this size. */
 export const strikeOffset = (fontSizePx: number): number => -0.28 * fontSizePx;
+/** The same for a line that marks something deleted: how thick it is, and its top. */
+export const MARK_PX = 1.6;
+export const markOffset = (fontSizePx: number): number => strikeOffset(fontSizePx) + (decorationThickness(fontSizePx) - MARK_PX) / 2;
 
 /** The colour + decoration decision for a run, with link normalisation applied. */
 export interface RunPaint {

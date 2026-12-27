@@ -512,11 +512,11 @@ function paintLine(ctx: PaintCtx, block: PlacedBlock, line: LineBox, baselineY: 
       paintUnderlinePdf(doc, x, baselineY + vShift + UNDERLINE_OFFSET_PX, frag.width, s.fontSizePx, rp);
     }
     if (rp.strike) {
-      doc.rect(x, baselineY + vShift + strikeOffset(s.fontSizePx), frag.width, th).fill(rp.color);
+      doc.rect(x, baselineY + vShift + strikeOffset(sizePx), frag.width, th).fill(rp.color);
     }
     // Double strikethrough (w:dstrike): two rules straddling the single-strike line.
     if (s.doubleStrikethrough) {
-      for (const off of doubleStrikeOffsets(s.fontSizePx)) {
+      for (const off of doubleStrikeOffsets(sizePx)) {
         doc.rect(x, baselineY + vShift + off, frag.width, th).fill(rp.color);
       }
     }

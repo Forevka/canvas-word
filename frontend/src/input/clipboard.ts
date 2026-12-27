@@ -5,13 +5,14 @@
 
 import type { Block, BookmarkRange, CarriedObject, CharStyle, CustomBlock, Document, GridRect, GridSlot, ListDefinition, ListLevel, ListNumberFormat, ParaStyle, Paragraph, ReviewLayer, Run, TableBlock, TableCell, TableRow } from "@cw/shared";
 import type { DocPosition, MathEquation } from "@cw/shared";
-import { BAND_CONTAINERS, bakeSuggestions, bandParagraphIds, blockById, bodyParagraphs, buildTableGrid, bytesToBase64, citationItems, containerBlocks, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, displayDocument, headingLevels, isAddinField, isCollapsed, isHiddenBookmark, isHiddenParagraph, markerPattern, markerText, mathToPlainText, normalizeRect, paragraphsOf, shapeTextParagraphIds, sliceRuns, sourcesOf, toShownOffset, withTableLines } from "@cw/shared";
+import { BAND_CONTAINERS, bakeSuggestions, bandParagraphIds, blockById, bodyParagraphs, buildTableGrid, bytesToBase64, citationItems, containerBlocks, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, displayDocument, headingLevels, isAddinField, isCollapsed, isHiddenBookmark, isHiddenParagraph, markerPattern, markerText, mathToPlainText, normalizeRect, paragraphsOf, shapeTextParagraphIds, sliceRuns, sourcesOf, toShownOffset, withTableLines, withTokensShown } from "@cw/shared";
 import { textOfRuns } from "@cw/shared";
 import { headingLevelOf } from "../a11y/mirror";
 import { shapeAccessibleName } from "../a11y/shapeAnnounce";
 import { findTableById } from "../editor/commands";
 import { cellCss, read, safeLink, type Marker, type Note, type Reading } from "../export/text/common";
 import { bodyRoom, columnWidths, DEFAULT_CELL_MARGIN, eachTable, textWidth } from "../import/docx/tableWidth";
+import type { ShowToken } from "../layout/tokens";
 import { serializeMathml } from "../mathml/serialize";
 import { mathToLatex } from "../mathml/toLatex";
 import { mediaStore } from "../media/store";
@@ -43,19 +44,20 @@ export interface Flavors {
 
 /** The clipboard flavors of the text between two places. `pages` has the page numbers that the
  *  entries of a table of contents show. */
-export function copyRange(model: Document, review: ReviewLayer, start: DocPosition, end: DocPosition, pages?: ReadonlyMap<string, string>): Flavors {
+export function copyRange(model: Document, review: ReviewLayer, start: DocPosition, end: DocPosition, pages?: ReadonlyMap<string, string>, show?: ShowToken): Flavors {
   const made = bakeSuggestions(model, review, "accept");
   let [doc, from, to] = [made.doc, made.mapPosition(start), made.mapPosition(end)];
   if (isCollapsed({ anchor: from, focus: to })) [doc, from, to] = [model, start, end]; // only struck words are selected, so they are meant
   // A selection in the body passes over text boxes, headers and footers.
   const [boxes, bands] = [shapeTextParagraphIds(doc), bandParagraphIds(doc)];
   const paras = paragraphsOf(doc).filter((p) => boxes.has(p.id) === boxes.has(from.blockId) && bands.has(p.id) === bands.has(from.blockId) && !isHiddenParagraph(p));
-  return rangeToClipboard(doc, paras, from, to, pages);
+  return rangeToClipboard(doc, paras, from, to, pages, show);
 }
 
 /** The clipboard flavors of a rectangle of cells. */
-export function copyCells(model: Document, review: ReviewLayer, tableId: string, rect: GridRect): Flavors | null {
-  const { doc } = displayDocument(bakeSuggestions(model, review, "accept").doc);
+export function copyCells(model: Document, review: ReviewLayer, tableId: string, rect: GridRect, show?: ShowToken): Flavors | null {
+  const now = displayDocument(bakeSuggestions(model, review, "accept").doc).doc;
+  const doc = show ? withTokensShown(now, (p, t) => show(t, p.id)).doc : now;
   const found = findTableById(doc, tableId);
   return found && tableRectToClipboard(found.table, rect, doc);
 }
@@ -417,12 +419,13 @@ function flavors(html: string, text: string, c: Copied): Flavors {
 
 /** The clipboard flavors of what is selected, as it reads. `paras` is the story's paragraph
  *  list; the places are in the model. */
-export function rangeToClipboard(model: Document, paras: Paragraph[], from: DocPosition, to: DocPosition, pages?: ReadonlyMap<string, string>): Flavors {
-  const { doc, ranges, entries } = displayDocument(model);
+export function rangeToClipboard(model: Document, paras: Paragraph[], from: DocPosition, to: DocPosition, pages?: ReadonlyMap<string, string>, show?: ShowToken): Flavors {
+  const { doc: reads, ranges, entries } = displayDocument(model);
+  const { doc, ranges: tokens } = show ? withTokensShown(reads, (p, t) => show(t, p.id)) : { doc: reads, ranges: undefined };
   if (doc !== model) {
     const now = new Map(paragraphsOf(doc).map((p) => [p.id, p]));
     paras = paras.map((p) => now.get(p.id) ?? p);
-    [from, to] = [from, to].map((at) => ({ ...at, offset: toShownOffset(ranges.get(at.blockId), at.offset) })) as [DocPosition, DocPosition];
+    [from, to] = [from, to].map((at) => ({ ...at, offset: toShownOffset(tokens?.get(at.blockId), toShownOffset(ranges.get(at.blockId), at.offset)) })) as [DocPosition, DocPosition];
   }
   // A selection that goes on into the notes has all the text up to them, and they come with it.
   const notes = read(doc).notes.flatMap((n) => n.paragraphs);

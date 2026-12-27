@@ -294,7 +294,7 @@ export class SyncClient {
     if (typeof window !== "undefined") {
       const signal = this.listeners.signal;
       window.addEventListener("online", () => this.retryNow(), { signal });
-      window.addEventListener("offline", () => this.ws?.close(), { signal });
+      window.addEventListener("offline", () => this.ws && this.giveUp(this.ws), { signal });
     }
   }
 
@@ -617,9 +617,10 @@ export class SyncClient {
       } catch (e) {
         console.warn("[collab] catch-up failed", e);
         if (this.ws !== ws) return;
-        ws?.close();
+        if ((e as { status?: number }).status !== 403) return ws ? this.giveUp(ws) : undefined;
         // Refused: what we missed is not for us, and asking again won't change that.
-        if ((e as { status?: number }).status === 403) this.onClose(WS_CLOSE.Forbidden, (e as Error).message);
+        this.onClose(WS_CLOSE.Forbidden, (e as Error).message);
+        ws?.close();
         return;
       }
     }

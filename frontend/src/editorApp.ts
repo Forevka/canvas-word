@@ -79,6 +79,7 @@ import { forgetPrinted, printPdf } from "./app/printPdf";
 import { noticesOf } from "./app/notice";
 import { downloadBlob } from "./app/download";
 import { pageOfBlockMap } from "./recalc/recalcToc";
+import { tokensOn } from "./layout/tokens";
 import type { Version } from "./compare/openComparison";
 import type { Mailings } from "./mailMerge/mailings";
 import { emitBuilderCode } from "./codegen/emit";
@@ -1262,7 +1263,7 @@ const exportBlob = async (format: ExportFormat, tracked?: TrackedExport): Promis
 
 const exportText = async (format: TextFormat): Promise<Blob> => {
   const { exportText: write } = await import("./export/text");
-  return write(bakeReview(editor.getDocument(), editor.getReview(), "reject"), format, currentDocBaseName(), pageOfBlockMap(editor.getDocumentPages()), document.documentElement.lang);
+  return write(bakeReview(editor.getDocument(), editor.getReview(), "reject"), format, currentDocBaseName(), pageOfBlockMap(editor.getDocumentPages()), document.documentElement.lang, tokensOn(editor.getDocumentPages()));
 };
 
 /** The print dialog, on the PDF. Rejects if the document can't be exported. */

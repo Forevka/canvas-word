@@ -97,8 +97,9 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
   redistributing them.
 
 - **Keyboard.** With the focus in the document, the editor uses the shortcuts that Ctrl+/ lists, some of which are
-  the browser's (Ctrl+K, Ctrl+R, Ctrl+P). Bind one in `commands` to have it for yourself. Alt+F10 goes from the document to the toolbar, Escape goes back. Escape
-  and then Tab leaves the document, for whatever comes next on your page. Coming from your page, Tab first reaches
+  the browser's (Ctrl+K, Ctrl+R, Ctrl+P). Bind one in `commands` to have it for yourself. Alt+F10 goes from the document to the toolbar, Escape goes back. Tab
+  belongs to the text: it puts in a tab, indents at the start of a paragraph and goes from cell to cell. Escape and
+  then Tab (or Shift+Tab) leaves the document, for whatever comes next on your page; so does Tab alone in text that can only be read. Coming from your page, Tab first reaches
   "Skip to the document", then the toolbar, which is a single stop with the arrow keys inside.
 - **Spelling** is up to you: `spellcheck: { check(words, language) }` gets the words on
   screen, or those of the whole document as the user goes through it with F7, and returns

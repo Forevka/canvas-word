@@ -6,7 +6,7 @@
 // document costs no more than the pages somebody looks at, and layout is never involved.
 
 import type { CharStyle, Paragraph } from "@cw/shared";
-import { textOfRuns } from "@cw/shared";
+import { textOfRuns, TOKEN } from "@cw/shared";
 import { xWithinFrag, type Rect } from "../layout/geometry";
 import type { Page, PlacedBlock } from "../layout/layoutTree";
 
@@ -44,7 +44,7 @@ const COMPLEX = /[\p{Script=Arabic}\p{Script=Hebrew}]/u;
 /** The words of a paragraph worth checking. Like Word, it leaves out words in capitals and
  *  whatever has digits in it. */
 export function wordsOf(para: Pick<Paragraph, "runs">, language: string): Word[] {
-  const text = textOfRuns(para.runs);
+  const text = textOfRuns(para.runs).replace(TOKEN, (t) => " ".repeat(t.length)); // a page number has no letters
   const words: Word[] = [];
   const runs: { end: number; style: CharStyle }[] = [];
   let at = 0;

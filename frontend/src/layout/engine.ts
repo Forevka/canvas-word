@@ -11,7 +11,7 @@ import {
   type RichInlineCursor,
   type RichInlineLineRange,
 } from "@chenglou/pretext/rich-inline";
-import type { Block, CellBorder, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, ObjectSpacing, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
+import type { Block, CellBorder, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, ObjectSpacing, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop, Token } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
 import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, resolveSections, sameSheet, sliceRuns, turnedBox } from "@cw/shared";
 import { displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type DisplayDocument, type References, type ShownRange, type StruckText, noteFromFile, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, resolveStyle, textOfRuns, makesRoom, verticalRowHeights, withTableLines, numberedParagraph } from "@cw/shared";
@@ -3690,6 +3690,7 @@ function layoutDocument(
     };
     for (const pg of pages) {
       const ps = pageSections[pg.index]!;
+      if (sectionPages.size > 1) pg.sectionPages = sectionPages.get(ps)!;
       const cw = ps.pageWidthPx - ps.marginPx.left - ps.marginPx.right;
       const cx = ps.marginPx.left;
       const firstOfSection = (pg.index === 0 || pageSections[pg.index - 1] !== ps) && !startedMidPage.has(ps);
@@ -3770,6 +3771,9 @@ function toModelOffsets(tree: LayoutTree, ranges: References["ranges"], paged?: 
 
 type PageNumber = Pick<Page, "number" | "label">;
 const PROBE_PAGE: PageNumber = { number: 999, label: "999" };
+
+/** What stands on a page for a token. */
+export const tokenShown = ({ text, spec }: Token, page: Page, pages: number): string => substituteTokens(fullPageToken(text, spec), page, pages, page.sectionPages);
 
 function substituteTokens(s: string, page: PageNumber, pages: number, sectionPages = pages): string {
   return s

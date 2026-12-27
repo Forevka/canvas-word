@@ -1,4 +1,5 @@
-import { displayDocument, withPageNumbers, type Document } from "@cw/shared";
+import { displayDocument, withPageNumbers, withTokensShown, type Document } from "@cw/shared";
+import type { ShowToken } from "../../layout/tokens";
 import type { TextFormat } from "../../app/runtime";
 import { resolveImages } from "../exportDocument";
 import { languageOf } from "../shared/language";
@@ -7,9 +8,9 @@ import { documentToHtml } from "./html";
 import { documentToMarkdown } from "./markdown";
 import { documentToText } from "./plain";
 
-/** `pages` has the page that each paragraph is on, for references to it. */
-export async function exportText(model: Document, format: TextFormat, title: string, pages: ReadonlyMap<string, string>, fallbackLang?: string): Promise<Blob> {
-  const doc = withPageNumbers(displayDocument(model).doc, (id) => pages.get(id));
+/** `pages` has the page that each paragraph is on, for references to it, and `show` the numbers in it. */
+export async function exportText(model: Document, format: TextFormat, title: string, pages: ReadonlyMap<string, string>, fallbackLang?: string, show: ShowToken = () => undefined): Promise<Blob> {
+  const doc = withTokensShown(withPageNumbers(displayDocument(model).doc, (id) => pages.get(id)), (p, t) => show(t, p.id)).doc;
   if (format === "html") {
     const lang = languageOf(doc) ?? fallbackLang;
     return new Blob([documentToHtml(doc, { title: propertiesOf(doc).title ?? title, ...(lang ? { lang } : {}), images: (await resolveImages(doc)).images })], { type: "text/html;charset=utf-8" });

@@ -12,7 +12,7 @@
 
 import type { EditorState } from "../editor/state";
 import type { Block, Document, ImageBlock } from "@cw/shared";
-import { bibliographyParagraphs, CARRIED_OBJECT, type CarriedObject, deriveCitations, isBibliography, isCollapsed, resolveReferences, styleById, textOfBlock, textOfRuns, struckText } from "@cw/shared";
+import { bibliographyParagraphs, blockById, CARRIED_OBJECT, type CarriedObject, deriveCitations, isBibliography, isCollapsed, resolveReferences, sliceRuns, struckText, styleById, textOfRuns, withTokenNames } from "@cw/shared";
 
 export interface A11yMirror {
   /** Take over the document and selection, after a moment: on a long document this must not
@@ -92,7 +92,7 @@ export function describe(doc: Document, blocks: Block[], out: Node[]): void {
     list(b.kind === "paragraph" && !!b.style.list && level === null);
     if (b.kind === "paragraph") {
       const role = level !== null ? "heading" : inList ? "item" : "paragraph";
-      out.push({ blockId: b.id, role, level: level ?? (inList ? b.style.list!.level : undefined), text: textOfRuns(b.runs) });
+      out.push({ blockId: b.id, role, level: level ?? (inList ? b.style.list!.level : undefined), text: textOfRuns(withTokenNames(doc, b)) });
     } else if (b.kind === "table") {
       out.push({ blockId: null, role: "table-open", text: b.description ?? b.caption });
       for (const row of b.rows) {
@@ -284,10 +284,10 @@ export function createA11yMirror(proxyEl: HTMLElement): A11yMirror {
     announceTimer = setTimeout(() => {
       let msg: string;
       if (sel.anchor.blockId === sel.focus.blockId) {
-        const text = textOfBlock(doc, sel.anchor.blockId);
+        const p = blockById(doc, sel.anchor.blockId);
         const a = Math.min(sel.anchor.offset, sel.focus.offset);
         const b = Math.max(sel.anchor.offset, sel.focus.offset);
-        const excerpt = text.slice(a, b);
+        const excerpt = p ? textOfRuns(withTokenNames(doc, p, sliceRuns(p.runs, a, b))) : "";
         if (excerpt.trim() === "") return;
         msg = `Selected: ${excerpt.length > NAME_CAP ? excerpt.slice(0, NAME_CAP) + "…" : excerpt}`;
       } else {
