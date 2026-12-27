@@ -321,7 +321,9 @@ try {
       const said = [contents(), pane()];
       h.rejectAllSuggestions();
       said.push(contents(), pane());
-      h.recalculateToc();
+      press("Update contents");
+      for (let i = 0; i < 400 && !document.querySelector(".cw-mm-modal"); i++) await new Promise((r) => setTimeout(r, 25));
+      [...document.querySelectorAll(".cw-mm-modal button")].find((b) => b.textContent === "Everything").click();
       said.push(contents());
       press("Undo");
       press("Undo");
@@ -377,10 +379,15 @@ try {
       await heading("Summary");
       await w.setMode("view");
       said.push(await saved(), document.body.textContent.includes("out of date in this document, and so in the PDF"));
+      await w.setMode("edit");
+      await heading("Results");
+      await w.setDocument({ ...h.getDocument(), blocks: [...h.getDocument().blocks, paragraph("two", "Outlook", "Heading1")] });
+      await w.setMode("suggest");
+      said.push(await saved(), await choose("Update"), contents(), document.body.textContent.includes("They will be in the PDF once they are accepted"), await saved());
       w.destroy();
       return said;
     });
-    assert.deepEqual(seen, ["saved", "asked", true, "Update", true, 1, "asked", 1, "Methods", "saved", "asked", 1, "Findings", "saved", "Everything", "Findings", "Everything", "Results", "saved", true]);
+    assert.deepEqual(seen, ["saved", "asked", true, "Update", true, 1, "asked", 1, "Methods", "saved", "asked", 1, "Findings", "saved", "Everything", "Findings", "Everything", "Results", "saved", true, "asked", 1, "Results|Outlook", true, "saved"]);
   });
 
   await step("copied text has suggestions as made, and no comments", async () => {

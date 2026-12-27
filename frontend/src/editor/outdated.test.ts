@@ -1,5 +1,6 @@
 // When the contents and the lists of captions are out of date, and what updating them does.
 import "../layout/test-canvas-setup";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import {
   applyOps, bakeReview, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, isContentsEntry, mergeDocuments, resolveReferences, textOfRuns,
@@ -61,7 +62,7 @@ describe.each([["made here", async () => made()], ["from a file", () => fromFile
     expect(contents(now)).toEqual(["1 Methods", "2 Noise at night", "1 Summary"]);
     const [was, is] = [before, now].map((d) => d.blocks.filter(isContentsEntry));
     expect([is![0], is![2]]).toEqual([was![0], was![2]]);
-    const look = ({ runs, style }: Paragraph): unknown => [{ ...runs[0]!.style, link: undefined }, style.tabStops, style.indentLeftPx];
+    const look = ({ runs, style }: Paragraph): unknown => [{ ...runs[0]!.style, link: undefined, carried: undefined }, style.tabStops, style.indentLeftPx];
     expect(look(is![1]!)).toEqual(look(was![1]!));
     expect(outdatedIn(now)).toBeNull();
   });
@@ -169,6 +170,43 @@ describe("contents from a file", () => {
     expect(outdatedIn(renamed)).toBeNull();
     expect(anew(renamed)).toBe(true); // all that is left is to list them anew
     expect(contents(everything(renamed))).toEqual(["1 Methods", "2 Findings", "1 Summary"]);
+  });
+});
+
+describe("lists from a file, after an update", () => {
+  const add = (doc: Document): Document => applyOps(doc, [{ type: "insertBlock", index: doc.blocks.length - 1, block: p("new", "Outlook", "Heading1") }]);
+
+  it("notice a new heading when the first line is gone, with its heading or by hand", async () => {
+    const doc = await fromFile();
+    const updated = update(applyOps(doc, [{ type: "removeBlock", blockId: find(doc, "Methods").id }]));
+    const byHand = applyOps(doc, [{ type: "removeBlock", blockId: doc.blocks.find(isContentsEntry)!.id }]);
+    expect(outdatedIn(updated)).toBeNull();
+    expect(contents(update(add(updated)))).toEqual(["2 Results", "1 Summary", "1 Outlook"]);
+    expect(contents(update(add(byHand)))).toEqual(["1 Methods", "2 Results", "1 Summary", "1 Outlook"]); // its heading is still there
+  });
+
+  it("notice a heading that is renamed again, also back", async () => {
+    let doc = await fromFile();
+    for (const [was, is] of [["Results", "Findings"], ["Findings", "Results"], ["Results", "Findings"]] as const) {
+      doc = reload(say(doc, was, is));
+      expect(outdatedIn(doc)).toMatchObject({ contents: true });
+      doc = update(doc);
+      expect(contents(doc)).toEqual(["1 Methods", `2 ${is}`, "1 Summary"]);
+      expect(outdatedIn(doc)).toBeNull();
+    }
+  });
+
+  it("came with a file also when their lines have no links", async () => {
+    const start = made();
+    const [one] = start.blocks.filter(isContentsEntry);
+    const files = unzipSync((await runExport(applyOps(start, [{ type: "setRuns", blockId: one!.id, runs: [{ text: "How: methods", style: one!.runs[0]!.style }] }]), "docx", {})).bytes);
+    const xml = strFromU8(files["word/document.xml"]!).replace(/<\/?w:hyperlink\b[^>]*>/g, "").replaceAll(" \\h", "");
+    const doc = reload(runImport(zipSync({ ...files, "word/document.xml": strToU8(xml) })).doc);
+    expect(doc.blocks.filter(isContentsEntry).flatMap((e) => e.runs.map((r) => r.style.link))).toEqual([undefined, undefined, undefined]);
+    expect(outdatedIn(doc)).toBeNull();
+    const now = update(say(doc, "Results", "Findings"));
+    expect(contents(now)).toEqual(["1 How: methods", "2 Findings", "1 Summary"]);
+    expect(outdatedIn(say(now, "Findings", "Results"))).toMatchObject({ contents: true });
   });
 });
 

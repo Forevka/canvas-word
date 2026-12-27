@@ -1288,7 +1288,11 @@ const withCurrentLists = (go: () => void): void => {
     surfaces, says,
     onUpdate: () => {
       editor.dispatch(updateOutdatedCmd(outdated));
-      knownOutdated = look()?.state;
+      const left = look();
+      knownOutdated = left?.state;
+      if (left) showNotice(editor.getMode() === "suggest"
+        ? "New lines in the contents are suggestions for now. They will be in the PDF once they are accepted."
+        : "Not everything in the contents could be updated.", "info");
       go();
     },
     onLeave: () => {

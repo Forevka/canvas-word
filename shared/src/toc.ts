@@ -418,9 +418,10 @@ const isReadLabel = (e: Paragraph, from: number): boolean => sliceRuns(e.runs, f
 
 const unlinked = ({ link: _, ...style }: CharStyle): CharStyle => style;
 
-/** In `carried` of a line that came with a file: what its heading or caption said there; and of the
- *  first line of a list, which ones the list left out. A list of Word may differ from them on
- *  purpose, so only what has changed since makes it out of date. */
+/** In `carried` of a line that came with a file: what its heading or caption said there, and which
+ *  ones the list left out. A list of Word may differ from them on purpose, so only what has changed
+ *  since makes it out of date. A line that is updated has the first in its text as well: what the
+ *  heading said then. */
 const READ_TARGET = "cw:target";
 export const READ_UNLISTED = "cw:unlisted";
 const said = (text: string | undefined): string => oneSpace(text ?? "").slice(0, 300);
@@ -445,20 +446,28 @@ export function rememberListed(doc: Document): void {
     const targets = new Set(entries.map((e) => e.style.tocEntry!.targetId));
     const unlisted = [...now.keys()].filter((id) => !targets.has(id));
     entries.forEach((e, i) => {
-      const more = i === 0 && unlisted.length <= 500 ? { [READ_UNLISTED]: unlisted.join(" ") } : {};
+      // At each line, as any of them may go; at fewer if it would take much room.
+      const more = i < 20_000 / unlisted.length ? { [READ_UNLISTED]: unlisted.join(" ") } : {};
       e.style.carried = { ...e.style.carried, [READ_TARGET]: said(now.get(e.style.tocEntry!.targetId)), ...more };
     });
   }
 }
 
+const readTarget = (e: Paragraph): string | undefined =>
+  e.style.carried?.[READ_TARGET] === undefined ? undefined : e.runs.map((r) => r.style.carried?.[READ_TARGET]).find((t) => t !== undefined) ?? e.style.carried[READ_TARGET];
+
+/** The style for the new text of a line, with a note of it if the line came with a file. */
+const noted = (e: Paragraph, style: CharStyle, text: string): CharStyle =>
+  readTarget(e) === undefined ? style : { ...style, carried: { ...style.carried, [READ_TARGET]: said(text) } };
+
 /** What has changed since a list was read from a file. One made here has it all to say. */
 export function sinceRead(doc: Document, tocId: string | undefined, now = listedTexts(doc, tocId)): { madeHere: boolean; isChanged(e: Paragraph): boolean; isNew(targetId: string): boolean } {
   const entries = linesOfList(doc, tocId);
-  const madeHere = !entries.some((e) => isReadLabel(e, 0) || e.style.carried?.[READ_TARGET] !== undefined);
+  const madeHere = !entries.some((e) => isReadLabel(e, 0) || readTarget(e) !== undefined);
   const unlisted = entries.map((e) => e.style.carried?.[READ_UNLISTED]).find((ids) => ids !== undefined)?.split(" ");
   return {
     madeHere,
-    isChanged: (e) => e.style.carried?.[READ_TARGET] !== undefined && e.style.carried[READ_TARGET] !== said(now.get(e.style.tocEntry!.targetId)),
+    isChanged: (e) => readTarget(e) !== undefined && readTarget(e) !== said(now.get(e.style.tocEntry!.targetId)),
     isNew: (id) => madeHere || (unlisted !== undefined && !unlisted.includes(id)),
   };
 }
@@ -510,7 +519,7 @@ export function contentsOps(doc: Document, views: readonly Document[], agreed?: 
     const [stored, from] = [textOfRuns(e.runs), labelStart(e)];
     const label = oneSpace(stored.slice(from));
     const line = now.get(targetId);
-    const own = agreed !== undefined && !isReadLabel(e, from);
+    const own = agreed !== undefined && !isReadLabel(e, from) && readTarget(e) === undefined;
     if (!all.some((v) => oneSpace(v.get(targetId)?.text ?? "") === label) && !own && !(agreed && since.isChanged(e))) {
       if (line) place.set(targetId, e);
       continue;
@@ -525,13 +534,13 @@ export function contentsOps(doc: Document, views: readonly Document[], agreed?: 
       if (e.style.carried) fresh.style.carried = e.style.carried;
       keepTocBreaks([e], [fresh]);
       const unset = (Object.keys(e.style) as (keyof ParaStyle)[]).filter((k) => fresh.style[k] === undefined);
-      ops.push({ type: "setParaStyle", blockId: e.id, patch: fresh.style, unset }, { type: "setRuns", blockId: e.id, runs: fresh.runs, range: { start: 0, end: stored.length } });
+      ops.push({ type: "setParaStyle", blockId: e.id, patch: fresh.style, unset }, { type: "setRuns", blockId: e.id, runs: fresh.runs.map((r) => ({ ...r, style: noted(e, r.style, line.text) })), range: { start: 0, end: stored.length } });
       place.set(targetId, fresh);
     } else {
       place.set(targetId, e);
       if (label === oneSpace(line.text)) continue;
       const { style } = sliceRuns(e.runs, from, stored.length)[0] ?? e.runs[0]!;
-      ops.push({ type: "setRuns", blockId: e.id, runs: [{ text: line.text, style: unlinked(style) }], range: { start: from, end: stored.length } });
+      ops.push({ type: "setRuns", blockId: e.id, runs: [{ text: line.text, style: noted(e, unlinked(style), line.text) }], range: { start: from, end: stored.length } });
     }
   }
   if (!follow) return ops;
