@@ -67,4 +67,9 @@ describe("a run with theme fonts", () => {
     const runs = applyStylePatchToRuns([{ text: "ab", style }, { text: "cd", style: { ...style, fontFamily: "Verdana", carried: {} } }], 0, 4, { fontFamily: "Verdana" });
     expect(runs.map((r) => [r.text, r.style.carried])).toEqual([["abcd", undefined]]);
   });
+
+  it("names the fonts that it doesn't cover", () => {
+    const xml = runPropsXml(styleOf('<w:rFonts w:cstheme="minorHAnsi"/>'));
+    expect(/<w:rFonts[^>]*>/.exec(xml)![0]).toMatch(/^<w:rFonts w:cstheme="minorHAnsi" w:ascii="[^"]+" w:hAnsi="[^"]+"(?: w:eastAsia="[^"]+")?\/>$/);
+  });
 });

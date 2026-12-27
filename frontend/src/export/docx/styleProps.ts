@@ -82,6 +82,19 @@ function rFontsXml(fontFamily: string | undefined, complexScript?: string, eastA
   return el("w:rFonts", attrs);
 }
 
+/** A reference may be for some of the text only (w:cstheme alone is common): the fonts of the rest
+ *  are named, or a document with the same theme and other styles would give them its own. */
+function withNames(reference: string, s: CharStyle): string {
+  const latin = firstFamily(s.fontFamily);
+  const names = { ascii: latin, hAnsi: latin, cs: firstFamily(s.fontFamilyComplexScript), eastAsia: firstFamily(s.fontFamilyEastAsia) };
+  const missing: Record<string, string> = {};
+  for (const [slot, name] of Object.entries(names)) {
+    const theme = slot === "cs" ? "cstheme" : `${slot}Theme`;
+    if (name && !reference.includes(` w:${slot}=`) && !reference.includes(` w:${theme}=`)) missing[`w:${slot}`] = name;
+  }
+  return reference.slice(0, -"/>".length) + el("w:rFonts", missing).slice("<w:rFonts".length);
+}
+
 export function runPropsXml(s: CharStyle): string {
   const children: string[] = [];
   // w:rStyle (character-style reference) must be the first child of w:rPr; the
@@ -91,7 +104,7 @@ export function runPropsXml(s: CharStyle): string {
   // It is read and written anew, and has no content: anybody who can edit the document can set it.
   const kept = s.carried?.["fonts"] === fontNames(s) ? carriedXml(s.carried, "themedRun")[0] : undefined;
   const themed = kept?.endsWith("/>") && !kept.includes("</") ? kept : undefined;
-  const rFonts = themed ?? rFontsXml(s.fontFamily, s.fontFamilyComplexScript, s.fontFamilyEastAsia);
+  const rFonts = themed ? withNames(themed, s) : rFontsXml(s.fontFamily, s.fontFamilyComplexScript, s.fontFamilyEastAsia);
   if (rFonts) children.push(rFonts);
   // Word formats Arabic and Hebrew by properties of their own.
   for (const tag of ["w:b", "w:bCs"]) children.push(el(tag, { "w:val": s.bold ? "1" : "0" }));

@@ -124,6 +124,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   the boxes and lists were missing without a word, and what was filled in was only text.
 
 ### Changed
+- **Tables made here have lines.** A new table has Word's "Table Grid" (half a point, all sides), and so do pasted
+  rows, tables from the builder (`borders: {}` for none) and the example document. Before, the screen showed a light
+  grid and the saved .docx had no lines. Tables made before get the lines too, on screen, in the PDF and when saved.
+- **A table without lines prints without any.** The PDF and print drew light grey ones round its cells. The screen marks
+  such cells with a dotted grid (`theme.grid`, `"transparent"` to hide it).
 - **The editor is about 30 kB smaller to download** (gzipped). The example document, which only an editor with no
   `docId` shows, and the Font, Paragraph, Settings, keyboard shortcuts, Size & Position, contents options and content
   control windows and the command palette are loaded apart from it; the windows as soon as the browser is idle.
@@ -245,6 +250,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     `head`, and what is done to a suggestion while a version is being restored
 
 ### Fixed
+- Text with character scaling is broken into lines at the width it is drawn with, no longer at its unscaled width. The
+  scaling widens or narrows the letters but not the letter spacing, as in Word, on screen, at the caret and in PDF.
+- **Lines switched off in a table of a table style stay off.** A table with "Table Grid" and no lines got the full
+  black grid after one save. What the table, a cell or the style's header row, total row, columns and stripes say
+  of lines is now read as Word reads it, and written as "none" where the style would draw one.
 - **EMF, WMF and TIFF pictures of a .docx were left out, and gone in the file that was saved.** They stay in the document now, with a box
   that says what they are, and are there again in Word.
 - **Formulas of MathType and other embedded objects of a .docx were left out, and gone in the file that was saved.** They stay
@@ -332,6 +342,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - A cell that Word shows by itself, because no merged cell of its width is right above it, is no longer merged with the one above,
   which lost its text. The line below a merged cell is that of its last row, as in Word.
 - The rows of a table that have lines or padding of their own in a Word file are shown with them.
+- A table in a Word file that doesn't say how wide its columns are, or says it of fewer or more than it has, is as wide as in Word.
+  Its columns were all alike and filled the page. A row that leaves out more columns than there are no longer makes the others narrow.
+- A Word file with a picture or a table in a field that we don't know no longer gets two empty lines more with every save.
 - Word files that don't say which paragraph style is the default, such as those of OnlyOffice, get the style named "Normal" for
   it, as in Word. Their text had the wrong font, line spacing and paragraph spacing.
 - **Sections, page setup and breaks can be suggested.** While suggesting, these were changed right away: rejecting an Enter at
@@ -357,6 +370,12 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   one suggestion.
 - **Replace got stuck on the first match while suggesting**, so "Buyer" became "ClientClient". Find and Replace now pass over text
   that is suggested as deleted, and Replace goes on behind what it has put in.
+- **The page follows the caret.** After Ctrl+End, the arrow keys or typing somewhere else than you had scrolled to, the caret was
+  out of view. Whatever moves it by keyboard now brings it into view, also where the page around the editor scrolls,
+  and above a phone's keyboard. Page Up and Page Down take the caret along, and select with Shift. What somebody else
+  writes no longer scrolls your page.
+- A click below a table went into the table if a row of exact height cut off some of its text.
+- `destroy()` takes the editor's messages away at once. They stayed on the page for up to 8 seconds.
 - Ctrl+Delete and Ctrl+Backspace delete a word. They did nothing.
 - **Paragraphs and sections moved while suggesting were gone in Word**, whether the change was accepted or rejected there, and opened
   here again the text was doubled. A saved .docx now has them at both places, as Word's own moves where it can show them so, and

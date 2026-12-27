@@ -1054,7 +1054,7 @@ public sealed record CellSpec
     public bool? ShadingCleared { get; init; }
     public CharStyle? Style { get; init; }
     public TextAlign? Align { get; init; }
-    /// <summary>Per-edge borders; absent = the renderer's default light grid.</summary>
+    /// <summary>Per-edge borders; absent = the table's, which without any is a half-point grid. Empty: none.</summary>
     public CellBorders? Borders { get; init; }
     /// <summary>Inner padding override, px per side.</summary>
     public CellMargin? Margin { get; init; }
@@ -1532,7 +1532,7 @@ public sealed record CellBorder
     }
 }
 
-/// <summary>Per-edge cell borders; absent edges keep the renderer's default grid.</summary>
+/// <summary>Per-edge cell borders; an absent edge draws no line.</summary>
 public sealed record CellBorders
 {
     public CellBorder? Top { get; init; }

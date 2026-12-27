@@ -145,7 +145,8 @@ describe("insertPasted", () => {
       return paste(start(""), [{ kind: "table", rows: [[cell, cell], [cell]] }]).doc.blocks.find((b) => b.kind === "table") as TableBlock;
     };
     expect(made({})).toMatchObject({ defaultBorders: {}, rows: [{ cells: [{ borders: {} }, { borders: {} }] }, { cells: [{ borders: {} }, { borders: {} }] }] });
-    expect(made().defaultBorders).toBeUndefined();
+    // Nothing said: the grid, as for any table made here.
+    expect(made().defaultBorders).toMatchObject({ insideV: { color: "#000000" } });
     expect(made({ top: { color: "#000000", widthPx: 1 } }).defaultBorders).toBeUndefined();
   });
 

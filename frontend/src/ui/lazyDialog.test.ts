@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const notices: string[] = [];
-vi.mock("../app/notice", () => ({ showNotice: (message: string) => notices.push(message) }));
+vi.mock("../app/notice", () => ({ editorsGone: () => 0, showNotice: (message: string) => notices.push(message) }));
 
 import { lazyDialog, loadDialogsAhead } from "./lazyDialog";
 
