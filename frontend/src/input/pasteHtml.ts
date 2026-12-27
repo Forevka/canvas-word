@@ -184,6 +184,8 @@ function widthOf(css: Css, attribute: string): { widthPx?: number; widthPercent?
   return percent > 0 ? { widthPercent: Math.min(100, percent) } : {};
 }
 
+const hasPicture = (node: HtmlNode): boolean => Array.from(node.childNodes).some((n) => /^IMG$/i.test(n.nodeName) || hasPicture(n));
+
 /** A page can say any number, also one that is as good as endless. */
 function sizePx(stated: string | undefined, attribute: string): number | undefined {
   const px = lengthPx(stated) ?? Number.parseFloat(attribute);
@@ -624,7 +626,7 @@ class Reader {
       for (const child of Array.from(n.childNodes)) {
         const tag = child.nodeName.toUpperCase();
         // Office ends a table whose cells don't line up with an empty row that only has the widths.
-        if (tag === "TR" && child.getAttribute?.("height") === "0" && !child.textContent?.trim()) ruler.push(child);
+        if (tag === "TR" && child.getAttribute?.("height") === "0" && !child.textContent?.trim() && !hasPicture(child)) ruler.push(child);
         else if (tag === "TR") rows.push(child);
         else if (tag === "COL") cols.push(child);
         else if (/^(THEAD|TBODY|TFOOT|COLGROUP)$/.test(tag)) find(child);
