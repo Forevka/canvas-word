@@ -2,7 +2,8 @@
 // is inserted goes behind it.
 import { describe, expect, it } from "vitest";
 import { applyOps, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, type Block, type Document, type ImageBlock, type Paragraph, type TableBlock } from "@cw/shared";
-import { caretBehindObject, insertPageBreak, replaceImage, type Command } from "./commands";
+import { caretBehindObject, insertImage, insertImageInCell, insertPageBreak, replaceImage } from "./commands";
+import type { Command } from "./state";
 
 const para = (id: string, text: string, namedStyle?: string): Paragraph => ({
   kind: "paragraph", id, revision: 0, runs: [{ text, style: { ...DEFAULT_CHAR_STYLE } }], style: { ...DEFAULT_PARA_STYLE, ...(namedStyle ? { namedStyle } : {}) },
@@ -16,7 +17,7 @@ const table = (...blocks: Block[]): TableBlock => ({ kind: "table", id: "t", rev
 /** The document and the caret after a command with no caret, as when an object is selected. */
 function run(d: Document, command: Command): { doc: Document; at: string | undefined; steps: number } {
   const t = command({ doc: d, selection: null } as never)!;
-  return { doc: applyOps(d, t.ops).doc, at: t.selection?.focus.blockId, steps: t.ops.length };
+  return { doc: applyOps(d, t.ops), at: t.selectionAfter?.focus.blockId, steps: t.ops.length };
 }
 const ids = (blocks: Block[]): string[] => blocks.map((b) => b.id);
 
@@ -57,5 +58,28 @@ describe("a caret behind a selected object", () => {
     const behind = run(doc(picture, para("p", "text")), caretBehindObject("pic"));
     const t = insertPageBreak()({ doc: behind.doc, selection: { anchor: { blockId: "p", offset: 0 }, focus: { blockId: "p", offset: 0 } } } as never);
     expect(t).not.toBeNull();
+  });
+});
+
+describe("a picture inserted at the start of a paragraph", () => {
+  const at = (d: Document, id: string, command: Command): Document => {
+    const t = command({ doc: d, selection: { anchor: { blockId: id, offset: 0 }, focus: { blockId: id, offset: 0 } } } as never)!;
+    return applyOps(d, t.ops);
+  };
+  const shown = (blocks: Block[]): string[] => blocks.map((b) => (b.kind === "paragraph" ? b.id : b.kind));
+
+  it("goes in front of the text, without an empty line", () => {
+    expect(shown(at(doc(para("a", "x"), para("p", "text")), "p", insertImage("s", 10, 10)).blocks)).toEqual(["a", "image", "p"]);
+  });
+
+  it("takes the place of an empty paragraph, but leaves one after it where nothing else follows", () => {
+    expect(shown(at(doc(para("e", ""), para("p", "text")), "e", insertImage("s", 10, 10)).blocks)).toEqual(["image", "p"]);
+    expect(shown(at(doc(para("e", "")), "e", insertImage("s", 10, 10)).blocks)).toEqual(["image", "e"]);
+  });
+
+  it("goes in front in a table cell, where an empty paragraph stays below it", () => {
+    const cellOf = (d: Document): Block[] => (d.blocks[0] as TableBlock).rows[0]!.cells[0]!.blocks;
+    expect(shown(cellOf(at(doc(table(para("p", "text"))), "p", insertImageInCell("s", 10, 10))))).toEqual(["image", "p"]);
+    expect(shown(cellOf(at(doc(table(para("e", ""), para("p", "text"))), "e", insertImageInCell("s", 10, 10))))).toEqual(["image", "e", "p"]);
   });
 });

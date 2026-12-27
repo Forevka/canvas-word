@@ -2200,6 +2200,15 @@ function insertBlockAtCaret(state: EditorState, makeBlock: () => Block): Transac
     return tr([{ type: "insertBlock", index: end + 1, block }], nextSel, "command");
   }
 
+  // A picture at the start of a paragraph goes in front of it, without an empty line, and takes the
+  // place of an empty one. A break before the paragraph has to stay before the picture: split there.
+  if (block.kind === "image" && at.offset === 0 && here.kind === "paragraph" && !here.style.pageBreakBefore && !here.style.columnBreakBefore) {
+    const next = blocks[bi + 1];
+    const front: Op = { type: "insertBlock", index: bi, block };
+    if (textOfRuns(here.runs) !== "" || here.style.sectionBreak || next?.kind !== "paragraph") return tr([front], sel, "command");
+    return tr([{ type: "removeBlock", blockId: here.id }, front], caret(next.id, 0), "command");
+  }
+
   const tailId = freshBlockId();
   const ops: Op[] = [
     { type: "splitParagraph", at, newBlockId: tailId, ...secondHalf(blocks[bi]) },
@@ -3413,8 +3422,10 @@ export function insertImageInCell(src: string, widthPx: number, heightPx: number
     };
     // Content address so the bytes survive serialize/export (see insertImage).
     if (mediaId) img.mediaId = mediaId;
+    // At the start of the paragraph it goes in front, without an empty line. An empty paragraph
+    // stays here: the row is replaced as a whole, and what others type in it would be lost.
     const blocks = cell.blocks.slice();
-    blocks.splice(loc.pi + 1, 0, img);
+    blocks.splice(loc.pi + (sel.focus.offset === 0 ? 0 : 1), 0, img);
     const cells = row.cells.slice();
     cells[loc.ci] = { ...cell, blocks };
     return tr(
