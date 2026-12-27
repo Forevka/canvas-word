@@ -89,6 +89,8 @@ import {
   setCustomBlockData as setCustomBlockDataCmd,
   insertImage,
   insertImageInCell,
+  caretBehindObject,
+  replaceImage,
   setShapeProps,
   bringShapeToFront,
   sendShapeToBack,
@@ -983,6 +985,15 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
     onPresence: (participants) => runtime.onEvent?.({ type: "presence", participants }),
     onRemote: (change: Change) => {
       for (const l of [...remoteChangeListeners]) l(change);
+    },
+    onLost: (text, { ops, userId }, by) => {
+      const who = userId !== undefined && userId === runtime.user?.id ? "You" : `${by?.firstName ?? ""} ${by?.lastName ?? ""}`.trim() || "Somebody";
+      showNotice(
+        ops.some((op) => op.type === "setDocument")
+          ? `${who} restored an earlier version. This text of yours has no place in it any more:`
+          : `${who} deleted the part of the document where you were typing. This text of yours went with it:`,
+        "warning", 0, text,
+      );
     },
     onStatus: (status) => {
       runtime.onEvent?.({ type: "connectionChanged", state: status.state, pending: status.pending });
@@ -2944,15 +2955,31 @@ if (toolbar) {
 
   // ===== Insert tab ========================================================
   const insert = tab("insert", "Insert");
+  // With an object selected there is no caret, and what is inserted goes behind the object.
+  const behindObject = (): void => {
+    const id = editor.getSelectedObject();
+    if (id) editor.dispatch(caretBehindObject(id));
+  };
+  // Before the button's own listener. A `block` is a table, break, drawing or list, which only the
+  // body of the document takes.
+  const inserts = (button: HTMLButtonElement, block = false): HTMLButtonElement => {
+    button.addEventListener("click", (e) => {
+      const id = editor.getSelectedObject();
+      if (!id || !block || editor.getDocument().blocks.some((b) => b.id === id)) return behindObject();
+      e.stopImmediatePropagation();
+      showNotice("That can't go into a table cell, a header or a footer. Click in the text where it should go.", "info");
+    }, { capture: true });
+    return button;
+  };
   group(insert, "Pages");
-  btn(ICONS.pageBreak, "Page break (Ctrl+Enter)", () => {
+  inserts(btn(ICONS.pageBreak, "Page break (Ctrl+Enter)", () => {
     editor.dispatch(insertPageBreak());
     editor.focus();
-  });
-  const breakBtn = btn(ICONS.sectionBreak, "Section break", () => menuUnder(breakBtn, sectionBreakMenu(editor)), true);
+  }), true);
+  const breakBtn = inserts(btn(ICONS.sectionBreak, "Section break", () => menuUnder(breakBtn, sectionBreakMenu(editor)), true), true);
   group(insert, "Tables");
   const insTableBtn = btn(ICONS.table, "Insert table", () => {}, true);
-  insTableBtn.addEventListener("click", () => tableGridPopover(insTableBtn));
+  inserts(insTableBtn, true).addEventListener("click", () => tableGridPopover(insTableBtn));
   group(insert, "Illustrations");
   // Pick an image from the device, register its bytes in the shared media store
   // (content-addressed, so it persists + exports), then insert it at the caret at
@@ -2987,6 +3014,13 @@ if (toolbar) {
           h = Math.round((h * MAX_W) / w);
           w = MAX_W;
         }
+        const selected = editor.getSelectedObject();
+        if (selected && editor.getSelectedObjectProps()?.kind === "image") {
+          editor.dispatch(replaceImage(selected, src, w, h, mediaId));
+          editor.focus();
+          return;
+        }
+        behindObject();
         editor.dispatch(insertImage(src, w, h, mediaId)); // top-level caret
         editor.dispatch(insertImageInCell(src, w, h, mediaId)); // table-cell caret
         editor.focus();
@@ -2996,7 +3030,7 @@ if (toolbar) {
   };
   btn(ICONS.image, "Insert image from your device", () => pickAndInsertImage());
   const insShapeBtn = btn(ICONS.shapes, "Insert a shape", () => {}, true);
-  insShapeBtn.addEventListener("click", () => shapesPopover(insShapeBtn));
+  inserts(insShapeBtn, true).addEventListener("click", () => shapesPopover(insShapeBtn));
   // Picture Tools + Shape Tools are contextual tabs — they appear only when an
   // image / shape is selected, replacing the always-disabled image & shape
   // buttons that used to sit greyed on the Insert tab (critique C5). "Insert a
@@ -3113,7 +3147,7 @@ if (toolbar) {
   );
   group(insert, "Equation");
   let equationEditorLoading = false; // debounce double-clicks while the chunk loads
-  txtBtn("√x", "Insert equation (MathML)", () => {
+  inserts(txtBtn("√x", "Insert equation (MathML)", () => {
     if (equationEditorLoading) return;
     equationEditorLoading = true;
     import("./ui/equationEditor")
@@ -3129,13 +3163,13 @@ if (toolbar) {
       })
       .catch((e: unknown) => console.warn("[wordcanvas] failed to load the equation editor:", e))
       .finally(() => { equationEditorLoading = false; });
-  }, "font-family:Georgia,serif;font-style:italic;");
+  }, "font-family:Georgia,serif;font-style:italic;"));
 
   group(insert, "Symbols");
   // Single floating picker (toggle on re-click); closed on teardown so its
   // backdrop + document-level Escape listener never leak. Mirrors pageLayoutDlg.
   let symbolPickerLoading = false; // debounce double-clicks while the chunk loads
-  btn(ICONS.symbol, "Insert symbol or special character", () => {
+  inserts(btn(ICONS.symbol, "Insert symbol or special character", () => {
     if (symbolPicker) { symbolPicker.close(); return; }
     if (symbolPickerLoading) return;
     symbolPickerLoading = true;
@@ -3153,31 +3187,32 @@ if (toolbar) {
       })
       .catch((e: unknown) => console.warn("[wordcanvas] failed to load the symbol picker:", e))
       .finally(() => { symbolPickerLoading = false; });
-  });
+  }));
   teardown.signal.addEventListener("abort", () => symbolPicker?.close(), { once: true });
 
   group(insert, "Links");
-  const insLinkBtn = btn(ICONS.link, "Insert/remove hyperlink", () => {});
+  const insLinkBtn = inserts(btn(ICONS.link, "Insert/remove hyperlink", () => {}));
   insLinkBtn.addEventListener("click", () => linkDialog(insLinkBtn));
   group(insert, "Controls");
   btn(ICONS.sdtText, "Rich text content control (wraps the selection or selected image)", () => {
     // A selected image is an object selection (no text caret), so route it to the
     // image-wrapping command; otherwise wrap the text selection/caret as before.
-    const imgId = editor.getSelectedObject();
+    const imgId = editor.getSelectedObjectProps()?.kind === "image" ? editor.getSelectedObject() : null;
     if (imgId) {
       editor.dispatch(wrapImageInContentControl(imgId, "richText", { alias: "Text" }));
       // Keep the image selected so the new control frame is visible — don't refocus
       // the doc (which would drop the object selection).
     } else {
+      behindObject();
       editor.dispatch(insertContentControl("richText", { alias: "Text" }));
       editor.focus();
     }
   });
-  btn(ICONS.sdtCheckbox, "Check box content control", () => {
+  inserts(btn(ICONS.sdtCheckbox, "Check box content control", () => {
     editor.dispatch(insertContentControl("checkbox", { alias: "Check Box" }));
     editor.focus();
-  });
-  btn(ICONS.sdtDropdown, "Drop-down list content control", () => {
+  }));
+  inserts(btn(ICONS.sdtDropdown, "Drop-down list content control", () => {
     showInputDialog({
       surfaces,
       title: "Drop-down list",
@@ -3195,11 +3230,11 @@ if (toolbar) {
         editor.focus();
       },
     });
-  });
-  btn(ICONS.sdtDate, "Date picker content control", () => {
+  }));
+  inserts(btn(ICONS.sdtDate, "Date picker content control", () => {
     editor.dispatch(insertContentControl("date", { alias: "Date", dateFormat: "M/d/yyyy" }));
     editor.focus();
-  });
+  }));
   enable(
     btn(ICONS.sdtProps, "Content control properties & content (inspect the control at the caret)", () => {
       if (!editor.inspectContentControl()) showNotice("Place the caret inside a content control first.", "info");
@@ -3256,10 +3291,10 @@ if (toolbar) {
   // What a paper needs: contents, notes, sources, and captions.
   const references = tab("references", "References");
   group(references, "Contents");
-  btn(ICONS.toc, "Insert / update table of contents (Ctrl+click an entry jumps to it)", () => {
+  inserts(btn(ICONS.toc, "Insert / update table of contents (Ctrl+click an entry jumps to it)", () => {
     editor.dispatch(insertTocCmd());
     editor.focus();
-  });
+  }), true);
   btn(ICONS.tocRefresh, "Recalculate TOC page numbers from the current layout, and update the lists of figures and tables", () => {
     const n = editor.recalculateToc();
     editor.dispatch(updateCaptionListsCmd());
@@ -3286,22 +3321,22 @@ if (toolbar) {
   }, true));
   group(references, "Captions", "captions");
   btn(ICONS.caption, "Insert caption — number a picture, table or equation", () => editor.openCaptionDialog());
-  btn(ICONS.captionList, "List of figures, tables or equations…", () => editor.openCaptionListDialog());
-  btn(ICONS.crossReference, "Cross-reference to a heading, figure, table, note or bookmark…", () => editor.openCrossReferenceDialog());
+  inserts(btn(ICONS.captionList, "List of figures, tables or equations…", () => editor.openCaptionListDialog()), true);
+  inserts(btn(ICONS.crossReference, "Cross-reference to a heading, figure, table, note or bookmark…", () => editor.openCrossReferenceDialog()));
   group(references, "Notes");
-  txtBtn("ab¹", "Insert footnote (Ctrl+Alt+F)", () => {
+  inserts(txtBtn("ab¹", "Insert footnote (Ctrl+Alt+F)", () => {
     editor.dispatch(insertFootnoteCmd());
     editor.focus();
-  }, "font-size:11px;");
-  txtBtn("abⁱ", "Insert endnote (Ctrl+Alt+D)", () => {
+  }, "font-size:11px;"));
+  inserts(txtBtn("abⁱ", "Insert endnote (Ctrl+Alt+D)", () => {
     editor.dispatch(insertEndnoteCmd());
     editor.focus();
-  }, "font-size:11px;");
+  }, "font-size:11px;"));
 
   group(references, "Citations & bibliography", "citations");
   const mayCite = (): boolean => editor.getMode() !== "view" && takesCitations();
   const noCiting = "not while viewing, or before the server is updated";
-  enable(bigBtn(ICONS.cite, "Citation", "Insert citation (Ctrl+Alt+C)", () => editor.openCitation()), mayCite, noCiting);
+  enable(inserts(bigBtn(ICONS.cite, "Citation", "Insert citation (Ctrl+Alt+C)", () => editor.openCitation())), mayCite, noCiting);
   const citeRows = el("div", "rib-rows");
   controls.appendChild(citeRows);
   const citeRow = (): void => {
@@ -3327,15 +3362,17 @@ if (toolbar) {
     citeStyle.value = id;
   };
   citeRow();
-  const wideBtn = (icon: string, label: string, title: string, run: () => void): void => {
+  const wideBtn = (icon: string, label: string, title: string, run: () => void): HTMLButtonElement => {
     const b = enable(btn(`${icon}<span>${label}</span>`, title, run), mayCite, noCiting);
     b.style.cssText = "width:auto;gap:4px;padding:0 6px;";
+    return b;
   };
   wideBtn(ICONS.sources, "Sources", "Sources — add, correct, import and export what you cite", () => editor.openSources());
-  wideBtn(ICONS.bibliography, "Bibliography", "Bibliography — insert the list of the sources that are cited, which keeps itself up to date", () => {
+  const bibliographyBtn = wideBtn(ICONS.bibliography, "Bibliography", "Bibliography — insert the list of the sources that are cited, which keeps itself up to date", () => {
     editor.insertBibliography();
     editor.focus();
   });
+  inserts(bibliographyBtn, true);
   // ===== Mailings tab ======================================================
   // One letter to many people. All of it is loaded with the first click.
   const mailingsTab = tab("mailings", "Mailings");
@@ -4429,8 +4466,9 @@ if (toolbar) {
     };
     const updatePages = (): void => {
       for (const [id, span] of pageSpans) {
-        const p = editor.getBlockPage(id);
-        span.textContent = p != null ? String(p) : "";
+        const page = String(editor.getBlockPage(id) ?? "");
+        // Writing the same again costs a layout of the whole list, on every key.
+        if (span.textContent !== page) span.textContent = page;
       }
     };
     const hasChildren = (i: number): boolean => i + 1 < entries.length && entries[i + 1]!.level > entries[i]!.level;
@@ -4583,8 +4621,8 @@ if (toolbar) {
       // typing (which fires refreshOutline) doesn't reset the pane's scroll.
       const sig =
         collected.map((c) => `${c.id}|${c.level}|${c.text}`).join("\n") +
-        "" + [...collapsed].sort().join(",") +
-        "" + filterText.trim().toLowerCase();
+        "\u0001" + [...collapsed].sort().join(",") +
+        "\u0001" + filterText.trim().toLowerCase();
       if (sig !== lastSig) {
         lastSig = sig;
         render();
@@ -5156,7 +5194,10 @@ if (toolbar) {
       const sec = insSection("Text", textSummary(f), expanded);
       if (!expanded) return;
       const fams = toolbarFonts(config.fonts).map((x) => ({ value: x.value, label: x.label }));
-      const famVal = fams.find((x) => x.value.toLowerCase() === (f.fontFamily ?? "").toLowerCase())?.value ?? f.fontFamily ?? fams[0]?.value ?? "";
+      let famVal = fams.find((x) => x.value.toLowerCase() === (f.fontFamily ?? "").toLowerCase())?.value;
+      // A font of the document that the list lacks is shown by its name.
+      if (famVal === undefined && f.fontFamily) fams.push({ value: (famVal = f.fontFamily), label: firstFamilyToken(f.fontFamily) });
+      famVal ??= fams[0]?.value ?? "";
       insRow(sec, "Font", insSelect(fams, famVal, (v) => editor.setCharStyle({ fontFamily: v })));
       insRow(sec, "Size (pt)", insNumber(toPt(f.fontSizePx ?? 16), 6, 72, (pt) => editor.setCharStyle({ fontSizePx: Math.min(96, Math.max(6, fromPt(pt))) })));
       insRow(sec, "Style", insToggles([

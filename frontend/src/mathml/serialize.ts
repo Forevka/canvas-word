@@ -110,7 +110,8 @@ function nodeXml(n: MathNode): string {
     case "phantom":
       return el("mphantom", undefined, nodeXml(n.child));
     case "unknown":
-      // Re-emit verbatim MathML when we have it; otherwise a visible marker.
-      return n.mathml ?? el("merror", undefined, el("mtext", undefined, "?"));
+      // A visible marker. Not its `mathml`: this gets into web pages and onto the clipboard, and
+      // that could be any HTML.
+      return el("merror", undefined, el("mtext", undefined, "?"));
   }
 }

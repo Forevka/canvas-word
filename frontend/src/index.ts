@@ -62,7 +62,7 @@ import { clipOf, createImeProxy, type Clip } from "./input/imeProxy";
 import { createKeymapHandler, inField, type StyleKey } from "./input/keymap";
 import { copyCells, copyRange, type DocFragment, type Flavors } from "./input/clipboard";
 import { putOn, recall, remember, type Copied } from "./input/ownClipboard";
-import { parsePasted, type Pasted } from "./input/pasteHtml";
+import { hasMath, parsePasted, type MathReader, type Pasted } from "./input/pasteHtml";
 import { storeImage, storePasted } from "./input/pasteImages";
 import { insertPasted, pastedImages, plainLines, plainTable } from "./editor/paste";
 import { linkOf } from "./editor/links";
@@ -91,6 +91,8 @@ const withTocProperties = lazyDialog(() => import("./ui/tocProperties"), true);
 // right after that comes after it.
 let ownClip: typeof import("./input/ownClip") | null = null;
 const loadOwnClip = (): Promise<void> => import("./input/ownClip").then((m) => void (ownClip = m), () => {});
+/** What reads formulas; null if it couldn't be loaded. */
+let pasteMath: MathReader | null | undefined;
 import { captionSuggestion, equationHasNumber, numberEquationCmd, removeCaptionListCmd, updateCaptionListCmd } from "./editor/referenceCommands";
 import type { StyleManagerHandle } from "./ui/styleManager";
 import type { BorderStyleName, CellTextDir, TablePropertiesHandle } from "./ui/tableProperties";
@@ -161,6 +163,7 @@ import {
   groupShapes,
   ungroupShape,
   insertTextBox as insertTextBoxCmd,
+  caretBehindObject,
   insertShape as insertShapeCmd,
   clampAnchorOffsetToPage,
   addShapeText,
@@ -1977,8 +1980,14 @@ export function createEditor(
   /** Insert a text box at the caret and immediately enter its (empty) body — the
    *  Insert → Shapes → Text Box ribbon entry. Mints the shape + first-paragraph ids
    *  up front so the caret lands inside deterministically after the insert. #235. */
+  /** What is inserted while an object is selected goes behind it. */
+  const leaveObject = (): void => {
+    if (selectedObject) dispatch(caretBehindObject(selectedObject));
+  };
+
   const insertTextBoxAndEdit = (): void => {
     if (mode === "view") return;
+    leaveObject();
     const shapeId = freshId();
     const paraId = freshId();
     dispatch(insertTextBoxCmd(shapeId, paraId));
@@ -1995,6 +2004,7 @@ export function createEditor(
    *  so select only when the shape actually landed. */
   const insertShapeAndSelect = (preset: ShapePreset): void => {
     if (mode === "view") return;
+    leaveObject();
     const shapeId = freshId();
     dispatch(insertShapeCmd(preset, shapeId));
     if (!locateShape(doc, shapeId)) return;
@@ -2194,8 +2204,8 @@ export function createEditor(
     const target = pos + (backward ? -1 : 1);
     if (target < 0) return true; // Shift+Tab in the first cell: stay (Word)
     if (target >= flat.length) {
-      // Tab in the last cell appends a row and moves into it (Word behavior).
-      dispatch(insertTableRowCmd("below"));
+      // Tab in the last cell appends a row and moves to its first cell (Word behavior).
+      dispatch(insertTableRowCmd("below", "start"));
       return true;
     }
     const cell = table.rows[flat[target]!.ri]!.cells[flat[target]!.ci]!;
@@ -2367,6 +2377,7 @@ export function createEditor(
     const prevSelection = selection;
     relayout();
     selection = selectionAfter;
+    if (selection && selectedObject && !transient) selectObject(null); // a caret replaces the object selection
     cellSelection = null; // grid coords are invalidated by any structural change
     refreshSelectionVisuals();
     refreshObjectFrame(); // images move/resize with reflow; frame follows
@@ -3276,6 +3287,10 @@ export function createEditor(
 
   const keymapHandler = createKeymapHandler({
     dispatch,
+    insert: (cmd) => {
+      leaveObject();
+      dispatch(cmd);
+    },
     undo,
     redo,
     toggleStyle,
@@ -3479,7 +3494,11 @@ export function createEditor(
     if (own === true) return;
     if (own) return void own.then((done) => done || pasteClip({ ...clip, own: null }));
 
-    const pasted = !plain && clip.html ? parsePasted(clip.html) : null;
+    if (!plain && clip.html && !pasteMath && hasMath(clip.html)) {
+      if (pasteMath === undefined) return void import("./input/pasteMath").catch(() => null).then((m) => ((pasteMath = m), pasteClip({ ...clip, own: null })));
+      pasteMath = undefined; // the next time it may be there
+    }
+    const pasted = !plain && clip.html ? parsePasted(clip.html, pasteMath ?? null) : null;
     const pictures = plain ? [] : clip.files.filter((f) => f.type.startsWith("image/"));
     // A picture copied in a browser comes both as itself and as HTML with its address;
     // cells copied in Excel come both as a table and as a picture of it.

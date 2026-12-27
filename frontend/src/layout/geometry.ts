@@ -887,12 +887,13 @@ export function lineEdges(
 }
 
 /** The line before or after in reading order: from the foot of a column to the top of the
- *  next. `goalX` comes back moved along when the line is in another column. */
+ *  next. `goalX` comes back moved along when the line is in another column. In a cell with
+ *  vertical text it is the place along the line. Without one it is where `pos` is. */
 export function positionOnAdjacentLine(
   tree: LayoutTree,
   pos: DocPosition,
   direction: "up" | "down",
-  goalX: number,
+  goal: number | undefined,
   scope?: GeoScope,
 ): { position: DocPosition; goalX: number } | null {
   const idx = getIndex(tree, scope);
@@ -904,13 +905,18 @@ export function positionOnAdjacentLine(
   let e = entryAt(idx, rank);
   while (e && e.startOffset === e.endOffset && isElsewhere(e)) e = entryAt(idx, (rank += by));
   if (!e) return null;
-  const from = scope ? null : columnOf(tree, idx.entries[i]!);
+  const start = idx.entries[i]!;
+  const turned = [start, e].map((x) => x.cell?.rotation);
+  const leaves = turned[0] !== undefined && turned[0] !== turned[1];
+  let goalX = leaves ? caretRect(tree, pos, scope)!.x : (goal ?? xAtOffset(start, pos.offset));
+  const from = scope ? null : columnOf(tree, start);
   const to = scope ? null : columnOf(tree, e);
   if (from && to) {
     const a = from.region.columns[from.column]!;
     const b = to.region.columns[to.column]!;
     if (goalX < b.x || goalX > b.x + b.width) goalX += b.x - a.x;
   }
+  if (turned[1] && turned[0] !== turned[1]) goalX = 0;
   const position = { blockId: e.block.blockId, offset: offsetAtX(e, goalX) };
   // Without a space between them the end of a line is where the next one begins, and the caret
   // would be there: from below it would never get past it.

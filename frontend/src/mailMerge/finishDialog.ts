@@ -1,6 +1,6 @@
 // Makes the letters: one file, or one for each recipient.
 
-import { letterNames, mergeFieldLabel, mergeFieldsOf, mergeKey, type Document } from "@cw/shared";
+import { letterNames, mergeFieldLabel, mergeFieldsOf, mergeKey, suggestedNamePattern, type Document } from "@cw/shared";
 import type { ExportFormat, LettersJob } from "../export/types";
 import type { SurfaceManager } from "../ui/surfaceManager";
 import { button, input, make, openDialog, select } from "./dom";
@@ -55,7 +55,7 @@ export function openFinishDialog(d: FinishDialogDeps): void {
     i.max = String(total);
     i.style.width = "76px";
   }
-  const pattern = input("text", "", `${d.name} {${d.fields[0]!}}`);
+  const pattern = input("text", "", suggestedNamePattern(d.name, d.fields, d.rows));
   const sample = make("p", "cw-mm-note");
   const add = select("Add a field to the name", [["", "Add a field…"], ...d.fields.map((f) => [f, f] as const)], "");
   add.addEventListener("change", () => {

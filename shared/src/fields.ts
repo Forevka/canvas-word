@@ -169,9 +169,18 @@ export const actsOnOpening = (instr: unknown): boolean => isReal(instr) && acts(
 /** XML of Word's without its fields, but with what they show, if one of them acts on opening.
  *  `pasted`, by anybody: if one of them reaches out at all, or hides what it says. */
 export function withoutActingFields(xml: string, pasted = false): string {
-  const said = plain([...xml.matchAll(/<(?:[^\s<>/:]+:)?(?:instrText|delInstrText)\b[^>]*>([^<]*)|\s(?:[^\s<>/:=]+:)?instr="([^"]*)"/g)].map((m) => m[1] ?? ` ${m[2]} `).join(""));
+  // The pieces of one instruction are joined, and those of two fields aren't.
+  const said = plain([...xml.matchAll(/<(?:[^\s<>/:]+:)?(?:(?:instrText|delInstrText)\b[^<>]*>([^<]*)|fldChar\b([^<>]*))|\s(?:[^\s<>/:=]+:)?instr="([^"]*)"/g)]
+    .map(([, text, mark, simple]) => text ?? (mark === undefined ? ` ${simple} ` : /Type="begin"/.test(mark) ? "{" : /Type="end"/.test(mark) ? "}" : " ")).join(""));
   if (!(pasted ? SAYS.reaching.test(said) || /&#|<!/.test(xml) : acts(said, SAYS))) return xml;
-  return xml.replace(/<((?:[^\s<>/:]+:)?(?:fldChar|instrText|delInstrText))\b[^>]*?(?:\/>|>[^]*?<\/\1>)|<\/?(?:[^\s<>/:]+:)?fldSimple\b[^>]*>/g, "");
+  let [out, at, within] = ["", 0, ""];
+  for (const { 0: tag, 1: closes, 2: name, 3: simple, index } of xml.matchAll(/<(\/?)((?:[^\s<>/:]+:)?(?:fldChar|instrText|delInstrText|(fldSimple)))\b[^<>]*>/g)) {
+    if (!within) out += xml.slice(at, index);
+    at = index + tag.length;
+    if (closes && name === within) within = "";
+    else if (!closes && !within && !simple && !tag.endsWith("/>")) within = name!;
+  }
+  return within ? out : out + xml.slice(at);
 }
 
 /** One of those that Zotero, Mendeley, EndNote or another add-in of Word put in. */

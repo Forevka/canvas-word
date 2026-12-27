@@ -260,7 +260,7 @@ function loadCustom(cfg?: ResolvedFontsConfig): Promise<Set<string>> {
 }
 
 function loadCustomFace(family: string, style: FontStyleName, url: string): Promise<boolean> {
-  const key = `${family} ${style} ${url}`;
+  const key = `${family}\u0000${style}\u0000${url}`;
   let p = customLoaded.get(key);
   if (!p) {
     p = (async () => {

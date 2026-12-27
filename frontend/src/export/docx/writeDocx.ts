@@ -32,6 +32,8 @@ export function writeDocx(
   tocPages?: Map<string, string>,
   /** How wide the column is that a table stands in, where columns differ. In px, by its id. */
   columnOfTable?: ReadonlyMap<string, number>,
+  /** The heights of rows that vertical text makes higher. In px, by the id of the table. */
+  rowRoom?: ReadonlyMap<string, readonly number[]>,
 ): ExportResult {
   // What captions, cross-references and lists read now becomes the result of their fields.
   const pageOf = pagesInWord(soundDocument(model), tocPages);
@@ -165,6 +167,7 @@ export function writeDocx(
     ...(theme !== undefined ? { theme } : {}),
     tableStyles: doc.tableStyles,
     tableRoom: tableRoom(doc.blocks, (i) => (columnOfTable?.get(doc.blocks[i]!.id) ?? 0) * 15 || room(i)),
+    ...(rowRoom ? { rowRoom } : {}),
     evenAndOdd,
     ownEndnotes: endnoteIds.length > 0 && !endnoteIds.some(noteFromFile),
     ...(doc.watermark ? { watermark: { even: evenAndOdd, notOnFirst: !!doc.watermark.notOnFirst } } : {}),
@@ -219,6 +222,7 @@ export function writeDocx(
       ...(theme !== undefined ? { theme } : {}),
       tableStyles: doc.tableStyles,
       tableRoom: tableRoom(blocks, () => textWidth(section)),
+      ...(rowRoom ? { rowRoom } : {}),
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
       citing,
     };

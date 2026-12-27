@@ -1025,6 +1025,58 @@ describe("the save indicator", () => {
   });
 });
 
+describe("text that others take away before it is saved", () => {
+  const says = (texts: Record<string, string>): Document => ({ ...doc(), blocks: Object.entries(texts).map(([id, text]) => ({ ...doc().blocks[0]!, id, runs: [{ text, style: {} }] })) }) as unknown as Document;
+  const typed = (blockId: string, offset: number, text: string): Op => ({ type: "insertText", at: { blockId, offset }, text });
+  const restored = (texts: Record<string, string>): Op => ({ type: "setDocument", doc: says(texts), replaced: Object.keys(texts) });
+  const split: Op = { type: "splitParagraph", at: { blockId: "q", offset: 3 }, newBlockId: "n" };
+  const gone: Op = { type: "removeBlock", blockId: "q" };
+  const join: Op = { type: "mergeParagraphs", firstBlockId: "p", second: { blockId: "q", offset: 3, length: 7, style: {} as never } };
+
+  /** What we are told is lost of `ours`, typed in "one" and "new one", when `theirs` arrives. */
+  const lost = async (ours: Op[], ...theirs: Op[][]) => {
+    let shown = says({ p: "one", q: "new one" });
+    const told: unknown[] = [];
+    start({ startDocument: shown, onLost: (text, change, by) => told.push([text, change.id, by?.firstName]) }, { getDocument: () => shown, applyRemote: (next) => (shown = next) });
+    const ws = await admit();
+    ws.deliver({ type: "presence", siteId: "x", user: { id: "ann", firstName: "Ann", lastName: "" } });
+    for (const op of ours) {
+      shown = applyEdit(shown, op).doc;
+      client.localEdit([op]);
+    }
+    for (const [seq, ops] of theirs.entries()) ws.deliver({ type: "change", change: { ...remote(seq), siteId: "server", userId: "ann", ops } });
+    await tick();
+    return told;
+  };
+
+  it("is told with who did it, whether it was sent or not", async () => {
+    expect(await lost([typed("q", 3, " mine"), typed("q", 8, ", too")], [restored({ p: "one" })])).toEqual([["mine, too", "r0", "Ann"]]);
+    expect(await lost([typed("q", 0, "This "), typed("q", 12, ".")], [gone])).toEqual([["This \u2026 .", "r0", "Ann"]]);
+    expect(await lost([split, typed("n", 0, "Mine")], [restored({ p: "one" })])).toEqual([["Mine", "r0", "Ann"]]);
+  });
+
+  it("is told also where others had divided the paragraph before we heard of it, and of several at once", async () => {
+    const ours = [typed("q", 7, " mine"), typed("p", 3, "!")];
+    expect(await lost(ours, [split], [restored({ p: "one", q: "new" })])).toEqual([["mine", "r1", "Ann"]]);
+    expect(await lost(ours, [restored({ z: "other" })])).toEqual([["!\nmine", "r0", "Ann"]]);
+  });
+
+  it("is nothing where only text of others goes, or ours is still there", async () => {
+    expect(await lost([typed("p", 3, " mine")], [restored({ p: "1" })])).toEqual([]);
+    expect(await lost([typed("p", 3, " mine")], [gone])).toEqual([]);
+    expect(await lost([split], [gone])).toEqual([]);
+    expect(await lost([typed("q", 3, "xyz"), { type: "deleteRange", blockId: "q", start: 3, end: 6 }], [gone])).toEqual([]);
+    expect(await lost([typed("q", 3, " mine")], [join, { type: "removeBlock", blockId: "z" }])).toEqual([]);
+    expect(await lost([], [restored({ p: "one" })])).toEqual([]);
+  });
+
+  it("is told of paragraphs that were pasted, and only of what is left of it", async () => {
+    const block = { ...says({ n: "Pasted" }).blocks[0]! };
+    expect(await lost([{ type: "insertBlock", index: 2, block }], [restored({ p: "one" })])).toEqual([]);
+    expect(await lost([typed("q", 0, "abc"), { type: "deleteRange", blockId: "q", start: 1, end: 5 }], [gone])).toEqual([["a", "r0", "Ann"]]);
+  });
+});
+
 describe("an earlier version that is restored while we are away", () => {
   const mark = (id: string, kind: "insert" | "delete", from: number, to: number): ReviewOp =>
     ({ type: "addSuggestion", s: { id, kind, anchor: { start: { blockId: "p", offset: from }, end: { blockId: "p", offset: to } }, author: { id: "ann", firstName: "Ann", lastName: "" }, createdAt: 1 } });
