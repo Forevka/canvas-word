@@ -8,9 +8,12 @@ const HOSTS = {
   "a host that scrolls": `<div style="height:60px">Bar</div><div style="height:640px;overflow:auto"><div style="height:200px">Intro</div><div id="c"></div></div><div style="height:900px"></div>`,
 };
 
-const mount = async (page, html) => {
-  await page.evaluate(async (hostHtml) => {
+/** `pictures`: a document of tall shapes with two lines of text, instead of one of text. */
+const mount = async (page, html, pictures = false) => {
+  await page.evaluate(async ([hostHtml, isTall]) => {
     document.body.innerHTML = hostHtml;
+    const component = document.querySelector("[data-component]");
+    if (component) component.attachShadow({ mode: "open" }).innerHTML = `<div style="height:640px;overflow:auto"><slot></slot></div>`;
     window.c = new WordCanvas({ container: document.getElementById("c") });
     window.h = await c.whenReady();
     const doc = h.getDocument();
@@ -22,10 +25,12 @@ const mount = async (page, html) => {
     const cell = (r, c) => ({ id: `t${r}-${c}`, colSpan: 1, blocks: [P(`t${r}x${c}`, `cell ${r} ${c}`)] });
     blocks.splice(60, 0, { kind: "table", id: "t", revision: 0, colFractions: [0.5, 0.5], rows: Array.from({ length: 30 }, (_, r) => ({ cells: [cell(r, 0), cell(r, 1)] })) });
     blocks.splice(3, 0, { kind: "shape", id: "box", revision: 0, geometry: { preset: "rect" }, widthPx: 300, heightPx: 80, align: "left", text: { blocks: [P("inbox", "In the box")] } });
-    await c.setDocument({ ...doc, section: { ...doc.section, header: [P("head", "The header")] }, footnotes: { n1: [P("note", "The note")] }, blocks });
+    const tall = (id) => ({ kind: "shape", id, revision: 0, geometry: { preset: "rect" }, widthPx: 300, heightPx: 850, align: "left" });
+    if (isTall) await c.setDocument({ ...doc, blocks: [P("first", "Before"), tall("s1"), tall("s2"), P("middle", "Between"), tall("s3"), tall("s4")] });
+    else await c.setDocument({ ...doc, section: { ...doc.section, header: [P("head", "The header")] }, footnotes: { n1: [P("note", "The note")] }, blocks });
     window.scrollers = () => {
       const out = [];
-      for (let e = document.querySelector("#c .cw-app"); e; e = e.parentElement) if (e === document.scrollingElement || /auto|scroll/.test(getComputedStyle(e).overflowY)) out.push(e);
+      for (let e = document.querySelector("#c .cw-app"); e; e = e.assignedSlot ?? e.parentElement ?? e.getRootNode().host) if (e === document.scrollingElement || /auto|scroll/.test(getComputedStyle(e).overflowY)) out.push(e);
       return out;
     };
     // Where the field for typing is, which is where the caret is.
@@ -40,7 +45,7 @@ const mount = async (page, html) => {
       const { blockId, offset } = h.getSelection()?.focus ?? {};
       return { isSeen: r.top >= top - 1 && r.bottom <= bottom + 1, above: Math.round(r.top - top), below: Math.round(bottom - r.bottom), scrolled: scrollers().map((e) => Math.round(e.scrollTop)).join(), at: `${blockId}:${offset}` };
     };
-  }, html);
+  }, [html, pictures]);
   await page.waitForFunction(() => [...document.querySelectorAll("#c canvas")].some((k) => k.getBoundingClientRect().width > 500 && k.getBoundingClientRect().height > 500));
   await page.waitForTimeout(300);
 };
@@ -89,18 +94,20 @@ export async function checkCaretInView(page, step) {
     // A page down moves the caret by about what is seen, and a page up back again.
     await page.keyboard.press("Control+Home");
     const pages = [await where()];
-    for (const key of ["PageDown", "PageDown", "PageDown", "PageUp", "PageUp", "PageUp"]) {
+    for (const key of ["PageDown", "PageDown", "PageDown", "PageUp", "PageUp", "PageUp", "PageUp"]) {
       await page.keyboard.press(key);
       pages.push(await seen(key));
     }
     assert.equal(new Set(pages.slice(0, 4).map((w) => w.at)).size, 4, "each Page Down goes on");
-    assert.equal(pages[6].at, pages[0].at, "as many back lead to the start");
+    assert.equal(pages[7].at, pages[0].at, "one more back leads to the start"); // less is seen above the box
     await page.keyboard.press("Shift+PageDown");
     assert.notDeepEqual(...(await page.evaluate(() => [h.getSelection().anchor, h.getSelection().focus])));
     let [last, now] = ["", (await where()).at];
     for (let i = 0; i < 150 && now !== last; i++) {
       last = now;
       await page.keyboard.press("PageDown");
+      // Where little is seen at once, the end of a page can take one press of its own.
+      if (!(await where()).isSeen) await page.keyboard.press("PageDown");
       now = (await seen(`Page Down from ${last}`)).at;
     }
     await page.keyboard.press("Control+End");
@@ -153,6 +160,46 @@ export async function checkCaretInView(page, step) {
     await away();
     await page.keyboard.type("x");
     assert.match((await seen("typing in a text box")).at, /^inbox:/);
+    await page.evaluate(() => c.destroy());
+  });
+
+  await step("Page Down and Page Up pass over no picture, however tall", async () => {
+    await mount(page, HOSTS["a fixed box"], true);
+    await page.mouse.click(...(await pointAt(110)));
+    await page.keyboard.press("Control+Home");
+    const walk = async (key, sign) => {
+      const [at, tops] = [new Set(), []];
+      const room = await page.evaluate(() => scrollers()[0].clientHeight);
+      for (let i = 0; i < 60; i++) {
+        const { at: caret } = await where();
+        const top = await page.evaluate(() => scrollers()[0].scrollTop);
+        at.add(caret.split(":")[0]);
+        if (i > 0) assert((top - tops.at(-1)) * sign <= room, `${key} went from ${tops.at(-1)} to ${top}`);
+        if (tops.length > 2 && top === tops.at(-1) && top === tops.at(-2)) break;
+        assert(i === 0 || (top - tops.at(-1)) * sign >= 0, `${key} went back from ${tops.at(-1)} to ${top}`);
+        tops.push(top);
+        await page.keyboard.press(key);
+      }
+      return { at: [...at], from: tops[0], to: tops.at(-1) };
+    };
+    const down = await walk("PageDown", 1);
+    assert.deepEqual(down.at, ["first", "middle"]);
+    const end = await page.evaluate(() => scrollers()[0].scrollHeight - scrollers()[0].clientHeight);
+    assert(down.to > end - 200, `stopped at ${down.to} of ${end}`);
+    const up = await walk("PageUp", -1);
+    assert.deepEqual(up.at, ["middle", "first"]);
+    assert(up.to < 120, `stopped at ${up.to}`);
+    await page.evaluate(() => c.destroy());
+  });
+
+  await step("a web component that scrolls around the editor is scrolled, not the page", async () => {
+    await mount(page, `<div data-component><div id="c"></div></div><div style="height:2000px"></div>`);
+    await page.mouse.click(...(await pointAt(130)));
+    for (const key of ["Control+End", "PageUp", "Control+Home", "PageDown"]) {
+      await page.keyboard.press(key);
+      await seen(key);
+      assert.equal(await page.evaluate(() => scrollY), 0, `${key} scrolls the page`);
+    }
     await page.evaluate(() => c.destroy());
   });
 

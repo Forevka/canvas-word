@@ -35,7 +35,7 @@ function scrollersOf(container: Element): Element[] {
   // The window takes over what `body` says about scrolling, unless `html` says something itself.
   const isPage = (e: Element): boolean => e === document.body && getComputedStyle(document.documentElement).overflowY === "visible";
   let isFixed = getComputedStyle(container).position === "fixed";
-  for (let e: Element | null = container; !isFixed && (e = e.parentElement ?? (e.getRootNode() as Partial<ShadowRoot>).host ?? null) && e !== root; ) {
+  for (let e: Element | null = container; !isFixed && (e = e.assignedSlot ?? e.parentElement ?? (e.getRootNode() as Partial<ShadowRoot>).host ?? null) && e !== root; ) {
     const { overflowX, overflowY, position } = getComputedStyle(e);
     if (!isPage(e) && [overflowX, overflowY].some((o) => o === "auto" || o === "scroll")) out.push(e);
     isFixed = position === "fixed";
@@ -74,12 +74,14 @@ export function bringIntoView(container: Element, at: () => Box, align: "nearest
 /** What can be seen of `container`. */
 export const seenOf = (container: Element): Box => scrollersOf(container).map(areaOf).reduce(shared, seenOfWindow());
 
-/** Scrolls by `y`, with the outer ones for what the inner ones can't. */
-export function scrollAlong(container: Element, y: number): void {
+/** Scrolls by `y`, with the outer ones for what the inner ones can't. False if nothing moved. */
+export function scrollAlong(container: Element, y: number): boolean {
+  const all = y;
   for (const e of scrollersOf(container)) {
-    if (Math.abs(y) < 1) return;
+    if (Math.abs(y) < 1) break;
     const before = e.scrollTop;
     scroll(e, 0, y);
     y -= e.scrollTop - before;
   }
+  return Math.abs(all - y) >= 1;
 }

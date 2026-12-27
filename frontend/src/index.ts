@@ -1388,33 +1388,48 @@ export function createEditor(
     if (caret) paint.ensureVisible(caret);
   };
 
-  /** Page Up and Page Down: what is seen goes on by nearly its height, and the caret with it. */
+  /** Page Up and Page Down: what is seen goes on by nearly its height, and the caret with it.
+   *  Where there is no text to go to, as between tall pictures, the caret stays behind. */
   const movePage = (dir: 1 | -1, extend: boolean): void => {
     const caret = selection && caretRect(tree, selection.focus, scope());
-    const was = caret && paint.caretInWindow(caret);
     const edges = documentEdges(tree, scope());
-    if (!selection || !was || !edges) return;
+    if (!selection || !caret || !edges) return;
     const { focus, goalX = caret.x } = selection;
-    const seen = seenOf(container);
-    const height = was.bottom - was.top;
-    const step = Math.max(height, seen.bottom - seen.top - 2 * height);
-    const isInNote = (at: DocPosition): boolean => "noteId" in (locateParagraph(doc, at.blockId) ?? {});
-    let to = dir === 1 ? edges.end : edges.start;
-    // Further if that is still in the same line, as beside a tall picture. A header or a text box has no pages.
-    for (let y = was.top + dir * step; !scope(); y += dir * step) {
-      const pt = paint.clientToPage(was.left, y);
-      const [first, last] = [pt?.pageIndex === 0 && pt.y === 0, pt?.pageIndex === tree.pages.length - 1 && pt.y === tree.pages[pt.pageIndex]!.heightPx];
-      if (!pt || first || last) break;
-      const next = hitTest(tree, pt.pageIndex, goalX, pt.y);
-      if (!next || isInNote(next) || comparePositions(tree, next, focus) * dir <= 0) continue;
-      to = next;
-      break;
+    const moveTo = (to: DocPosition): void => setSelection({ anchor: extend ? selection!.anchor : to, focus: to, goalX });
+    const edge = dir === 1 ? edges.end : edges.start;
+    if (scope()) { // a header or a text box has no pages
+      moveTo(edge);
+      return followCaret();
     }
-    setSelection({ anchor: extend ? selection.anchor : to, focus: to, goalX });
-    const now = caretRect(tree, to, scope());
-    const at = now && paint.caretInWindow(now);
-    if (at && was.top >= seen.top && was.bottom <= seen.bottom) scrollAlong(container, at.top - was.top);
-    followCaret();
+    const placeOf = (at: DocPosition): ReturnType<typeof paint.caretInWindow> => {
+      const rect = caretRect(tree, at);
+      return rect && paint.caretInWindow(rect);
+    };
+    const [was, seen] = [placeOf(focus)!, seenOf(container)];
+    /** How far something is beyond what can be seen, in the direction of the key. */
+    const beyond = (at: { top: number; bottom: number }): number => (dir === 1 ? at.bottom - seen.bottom : seen.top - at.top);
+    const [height, room] = [was.bottom - was.top, seen.bottom - seen.top];
+    const step = Math.max(height, room - 2 * height);
+    // The caret may be out of view, as after pictures: then on from what is seen.
+    const isSeen = was.top >= seen.top && was.bottom <= seen.bottom;
+    const from = isSeen ? was.top : dir === 1 ? seen.top + height : seen.bottom - 2 * height;
+    for (let y = step; y < step + room; y += height) {
+      const pt = paint.clientToPage(was.left, from + dir * y);
+      const to = pt && hitTest(tree, pt.pageIndex, goalX, pt.y);
+      const at = to && placeOf(to);
+      if (!at || "noteId" in (locateParagraph(doc, to!.blockId) ?? {})) continue;
+      if ((isSeen ? comparePositions(tree, to!, focus) : at.top - from) * dir <= 0) continue;
+      if (beyond(at) > room - 2 * height) continue; // something would be passed over
+      moveTo(to!);
+      scrollAlong(container, Math.max(-room, Math.min(room, at.top - from)));
+      return followCaret();
+    }
+    const page = dir === 1 ? tree.pages.at(-1)! : tree.pages[0]!;
+    const y = dir === 1 ? Math.max(0, ...page.blocks.map((b) => b.y + placedHeight(b))) : Math.min(page.heightPx, ...page.blocks.map((b) => b.y));
+    const rest = beyond(paint.caretInWindow({ pageIndex: page.index, x: 0, y, height: 0 })!);
+    if (rest > 1 && scrollAlong(container, dir * Math.min(step, rest + height))) return;
+    const end = placeOf(edge);
+    if (end && end.top >= seen.top && end.bottom <= seen.bottom) moveTo(edge);
   };
 
   /** Set (or clear) the rectangular table-cell selection. Repaints the cell rects

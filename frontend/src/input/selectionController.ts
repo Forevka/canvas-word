@@ -934,7 +934,8 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
       case "PageDown":
         if (ctrl || ev.altKey) return; // the browser's
         deps.movePage(ev.key === "PageUp" ? -1 : 1, ev.shiftKey);
-        break;
+        ev.preventDefault();
+        return;
       default:
         return;
     }
