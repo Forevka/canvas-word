@@ -4,8 +4,8 @@
 import { randomUUID } from "node:crypto";
 import type { WebSocket } from "ws";
 import {
-  blockExists, canCite, definitionOps, isPossibleOp, locateParagraph, mappersOf, mapReviewOpAnchors, placeBlocks, serializeDocument,
-  textsReplaced, transformOps, withoutLeftovers, type Change, type CommentThread, type Document, type Op, type ReviewLayer, type ReviewOp, type ReviewOpEnvelope,
+  blockExists, canCite, definitionOps, isPossibleOp, locateParagraph, mappersOf, mapReviewOpAnchors, needsTable, placeBlocks, putsBack,
+  serializeDocument, textsReplaced, transformOps, withoutLeftovers, type Change, type CommentThread, type Document, type Op, type ReviewLayer, type ReviewOp, type ReviewOpEnvelope,
 } from "@cw/shared";
 import { allows, type Principal } from "../auth/access";
 import { authoriseChange, authoriseReviewOp, DeletedError, ForbiddenError, mediaIdsIn } from "../auth/authorship";
@@ -249,11 +249,12 @@ export class Documents {
     return { version: change.seq! + 1, before };
   }
 
-  /** The change on top of the newest version, if it has new blocks and others have changed the
-   *  document meanwhile. Only the document tells at which index their neighbours are now. */
+  /** The change on top of the newest version, if it puts something in and others have changed the
+   *  document meanwhile. Only the document tells at which index the neighbours of a block are now,
+   *  whether somebody else has put the same back, and which row an older editor means. */
   private async placed(store: ChangeStore, docId: string, change: Change): Promise<Change> {
-    if (!change.ops.some((op) => op.type === "insertBlock")) return change;
-    if (change.baseVersion >= ((await store.getHead(docId)) ?? 0)) return change;
+    if (!change.ops.some(putsBack)) return change;
+    if (change.baseVersion >= ((await store.getHead(docId)) ?? 0) && !change.ops.some(needsTable)) return change;
     const now = await loadDocument(store, docId);
     if (!now) return change;
     const since = (await store.getChanges(docId, change.baseVersion, now.version)).flatMap((c) => c.ops);

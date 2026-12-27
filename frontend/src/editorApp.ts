@@ -7,9 +7,9 @@ import { AuthError, Backend, BackendError } from "./sync/backend";
 import { createVersionHistory } from "./ui/versionHistory";
 import { createFeatures, type Feature } from "./features";
 import { lazyDialog, loadDialogsAhead } from "./ui/lazyDialog";
-import { onlineBadge } from "./sync/onlineBadge";
+import { offersCopy, onlineBadge } from "./sync/onlineBadge";
 import { SyncClient } from "./sync/SyncClient";
-import { createEditor, type CurrentFormat, type Editor, type EditMode, type InspectorProbe } from "./index";
+import { createEditor, type CurrentFormat, type Editor, type EditMode, type InspectorProbe, type SearchState } from "./index";
 import type { Command } from "./editor/state";
 import type { CommentDraft } from "./editor/commentController";
 import type { ShapeDash } from "@cw/shared";
@@ -69,7 +69,7 @@ import type { ParagraphDialogHandle } from "./ui/paragraphDialog";
 // and agent chat) and stay out of the initial editor chunk. Types are erased at
 // runtime, so the type-only import below costs nothing.
 import type { SymbolPickerHandle } from "./ui/symbolPicker";
-import { downloadMedia, fetchChanges, loadCollabDocument, loadCollabReview, localiseOps, mediaIdsInOps, portableOps, publishDocument, uploadMedia, type DocumentRights, type DocumentRole } from "./sync/collab";
+import { downloadMedia, fetchChanges, loadCollabDocument, loadCollabReview, localiseOps, mediaIdsInOps, portableOps, postLarge, publishDocument, uploadMedia, type DocumentRights, type DocumentRole } from "./sync/collab";
 import { attachMentionAutocomplete } from "./review/mentions";
 import { showBusy } from "./app/busyOverlay";
 import { forgetPrinted, printPdf } from "./app/printPdf";
@@ -531,6 +531,8 @@ console.log(
 );
 
 let syncToolbar: () => void = () => {};
+/** Fills the side panel anew, for another document. */
+let navAnew: () => void = () => {};
 let mailMergeChanged: () => void = () => {};
 let syncZoom: (zoom: number) => void = () => {};
 let refreshOutline: () => void = () => {};
@@ -649,8 +651,10 @@ const isAutoformatOn = (rule: AutoformatRule): boolean => {
   return autoformat !== false && (autoformat[rule] ?? isOnByDefault(rule));
 };
 const takesCitations = (): boolean => !sync || sync.serverProtocol >= 2;
+let showMatches: (state: SearchState) => void = () => {};
 const editorOpts = {
   takesCitations,
+  takesStyles: () => !sync || sync.serverProtocol >= 2,
   shared: () => !!sync,
   // An older server doesn't know the operation, and must not be sent it.
   takesCaptionLists: () => !sync || sync.serverProtocol >= 2,
@@ -750,6 +754,7 @@ const editorOpts = {
     refreshDevPanel();
     mailMergeChanged();
   },
+  onSearchChange: (state: SearchState) => showMatches(state),
   onZoomChange: (z: number) => {
     if (!applyingFit) autoFit = false; // a manual zoom (controls / Ctrl+wheel) exits fit-width mode
     syncZoom(z);
@@ -922,6 +927,13 @@ let reviewMissing = false;
 /** Edits made while a document is being shared, i.e. after its snapshot was taken. */
 let unshared: Op[] | null = null;
 
+let unsavedNotice: (() => void) | null = null;
+const closeUnsavedNotice = (): void => {
+  unsavedNotice?.();
+  unsavedNotice = null;
+};
+teardown.signal.addEventListener("abort", closeUnsavedNotice);
+
 // Build a SyncClient for `docId` wired to the current editor + identity + the
 // presence/event callbacks. Used by both the join path and goOnline. `shared` is
 // given by the latter: the document as it was sent to the server.
@@ -946,6 +958,7 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
     ...(b.usesTokens ? { getToken: (renew: boolean) => b.token(docId, { renew }) } : {}),
     fetchChanges: (since) => fetchChanges(b, docId, since, cursor),
     fetchReview: () => loadCollabReview(b, docId),
+    post: (what) => postLarge(b, docId, what),
     reviewSeeded: shared !== undefined,
     media: {
       upload: (ops) => {
@@ -968,8 +981,10 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
       for (const l of [...remoteChangeListeners]) l(change);
     },
     onStatus: (status) => {
-      runtime.onEvent?.({ type: "connectionChanged", ...status });
+      runtime.onEvent?.({ type: "connectionChanged", state: status.state, pending: status.pending });
       refreshSaveState();
+      if (status.unsaved !== "long") closeUnsavedNotice();
+      else unsavedNotice ??= showNotice("Your changes can't be saved at the moment. The editor keeps trying, so keep this tab open. To be safe, download a copy with the Save button.", "warning", 0);
     },
     onReviewLoaded: (loaded) => {
       reviewMissing = !loaded;
@@ -982,8 +997,17 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
     },
     onRefused: (code, message, op) => {
       if (s.status().state === "failed") {
+        const mode = editor.getMode();
         editor.setMode("view");
-        showNotice(`This document is no longer connected: ${message}. Download a copy to keep unsaved changes.`, "warning", 0);
+        if (s.refusedEdit && code !== 403 && code !== 404) {
+          unsavedNotice = showNotice(`One of your changes can't be saved: ${message}. Nothing after it is saved either. Download a copy to keep it all, or undo that change to go on with the rest.`, "warning", 0, {
+            "Download a copy": () => void exportBlob("docx", "keep").then((copy) => downloadBlob(copy, `${currentDocBaseName()}.docx`), () => showNotice("This document couldn't be exported.", "warning")),
+            "Undo that change": () => {
+              s.leaveOutRefused();
+              editor.setMode(mode);
+            },
+          });
+        } else showNotice(`This document is no longer connected: ${message}. Download a copy to keep unsaved changes.`, "warning", 0);
       } else if (op) {
         takeBack(docId, op, code, message);
       } else {
@@ -1104,6 +1128,7 @@ const replaceDocument = (next: typeof doc): void => {
   refreshModes();
   refreshReviewButtons();
   syncToolbar(); // also the style gallery, which draws with the outgoing editor until it's rebuilt
+  navAnew();
   resetSaveBaseline(); // fresh editor ⇒ change head is back at 0; re-baseline "clean"
   window.__cw = { doc, tree: undefined, engine, editor, createLayoutEngine, sampleDoc, stressDoc, persist };
 };
@@ -1114,6 +1139,7 @@ const replaceDocument = (next: typeof doc): void => {
 const detachCollabSession = (): void => {
   sync?.destroy();
   sync = null;
+  closeUnsavedNotice();
   access = "write"; // a copy of their own
   rights = { history: true, comments: true };
   collabId = null;
@@ -3771,7 +3797,7 @@ if (toolbar) {
     }
     // The server saves by itself, and pressing it would do nothing but when that fails: then
     // it downloads a copy.
-    saveQat.classList.toggle("cw-off", saveTarget === "online" && !["offline", "failed"].includes(sync!.status().state));
+    saveQat.classList.toggle("cw-off", saveTarget === "online" && !offersCopy(sync!.status()));
     saveDot.className = "cw-save-dot " + cls;
     saveText.textContent = text;
     saveWrap.title = tip;
@@ -3800,7 +3826,7 @@ if (toolbar) {
     if (saving) return;
     const saveTarget = saveTargetNow();
     // Online edits save themselves. When they can't, a copy is the way to keep them.
-    if (saveTarget === "online" && !["offline", "failed"].includes(sync!.status().state)) return sync!.retryNow();
+    if (saveTarget === "online" && !offersCopy(sync!.status())) return sync!.retryNow();
     saving = true;
     refreshSaveState();
     try {
@@ -4095,6 +4121,13 @@ if (toolbar) {
       if (id === "marks") refreshBookmarks();
     };
     navShow = setNav;
+    navAnew = () => {
+      stylesPreviewSnap = null; // of the document that is gone
+      stylesChild?.destroy();
+      stylesChild = null;
+      for (const p of [pagesPanel, objectsPanel, stylesPanel]) p.textContent = "";
+      setNav([...railBtns].find(([, b]) => b.classList.contains("active"))![0]);
+    };
     const railBtn = (id: string, icon: string, label: string): void => {
       const b = el("button", "cw-nav-tab");
       b.innerHTML = icon;
@@ -6816,7 +6849,7 @@ if (!readonly) {
   counter.setAttribute("aria-live", "polite"); // announce the match count to AT (L6)
   counter.setAttribute("aria-label", "Match count");
   bar.appendChild(counter);
-  const update = (s: { index: number; total: number }): void => {
+  const update = showMatches = (s: SearchState): void => {
     counter.textContent = s.total > 0 ? `${s.index}/${s.total}` : findInput.value ? "No matches" : "";
   };
   // Match-case / whole-word toggles (editor.search already accepts these).
@@ -6989,6 +7022,7 @@ const handle: EditorHandle = {
     for (const el of detachables) el.remove(); // body-level floats (find bar, image bar, …)
     sync?.destroy();
     editor.destroy();
+    if ((window.__cw as { editor?: unknown } | undefined)?.editor === editor) delete window.__cw;
     shell.root.remove();
   },
 };

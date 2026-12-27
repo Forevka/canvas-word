@@ -87,7 +87,7 @@ export function createVersionHistory(d: VersionHistoryDeps): VersionHistory {
 
   const request = async <T>(path: string, init?: RequestInit, docId = d.docId()): Promise<T> => {
     if (!docId) throw new Error("the document is not on the server");
-    return (await (await d.backend.request(docId, `/docs/${encodeURIComponent(docId)}${path}`, init)).json()) as T;
+    return (await (await d.backend.request(docId, `/docs/${encodeURIComponent(docId)}${path}`, init, { loads: "document" })).json()) as T;
   };
   const report = (what: string, e: unknown): void => d.onError(`${what}: ${e instanceof Error ? e.message : String(e)}`);
 

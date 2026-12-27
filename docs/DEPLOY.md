@@ -109,9 +109,9 @@ the machine can't have that, set a memory limit on the container too.
 
 ## Documents with very many edits
 
-Known limit: in a document with tens of thousands of edits, a few rare requests stop the server for seconds, for everybody. With
-40,000 edits in 2,000 paragraphs, a comment written long ago and sent only now took 14 s, once, and a tab that came
-back with 200 edits 5 s. Opening, typing and exporting stayed under 0.3 s.
+Known limit: in a document with tens of thousands of edits, a rare request stops the server for seconds, for everybody. With
+40,000 edits in 2,000 paragraphs, a tab that came back with 200 edits took 4 to 5 s. Opening, typing and exporting
+stayed under 0.3 s.
 
 ## Going back to an earlier server version
 
@@ -141,7 +141,8 @@ SELECT doc_id FROM snapshots WHERE version = 0 AND protocol IS NULL;
 ### Closing tabs with an old editor
 
 A tab that was opened before the upgrade keeps its old editor until somebody reloads it. It
-can go on working, but when several people change the same table or move the same page, words
+can go on working, and the server gives it the whole document anew when somebody uses what it doesn't
+know, such as sources or new styles. But when several people change the same table or move the same page, words
 can get lost while one of them has a 0.13 editor. To end that:
 
 1. Upgrade the server.

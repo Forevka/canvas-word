@@ -3,7 +3,7 @@ import type { Document, Paragraph } from "./model/document";
 import type { Op } from "./model/ops";
 import { paragraphsOf, textOfRuns } from "./model/text";
 import { applyOps, tryApplyEdit } from "./replay";
-import { transformBoth } from "./transform";
+import { transformBoth, transformEdits } from "./transform";
 import { textsReplaced } from "./transformRestored";
 
 const style = { fontFamily: "Arial", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000" };
@@ -15,6 +15,8 @@ const textOf = (d: Document): string => paragraphsOf(d).map((p) => textOfRuns(p.
 function afterRestore(now: Document, then: Document, theirs: Op[]): Document {
   const restore: Op = { type: "setDocument", doc: then, replaced: textsReplaced(now, then) };
   const [late, back] = transformBoth(theirs, [restore], "right");
+  const [edits, past] = transformEdits(theirs.map((op) => [op]), [restore], "right");
+  expect([edits.flat(), past]).toEqual([late, back]);
   const [here, there] = [applyOps(applyOps(now, [restore]), late), applyOps(applyOps(now, theirs), [...back, ...late])];
   expect(textOf(there)).toBe(textOf(here));
   return here;

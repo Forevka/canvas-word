@@ -212,8 +212,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - `# ` at the start of a line no longer makes a heading unless it is turned on in Settings or `behavior.autoformat`.
 - Enter at the end of a heading, title or caption goes on with normal text.
 - The **command palette** opens with Ctrl+Shift+P or Alt+Q: Ctrl+K is for links now.
-- The collaboration protocol is version 2, for the operations `setWordGoal`, `setWatermark`, `setTocList`, `setSource` and
-  `setCitationSettings`. Update the server before the editor.
+- The collaboration protocol is version 2, for the operations `setWordGoal`, `setWatermark`, `setTocList`, `setSource`,
+  `setCitationSettings`, `setStyle` and `setDefaultStyle`. Update the server before the editor. A tab that still has
+  0.13 open doesn't know these, so the server gives it the whole document anew after such a change; what was typed there stays.
+- `getAuthToken` has to answer within 30 seconds ([AUTH.md](docs/AUTH.md)). If yours waits for somebody to sign in, return
+  `""` and do that on `authError`.
 - What is typed right before or after a field isn't part of the field any more.
 - Server: `POST /admin/webhooks` refuses events that don't exist, and `PATCH /admin/webhooks/:id` can change `events`.
 - Server: people who can only read or comment aren't added to the list of users any more.
@@ -336,7 +339,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   overlap. They now come from another of our fonts, the same one on screen, in the browser's PDF and in the server's. What none
   has is a □, and `character-missing` among the warnings of the export says which; the editor tells people.
 - **Word's tick bullet ✔ was missing in PDFs**, with ✗ ❖ ➢, Roman numerals like Ⅳ and others. A small font (23 kB) has them now. ✅ and ❌ look
-  like ✔ and ✘, also on screen, instead of the computer's coloured ones.
+  like ✔ and ✘ in green and red, on screen and in PDFs, instead of the computer's own.
+- In justified lines of PDFs, spaces next to text in a stand-in font were lost, and figures with a narrow or non-breaking space,
+  like 12 500 and 30 %, were printed on top of each other.
 - **Ukrainian, Russian and Greek in Cambria and Georgia** were never bold or italic in PDFs, and lines ended elsewhere than on screen,
   where the computer's own font was used. Both take Times New Roman now, so such documents can break lines differently than before.
   Our Cambria and Georgia have no Cyrillic of their own. Word's have, so lines can still end elsewhere than in Word.
@@ -410,6 +415,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   change. Undo leaves alone what somebody else changed there since.
 - A new paragraph, picture, table or caption goes where it was put, also when somebody else divides, joins or deletes
   paragraphs further up at the same moment. So does something deleted that undo puts back.
+- When two people deleted the same paragraph, picture, table or row and both undid it, it was there twice. Now it comes back once.
+- A new table row or column no longer counts as a note when the text beside it begins with a note's number, and text typed right
+  before a new note keeps its color and font. Two people who each delete one of the last two columns of a table leave one.
 - The page border can be taken off a section when the last section of the document has one.
 - A table row that is taller than a page continues on the next page, line by line in all its cells. Before, the rest of
   it was on no page. A row that is kept together begins on a new page first.
@@ -531,8 +539,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   where its text is by then. If that text is gone, the answer is 409.
 - An edit by somebody else at the moment a document was opened could stop the connection until the page was loaded again.
 - Text with a NUL character or half an emoji could not be stored in Postgres, and the editor sent it again without end. Such
-  characters are replaced now. Whatever else a server can't store is given up after some three minutes: a comment goes back to
-  where it was written, and for an edit the document is disconnected and offers a copy.
+  characters are replaced now.
+- While a server can't save, for example because its database is full or being moved, the editor says "Not saved. Trying
+  again…" and saves everything by itself once it can, however long that takes. After some three minutes it also offers a copy.
 - Word no longer drops the bookmarks of a table of contents, whose page numbers became "Error! Bookmark not defined."
   when it updated them, as on export to PDF. Contents that come after their headings have bookmarks at all.
 - A list set in a paragraph style is written to `.docx`.
@@ -541,6 +550,23 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   on the page, nor does a thread stay resolved for only one person. The new event `refused` tells your app, with the text,
   and `settled`, a promise that resolves once the user has sent it again, copied or discarded it: wait for it before you
   replace the editor. For a copy of the document with its comments and suggestions, use `exportDocx({ tracked: "keep" })`.
+- **Bold on one word and italic on another** of the same paragraph, by two people at the same time, both stay, and undoing
+  one leaves the other. So do two styles made at once, and undo no longer takes away styles that others made. On the same
+  words, undoing your bold also takes back what others have set there since.
+- **An edit of more than 16 MB could not be saved, nor anything after it**: undoing the deletion of a column in a table of
+  some thousand rows was enough. The editor sent it again without end and said "Saving…". It takes another way now. One that
+  is too large for the server too, or that the server refuses, comes with a message that offers a copy, or to undo that change
+  and go on with the rest. What was sent along with it, as after writing without a connection, is saved. A tab with 0.13 gets a message as well.
+- "Saving…" no longer stays for ever when two people undo the same thing at the same time.
+- A server that takes the connection and never answers no longer leaves the editor waiting for good: it tries again after 30 seconds, and says
+  after a few tries that it is offline. A document of which nothing arrives for 60 seconds gives `loadError`.
+- A closed editor no longer stays in memory. An app that opens one document after another on the same page, without
+  loading it again, kept all of them: 340 MB after 50 openings of an 84-page document, 38 MB now.
+- The Styles, Pages and Objects lists at the side were still those of the document before when another one was opened.
+- Nor does a document that `setDocument` or an opened file replaces: each left about 4 MB, 800 MB after 200 short ones.
+  Ctrl+wheel no longer jumps after it, and the styles on the Home tab are those of the new document at once.
+- Enter, and undoing it, take the browser about half the work in a long document: the text for screen readers was laid
+  out anew each time, one word a line.
 - A reply being written survives what others do meanwhile, and a comment stays with the text it was begun on. Who can only
   read is no longer offered Reply and Resolve, which did nothing.
 - A .docx with a table cell that says it covers a billion columns ended the tab or the import worker.
@@ -615,6 +641,7 @@ afterwards ([DEPLOY.md](docs/DEPLOY.md)).
 - Public API snapshot (`frontend/api-surface.txt`), verified by `npm run typecheck`.
 
 ### Fixed
+- Making everything in a long document bold while suggesting is faster: with 178 pages it took 4.5 seconds, and takes just over 1.
 - Typing in long documents is faster: the status bar counted every word of the document again at each key. With 3,000
   paragraphs a key takes 12 ms instead of 20.
 - **Different headers and footers on even pages** work with files from Word. The setting was read and written under a

@@ -5,6 +5,7 @@
 
 import { cloneFamilyFor, firstFamilyToken, standInsFor } from "../fonts/clones";
 import type { PlacedEquation } from "../layout/layoutTree";
+import { fillInColors } from "./paintStyle";
 
 /** Canvas font string for a math glyph, using the same metric clone the layout
  *  measured with so painted widths match the reserved boxes exactly. */
@@ -32,7 +33,7 @@ export function paintMathBoxCanvasRaw(
   for (const r of box.rules) ctx.fillRect(originX + r.x, baselineY + r.y, r.w, r.h);
   for (const g of box.glyphs) {
     ctx.font = mathGlyphFont(family, g.sizePx, g.italic, g.bold);
-    ctx.fillText(g.text, originX + g.x, baselineY + g.y);
+    fillInColors(ctx, g.text, originX + g.x, baselineY + g.y, color);
   }
 }
 

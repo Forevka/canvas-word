@@ -59,9 +59,9 @@ function placeAt(parts: readonly Part[], i: number): { blockId: string; offset: 
   return { blockId, offset: lengthIn(blockId, parts.slice(0, i)) };
 }
 
-/** `ops` without what takes text from the paragraphs and tables in `replaced` once `restored` is
- *  there, and with the rest where it is without that. */
-export function sparing(ops: readonly Op[], restored: Document, replaced: readonly string[]): Op[] {
+/** For one edit after the other: its operations without what takes text from the paragraphs and
+ *  tables in `replaced` once `restored` is there, and with the rest where it is without that. */
+export function sparing(restored: Document, replaced: readonly string[]): (ops: readonly Op[]) => Op[] {
   const spared = new Set(replaced);
   const followed = new Map<string, Part[]>(paragraphsOf(restored).filter((p) => spared.has(p.id)).map(({ id, runs }) =>
     [id, [{ in: id, length: textOfRuns(runs).length }, { in: id, length: Infinity, missing: true }]]));
@@ -72,7 +72,6 @@ export function sparing(ops: readonly Op[], restored: Document, replaced: readon
   /** Paragraphs they removed: with which deletion, and whether it is really gone. */
   const removed = new Map<string, { deletion: number; gone: boolean }>();
   let deletions = 0;
-  const out: Op[] = [];
 
   /** Take a stretch out, as far as it is their own. */
   const take = (parts: Part[], start: number, end: number): Op[] => {
@@ -119,133 +118,136 @@ export function sparing(ops: readonly Op[], restored: Document, replaced: readon
     return [...lengths].filter(([, n]) => n === length).map(([deletion]) => deletion).sort((a, b) => b - a)[0];
   };
 
-  for (const op of ops) {
-    const typed = insertedBy(op);
-    if (typed && (op.type === "insertText" || op.type === "insertRuns")) {
-      const parts = followed.get(op.at.blockId);
-      if (parts) {
-        const i = cutAt(parts, op.at.offset);
-        const deletion = op.type === "insertRuns" && op.back && op.suggestion === undefined ? deletionAt(parts, i, typed.length) : undefined;
-        if (deletion && op.type === "insertRuns") {
-          out.push(...bringBack(parts, deletion, op.runs));
-          continue;
-        }
-        const at = placeAt(parts, i);
-        parts.splice(i, 0, { in: at.blockId, length: typed.length, own: true });
-        out.push({ ...op, at });
-      } else out.push(op);
-      continue;
-    }
-    switch (op.type) {
-      case "deleteRange": {
-        const parts = followed.get(op.blockId);
-        out.push(...(parts ? take(parts, op.start, op.end) : [op]));
-        break;
+  return (ops) => {
+    const out: Op[] = [];
+    for (const op of ops) {
+      const typed = insertedBy(op);
+      if (typed && (op.type === "insertText" || op.type === "insertRuns")) {
+        const parts = followed.get(op.at.blockId);
+        if (parts) {
+          const i = cutAt(parts, op.at.offset);
+          const deletion = op.type === "insertRuns" && op.back && op.suggestion === undefined ? deletionAt(parts, i, typed.length) : undefined;
+          if (deletion && op.type === "insertRuns") {
+            out.push(...bringBack(parts, deletion, op.runs));
+            continue;
+          }
+          const at = placeAt(parts, i);
+          parts.splice(i, 0, { in: at.blockId, length: typed.length, own: true });
+          out.push({ ...op, at });
+        } else out.push(op);
+        continue;
       }
-      case "setRuns": {
-        const parts = followed.get(op.blockId);
-        if (!parts) out.push(op);
-        else if (op.range) {
-          const length = textOfRuns(op.runs).length;
-          if (length === 0) {
-            out.push(...take(parts, op.range.start, op.range.end));
+      switch (op.type) {
+        case "deleteRange": {
+          const parts = followed.get(op.blockId);
+          out.push(...(parts ? take(parts, op.start, op.end) : [op]));
+          break;
+        }
+        case "setRuns": {
+          const parts = followed.get(op.blockId);
+          if (!parts) out.push(op);
+          else if (op.range) {
+            const length = textOfRuns(op.runs).length;
+            if (length === 0) {
+              out.push(...take(parts, op.range.start, op.range.end));
+              break;
+            }
+            const [from, to] = [cutAt(parts, op.range.start), cutAt(parts, op.range.end)];
+            // A new look for what they typed. Others' text it would write over.
+            if (to === from + 1 && parts[from]!.own) {
+              const { blockId, offset } = placeAt(parts, to);
+              out.push({ ...op, blockId, range: { start: offset - parts[from]!.length, end: offset } });
+              parts[from] = { ...parts[from]!, length };
+            }
+          }
+          break;
+        }
+        case "splitParagraph": {
+          const parts = followed.get(op.at.blockId);
+          if (!parts) {
+            made.add(op.newBlockId);
+            out.push(op);
             break;
           }
-          const [from, to] = [cutAt(parts, op.range.start), cutAt(parts, op.range.end)];
-          // A new look for what they typed. Others' text it would write over.
-          if (to === from + 1 && parts[from]!.own) {
-            const { blockId, offset } = placeAt(parts, to);
-            out.push({ ...op, blockId, range: { start: offset - parts[from]!.length, end: offset } });
-            parts[from] = { ...parts[from]!, length };
+          const i = cutAt(parts, op.at.offset);
+          const at = placeAt(parts, i);
+          // They had joined these two, and took that back.
+          const apart = parts.slice(i).some((p) => p.in === op.newBlockId);
+          const rest = parts.splice(i).map((p) => (!apart && p.in === at.blockId ? { ...p, in: op.newBlockId } : p));
+          followed.set(op.newBlockId, rest.length > 0 ? rest : [{ in: op.newBlockId, length: 0 }]);
+          if (parts.length === 0) parts.push({ in: at.blockId, length: 0 });
+          if (!apart) {
+            made.add(op.newBlockId);
+            out.push({ ...op, at });
           }
+          break;
         }
-        break;
-      }
-      case "splitParagraph": {
-        const parts = followed.get(op.at.blockId);
-        if (!parts) {
-          made.add(op.newBlockId);
+        case "mergeParagraphs": {
+          const { firstBlockId, second } = op;
+          if (!second || (!followed.has(firstBlockId) && !followed.has(second.blockId))) {
+            if (second || !followed.has(firstBlockId)) out.push(op);
+            break;
+          }
+          const first = followed.get(firstBlockId) ?? [{ in: firstBlockId, length: second.offset, own: true }];
+          const start = first[0]!.in;
+          let end = cutAt(first, second.offset);
+          while (first[end]?.deleted) end++;
+          first.splice(end);
+          if (first.length === 0) first.push({ in: start, length: 0 });
+          const next = followed.get(second.blockId) ?? [{ in: second.blockId, length: second.length, own: true }];
+          followed.delete(second.blockId);
+          if (made.has(second.blockId)) {
+            // Their own division, taken back.
+            const { blockId, offset } = placeAt(first, first.length);
+            out.push({ ...op, firstBlockId: blockId, second: { ...second, offset, length: lengthIn(second.blockId, next) } });
+            for (const [i, p] of next.entries()) if (p.in === second.blockId) next[i] = { ...p, in: blockId };
+          }
+          followed.set(firstBlockId, [...first, ...next]);
+          break;
+        }
+        case "removeBlock": {
+          const parts = op.moved ? undefined : followed.get(op.blockId);
+          if (!parts) {
+            if (op.moved || !spared.has(op.blockId)) out.push(op);
+            else stayed.add(op.blockId);
+            break;
+          }
+          out.push(...take(parts, 0, Infinity));
+          const gone = !spared.has(op.blockId) && lengthIn(op.blockId, parts) === 0;
+          removed.set(op.blockId, { deletion: deletions, gone });
+          if (gone) out.push(op);
+          break;
+        }
+        case "insertBlock": {
+          const was = op.moved ? undefined : removed.get(op.block.id);
+          const parts = followed.get(op.block.id);
+          if (was && parts && op.block.kind === "paragraph") {
+            removed.delete(op.block.id);
+            const { runs } = op.block;
+            if (was.gone) out.push({ ...op, block: { ...op.block, runs: runs.slice(0, 1).map((r) => ({ ...r, text: "" })) } });
+            out.push(...bringBack(parts, was.deletion, runs));
+            break;
+          }
+          if (stayed.delete(op.block.id)) break;
+          if (op.block.kind === "paragraph" && !op.moved) made.add(op.block.id);
           out.push(op);
           break;
         }
-        const i = cutAt(parts, op.at.offset);
-        const at = placeAt(parts, i);
-        // They had joined these two, and took that back.
-        const apart = parts.slice(i).some((p) => p.in === op.newBlockId);
-        const rest = parts.splice(i).map((p) => (!apart && p.in === at.blockId ? { ...p, in: op.newBlockId } : p));
-        followed.set(op.newBlockId, rest.length > 0 ? rest : [{ in: op.newBlockId, length: 0 }]);
-        if (parts.length === 0) parts.push({ in: at.blockId, length: 0 });
-        if (!apart) {
-          made.add(op.newBlockId);
-          out.push({ ...op, at });
-        }
-        break;
-      }
-      case "mergeParagraphs": {
-        const { firstBlockId, second } = op;
-        if (!second || (!followed.has(firstBlockId) && !followed.has(second.blockId))) {
-          if (second || !followed.has(firstBlockId)) out.push(op);
+        case "removeTableRow":
+        case "removeTableColumn":
+        case "setTableRow":
+        case "setTableStructure":
+          if (!spared.has(op.tableId)) out.push(op);
+          else stayed.add(op.tableId);
           break;
-        }
-        const first = followed.get(firstBlockId) ?? [{ in: firstBlockId, length: second.offset, own: true }];
-        const start = first[0]!.in;
-        let end = cutAt(first, second.offset);
-        while (first[end]?.deleted) end++;
-        first.splice(end);
-        if (first.length === 0) first.push({ in: start, length: 0 });
-        const next = followed.get(second.blockId) ?? [{ in: second.blockId, length: second.length, own: true }];
-        followed.delete(second.blockId);
-        if (made.has(second.blockId)) {
-          // Their own division, taken back.
-          const { blockId, offset } = placeAt(first, first.length);
-          out.push({ ...op, firstBlockId: blockId, second: { ...second, offset, length: lengthIn(second.blockId, next) } });
-          for (const [i, p] of next.entries()) if (p.in === second.blockId) next[i] = { ...p, in: blockId };
-        }
-        followed.set(firstBlockId, [...first, ...next]);
-        break;
-      }
-      case "removeBlock": {
-        const parts = op.moved ? undefined : followed.get(op.blockId);
-        if (!parts) {
-          if (op.moved || !spared.has(op.blockId)) out.push(op);
-          else stayed.add(op.blockId);
+        case "insertTableRow":
+        case "insertTableColumn":
+          if (!stayed.has(op.tableId)) out.push(op);
           break;
-        }
-        out.push(...take(parts, 0, Infinity));
-        const gone = !spared.has(op.blockId) && lengthIn(op.blockId, parts) === 0;
-        removed.set(op.blockId, { deletion: deletions, gone });
-        if (gone) out.push(op);
-        break;
+        default:
+          out.push(op);
       }
-      case "insertBlock": {
-        const was = op.moved ? undefined : removed.get(op.block.id);
-        const parts = followed.get(op.block.id);
-        if (was && parts && op.block.kind === "paragraph") {
-          removed.delete(op.block.id);
-          const { runs } = op.block;
-          if (was.gone) out.push({ ...op, block: { ...op.block, runs: runs.slice(0, 1).map((r) => ({ ...r, text: "" })) } });
-          out.push(...bringBack(parts, was.deletion, runs));
-          break;
-        }
-        if (stayed.delete(op.block.id)) break;
-        if (op.block.kind === "paragraph" && !op.moved) made.add(op.block.id);
-        out.push(op);
-        break;
-      }
-      case "removeTableRow":
-      case "removeTableColumn":
-      case "setTableRow":
-      case "setTableStructure":
-        if (!spared.has(op.tableId)) out.push(op);
-        else stayed.add(op.tableId);
-        break;
-      case "insertTableRow":
-      case "insertTableColumn":
-        if (!stayed.has(op.tableId)) out.push(op);
-        break;
-      default:
-        out.push(op);
     }
-  }
-  return out;
+    return out;
+  };
 }
