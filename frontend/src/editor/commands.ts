@@ -1488,12 +1488,14 @@ export const fieldBaseStyle = (doc: EditorState["doc"], blockId: string, offset:
 
 /** Insert a built-in field at the caret: register its FieldDef and insert the
  *  fieldId-tagged result runs. */
-export function insertFieldCmd(spec: FieldSpec, resolvers?: CrossRefResolvers): Command {
+export function insertFieldCmd(spec: FieldSpec, resolvers?: CrossRefResolvers, locale?: string): Command {
   return (state) => {
     const base = withSelectionDeleted(state);
     if (!base) return null;
-    const baseStyle = fieldBaseStyle(state.doc, base.at.blockId, base.at.offset);
-    if (!baseStyle) return null;
+    const around = fieldBaseStyle(state.doc, base.at.blockId, base.at.offset);
+    if (!around) return null;
+    // A date is written in the language it was chosen in, which names its month.
+    const baseStyle = locale ? { ...around, lang: { ...around.lang, val: locale } } : around;
     const id = freshBlockId();
     const def: FieldDef = { id, instruction: buildInstruction(spec), name: spec.type, kind: "builtin", spec };
     const build = (r?: CrossRefResolvers): [Run[], Op[]] => {

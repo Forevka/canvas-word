@@ -2,6 +2,7 @@
 // One-way data flow: input -> command -> transaction -> applyOp* -> new state
 // -> incremental layout -> paint + caret + proxy reposition (same frame).
 
+import { ownLocale } from "./ui/dateForms";
 import { namesEastAsianFont } from "./fonts/naturalHeights";
 import { describeCaretMove, type CaretPlace } from "./a11y/caret";
 import { createSpelling, withoutDeleted, type SpellcheckOptions, type Word } from "./spellcheck/spellcheck";
@@ -4217,7 +4218,7 @@ export function createEditor(
             baseStyle: caretStyle(focus),
             references: features.on("captions"),
             onApply: (s) => {
-              const insert = (): void => dispatch(insertFieldCmd(s, crossRefResolvers()));
+              const insert = (): void => dispatch(insertFieldCmd(s, crossRefResolvers(), s.type === "DATE" ? ownLocale() : undefined));
               if (isReference(s.type)) features.using("captions", () => doc, insert);
               else insert();
             },

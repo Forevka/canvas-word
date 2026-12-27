@@ -67,9 +67,26 @@ const numFmtSwitch = (f: PageNumFmt | undefined): string =>
   : f === "arabic" ? " \\* Arabic"
   : "";
 
+/** The names of a date's month and day, in the language of the text; English without one. */
+function dateNames(d: Date, fmt: string, locale: string | undefined): { month: string; shortMonth: string; day: string; shortDay: string } {
+  const english = { month: MONTHS[d.getMonth()]!, shortMonth: MONTHS[d.getMonth()]!.slice(0, 3), day: DAYS[d.getDay()]!, shortDay: DAYS[d.getDay()]!.slice(0, 3) };
+  if (!locale || /^en\b/i.test(locale)) return english;
+  try {
+    // Beside a day, many languages decline the month: "27 \u0434\u0435\u043a\u0430\u0431\u0440\u044f", not "\u0434\u0435\u043a\u0430\u0431\u0440\u044c".
+    const beside = /d(?!d)/.test(fmt.replace(/'[^']*'/g, "").replace(/ddd+/g, ""));
+    const part = (type: "month" | "weekday", options: Intl.DateTimeFormatOptions): string =>
+      new Intl.DateTimeFormat(locale, { calendar: "gregory", ...options }).formatToParts(d).find((p) => p.type === type)!.value;
+    const month = (width: "long" | "short"): string => part("month", beside ? { day: "numeric", month: width } : { month: width });
+    return { month: month("long"), shortMonth: month("short"), day: part("weekday", { weekday: "long" }), shortDay: part("weekday", { weekday: "short" }) };
+  } catch {
+    return english;
+  }
+}
+
 /** Format a Date with a Word `\@` picture (subset): yyyy/yy, MMMM/MMM/MM/M,
  *  dddd/ddd/dd/d, HH/H, hh/h, mm/m, ss/s, AM/PM, am/pm. `'literal'` passes through. */
-export function formatFieldDate(d: Date, fmt: string): string {
+export function formatFieldDate(d: Date, fmt: string, locale?: string): string {
+  const names = dateNames(d, fmt, locale);
   const pad = (n: number, w = 2): string => String(n).padStart(w, "0");
   const h12 = ((d.getHours() + 11) % 12) + 1;
   let out = "";
@@ -86,12 +103,12 @@ export function formatFieldDate(d: Date, fmt: string): string {
     const tok = (t: string): boolean => rest.startsWith(t);
     if (tok("yyyy")) { out += pad(d.getFullYear(), 4); i += 4; }
     else if (tok("yy")) { out += pad(d.getFullYear() % 100); i += 2; }
-    else if (tok("MMMM")) { out += MONTHS[d.getMonth()]; i += 4; }
-    else if (tok("MMM")) { out += MONTHS[d.getMonth()]!.slice(0, 3); i += 3; }
+    else if (tok("MMMM")) { out += names.month; i += 4; }
+    else if (tok("MMM")) { out += names.shortMonth; i += 3; }
     else if (tok("MM")) { out += pad(d.getMonth() + 1); i += 2; }
     else if (tok("M")) { out += String(d.getMonth() + 1); i += 1; }
-    else if (tok("dddd")) { out += DAYS[d.getDay()]; i += 4; }
-    else if (tok("ddd")) { out += DAYS[d.getDay()]!.slice(0, 3); i += 3; }
+    else if (tok("dddd")) { out += names.day; i += 4; }
+    else if (tok("ddd")) { out += names.shortDay; i += 3; }
     else if (tok("dd")) { out += pad(d.getDate()); i += 2; }
     else if (tok("d")) { out += String(d.getDate()); i += 1; }
     else if (tok("HH")) { out += pad(d.getHours()); i += 2; }
@@ -149,7 +166,7 @@ export function evaluateField(spec: FieldSpec, baseStyle: CharStyle, ctx: FieldE
   switch (spec.type) {
     case "PAGE":
     case "NUMPAGES": return { kind: "token", token: pageToken(spec) };
-    case "DATE": return { kind: "runs", runs: [{ text: formatFieldDate(ctx.now, spec.format), style: { ...baseStyle } }] };
+    case "DATE": return { kind: "runs", runs: [{ text: formatFieldDate(ctx.now, spec.format, baseStyle.lang?.val), style: { ...baseStyle } }] };
     case "TIME": return { kind: "runs", runs: [{ text: formatFieldDate(ctx.now, spec.format), style: { ...baseStyle } }] };
     case "IF": return { kind: "runs", runs: evaluateIf(spec) };
     case "MERGEFIELD": return { kind: "runs", runs: [{ text: mergeFieldLabel(spec.name), style: { ...baseStyle } }] };
