@@ -327,6 +327,7 @@ export function styleEq(a: CharStyle, b: CharStyle): boolean {
     !!a.highlightCleared === !!b.highlightCleared &&
     a.footnoteRef === b.footnoteRef && // adjacent refs must never merge into one run
     a.endnoteRef === b.endnoteRef &&
+    !!a.noteMark === !!b.noteMark &&
     sdtPathEq(a.sdtPath, b.sdtPath) && // content-control boundaries (incl. nesting) survive normalization
     a.fieldId === b.fieldId && // inline-field boundaries survive normalization
     a.equation === b.equation && // inline equations are atomic — never merge (reference identity)

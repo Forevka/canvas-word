@@ -130,7 +130,7 @@ class LineWriter {
 
 /** Character fields we route through dedicated builder plumbing (registries) or
  *  cannot express — everything else is a plain patch field passed to .text(). */
-const RUN_REGISTRY_FIELDS = ["footnoteRef", "endnoteRef", "fieldId", "sdtPath"] as const;
+const RUN_REGISTRY_FIELDS = ["footnoteRef", "endnoteRef", "noteMark", "fieldId", "sdtPath"] as const;
 
 /** Build the `.text()` patch for a run: its CharStyle delta against `baseChar`,
  *  minus registry-backed markers (reported separately). Returns the patch plus

@@ -237,7 +237,11 @@ export function createMapper(
   // bodies into Document.footnotes keyed by `fn<docxId>`.
   const footnoteNum = new Map<string, string>();
   const footnoteOrder: string[] = [];
-  const footnoteNumber = (docxId: string): string => {
+  const footnoteNumber = (docxId: string, own?: boolean): string => {
+    if (own) {
+      if (!footnoteOrder.includes(docxId)) footnoteOrder.push(docxId);
+      return "";
+    }
     let num = footnoteNum.get(docxId);
     if (num === undefined) {
       num = String(footnoteNum.size + 1);
@@ -252,7 +256,11 @@ export function createMapper(
   // Document.endnotes keyed by `en<docxId>`.
   const endnoteNum = new Map<string, string>();
   const endnoteOrder: string[] = [];
-  const endnoteNumber = (docxId: string): string => {
+  const endnoteNumber = (docxId: string, own?: boolean): string => {
+    if (own) {
+      if (!endnoteOrder.includes(docxId)) endnoteOrder.push(docxId);
+      return "";
+    }
     let num = endnoteNum.get(docxId);
     if (num === undefined) {
       num = String(endnoteNum.size + 1);
@@ -978,16 +986,17 @@ export function createMapper(
     if (effective.footnoteId !== undefined) {
       // The ref run's TEXT is its number (the engine paints it at page bottom);
       // numbers are sequential in document order, matching the editor's convention.
-      text = footnoteNumber(effective.footnoteId);
+      text = footnoteNumber(effective.footnoteId, effective.noteMark) || text;
       style.footnoteRef = `fn${effective.footnoteId}`;
       if (raised(effective)) style.verticalAlign = "super";
     }
     if (effective.endnoteId !== undefined) {
       // Same as footnotes, but the engine paints these at the document end.
-      text = endnoteNumber(effective.endnoteId);
+      text = endnoteNumber(effective.endnoteId, effective.noteMark) || text;
       style.endnoteRef = `en${effective.endnoteId}`;
       if (raised(effective)) style.verticalAlign = "super";
     }
+    if (effective.noteMark) style.noteMark = true;
     if (sdtPath && sdtPath.length > 0) {
       style.sdtPath = sdtPath;
       // Checkbox glyphs arrive in symbol fonts (MS Gothic / Wingdings private

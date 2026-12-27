@@ -31,7 +31,7 @@ function textNear(runs: Run[], offset: number): CharStyle | undefined {
 /** The style of a mark in `runs` as text at `offset` has it. */
 export function besideMark(style: CharStyle, runs: Run[], offset: number): CharStyle {
   if (!isMark(style)) return style;
-  const { footnoteRef, endnoteRef, equation: _, symbol, ...text } = style;
+  const { footnoteRef, endnoteRef, noteMark: _own, equation: _, symbol, ...text } = style;
   const near = textNear(runs, offset);
   if (symbol) text.fontFamily = near?.fontFamily ?? DEFAULT_CHAR_STYLE.fontFamily;
   if (footnoteRef || endnoteRef) {

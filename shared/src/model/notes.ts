@@ -36,6 +36,9 @@ export function noteRefsIn(body: Paragraph[], refKey: "footnoteRef" | "endnoteRe
   return refs;
 }
 
+/** Whether a note is counted. One with a mark of its own isn't. */
+export const isCounted = (ref: NoteRefAt): boolean => !ref.run.style.noteMark;
+
 /** Ops that give each note its number, or take the mark away for "". They replace that and nothing
  *  else, so that what somebody types beside it meanwhile stays. The last comes first, as numbers
  *  can get longer. */
@@ -55,8 +58,9 @@ export const renumberedNotes = (before: Document | undefined, after: Document): 
     const refs = noteRefsIn(bodyParagraphs(after), key);
     const ids = refs.map((r) => r.id);
     if (before && ids.join() === noteRefsIn(bodyParagraphs(before), key).map((r) => r.id).join()) return [];
-    const order = [...new Set(ids)];
-    return numberOps(refs, (r) => String(order.indexOf(r.id) + 1));
+    const counted = refs.filter(isCounted);
+    const order = [...new Set(counted.map((r) => r.id))];
+    return numberOps(counted, (r) => String(order.indexOf(r.id) + 1));
   });
 
 /** Whether there is a note's mark in what ops put in or, by their inverses, take away. */

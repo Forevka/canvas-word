@@ -31,7 +31,7 @@ import { bandRefs, decodeLineNumbering, decodeParaProps, decodeRunProps, pageNum
 import { decodeTableIndent } from "./styles";
 import { DRAWING_NS, keepAnchor, parseAnchorProps } from "./anchor";
 import { formField, formKind } from "./formFields";
-import { attr, children, el, els, findDeep, numAttr, onOff, parseXml, rootEl, textOf, val, type XmlNode } from "./xml";
+import { attr, children, el, els, findDeep, isOff, numAttr, onOff, parseXml, rootEl, textOf, val, type XmlNode } from "./xml";
 import { CITED_ONLY } from "./sources";
 import { carriedGrid, tableSize } from "./tableWidth";
 import { ommlToMathml } from "../../mathml/fromOmml";
@@ -801,7 +801,7 @@ function firstRunProps(container: XmlNode): IRRunProps {
  *  and emit a break marker. */
 function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState): void {
   const rPr = el(r, "w:rPr");
-  const props = rPr ? decodeRunProps(rPr) : {};
+  let props = rPr ? decodeRunProps(rPr) : {};
   // Snapshot the open inline-control ancestry onto every run this w:r produces.
   const startIdx = out.length;
   const sdtPath = ctx.inlineSdtStack.length ? [...ctx.inlineSdtStack] : undefined;
@@ -817,6 +817,12 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
       out.push({ kind: "run", text, props, ...(field.resultFieldId ? { fieldId: field.resultFieldId } : {}) });
     }
     text = "";
+  };
+  /** A note's number, or the mark of its own that the rest of the run is. */
+  const noteMark = (note: Pick<IRRunProps, "footnoteId" | "endnoteId">, node: XmlNode): void => {
+    const own = attr(node, "w:customMarkFollows");
+    if (own !== undefined && !isOff(own) && (textOf(el(r, "w:t") ?? r).trim() || el(r, "w:sym"))) props = { ...props, ...note, noteMark: true };
+    else out.push({ kind: "run", text: "", props: { ...props, ...note } });
   };
   const walkContent = (nodes: XmlNode[]): void => {
     for (const node of nodes) {
@@ -930,7 +936,7 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
           const fnId = attr(node, "w:id");
           if (fnId !== undefined) {
             flush();
-            out.push({ kind: "run", text: "", props: { ...props, footnoteId: fnId } });
+            noteMark({ footnoteId: fnId }, node);
           }
           break;
         }
@@ -939,7 +945,7 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
           const enId = attr(node, "w:id");
           if (enId !== undefined) {
             flush();
-            out.push({ kind: "run", text: "", props: { ...props, endnoteId: enId } });
+            noteMark({ endnoteId: enId }, node);
           }
           break;
         }

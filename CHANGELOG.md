@@ -332,6 +332,7 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   table styles, compatibility settings and bracketed equations.
 - The highlight of a character style shows in Word, too. It is written as shading: Word leaves out the other there. (In paragraph
   styles and the document's defaults it does draw one.) A character style that has both looks as in Word, which draws the shading.
+- A footnote or an endnote with a mark of its own, such as an asterisk, keeps it and isn't counted. It showed a number and the mark.
 - The page numbers in a table of contents stay those of Word when the file is saved, until something that moves them is
   written before them. Before, they became those of our pages. A table of contents that isn't filled yet stays one.
 - New documents open in today's Word, not in the compatibility mode of 2007. An opened file keeps the mode it has.

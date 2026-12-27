@@ -85,7 +85,7 @@ w:r
 ├─ w:sym (symbol glyph) ................... ✅ symbol {font,char}; font set so it paints
 ├─ w:drawing (inline/anchor image) ........ ✅ see Drawing section; w:pPr/w:spacing of its paragraph ↔ spacing of the block
 ├─ w:fldChar / w:instrText ................ ✅ complex fields — see Fields
-├─ w:footnoteReference .................... ✅ footnoteRef
+├─ w:footnoteReference .................... ✅ footnoteRef; w:customMarkFollows → noteMark (the rest of the run is the mark)
 ├─ w:endnoteReference ..................... ✅ endnoteRef
 ├─ w:noBreakHyphen ........................ ⚠️ treated as a normal hyphen
 ├─ w:softHyphen ........................... ⚠️ dropped (invisible)

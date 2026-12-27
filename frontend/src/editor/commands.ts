@@ -15,6 +15,7 @@ import {
   blockById,
   blockIndexOf,
   bodyParagraphs,
+  isCounted,
   noteRefsIn,
   numberOps,
   isHiddenParagraph,
@@ -1939,7 +1940,7 @@ export function insertFootnoteCmd(): Command {
     if (loc?.kind !== "top" && !(loc?.kind === "cell" && loc.where === "body")) return null;
 
     const body = bodyParagraphs(state.doc);
-    const refs = noteRefsIn(body, "footnoteRef");
+    const refs = noteRefsIn(body, "footnoteRef").filter(isCounted);
     const orderOf = (blockId: string): number => body.findIndex((p) => p.id === blockId);
     const caretOrder = orderOf(at.blockId);
     let idx = 0;
@@ -1990,7 +1991,7 @@ export function insertEndnoteCmd(): Command {
     if (loc?.kind !== "top" && !(loc?.kind === "cell" && loc.where === "body")) return null;
 
     const body = bodyParagraphs(state.doc);
-    const refs = noteRefsIn(body, "endnoteRef");
+    const refs = noteRefsIn(body, "endnoteRef").filter(isCounted);
     const orderOf = (blockId: string): number => body.findIndex((p) => p.id === blockId);
     const caretOrder = orderOf(at.blockId);
     let idx = 0;
@@ -2052,8 +2053,8 @@ export function deleteNoteCmd(kind: "footnote" | "endnote", noteId: string): Com
       return mark ? tr([{ type: "deleteRange", blockId: target.para.id, ...mark }], caret(target.para.id, mark.start), "command") : null;
     }
 
-    const kept = refs.filter((r) => r.id !== noteId);
-    const ops = numberOps(refs, (r) => (r.id === noteId ? "" : String(kept.indexOf(r) + 1)));
+    const kept = refs.filter((r) => r.id !== noteId && isCounted(r));
+    const ops = numberOps(refs, (r) => (r.id === noteId ? "" : isCounted(r) ? String(kept.indexOf(r) + 1) : r.run.text));
     ops.push(noteOp(noteId, null));
     // Collapse the caret to where the marker was.
     return tr(ops, caret(target.para.id, target.offset), "command");

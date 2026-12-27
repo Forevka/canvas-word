@@ -611,6 +611,7 @@
 ./builder interface CharStyle.letterSpacingPx?
 ./builder interface CharStyle.link?
 ./builder interface CharStyle.noProof?
+./builder interface CharStyle.noteMark?
 ./builder interface CharStyle.outline?
 ./builder interface CharStyle.positionPx?
 ./builder interface CharStyle.rtl?
@@ -1167,6 +1168,7 @@
 ./query interface CharStyle.letterSpacingPx?
 ./query interface CharStyle.link?
 ./query interface CharStyle.noProof?
+./query interface CharStyle.noteMark?
 ./query interface CharStyle.outline?
 ./query interface CharStyle.positionPx?
 ./query interface CharStyle.rtl?

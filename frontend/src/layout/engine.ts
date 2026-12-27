@@ -1987,7 +1987,7 @@ function layoutDocument(
   /** Add a fragment's note to `out`, unless it is placed already: [refId, markerText] */
   const addRef = (out: [string, string][], f: InlineFragment): void => {
     const id = f.style.footnoteRef;
-    if (id && fns[id] && !placedNotes.has(id) && !out.some(([o]) => o === id)) out.push([id, f.text]);
+    if (id && fns[id] && !placedNotes.has(id) && !out.some(([o]) => o === id)) out.push([id, f.style.noteMark ? "" : f.text]);
   };
   /** New (unplaced) refs inside lines[i..i+take): [refId, markerText][] */
   const refsInLines = (lines: LineBox[], i: number, take: number): [string, string][] => {
@@ -3346,7 +3346,7 @@ function layoutDocument(
           firstLineIndex: np.first,
           lines: np.lines.map((l) => ({ ...l, y: l.y - np.lines[0]!.y })),
         };
-        if (from === 0 && np.p === m.paras[0]!.p) placed.marker = { text: m.mark.text, style: m.mark.style, x: noteMarkX(m.mark, placed.x, np.lines[0], np.p, noteWidthOf(np.p, width)) };
+        if (m.mark.text && from === 0 && np.p === m.paras[0]!.p) placed.marker = { text: m.mark.text, style: m.mark.style, x: noteMarkX(m.mark, placed.x, np.lines[0], np.p, noteWidthOf(np.p, width)) };
         decorate(
           placed,
           np.p,
@@ -3377,7 +3377,7 @@ function layoutDocument(
             const id = r.style.endnoteRef;
             if (id && ens[id] && !seenEn.has(id)) {
               seenEn.add(id);
-              enRefs.push([id, r.text]);
+              enRefs.push([id, r.style.noteMark ? "" : r.text]);
             }
           }
         } else if (b.kind === "table") {

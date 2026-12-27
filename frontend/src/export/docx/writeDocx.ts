@@ -3,7 +3,7 @@
 // caller (blob: URLs resolve only on the main thread).
 
 import { strToU8, zipSync, type Zippable } from "fflate";
-import { deriveCitations, fullPageToken, isCaptionStyle, noteFromFile, partMarks, resolveReferences, soundDocument, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
+import { bodyParagraphs, deriveCitations, fullPageToken, isCaptionStyle, isCounted, noteFromFile, noteRefsIn, partMarks, resolveReferences, soundDocument, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
 import { soundWatermark, watermarkSize } from "../../layout/watermark";
@@ -150,6 +150,7 @@ export function writeDocx(
     citing,
     ensureTocBookmark,
     noteIds: noteNumbers(doc.footnotes, doc.endnotes),
+    ownMarks: new Set((["footnoteRef", "endnoteRef"] as const).flatMap((key) => noteRefsIn(bodyParagraphs(doc), key).filter((r) => !isCounted(r)).map((r) => r.id))),
     parts: carriedParts,
     mode,
     kerned,

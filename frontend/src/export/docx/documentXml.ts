@@ -98,6 +98,8 @@ export interface PartCtx {
   bookmarksByBlock: Map<string, ExportBookmarkMark[]>;
   /** Model note id ("fn2") -> w:id. Set for the body. */
   noteIds?: ReadonlyMap<string, number>;
+  /** The notes that aren't counted, and have no number in front of their text. */
+  ownMarks?: ReadonlySet<string>;
   /** model list id -> Word-valid integer numId (shared with numbering.xml). */
   listIdMap: Map<string, number>;
   /** Doc-wide set of already-emitted w14:paraId values. paraIds must be unique per
@@ -220,20 +222,19 @@ function singleRun(run: Run, ctx: PartCtx): string {
     return oMath;
   }
   const rPr = rPrXml(s, ctx);
+  const sym = (): string => el("w:sym", { "w:font": s.symbol!.font, "w:char": s.symbol!.char }).repeat([...run.text].length);
+  // A mark whose note is gone is left out: Word calls a file with one damaged.
+  if (s.footnoteRef ?? s.endnoteRef) {
+    const docxId = ctx.noteIds?.get((s.footnoteRef ?? s.endnoteRef)!);
+    const ref = s.footnoteRef ? "w:footnoteReference" : "w:endnoteReference";
+    if (docxId === undefined) return "";
+    return el("w:r", undefined, rPr + (s.noteMark ? el(ref, { "w:customMarkFollows": "1", "w:id": docxId }) + (s.symbol ? sym() : runContent(run.text)) : el(ref, { "w:id": docxId })));
+  }
   if (s.symbol) {
     // Symbol-font glyph: re-emit w:sym (font + hex code point) instead of w:t, so
     // it round-trips as a real Word symbol rather than a stray Private-Use char.
     // The same symbol several times in a row is one run.
-    return el("w:r", undefined, rPr + el("w:sym", { "w:font": s.symbol.font, "w:char": s.symbol.char }).repeat([...run.text].length));
-  }
-  // A mark whose note is gone is left out: Word calls a file with one damaged.
-  if (s.footnoteRef) {
-    const docxId = ctx.noteIds?.get(s.footnoteRef); // Word doesn't open a file with a reference to nothing
-    return docxId === undefined ? "" : el("w:r", undefined, rPr + el("w:footnoteReference", { "w:id": docxId }));
-  }
-  if (s.endnoteRef) {
-    const docxId = ctx.noteIds?.get(s.endnoteRef);
-    return docxId === undefined ? "" : el("w:r", undefined, rPr + el("w:endnoteReference", { "w:id": docxId }));
+    return el("w:r", undefined, rPr + sym());
   }
   // Page-number tokens -> live PAGE/NUMPAGES fields (header/footer only). Skipped
   // inside hyperlinks (page tokens never live in a link) so the wrapper logic

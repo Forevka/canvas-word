@@ -86,6 +86,9 @@ export interface CharStyle {
    *  Document.endnotes and lays out at the END of the document (not the page
    *  bottom). The run's text is the note number; typically verticalAlign 'super'. */
   endnoteRef?: string | undefined;
+  /** The note at `footnoteRef` or `endnoteRef` has a mark of its own, such as an asterisk: this
+   *  run's text. It isn't counted, and its text has the mark itself if it is to have one. */
+  noteMark?: boolean | undefined;
   /** Content-control membership (OOXML w:sdt) as an ORDERED ANCESTRY PATH,
    *  outermost→innermost. Contiguous runs sharing the same path form one inline
    *  control; runs sharing a path PREFIX are nested inside the same outer
