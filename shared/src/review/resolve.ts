@@ -396,22 +396,29 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
     runReview = rebaseReview(runReview, res.mapPosition);
     ops.push(op);
   }
-  for (const op of promptsBack(runDoc)) {
+  for (const op of toShow ? [] : promptsBack(doc, runDoc, which)) {
     runDoc = applyOp(runDoc, op).doc;
     ops.push(op);
   }
   return { ops, reviewOps, doc: runDoc, left: runReview };
 }
 
-/** Rejecting what was typed over a placeholder leaves its words alone in the control: it is
- *  showing again then. */
-function promptsBack(doc: Document): Op[] {
-  const filled = Object.entries(doc.sdts ?? {}).filter(([, props]) => !props.placeholder && props.prompt !== undefined);
-  if (filled.length === 0) return [];
-  const paragraphs = [...paragraphsOf(doc)];
-  return filled.flatMap(([id, props]): Op[] => {
+/** Whether the controls that these suggestions lie in show their placeholder once they are
+ *  settled: a control does when it has its words alone. Others are left as they are, as one that
+ *  was filled with those words on purpose is. */
+function promptsBack(before: Document, after: Document, settled: readonly Suggestion[]): Op[] {
+  const prompted = Object.entries(after.sdts ?? {}).filter(([, props]) => props.prompt !== undefined);
+  if (prompted.length === 0) return [];
+  const touched = new Set(settled.flatMap(rangesOf).flatMap((range) => stretches(before, range)).flatMap(({ p, from, to }) => {
+    let end = 0;
+    return p.runs.flatMap((r) => ((end += r.text.length) > from && end - r.text.length < to ? r.style.sdtPath ?? [] : []));
+  }));
+  const paragraphs = paragraphsOf(after);
+  return prompted.flatMap(([id, props]): Op[] => {
+    if (!touched.has(id)) return [];
     const text = paragraphs.flatMap((p) => p.runs.filter((r) => r.style.sdtPath?.includes(id))).map((r) => r.text).join("");
-    return text === props.prompt ? [{ type: "setSdtProps", id, props: { ...props, placeholder: true } }] : [];
+    const placeholder = text === props.prompt;
+    return placeholder === (props.placeholder === true) ? [] : [{ type: "setSdtProps", id, props: { ...props, placeholder } }];
   });
 }
 

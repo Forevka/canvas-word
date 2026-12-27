@@ -433,6 +433,8 @@ export function overPlaceholder(command: Command): Command {
     if (!props?.placeholder || isFormField(props) || done.ops.some((op) => op.type === "setSdtProps" && op.id === id)) return done;
     const [range, more] = findSdtRanges(state.doc, id!);
     if (more || range?.start !== start || range.end !== end) return done;
+    // Only what takes the placeholder's place fills it.
+    if (!done.ops.some((op) => op.type === "deleteRange" && op.blockId === sel.focus.blockId && op.start === start && op.end === end)) return done;
     const color = styleColor(state.doc, block!);
     const filled = (style: CharStyle): CharStyle => {
       const out: CharStyle = { ...style, color: style.color === was!.color ? color : style.color, sdtPath: was!.sdtPath };
