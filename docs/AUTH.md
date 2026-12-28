@@ -102,11 +102,12 @@ return new JwtSecurityTokenHandler().WriteToken(token);
 |---|---|---|---|
 | See the document, comments, history; export | ✓ | ✓ | ✓ |
 | Comment, resolve threads; edit and delete own comments | | ✓ | ✓ |
-| Edit; suggest, accept and reject; add images; name and restore versions; put a Word file in its place | | | ✓ |
+| Edit; suggest, accept and reject; add images; name and restore versions | | | ✓ |
 | Delete anybody's comments and threads (never reword them) | | | ✓ |
 
 The server enforces these for every request and socket message, and takes the author
-of each edit and comment from the token, whatever the client claims.
+of each edit and comment from the token, whatever the client claims. Putting a Word file in the place of a
+document isn't up to a role: that takes an API key or a dashboard admin (see below).
 
 **Suggest-only is not enforced by the server.** You can restrict the editor with
 `allowedModes: ["suggest", "view"]`, but a suggested insertion is ordinary text in the

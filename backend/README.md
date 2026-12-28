@@ -110,6 +110,9 @@ can have it open meanwhile:
 curl -D - -o report.docx -H "X-API-Key: cwk_…" "http://localhost:8787/docs/$ID/export.docx?tracked=keep"
 # x-document-version: 41
 # x-document-tag: q0Yw7Hn1cT4mZbX2vK8sLd
+
+# Somebody changes report.docx in Word and saves it.
+
 curl -X POST -H "X-API-Key: cwk_…" --data-binary @report.docx \
   -H "Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document" \
   "http://localhost:8787/docs/$ID/replace?ifTag=q0Yw7Hn1cT4mZbX2vK8sLd"
@@ -135,6 +138,8 @@ curl -X POST -H "X-API-Key: cwk_…" --data-binary @report.docx \
   If the file gives the time of a comment in another time zone than before, it is the same one only at the same place.
   Otherwise it can be there twice, and one that was deleted here can come back: better than losing a new one.
   The same goes for comments for which the file gives no time.
+- **With `&tracked=accept`** the changes tracked in the file are taken as made, and its comments and replies are left out;
+  `warnings` says so. Those that are here stay. By default (`keep`) both are read.
 - **Suggestions** become those of the file. An export without `tracked=keep` has none, so they go.
 - **The authors** of comments and suggestions in a file are names that the file gives, not people that anybody has
   verified. Whoever can edit the file can put any name there.
