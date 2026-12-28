@@ -2,7 +2,9 @@
 // `file`, with the same ids. What says the same in the last two stays as the document has it, so
 // that what a Word file can't hold isn't lost with everything that somebody wrote in Word.
 
-import type { Document, Paragraph } from "../model/document";
+import { stretchesIn } from "../kept";
+import type { CharStyle, Document, Paragraph, Run } from "../model/document";
+import { normalizeRuns } from "../model/ops";
 import { textOfRuns } from "../model/text";
 import { blocksIn } from "./pair";
 
@@ -26,11 +28,15 @@ const STYLES = ["lists", "tableStyles"];
 /** What belongs together: half of it from one and half from the other would be wrong. */
 const WHOLE = new Set(["fields", "equation", "watermark", "data", "list", "tocEntry", "anchor", "geometry"]);
 
+const isRun = (v: unknown): v is Run => isObject(v) && typeof v.text === "string" && isObject(v.style) && v.id === undefined;
+
 /** A row has no id of its own: it goes by its cells. */
 const rowOf = (cellId: string): string => `row of ${cellId}`;
 
 class Merging {
   private readonly nodes: Record<"now" | "own" | "file", Map<string, unknown>>;
+  /** How much comparing of texts is left to do. */
+  private readonly left = { cells: 20_000_000 };
 
   constructor(private readonly now: Document, private readonly own: Document, private readonly file: Document) {
     const of = (doc: Document): Map<string, unknown> => {
@@ -58,6 +64,8 @@ class Merging {
         for (const id of new Set([...Object.keys(f), ...Object.keys(n)])) {
           const has = [n, o, f].map((x) => Object.hasOwn(x, id));
           if (has[0] && has[1] && has[2]) all.set(id, this.merge(n[id], o[id], f[id], WHOLE.has(key)));
+          // One that nothing uses would be another one each time, because Word writes it its own way.
+          else if (key === "lists" && !has[0]) spare.push([key, id, f[id]]);
           else if (has[2] && !(has[1] && same(o[id], f[id]))) all.set(id, f[id]);
           else if (key === "sources" || key === "bookmarks") {
             // A file can hold them, so one that it doesn't have was deleted there. But this one was lost on the way there.
@@ -90,6 +98,38 @@ class Merging {
     return Object.fromEntries(merged.filter(([, value]) => value !== undefined));
   }
 
+  /** Runs have no ids: they go by their characters. Word says something of its own about every run (its language),
+   *  and that doesn't make the rest of the style another. New text is like what it was written behind. */
+  private runs(now: Run[], own: Run[], file: Run[]): Run[] {
+    const [was, is] = [textOfRuns(own), textOfRuns(file)];
+    if (textOfRuns(now) !== was) return file;
+    const style = (n: CharStyle, o: CharStyle, f: CharStyle): CharStyle => this.merge(n, o, f) as CharStyle;
+    const oneForOne = now.length === file.length && own.length === file.length && file.every((r, i) => r.text === own[i]!.text && r.text === now[i]!.text);
+    if (oneForOne || (was === "" && now.length === 1 && own.length === 1 && file.length === 1)) return file.map((r, i) => ({ ...r, style: style(now[i]!.style, own[i]!.style, r.style) }));
+    if (was === "" || [now, own, file].some((runs) => runs.some((r) => r.text === ""))) return file;
+    const [n, o, f] = [now, own, file].map((runs) => runs.flatMap((r) => Array<CharStyle>(r.text.length).fill(r.style))) as [CharStyle[], CharStyle[], CharStyle[]];
+    const kept = was === is ? [{ was: 0, is: 0, length: is.length }] : stretchesIn(was, is, this.left);
+    if (kept.length === 0) return file;
+    const from = new Map<number, number>();
+    for (const s of kept) for (let i = 0; i < s.length; i++) from.set(s.is + i, s.was + i);
+    const out: { run: Run; of: readonly unknown[] }[] = [];
+    let beside = kept[0]!.was;
+    for (let i = 0; i < is.length; i++) {
+      const at = from.get(i);
+      beside = at ?? beside;
+      const of = [n[beside], o[beside], f[i], at === undefined];
+      const last = out.at(-1);
+      // The second half of an emoji stays with the first.
+      if (last && (/[\uDC00-\uDFFF]/.test(is[i]!) || of.every((x, k) => x === last.of[k]))) {
+        last.run.text += is[i];
+        continue;
+      }
+      const both = style(n[beside]!, o[beside]!, f[i]!);
+      out.push({ of, run: { text: is[i]!, style: at === undefined ? (Object.fromEntries(Object.entries(both).filter(([key]) => Object.hasOwn(f[i]!, key))) as unknown as CharStyle) : both } });
+    }
+    return normalizeRuns(out.map((x) => x.run), file[0]!.style);
+  }
+
   /** What an item of a list goes by. For a row that is the first cell that the document knows. */
   private readonly keyOf = (v: unknown): string | undefined => {
     if (!isObject(v)) return undefined;
@@ -103,6 +143,7 @@ class Merging {
 
   private items(now: readonly unknown[], own: readonly unknown[], file: readonly unknown[]): unknown {
     const keyed = [now, own, file].map((list) => new Map(list.map((x) => [this.keyOf(x), x])));
+    if ([now, own, file].every((list) => list.length > 0 && list.every(isRun))) return this.runs(now as Run[], own as Run[], file as Run[]);
     if (keyed.some((m, i) => m.has(undefined) || m.size !== [now, own, file][i]!.length)) return file;
     const [n, o] = keyed as [Map<string, unknown>, Map<string, unknown>];
     const out = file.filter((x) => !this.isStandIn(x)).map((x) => {
@@ -113,10 +154,13 @@ class Merging {
     return this.withLost(now, out);
   }
 
-  /** An empty paragraph that the file only has because we wrote one for what it can't hold. */
+  /** An empty paragraph that the file only has because we wrote one for what it can't hold. Word gives it an id
+   *  and a language, so only what somebody can have done to it counts. */
   private isStandIn(x: unknown): boolean {
     if (!isObject(x) || x.kind !== "paragraph" || this.nodes.now.has(x.id as string)) return false;
-    return textOfRuns((x as unknown as Paragraph).runs) === "" && same(this.nodes.own.get(x.id as string), x);
+    const [ours, theirs] = [this.nodes.own.get(x.id as string), x] as unknown as [Paragraph | undefined, Paragraph];
+    const look = ({ style: { carried: _, ...rest } }: Paragraph): unknown => rest;
+    return ours?.kind === "paragraph" && textOfRuns(ours.runs) === "" && textOfRuns(theirs.runs) === "" && same(look(ours), look(theirs));
   }
 
   /** Objects of the host's own that no Word file can hold, and pictures that aren't there, go behind what they

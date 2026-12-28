@@ -328,6 +328,25 @@ describe.each(kinds)("a Word file in the place of a document, with %s", (_name, 
     expect({ ...doc, blocks: [] }).toEqual({ ...start.doc, blocks: [] });
   });
 
+  // The fixture is this document, exported here and saved again by Word, which did nothing else to it.
+  it.runIf(enabled)("keeps everything of a document that Word only opened and saved", async () => {
+    const chart: Block = { kind: "custom", id: "chart", revision: 0, customType: "chart", data: { bars: [1, 2] } };
+    const dots = { id: "dots", levels: [{ format: "bullet", text: "", bulletChar: "\u2022", indentLeftPx: 24, hangingPx: 24, start: 1 }] };
+    const s = await setup(document([para("a", "The first line."), chart, para("b", "A line with ", ["some new", { bold: true }], " words in it."), para("c", "The last line.")], { lists: { dots } }), {
+      suggestions: [mark("new", "insert", anchor("b", 12, 21))], threads: [talk("why", anchor("c", 4, 8), "Is it?", comment("why-2", "It is.", bob, T + 90_000))],
+    });
+    const before = (await loadWithReview(s.store, s.docId))!;
+    const word = new Uint8Array(readFileSync(new URL("../../../frontend/src/import/docx/__fixtures__/real-word-resaved.docx", import.meta.url)));
+    await s.replace(word);
+    const { doc, review } = (await loadWithReview(s.store, s.docId))!;
+    const look = (d: Document) => d.blocks.map((b) => (b.kind === "paragraph" ? [b.id, b.runs.map((r) => [r.text, r.style.fontFamily, r.style.bold])] : b));
+    expect(look(doc)).toEqual(look(before.doc));
+    expect(Object.keys(doc.lists ?? {})).toEqual(["dots"]);
+    expect(review.suggestions).toEqual(before.review.suggestions);
+    expect(review.threads).toEqual(before.review.threads);
+    expect((await s.replace(word)).body).toMatchObject({ version: 1, changed: false });
+  });
+
   // Saved by Word itself, and changed in the way Word wrote them.
   it.runIf(enabled).each([
     ["real-word-basic", [["A2", "A2 and more", "word/document.xml"], ["Centered paragraph", "Centred paragraph", "word/document.xml"]]],

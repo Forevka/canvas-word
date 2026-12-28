@@ -14,8 +14,10 @@ import { blocksIn } from "./pair";
 import { same } from "./merge";
 
 const words = (runs: readonly { text: string }[]): string => runs.map((r) => r.text).join("").trim();
-/** All that a Word file says about who did something and when: a name, and the second. */
-const signed = (x: Pick<Comment, "author" | "createdAt">): string => JSON.stringify([userDisplayName(x.author).replace(/\s+/g, " "), Math.floor(x.createdAt / 1000)]);
+/** Our own files say the second, Word leaves it out when it saves. */
+const minute = (at: number): number => Math.floor(at / 60_000);
+/** All that a Word file says about who did something and when: a name, and the minute. */
+const signed = (x: Pick<Comment, "author" | "createdAt">): string => JSON.stringify([userDisplayName(x.author).replace(/\s+/g, " "), minute(x.createdAt)]);
 
 /** Which of `known` each of `read` is: the first with the same key that is still free. */
 function recognized<T extends object, K extends object>(read: readonly T[], known: readonly K[], ...keys: { of: (x: T) => string | undefined; for: (x: K) => string | undefined; single?: true }[]): Map<T, K> {
@@ -73,7 +75,7 @@ export function suggestionsAfter(now: Read, own: Read | undefined, file: Read, d
   const [was, is] = [textsOf(now.doc), textsOf(doc)];
   const untouched = (s: Suggestion): boolean => !s.structural && rangesOf(s).every((r) => [r.start, r.end].every(({ blockId }) => was.has(blockId) && was.get(blockId) === is.get(blockId)));
   // Of what a suggestion would put in, only the document can tell the ids.
-  const said = ({ id: _, groupId: __, ...s }: Suggestion): string => JSON.stringify(s, (_key, v: unknown) => (typeof v === "string" && isNew(v) ? "" : v));
+  const said = ({ id: _, groupId: __, ...s }: Suggestion): string => JSON.stringify({ ...s, createdAt: minute(s.createdAt) }, (_key, v: unknown) => (typeof v === "string" && isNew(v) ? "" : v));
   const lost = own ? now.review.suggestions.filter((s) => !back.has(s) && untouched(s)) : [];
   const unchanged = (s: Suggestion): Suggestion | undefined => {
     const mine = known.get(s);

@@ -89,6 +89,37 @@ describe("a file in the place of a document", () => {
     expect((later.doc as unknown as { settings: unknown }).settings).toEqual({ prompt });
   });
 
+  it("doesn't take what Word says of its own accord for a change", () => {
+    const [look, wide] = [{ ...style, bold: true }, { ...style, fontFamily: "Arial, serif" }];
+    const said = (id: string, ...runs: [string, object][]): Paragraph => para(id, "", { runs: runs.map(([text, s]) => ({ text, style: { ...style, ...s } })) });
+    const list = (more: object = {}) => ({ id: "l", levels: [{ format: "bullet", text: "", indentLeftPx: 24, hangingPx: 24, start: 1, ...more }] });
+    const chart = { kind: "custom", id: "own", revision: 0, customType: "chart", data: {} } as Block;
+    const at63 = 63_123;
+    const now = reviewed(document([said("a", ["One ", {}], ["two", look], [" three", {}]), chart, para("b", "Four")], { lists: { l: list() } }), {
+      threads: [talk("t", at("b", 0, 4), "Why?", at63)], suggestions: [{ id: "s", kind: "insert", anchor: at("a", 4, 7), author: ann, createdAt: at63 }],
+    });
+    const file = (first: [string, object][], word: object, gap: object, time: number, more: object) => {
+      const bold = (s: object) => ("bold" in s ? { ...wide, bold: true } : wide);
+      return asFile(reviewed(document([said("a", ...first.map(([text, s]): [string, object] => [text, { ...bold(s), ...word }])), para("gap", "", { runs: [{ text: "", style: { ...wide, ...word } }], ...gap }), said("b", ["Four", { ...wide, ...word }])], { lists: { l: list(more) } }), {
+        threads: [talk("t", at("b", 0, 4), "Why?", time)], suggestions: [{ id: "s", kind: "insert", anchor: at("a", 4, 7), author: ann, createdAt: time }],
+      }));
+    };
+    const three: [string, object][] = [["One ", {}], ["two", { bold: true }], [" three", {}]];
+    const own = file(three, {}, {}, 63_000, {});
+    const lang = { lang: { val: "en-US" } };
+    const after = done(laterVersion(now, file(three, lang, { paraId: "7F4CE556" }, 60_000, { carried: { "w:lvlJc": "" } }), own, "new"));
+    expect(ids(after.doc.blocks)).toEqual(["a", "own", "b"]);
+    expect((after.doc.blocks[0] as Paragraph).runs).toEqual((now.doc.blocks[0] as Paragraph).runs.map((r) => ({ ...r, style: { ...r.style, ...lang } })));
+    expect(after.suggestions).toEqual(now.review.suggestions);
+    expect(commentsIn(after, now, [])).toEqual(now.review.threads);
+    expect(Object.keys(after.doc.lists ?? {})).toEqual(["l"]);
+
+    // What somebody did is one, also to the empty line that we wrote.
+    const typed = done(laterVersion(now, file([["One ", {}], ["two", { bold: true }], [" three \u{1F600}", {}]], lang, { style: { ...para("x", "").style, pageBreakBefore: true } }, 60_000, {}), own, "new"));
+    expect(texts(typed.doc)).toEqual(["One two three \u{1F600}", "", "Four"]);
+    expect((typed.doc.blocks[0] as Paragraph).runs.map((r) => [r.text, r.style.fontFamily, r.style.bold])).toEqual([["One ", "Arial", false], ["two", "Arial", true], [" three \u{1F600}", "Arial", false]]);
+  });
+
   it("takes a source with any name", () => {
     const sources = JSON.parse('{ "__proto__": { "tag": "__proto__" } }') as object;
     const later = read(reviewed(document([para("a", "One")], { sources })), reviewed(document([para("a", "Two")], { sources })));
