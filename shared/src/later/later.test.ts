@@ -173,6 +173,43 @@ describe("a file in the place of a document", () => {
     expect(after([first], [{ ...first, anchor: at("c", 4, 8) }], doc)).toEqual([["first", "slow", "Fix this"]]);
   });
 
+  it("knows comments and suggestions again where one side says the time in another time zone", () => {
+    const [doc, changed] = [document([para("a", "One two three two"), para("b", "Four")]), document([para("a", "One two three two"), para("b", "Four, five")])];
+    const t = Date.UTC(2026, 6, 1, 10, 0, 7);
+    const insert = (id: string, from: number, createdAt: number): Suggestion => ({ id, kind: "insert", anchor: at("a", from, from + 3), author: ann, createdAt });
+    const at0 = (by: number): Partial<ReviewLayer> => ({
+      suggestions: [insert("s", 4, t + by), insert("s2", 14, t + by + 900_000)],
+      threads: [talk("t", at("a", 0, 3), "Why?", t + by), talk("t2", at("b", 0, 2), "Why?", t + by + 900_000)],
+    });
+    const after = (here: Partial<ReviewLayer>, there: Partial<ReviewLayer>, gone: CommentThread[] = [], file = changed) => {
+      const now = reviewed(doc, here);
+      const later = read(now, reviewed(file, there));
+      return { later, comments: commentsIn(later, now, gone.flatMap((x) => x.comments)) };
+    };
+    const hour = 3_600_000;
+    // An older version read the time of where somebody was, and now the file says it in UTC, or the other way round.
+    for (const by of [3 * hour, -3 * hour, 5.75 * hour, 14 * hour, -12 * hour]) {
+      const { later, comments } = after(at0(0), at0(by));
+      expect(later.suggestions).toEqual(at0(0).suggestions);
+      expect(comments).toEqual(at0(0).threads);
+      expect(after(at0(0), at0(by), [], doc).later.same).toBe(true);
+      // Of one that was deleted here nobody knows the place, so it has to be the only one.
+      expect(after({}, { threads: at0(by).threads!.slice(0, 1) }, at0(0).threads!.slice(0, 1)).comments).toEqual([]);
+    }
+    // No time zone is like that.
+    for (const by of [15 * hour, hour + 60_000]) {
+      const { later, comments } = after(at0(0), at0(by));
+      expect(later.suggestions.map((s) => s.id)).not.toContain("s");
+      expect(comments).toHaveLength(4);
+    }
+    // Which of two it is nobody can tell, on either side.
+    const [one, two] = [talk("one", at("a", 0, 3), "Why?", t), talk("two", at("a", 4, 7), "Why?", t + hour)];
+    const other = talk("other", at("b", 0, 4), "Why?", t + 3 * hour);
+    expect(after({ threads: [one, two] }, { threads: [other] }).comments).toHaveLength(3);
+    expect(after({ threads: [other] }, { threads: [one, two] }).comments).toHaveLength(3);
+    expect(after({ threads: [one] }, { threads: [other] }).comments).toEqual([{ ...one, anchor: other.anchor }]);
+  });
+
   it("keeps comments with their paragraphs when a long document was translated", () => {
     const n = 500;
     const now = reviewed(document(Array.from({ length: n }, (_, i) => para(`p${i}`, `the number ${i} is here`))), { threads: Array.from({ length: n }, (_, i) => talk(`t${i}`, at(`p${i}`, 4, 10))) });

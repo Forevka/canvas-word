@@ -16,11 +16,20 @@ import { same } from "./merge";
 const words = (runs: readonly { text: string }[]): string => runs.map((r) => r.text).join("").trim();
 /** Our own files say the second, Word leaves it out when it saves. */
 const minute = (at: number): number => Math.floor(at / 60_000);
+const nameOf = (x: Pick<Comment, "author">): string => userDisplayName(x.author).replace(/\s+/g, " ");
 /** All that a Word file says about who did something and when: a name, and the minute. */
-const signed = (x: Pick<Comment, "author" | "createdAt">): string => JSON.stringify([userDisplayName(x.author).replace(/\s+/g, " "), minute(x.createdAt)]);
+const signed = (x: Pick<Comment, "author" | "createdAt">): string => JSON.stringify([nameOf(x), minute(x.createdAt)]);
 
-/** Which of `known` each of `read` is: the first with the same key that is still free. */
-function recognized<T extends object, K extends object>(read: readonly T[], known: readonly K[], ...keys: { of: (x: T) => string | undefined; for: (x: K) => string | undefined; single?: true }[]): Map<T, K> {
+/** The only one of these from the same time in another time zone. */
+function elsewhere<X>(at: number, all: ReadonlyMap<string, X[]>): X | undefined {
+  const found: X[] = [];
+  for (let by = -14 * 60; by <= 14 * 60 && found.length < 2; by += 15) found.push(...(all.get(String(minute(at) + by)) ?? []).slice(0, 2));
+  return found.length === 1 ? found[0] : undefined;
+}
+
+/** Which of `known` each of `read` is: the first with the same key that is still free. `single`: only if it is
+ *  the only one. `zone`: that too, and one of them says the time in UTC and the other that of where somebody was. */
+function recognized<T extends { createdAt: number }, K extends { createdAt: number }>(read: readonly T[], known: readonly K[], ...keys: { of: (x: T) => string | undefined; for: (x: K) => string | undefined; single?: true; zone?: true }[]): Map<T, K> {
   const found = new Map<T, K>();
   const taken = new Set<K>();
   for (const key of keys) {
@@ -39,6 +48,15 @@ function recognized<T extends object, K extends object>(read: readonly T[], know
     for (const [k, all] of group(read.filter((x) => !found.has(x)), key.of)) {
       const there = free.get(k) ?? [];
       if (key.single && (all.length !== 1 || there.length !== 1)) continue;
+      if (key.zone) {
+        const time = (x: T | K): string | undefined => (x.createdAt > 0 ? String(minute(x.createdAt)) : undefined);
+        const [theirs, mine] = [group(all, time), group(there, time)];
+        for (const x of all) {
+          const y = x.createdAt > 0 ? elsewhere(x.createdAt, mine) : undefined;
+          if (y && elsewhere(y.createdAt, theirs) === x) (found.set(x, y), taken.add(y));
+        }
+        continue;
+      }
       all.slice(0, there.length).forEach((x, i) => (found.set(x, there[i]!), taken.add(there[i]!)));
     }
   }
@@ -58,11 +76,15 @@ interface Read {
 
 function knownSuggestions(read: Read, now: Read): Map<Suggestion, Suggestion> {
   const [a, b] = [textsOf(read.doc), textsOf(now.doc)];
-  const kind = (s: Suggestion): string => `${s.kind} ${s.structural?.op.type ?? ""} ${signed(s)}`;
+  const what = (s: Suggestion): string => `${s.kind} ${s.structural?.op.type ?? ""}`;
+  const kind = (s: Suggestion): string => `${what(s)} ${signed(s)}`;
+  const anytime = (texts: ReadonlyMap<string, string>, s: Suggestion): string => `${what(s)} ${nameOf(s)} ${textIn(texts, s)}`;
   return recognized(read.review.suggestions, now.review.suggestions,
     { of: (s) => `${kind(s)} ${JSON.stringify(s.anchor)}`, for: (s) => `${kind(s)} ${JSON.stringify(s.anchor)}` },
     { of: (s) => `${kind(s)} ${textIn(a, s)}`, for: (s) => `${kind(s)} ${textIn(b, s)}` },
-    { of: kind, for: kind, single: true });
+    { of: kind, for: kind, single: true },
+    { of: (s) => `${anytime(a, s)} ${JSON.stringify(s.anchor)}`, for: (s) => `${anytime(b, s)} ${JSON.stringify(s.anchor)}`, zone: true },
+    { of: (s) => anytime(a, s), for: (s) => anytime(b, s), zone: true });
 }
 
 /** Those of the file. One that the document has too stays as it is there, or is the same one with
@@ -74,8 +96,8 @@ export function suggestionsAfter(now: Read, own: Read, file: Read, doc: Document
   const groups = new Map([...known].flatMap(([s, mine]) => (s.groupId && mine.groupId ? [[s.groupId, mine.groupId]] : [])));
   const [was, is] = [textsOf(now.doc), textsOf(doc)];
   const untouched = (s: Suggestion): boolean => !s.structural && rangesOf(s).every((r) => [r.start, r.end].every(({ blockId }) => was.has(blockId) && was.get(blockId) === is.get(blockId)));
-  // Of what a suggestion would put in, only the document can tell the ids.
-  const said = ({ id: _, groupId: __, ...s }: Suggestion): string => JSON.stringify({ ...s, createdAt: minute(s.createdAt) }, (_key, v: unknown) => (typeof v === "string" && isNew(v) ? "" : v));
+  // Of what a suggestion would put in, only the document can tell the ids. When it was made is how it was found.
+  const said = ({ id: _, groupId: __, createdAt: ___, ...s }: Suggestion): string => JSON.stringify(s, (_key, v: unknown) => (typeof v === "string" && isNew(v) ? "" : v));
   const lost = now.review.suggestions.filter((s) => !back.has(s) && untouched(s));
   const unchanged = (s: Suggestion): Suggestion | undefined => {
     const mine = known.get(s);
@@ -120,6 +142,7 @@ export interface ReadThread {
 function knownComments(read: readonly CommentThread[], known: readonly CommentThread[], gone: readonly Comment[] = []): Map<Comment, Comment> {
   const place = new Map([...read, ...known].flatMap(({ anchor: { start, end }, comments }) => comments.map((c) => [c, { paragraph: start.blockId, exact: JSON.stringify([start.blockId, start.offset, end.blockId, end.offset]) }] as const)));
   const text = (c: Comment): string => `${signed(c)} ${words(c.body)}`;
+  const anytime = (c: Comment): string => `${nameOf(c)} ${words(c.body)}`;
   /** For one whose text was changed, here or there. */
   const by = (c: Comment): string | undefined => (c.createdAt > 0 ? signed(c) : undefined);
   const key = (what: (c: Comment) => string | undefined, where?: "exact" | "paragraph") => {
@@ -130,7 +153,8 @@ function knownComments(read: readonly CommentThread[], known: readonly CommentTh
     return { of, for: of };
   };
   return recognized(commentsOf(read), [...commentsOf(known), ...gone],
-    key(text, "exact"), key(text, "paragraph"), key(by, "exact"), key(text), key(by, "paragraph"), { ...key(by), single: true });
+    key(text, "exact"), key(text, "paragraph"), key(by, "exact"), key(text), key(by, "paragraph"), { ...key(by), single: true },
+    { ...key(anytime, "exact"), zone: true }, { ...key(anytime), zone: true });
 }
 const commentsOf = (threads: readonly CommentThread[]): Comment[] => threads.flatMap((t) => t.comments);
 
