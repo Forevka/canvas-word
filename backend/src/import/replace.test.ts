@@ -404,6 +404,22 @@ describe.each(kinds)("a Word file in the place of a document, with %s", (_name, 
     expect((await s.replace(await s.save())).body.changed).toBe(false);
   });
 
+  it.runIf(enabled)("sends no webhooks for what comes with a file, and still does for what people do", async () => {
+    const heard: { event: string; count?: number }[] = [];
+    const fetch = (async (_url: string, init: RequestInit) => { heard.push(JSON.parse(String(init.body))); return new Response(null, { status: 204 }); }) as unknown as typeof globalThis.fetch;
+    const s = await setup(three(), { suggestions: [mark("d", "delete", anchor("a", 4, 9))] }, { fetch, suggestionQuietMs: 100, sessionEndMs: 30 });
+    await s.store.createWebhook({ url: "http://hook.test/", secret: "s", events: ["comment.created", "suggestion.created", "suggestion.resolved"] });
+    const { docx } = await s.exported();
+    // One is new, and the one that was there is settled.
+    const file = edit(docx, (xml) => xml.replace(/<w:del [^]*?<\/w:del>/, "").replace("</w:p>", `<w:ins w:id="77" w:author="Eve" w:date="2026-12-01T10:00:00Z"><w:r><w:t> and more</w:t></w:r></w:ins></w:p>`));
+    expect((await s.replace(file)).body.changed).toBe(true);
+    expect((await s.now()).review.suggestions).toMatchObject([{ kind: "insert", author: { firstName: "Eve" } }]);
+    await new Promise((r) => setTimeout(r, 400));
+    expect(heard).toEqual([]);
+    expect(await s.reviewed({ type: "addSuggestion", s: mark("e", "delete", anchor("b", 0, 3)) })).toBe(200);
+    await expect.poll(() => heard).toMatchObject([{ event: "suggestion.created", count: 1 }]);
+  });
+
   it.runIf(enabled)("makes the suggestions those of the file", async () => {
     const s = await setup(document([para("a", "One new word here"), para("b", "An old word there"), para("c", "The last line")]), { suggestions: [mark("i", "insert", anchor("a", 4, 8)), mark("d", "delete", anchor("b", 3, 7))] });
     // Accepted in Word: the deletion. Changed elsewhere.

@@ -22,7 +22,7 @@ export type ServerEvent =
   | (Happened & { type: "session.closed"; sessionId: string; userId?: string; durationMs: number; changes: number })
   | (Happened & { type: "document.created"; userId?: string })
   /** A Word file took its place, as this version. `before` is the id of a named version of what there was. No
-   *  webhooks are sent for comments and replies that came with the file, so this is what tells of them. */
+   *  webhooks are sent for comments and suggestions that came with the file, so this is what tells of them. */
   | (Happened & { type: "document.replaced"; version: number; before: string; userId?: string })
   /** Moved to the trash, taken out of it, or gone for good. */
   | (Happened & { type: "document.trashed" | "document.restored" | "document.deleted" })
