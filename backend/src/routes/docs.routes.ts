@@ -697,7 +697,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
           "Body = raw .docx bytes, as for /upload. Needs an API key or a dashboard admin: a user's token never allows it. For a document that is also kept as a Word file somewhere else and was changed there. " +
           "Paragraphs, tables and cells that are the same or a later form of what is there keep their ids, so carets, comments and what others " +
           "are typing stay where they are. Comments stay, and those that only the file has are added. Suggestions become those of the file. " +
-          "Their authors are names that the file gives, not people anybody has verified. No webhooks are sent for comments that come with a file; " +
+          "Their authors are names that the file gives, not people anybody has verified. No webhooks are sent for comments and suggestions that come with a file; " +
           "the host is told `document.replaced`. " +
           "A paragraph that somebody types in meanwhile stays, also if the file doesn't have it any more. " +
           "What a .docx can't hold stays where the file wasn't changed. `before` is the id of a named version of what there was: restore it to take this back. " +

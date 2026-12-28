@@ -146,7 +146,7 @@ curl -X POST -H "X-API-Key: cwk_…" --data-binary @report.docx \
 - **What a Word file can't hold**, such as blocks of your own, stays where it was. To tell that from what was deleted in
   Word, the document is written as a file for comparison. If that fails, nothing is replaced: 503 if it is worth
   trying again, 422 if this document can't be written as a file at all.
-- **Webhooks**: none for the comments that come with a file.
+- **Webhooks**: none for the comments and suggestions that come with a file, or that it settles.
 
 In code it is `replaceWithDocx`, and `onEvent` gets `document.replaced`.
 

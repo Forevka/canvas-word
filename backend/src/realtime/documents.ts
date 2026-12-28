@@ -325,8 +325,11 @@ export class Documents {
       id: randomUUID(), docId, baseVersion: now.version, siteId: RESTORED, origin: "command", ts: Date.now(),
       ops: [{ type: "setDocument", doc, replaced, kept }],
     });
-    const review = ops.map((op): ReviewOpEnvelope => ({ id: randomUUID(), op, dependsOnSeq: now.version + 1, ...(p.user ? { author: p.user } : {}) }));
-    const suggestion = review.find(({ op }) => /Suggestion$/.test(op.type));
+    // What a file brings was done elsewhere, by whom only the file says: it isn't the doing of who sends it,
+    // now or when their suggestions are counted later. `document.replaced` tells of it.
+    const fromFile = name === BEFORE_FILE;
+    const review = ops.map((op): ReviewOpEnvelope => ({ id: randomUUID(), op, dependsOnSeq: now.version + 1, ...(p.user && !fromFile ? { author: p.user } : {}) }));
+    const suggestion = fromFile ? undefined : review.find(({ op }) => /Suggestion$/.test(op.type));
     if (suggestion) await this.dispatcher.beforeSuggestion(docId, p.namespace, suggestion, store);
     if (p.user) await store.upsertUser(p.user);
     const done = await store.appendWithReview(docId, change, review, now.lastReviewOp, { name, ...(p.user ? { createdBy: p.user.id } : {}) }, now.created);
