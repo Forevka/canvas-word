@@ -32,22 +32,22 @@ function asFile({ doc, review }: Reviewed): Reviewed {
 const texts = (doc: Document): string[] => [...blocksIn(doc)].flatMap((b) => (b.kind === "paragraph" ? [textOfRuns(b.runs)] : []));
 const ids = (blocks: readonly Block[]): string[] => blocks.map((b) => b.id);
 const all = (doc: Document): string[] => [...blocksIn(doc)].flatMap((b) => [b.id, ...(b.kind === "table" ? b.rows.flatMap((r) => r.cells.map((c) => c.id)) : [])]);
-function done<T>(steps: Generator<void, T>): T {
-  for (;;) {
-    const step = steps.next();
-    if (step.done) return step.value;
-  }
+const read = (now: Reviewed, file: Reviewed, own: Reviewed = asFile(now)) => laterVersion(now, asFile(file), own, "new");
+/** What `was` becomes if `file` is put in its place while others make these edits, one after the other. */
+function meanwhile(was: Reviewed, file: Reviewed, ops: Op[], suggested: Suggestion[] = []): Reviewed {
+  const doc = ops.reduce((d, op) => tryApplyEdit(d, op)!.doc, was.doc);
+  const now: Reviewed = { doc, review: { ...was.review, suggestions: [...was.review.suggestions, ...suggested] } };
+  const next = onTopOf(read(was, file), was, now, ops);
+  return { doc: next.doc, review: { ...now.review, suggestions: next.suggestions, threads: commentsIn(next, now, []) } };
 }
-const read = (now: Reviewed, file: Reviewed, own: Reviewed | undefined = asFile(now)) => done(laterVersion(now, asFile(file), own, "new"));
+const custom = (id: string): Block => ({ kind: "custom", id, revision: 0, customType: "chart", data: { id } }) as unknown as Block;
 
 describe("a file in the place of a document", () => {
-  it("is the same if it says the same, whether or not we wrote it", () => {
+  it("is the same if it says the same", () => {
     const now = reviewed(document([para("a", "One"), table("t", [["c", "x"], ["d", "y"]]), para("b", "Two")]));
-    for (const own of [asFile(now), undefined]) {
-      const later = read(now, now, own);
-      expect(later.same).toBe(true);
-      expect(later.doc).toEqual(now.doc);
-    }
+    const later = read(now, now);
+    expect(later.same).toBe(true);
+    expect(later.doc).toEqual(now.doc);
   });
 
   it("gives parts the ids of what they are a later form of, and never the same one twice", () => {
@@ -83,7 +83,7 @@ describe("a file in the place of a document", () => {
       return { ...rest, sources } as Document;
     };
     const own = asFile(reviewed(lossy(now.doc, { gone: { tag: "gone" } })));
-    const later = done(laterVersion(now, asFile(reviewed(lossy(document([para("a", "One"), para("b", "Two!")]), {}))), own, "new"));
+    const later = laterVersion(now, asFile(reviewed(lossy(document([para("a", "One"), para("b", "Two!")]), {}))), own, "new");
     expect(texts(later.doc)).toEqual(["One", "Two!"]);
     expect(later.doc.sources).toEqual({ s: { tag: "s" } });
     expect((later.doc as unknown as { settings: unknown }).settings).toEqual({ prompt });
@@ -107,7 +107,7 @@ describe("a file in the place of a document", () => {
     const three: [string, object][] = [["One ", {}], ["two", { bold: true }], [" three", {}]];
     const own = file(three, {}, {}, 63_000, {});
     const lang = { lang: { val: "en-US" } };
-    const after = done(laterVersion(now, file(three, lang, { paraId: "7F4CE556" }, 60_000, { carried: { "w:lvlJc": "" } }), own, "new"));
+    const after = laterVersion(now, file(three, lang, { paraId: "7F4CE556" }, 60_000, { carried: { "w:lvlJc": "" } }), own, "new");
     expect(ids(after.doc.blocks)).toEqual(["a", "own", "b"]);
     expect((after.doc.blocks[0] as Paragraph).runs).toEqual((now.doc.blocks[0] as Paragraph).runs.map((r) => ({ ...r, style: { ...r.style, ...lang } })));
     expect(after.suggestions).toEqual(now.review.suggestions);
@@ -115,7 +115,7 @@ describe("a file in the place of a document", () => {
     expect(Object.keys(after.doc.lists ?? {})).toEqual(["l"]);
 
     // What somebody did is one, also to the empty line that we wrote.
-    const typed = done(laterVersion(now, file([["One ", {}], ["two", { bold: true }], [" three \u{1F600}", {}]], lang, { style: { ...para("x", "").style, pageBreakBefore: true } }, 60_000, {}), own, "new"));
+    const typed = laterVersion(now, file([["One ", {}], ["two", { bold: true }], [" three \u{1F600}", {}]], lang, { style: { ...para("x", "").style, pageBreakBefore: true } }, 60_000, {}), own, "new");
     expect(texts(typed.doc)).toEqual(["One two three \u{1F600}", "", "Four"]);
     expect((typed.doc.blocks[0] as Paragraph).runs.map((r) => [r.text, r.style.fontFamily, r.style.bold])).toEqual([["One ", "Arial", false], ["two", "Arial", true], [" three \u{1F600}", "Arial", false]]);
   });
@@ -171,6 +171,109 @@ describe("a file in the place of a document", () => {
     expect(next.suggestions.map((s) => [s.id, s.anchor]).sort()).toEqual([["mine", at("a", 12, 16)], ["old", at("b", 8, 12)]]);
   });
 
+  it("keeps a paragraph that somebody typed in or divided while it was deleted in Word", () => {
+    const a = para("a", "The first of them");
+    const b = para("b", "And here is the end", { runs: [{ text: "And here is the end", style: { ...style, fieldId: "f" } }] });
+    const mark: Suggestion = { id: "s", kind: "delete", exact: true, anchor: at("b", 4, 8), author: ann, createdAt: 1 };
+    const was = reviewed(document([a, b, para("gone", "Nobody touched this")], { fields: { f: { id: "f", name: "PAGE", instruction: " PAGE ", kind: "builtin" } } }), { suggestions: [mark], threads: [talk("t", at("b", 9, 11))] });
+    const next = meanwhile(was, reviewed(document([a])), [
+      { type: "insertText", at: { blockId: "b", offset: 19 }, text: " TYPED" },
+      { type: "splitParagraph", at: { blockId: "b", offset: 25 }, newBlockId: "n" },
+      { type: "insertText", at: { blockId: "n", offset: 0 }, text: "A whole new paragraph" },
+    ]);
+    expect(texts(next.doc)).toEqual(["The first of them", "And here is the end TYPED", "A whole new paragraph"]);
+    expect(ids(next.doc.blocks)).toEqual(["a", "b", "n"]);
+    expect(next.review.suggestions).toMatchObject([{ id: "s", anchor: at("b", 4, 8) }]);
+    expect(next.review.threads).toMatchObject([{ id: "t", anchor: at("b", 9, 11) }]);
+    expect(Object.keys(next.doc.fields ?? {})).toEqual(["f"]);
+  });
+
+  it("keeps it with what it was in, or beside that", () => {
+    const type = (blockId: string): Op => ({ type: "insertText", at: { blockId, offset: 0 }, text: "Typed " });
+    const t = table("t", [["c", "one"], ["d", "two"]], [["e", "three"], ["f", "four"]]);
+    const full = document([para("a", "Before"), t, para("z", "Behind")], {
+      section: { ...document([]).section, header: [para("h", "A header"), para("h2", "Its second line")] }, footnotes: { n: [para("np", "A note")] },
+    });
+    (full.blocks[2] as Paragraph).runs.push({ text: "1", style: { ...style, footnoteRef: "n" } as typeof style });
+    // All of the table was deleted, so all of it is back.
+    const without = (blocks: Block[]) => reviewed({ ...full, blocks });
+    const whole = meanwhile(reviewed(full), without([full.blocks[0]!, full.blocks[2]!]), [type("ep"), type("dp")]);
+    expect(ids(whole.doc.blocks)).toEqual(["a", "t", "z"]);
+    expect(texts(whole.doc).slice(1, 5)).toEqual(["one", "Typed two", "Typed three", "four"]);
+    // Only its row was.
+    const row = meanwhile(reviewed(full), without([full.blocks[0]!, { ...t, rows: [t.rows[0]!] }, full.blocks[2]!]), [type("ep")]);
+    expect(ids(row.doc.blocks)).toEqual(["a", "t", "ep", "z"]);
+    expect(texts(row.doc)).toContain("Typed three");
+    // A header, and a note whose number went with its paragraph.
+    const header = meanwhile(reviewed(full), reviewed({ ...full, section: document([]).section }), [type("h2")]);
+    expect(texts(header.doc)).toContain("Typed Its second line");
+    const note = meanwhile(reviewed(full), without(full.blocks.slice(0, 2)), [type("np")]);
+    expect(ids(note.doc.blocks)).toEqual(["a", "t", "z"]);
+    expect(note.doc.footnotes!.n!.map((p) => textOfRuns(p.runs))).toEqual(["Typed A note"]);
+    for (const { doc } of [whole, row, header, note]) expect(new Set(all(doc)).size).toBe(all(doc).length);
+  });
+
+  it("keeps what a file can't hold beside what is left of what it was beside", () => {
+    const now = reviewed(document([para("p", "First"), custom("x0"), para("a", "Alpha and more"), custom("x"), custom("y"), para("b", "Beta and more"), para("q", "Last"), para("r", "Even later")]));
+    const without = (...gone: string[]) => {
+      const own = reviewed({ ...now.doc, blocks: now.doc.blocks.filter((b) => b.kind !== "custom") });
+      const file = reviewed({ ...own.doc, blocks: own.doc.blocks.filter((b) => !gone.includes(b.id)) });
+      return ids(read(now, file, asFile(own)).doc.blocks);
+    };
+    expect(without("r")).toEqual(["p", "x0", "a", "x", "y", "b", "q"]);
+    expect(without("a", "b")).toEqual(["p", "x0", "x", "y", "q", "r"]);
+    expect(without("p", "a", "b")).toEqual(["x0", "x", "y", "q", "r"]);
+    expect(without("b", "q", "r")).toEqual(["p", "x0", "a", "x", "y"]);
+  });
+
+  it("carries over suggested changes to blocks and rows, if they are there", () => {
+    const was = reviewed(document([para("a", "The first of them"), para("b", "The second one was changed"), table("t", [["c", "one"]], [["d", "two"]]), para("z", "The end of it")]));
+    const suggest = (id: string, blockId: string, op: Op): Suggestion => {
+      const { inverse } = tryApplyEdit(was.doc, op)!;
+      return { id, kind: "structural", anchor: at(blockId, 0, 0), author: ann, createdAt: 1, structural: { op, inverse, blockId } };
+    };
+    const split = suggest("split", "b2", { type: "splitParagraph", at: { blockId: "b", offset: 10 }, newBlockId: "b2" });
+    const row = suggest("row", "t", { type: "insertTableRow", tableId: "t", rowIndex: 1, row: { cells: [{ id: "n", blocks: [para("np", "")] }] } });
+    const gone = suggest("gone", "a", { type: "removeBlock", blockId: "a" });
+    const ops = (...all: Suggestion[]) => all.map((s) => s.structural!.op);
+    const after = (blocks: Block[], ...all: Suggestion[]) => meanwhile(was, reviewed({ ...was.doc, blocks }), ops(...all), all);
+    const [a, b, t, z] = was.doc.blocks as [Paragraph, Paragraph, TableBlock, Paragraph];
+    const next = after([a, para("b", "The second one was really changed"), t, z], split, row, gone);
+    expect(ids(next.doc.blocks)).toEqual(["b", "b2", "t", "z"]);
+    expect(next.review.suggestions.map((s) => s.id).sort()).toEqual(["gone", "row", "split"]);
+    // The table isn't there any more, and the paragraph was deleted in Word as well.
+    const other = after([b, z], row, gone);
+    expect(ids(other.doc.blocks)).toEqual(["b", "z"]);
+    expect(other.review.suggestions).toEqual([]);
+  });
+
+  it("takes thousands of fields and comments in its stride", () => {
+    const n = 8000;
+    const field = (kind: string) => {
+      const all = Array.from({ length: n }, (_, i) => `${kind}${i}`);
+      const fields = Object.fromEntries(all.map((id) => [id, { id, name: id, instruction: ` ${id} x `, kind: "custom" }]));
+      return reviewed(document([{ ...para("a", ""), runs: all.map((fieldId) => ({ text: "1", style: { ...style, fieldId } as typeof style })) }], { fields }));
+    };
+    const many = (more: string) => document(Array.from({ length: n }, (_, i) => para(`p${i}`, `word${i} and ${i % 2 ? more : "some more"} ${i}`)));
+    const spread = reviewed(many("some more"), { threads: Array.from({ length: n }, (_, i) => talk(`t${i}`, at(`p${i}`, 1, 9), `c${i}`)) });
+    const words = (more: string) => document([para("a", Array.from({ length: n }, (_, i) => `word${i}${i % 2 ? more : ""}`).join(" "))]);
+    const text = textOfRuns((words("").blocks[0] as Paragraph).runs);
+    let from = 0;
+    const close = reviewed(words(""), { threads: text.split(" ").map((w, i) => {
+      const here = at("a", from, from + w.length);
+      from += w.length + 1;
+      return talk(`t${i}`, here, "same");
+    }) });
+    // Each took minutes when everything was held against everything.
+    const began = performance.now();
+    expect(Object.keys(read(field("AA"), field("BB")).doc.fields!)).toHaveLength(n);
+    for (const [now, file] of [[spread, many("any more")], [close, words("!")]] as const) {
+      const threads = commentsIn(read(now, reviewed(file)), now, []);
+      expect(threads.map((t) => t.anchor.start.blockId)).toEqual(now.review.threads.map((t) => t.anchor.start.blockId));
+    }
+    expect(performance.now() - began).toBeLessThan(20_000);
+  }, 200_000);
+
   it("says what the file says after any edits, with ids that are there once", () => {
     let seed = 7;
     const random = (n: number): number => (seed = (seed * 48271) % 2147483647) % n;
@@ -192,13 +295,23 @@ describe("a file in the place of a document", () => {
         else if (b?.kind === "table") b.rows.splice(random(b.rows.length), random(2), { cells: [{ id: `c${n++}`, blocks: [para(`p${n++}`, line())] }, { id: `c${n++}`, blocks: [para(`p${n++}`, line())] }] });
       }
       const file = reviewed({ ...now.doc, blocks });
-      const later = read(now, file, random(4) === 0 ? undefined : asFile(now));
+      const later = read(now, file);
       expect(texts(later.doc)).toEqual(texts(file.doc));
       expect(new Set(all(later.doc)).size).toBe(all(later.doc).length);
       const lengths = new Map([...blocksIn(later.doc)].map((b) => [b.id, b.kind === "paragraph" ? textOfRuns(b.runs).length : 0]));
       const threads = commentsIn(later, now, []);
       expect(threads).toHaveLength(now.review.threads.length);
       for (const { anchor } of threads) for (const p of [anchor.start, anchor.end]) expect(p.offset).toBeLessThanOrEqual(lengths.get(p.blockId) ?? -1);
+      // What is typed meanwhile is there afterwards, wherever it was typed, and everything else as in the file.
+      const paras = [...blocksIn(now.doc)].filter((b) => b.kind === "paragraph");
+      const ops = Array.from({ length: Math.min(3, paras.length) }, (_, i): Op => ({ type: "insertText", at: { blockId: paras[random(paras.length)]!.id, offset: 0 }, text: `<${i}>` }));
+      const next = meanwhile(now, file, ops);
+      const said = texts(next.doc).join("\n");
+      for (let i = 0; i < ops.length; i++) expect(said.split(`<${i}>`)).toHaveLength(2);
+      expect(new Set(all(next.doc)).size).toBe(all(next.doc).length);
+      const stayed = new Set(all(later.doc));
+      expect(texts({ ...next.doc, blocks: next.doc.blocks.filter((b) => stayed.has(b.id)) }).join("\n").replace(/<\d>/g, "").length).toBeGreaterThanOrEqual(texts(later.doc).join("\n").length);
+      expect(next.review.threads).toHaveLength(threads.length);
     }
   });
 });

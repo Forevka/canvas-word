@@ -1,10 +1,10 @@
 // The comments and suggestions of a document that a file takes the place of.
 
-import type { Document, Paragraph } from "../model/document";
-import type { Op } from "../model/ops";
+import type { Block, CharStyle, Document, Paragraph, ParaStyle } from "../model/document";
+import type { MapPosition, Op } from "../model/ops";
 import { textOfRuns } from "../model/text";
 import { userDisplayName } from "../change";
-import { stretchesIn } from "../kept";
+import { stretchesIn, type Stretch } from "../kept";
 import { applyEdit } from "../replay";
 import type { Comment, CommentThread, ReviewLayer, Suggestion } from "../review/model";
 import { mapThread } from "../review/places";
@@ -28,7 +28,10 @@ function recognized<T extends object, K extends object>(read: readonly T[], know
       const by = new Map<string, X[]>();
       for (const x of all) {
         const k = of(x);
-        if (k !== undefined) by.set(k, [...(by.get(k) ?? []), x]);
+        if (k === undefined) continue;
+        const same = by.get(k);
+        if (same) same.push(x);
+        else by.set(k, [x]);
       }
       return by;
     };
@@ -36,10 +39,7 @@ function recognized<T extends object, K extends object>(read: readonly T[], know
     for (const [k, all] of group(read.filter((x) => !found.has(x)), key.of)) {
       const there = free.get(k) ?? [];
       if (key.single && (all.length !== 1 || there.length !== 1)) continue;
-      for (const x of all) {
-        const y = there.shift();
-        if (y) found.set(x, y), taken.add(y);
-      }
+      all.slice(0, there.length).forEach((x, i) => (found.set(x, there[i]!), taken.add(there[i]!)));
     }
   }
   return found;
@@ -68,21 +68,22 @@ function knownSuggestions(read: Read, now: Read): Map<Suggestion, Suggestion> {
 /** Those of the file. One that the document has too stays as it is there, or is the same one with
  *  what the file says of it. One that got lost on the way to the file stays with its text. `isNew`: ids that
  *  aren't from the document. */
-export function suggestionsAfter(now: Read, own: Read | undefined, file: Read, doc: Document, isNew: (id: string) => boolean): Suggestion[] {
+export function suggestionsAfter(now: Read, own: Read, file: Read, doc: Document, isNew: (id: string) => boolean): Suggestion[] {
   const known = knownSuggestions(file, now);
-  const back = own ? new Map([...knownSuggestions(own, now)].map(([s, mine]) => [mine, s])) : new Map<Suggestion, Suggestion>();
+  const back = new Map([...knownSuggestions(own, now)].map(([s, mine]) => [mine, s]));
   const groups = new Map([...known].flatMap(([s, mine]) => (s.groupId && mine.groupId ? [[s.groupId, mine.groupId]] : [])));
   const [was, is] = [textsOf(now.doc), textsOf(doc)];
   const untouched = (s: Suggestion): boolean => !s.structural && rangesOf(s).every((r) => [r.start, r.end].every(({ blockId }) => was.has(blockId) && was.get(blockId) === is.get(blockId)));
   // Of what a suggestion would put in, only the document can tell the ids.
   const said = ({ id: _, groupId: __, ...s }: Suggestion): string => JSON.stringify({ ...s, createdAt: minute(s.createdAt) }, (_key, v: unknown) => (typeof v === "string" && isNew(v) ? "" : v));
-  const lost = own ? now.review.suggestions.filter((s) => !back.has(s) && untouched(s)) : [];
+  const lost = now.review.suggestions.filter((s) => !back.has(s) && untouched(s));
   const unchanged = (s: Suggestion): Suggestion | undefined => {
     const mine = known.get(s);
     const read = mine && back.get(mine);
     return mine && read && said(read) === said(s) && (same(read.anchor, mine.anchor) || untouched(mine)) ? mine : undefined;
   };
-  const theirs = file.review.suggestions.filter((s) => !lost.includes(known.get(s)!));
+  const isLost = new Set(lost);
+  const theirs = file.review.suggestions.filter((s) => !isLost.has(known.get(s)!));
   const changed = new Map(suggestionsIn(file.doc, doc, theirs.filter((s) => !unchanged(s))).map((s) => [s.id, s]));
   return [
     ...lost,
@@ -97,9 +98,13 @@ export function suggestionsAfter(now: Read, own: Read | undefined, file: Read, d
 
 /** Suggestions about the text of `before` where that is in `after`, without those whose text isn't. */
 export function suggestionsIn(before: Document, after: Document, suggestions: readonly Suggestion[]): Suggestion[] {
-  const about = suggestions.map((s) => (s.kind === "structural" ? [] : rangesOf(s)));
+  const about = suggestions.map((s) => (s.kind === "structural" ? [s.anchor] : rangesOf(s)));
   const placed = threadsIn(before, after, about.flat().map((anchor): CommentThread => ({ id: "", anchor, status: "open", comments: [] }))).map((t) => t.anchor);
-  return suggestions.map((s, i) => (about[i]!.length > 0 ? withRanges(s, placed.splice(0, about[i]!.length)) : s)).filter((s) => s.kind === "structural" || !isCollapsedAnchor(s.anchor));
+  let from = 0;
+  return suggestions.map((s, i) => {
+    const ranges = placed.slice(from, (from += about[i]!.length));
+    return s.kind === "structural" ? { ...s, anchor: ranges[0]! } : withRanges(s, ranges);
+  }).filter((s) => s.kind === "structural" || !isCollapsedAnchor(s.anchor));
 }
 
 // ---- comments -------------------------------------------------------------------------------
@@ -117,9 +122,9 @@ const commentKeys = [
 ];
 const commentsOf = (threads: readonly CommentThread[]): Comment[] => threads.flatMap((t) => t.comments);
 
-export function readThreads(own: ReviewLayer | undefined, file: ReviewLayer): ReadThread[] {
-  const known = recognized(commentsOf(file.threads), commentsOf(own?.threads ?? []), ...commentKeys);
-  const places = new Map(own?.threads.map((t) => [t.comments[0], t.anchor]));
+export function readThreads(own: ReviewLayer, file: ReviewLayer): ReadThread[] {
+  const known = recognized(commentsOf(file.threads), commentsOf(own.threads), ...commentKeys);
+  const places = new Map(own.threads.map((t) => [t.comments[0], t.anchor]));
   return file.threads.map((thread) => {
     const was = places.get(known.get(thread.comments[0]!));
     return { thread, moved: was !== undefined && !same(was, thread.anchor) };
@@ -132,6 +137,7 @@ export function withRead(threads: readonly CommentThread[], read: readonly ReadT
   const homes = new Map(threads.flatMap((t) => t.comments.map((c) => [c, t] as const)));
   const known = recognized(commentsOf(read.map((r) => r.thread)), [...homes.keys(), ...gone], ...commentKeys);
   const out = new Map(threads.map((t) => [t.id, t]));
+  const replies = new Map<string, Comment[]>();
   for (const { thread, moved } of read) {
     const added = thread.comments.filter((c) => !known.has(c));
     const home = thread.comments.map((c) => homes.get(known.get(c)!)).find((t) => t !== undefined);
@@ -139,49 +145,116 @@ export function withRead(threads: readonly CommentThread[], read: readonly ReadT
       if (added.length > 0) out.set(thread.id, { ...thread, comments: added });
       continue;
     }
-    const { lost, ...now } = out.get(home.id)!;
-    const [first, ...replies] = [...now.comments, ...added];
-    out.set(home.id, {
-      ...now, ...(moved ? { anchor: thread.anchor } : lost ? { lost } : {}),
-      comments: added.length > 0 ? [first!, ...replies.sort((a, b) => a.createdAt - b.createdAt)] : now.comments,
-    });
+    if (moved) {
+      const { lost: _, ...now } = out.get(home.id)!;
+      out.set(home.id, { ...now, anchor: thread.anchor });
+    }
+    const all = replies.get(home.id) ?? [];
+    for (const c of added) all.push(c);
+    if (all.length > 0) replies.set(home.id, all);
+  }
+  for (const [id, added] of replies) {
+    const now = out.get(id)!;
+    const [first, ...others] = [...now.comments, ...added];
+    out.set(id, { ...now, comments: [first!, ...others.sort((a, b) => a.createdAt - b.createdAt)] });
   }
   return [...out.values()];
 }
 
 /** The threads of `before` in `after`, which has its paragraphs by the same ids. Where the words are gone,
- *  they are where an edit that took those away would have left them, and know what they were about. */
+ *  they are where an edit that took those away would have left them, and know what they were about.
+ *  Only what a comment is at is looked at, once: a file can have thousands of them. */
 export function threadsIn(before: Document, after: Document, threads: readonly CommentThread[]): CommentThread[] {
-  const wanted = new Set(threads.flatMap(({ anchor }) => [anchor.start.blockId, anchor.end.blockId]));
-  if (wanted.size === 0) return [...threads];
-  const now = new Map([...blocksIn(after)].map((b) => [b.id, b.kind === "paragraph" ? textOfRuns(b.runs) : ""]));
-  const flat = [...blocksIn(before)].filter((b) => now.has(b.id) || wanted.has(b.id)).map((b): Paragraph => ({
-    kind: "paragraph", id: b.id, revision: 0, runs: b.kind === "paragraph" ? b.runs : [], style: {} as Paragraph["style"],
-  }));
-  if (!flat.some((p) => now.has(p.id)) && now.size > 0) flat.push({ kind: "paragraph", id: [...now.keys()][0]!, revision: 0, runs: [], style: {} as Paragraph["style"] });
-  let [doc, out] = [{ ...before, blocks: flat } as Document, [...threads]];
-  const edit = (op: Op): void => {
-    const done = applyEdit(doc, op);
-    doc = done.doc;
-    out = out.map((t) => mapThread(t, done.mapPosition));
-  };
+  const out = [...threads];
+  /** The comments that begin or end in a paragraph. */
+  const at = new Map<string, number[]>();
+  threads.forEach(({ anchor }, i) => {
+    for (const id of new Set([anchor.start.blockId, anchor.end.blockId])) {
+      const all = at.get(id);
+      if (all) all.push(i);
+      else at.set(id, [i]);
+    }
+  });
+  if (at.size === 0) return out;
+  const said = (b: Block): string => (b.kind === "paragraph" ? textOfRuns(b.runs) : "");
+  const now = new Map([...blocksIn(after)].map((b) => [b.id, said(b)]));
   const left = { cells: 20_000_000 };
-  for (const p of flat) {
-    if (!wanted.has(p.id)) continue;
-    const [was, is] = [textOfRuns(p.runs), now.get(p.id)];
-    if (is === undefined) {
-      edit({ type: "removeBlock", blockId: p.id });
-      continue;
-    }
-    if (is === was) continue;
-    // From the end, so that offsets further up stay what they are.
-    let [wasTo, isTo] = [was.length, is.length];
-    for (const s of [...stretchesIn(was, is, left).reverse(), { was: 0, is: 0, length: 0 }]) {
-      const [from, at] = [s.was + s.length, s.is + s.length];
-      if (from < wasTo) edit({ type: "deleteRange", blockId: p.id, start: from, end: wasTo });
-      if (at < isTo) edit({ type: "insertText", at: { blockId: p.id, offset: from }, text: is.slice(at, isTo) });
-      [wasTo, isTo] = [s.was, s.is];
-    }
+  const gone: { id: string; text: string; next?: string }[] = [];
+  let last: string | undefined;
+  let waiting = 0; // those of `gone` behind which nothing that stays has come yet
+  for (const b of blocksIn(before)) {
+    const [here, is] = [at.get(b.id), now.get(b.id)];
+    if (is !== undefined) {
+      last = b.id;
+      for (; waiting < gone.length; waiting++) gone[waiting]!.next = b.id;
+      if (here && is !== said(b)) followText(b.id, said(b), stretchesIn(said(b), is, left), is, here, out);
+    } else if (here) gone.push({ id: b.id, text: said(b) });
+  }
+  const other = last ?? now.keys().next().value;
+  for (const { id, text, next = other } of gone) {
+    const { mapPosition } = applyEdit(only([id, text], ...(next === undefined ? [] : [[next, ""] as const])), { type: "removeBlock", blockId: id });
+    for (const i of at.get(id)!) out[i] = mapThread(out[i]!, mapPosition);
   }
   return out;
+}
+
+/** A document of nothing but these paragraphs. */
+const only = (...paragraphs: (readonly [id: string, text: string])[]): Document => ({
+  section: {},
+  blocks: paragraphs.map(([id, text]): Paragraph => ({ kind: "paragraph", id, revision: 0, runs: [{ text, style: {} as CharStyle }], style: {} as ParaStyle })),
+}) as Document;
+
+/** Takes the comments `here` through what makes the paragraph's text `was` into `is`. Each end of one is touched by one
+ *  of those changes at most. By the others it is only moved. */
+function followText(id: string, was: string, stretches: readonly Stretch[], is: string, here: readonly number[], out: CommentThread[]): void {
+  /** What is new between two stretches that stay, and by how much all changes up to it make the text longer. */
+  const changes: { from: number; to: number; text: string; longer: number }[] = [];
+  let [from, at] = [0, 0];
+  for (const s of [...stretches, { was: was.length, is: is.length, length: 0 }]) {
+    if (s.was > from || s.is > at) changes.push({ from, to: s.was, text: is.slice(at, s.is), longer: (changes.at(-1)?.longer ?? 0) + (s.is - at) - (s.was - from) });
+    [from, at] = [s.was + s.length, s.is + s.length];
+  }
+  /** How many changes end before this place. */
+  const before = (offset: number): number => {
+    let [low, high] = [0, changes.length];
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (changes[middle]!.to < offset) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  };
+  const longer = (n: number): number => changes[n - 1]?.longer ?? 0;
+  const known = new Map<number, MapPosition[]>();
+  const through = (n: number): MapPosition[] => {
+    let mappers = known.get(n);
+    if (!mappers) {
+      const { from: start, to: end, text } = changes[n]!;
+      const ops: Op[] = [
+        ...(start < end ? [{ type: "deleteRange", blockId: id, start, end } as const] : []),
+        ...(text !== "" ? [{ type: "insertText", at: { blockId: id, offset: start }, text } as const] : []),
+      ];
+      let doc = only([id, was]);
+      mappers = ops.map((op) => {
+        const done = applyEdit(doc, op);
+        doc = done.doc;
+        return done.mapPosition;
+      });
+      known.set(n, mappers);
+    }
+    return mappers;
+  };
+  for (const i of here) {
+    let thread = out[i]!;
+    const ends = (["start", "end"] as const).filter((side) => thread.anchor[side].blockId === id).map((side) => ({ side, n: before(thread.anchor[side].offset), offset: thread.anchor[side].offset }));
+    const touched = [...new Set(ends.filter(({ n, offset }) => n < changes.length && changes[n]!.from <= offset).map(({ n }) => n))].sort((a, b) => b - a);
+    for (const n of touched) for (const mapPosition of through(n)) thread = mapThread(thread, mapPosition);
+    const anchor = { ...thread.anchor };
+    for (const { side, n } of ends) {
+      const counted = touched.filter((k) => k < n).reduce((sum, k) => sum + longer(k + 1) - longer(k), 0);
+      const by = longer(n) - counted;
+      if (by !== 0) anchor[side] = { ...anchor[side], offset: anchor[side].offset + by };
+    }
+    out[i] = same(anchor, thread.anchor) ? thread : { ...thread, anchor };
+  }
 }

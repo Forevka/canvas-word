@@ -7,6 +7,7 @@ import type { CharStyle, Document, Paragraph, Run } from "../model/document";
 import { normalizeRuns } from "../model/ops";
 import { textOfRuns } from "../model/text";
 import { blocksIn } from "./pair";
+import { withLost } from "./typed";
 
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -151,7 +152,7 @@ class Merging {
       const [mine, theirs] = [n.get(key) ?? this.nodes.now.get(key), o.get(key) ?? this.nodes.own.get(key)];
       return mine === undefined || theirs === undefined ? x : this.merge(mine, theirs, x);
     });
-    return this.withLost(now, out);
+    return withLost(out, now, new Map(now.flatMap((x, i) => (this.isLost(x) ? [[i, [x]]] : []))), this.keyOf);
   }
 
   /** An empty paragraph that the file only has because we wrote one for what it can't hold. Word gives it an id
@@ -163,20 +164,10 @@ class Merging {
     return ours?.kind === "paragraph" && textOfRuns(ours.runs) === "" && textOfRuns(theirs.runs) === "" && same(look(ours), look(theirs));
   }
 
-  /** Objects of the host's own that no Word file can hold, and pictures that aren't there, go behind what they
-   *  were behind, or before what they were before, if that is there. */
-  private withLost(now: readonly unknown[], items: unknown[]): unknown[] {
-    const isLost = (x: unknown): boolean => isObject(x) && (x.kind === "custom" || x.kind === "image") && !this.nodes.own.has(x.id as string) && !this.nodes.file.has(x.id as string);
-    now.forEach((x, i) => {
-      if (!isLost(x)) return;
-      const at = (k: number): number => (k in now ? items.findIndex((y) => this.keyOf(y) === this.keyOf(now[k])) : -1);
-      let next = i + 1;
-      while (next in now && isLost(now[next])) next++;
-      const [behind, before] = [at(i - 1), at(next)];
-      if (behind >= 0) items.splice(behind + 1, 0, x);
-      else if (before >= 0) items.splice(before, 0, x);
-    });
-    return items;
+  /** Objects of the host's own that no Word file can hold, and pictures that aren't there, stay beside what they
+   *  were beside, as far as that is there. */
+  private isLost(x: unknown): boolean {
+    return isObject(x) && (x.kind === "custom" || x.kind === "image") && !this.nodes.own.has(x.id as string) && !this.nodes.file.has(x.id as string);
   }
 
   private styles(doc: Document): void {

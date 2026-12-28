@@ -184,15 +184,19 @@ class Pairing {
 
   /** Fields and content controls in the order they come in, each with the next of its kind. */
   private inOrder(space: "fields" | "sdts", as: readonly string[], bs: readonly string[], kindsOf: (id: string, doc: Document) => string[]): void {
-    const rest = as.filter((id) => !this.taken[space].has(id));
-    const left = bs.filter((id) => !this.ids[space].has(id));
+    if (as.length === 0 || bs.length === 0) return;
+    const kinds = (ids: readonly string[], doc: Document) => ids.map((id) => ({ id, kinds: kindsOf(id, doc) }));
+    const [mine, theirs] = [kinds(as, this.was), kinds(bs, this.file)];
     for (const k of [0, 1]) {
-      for (const b of left) {
-        if (this.ids[space].has(b)) continue;
-        const kind = kindsOf(b, this.file)[k];
-        const i = rest.findIndex((a) => kindsOf(a, this.was)[k] === kind);
-        if (i >= 0) this.pair(space, b, rest.splice(i, 1)[0]);
+      const free = new Map<string, string[]>();
+      for (const a of mine) {
+        if (this.taken[space].has(a.id)) continue;
+        const all = free.get(a.kinds[k]!);
+        if (all) all.push(a.id);
+        else free.set(a.kinds[k]!, [a.id]);
       }
+      for (const all of free.values()) all.reverse(); // the first one is taken from the end
+      for (const b of theirs) if (!this.ids[space].has(b.id)) this.pair(space, b.id, free.get(b.kinds[k]!)?.pop());
     }
   }
   private fields(as: readonly string[], bs: readonly string[]): void {

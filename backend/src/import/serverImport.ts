@@ -10,18 +10,18 @@
 
 import { randomUUID } from "node:crypto";
 import {
-  deserializeDocument, emptyReview, forEachImage, forEachReviewImage, laterVersion, mediaIdForBytes, serializeDocument, soundDocument,
+  deserializeDocument, emptyReview, forEachImage, forEachReviewImage, mediaIdForBytes, serializeDocument, soundDocument,
   type Document, type ImageSource, type LaterVersion, type ReviewLayer, type UserInfo,
 } from "@cw/shared";
 import type { Principal } from "../auth/access";
 import { mediaIdsIn } from "../auth/authorship";
 import { writeDoc } from "../export/serverExport";
 import { cleanTitle } from "../http/headers";
-import { FileRefusedError, files } from "../isolate/pool";
+import { FileRefusedError, files, JobError, JobRefused } from "../isolate/pool";
 import type { Documents } from "../realtime/documents";
 import { logged, type Report } from "../report";
 import type { ChangeStore } from "../store/ChangeStore";
-import { inTurns } from "../store/turns";
+import { BusyError } from "../store/refused";
 
 export interface UploadResult {
   docId: string;
@@ -123,22 +123,25 @@ export async function replaceWithDocx(store: ChangeStore, documents: Documents, 
     // The file has the changes as made, so it is held against the document with them made.
     const now = tracked === "keep" ? was : await files.bake(was.doc, was.review, "accept");
     const own = await asFile(now);
-    const later = await inTurns(laterVersion(now, file, own, randomUUID()));
+    const later = await files.later(now, file, own, randomUUID());
     const used = new Set(mediaIdsIn([later.doc, later.suggestions]));
-    const added = new Map([...file.media].filter(([hash]) => used.has(hash) && !own?.media.has(hash)));
+    const added = new Map([...file.media].filter(([hash]) => used.has(hash) && !own.media.has(hash)));
     await storeImages(store, added, onStored);
     await store.linkMedia(docId, [...added.keys()]);
     return { ...later, same: later.same && now.review.suggestions.length === was.review.suggestions.length };
   };
-  /** What the document reads back as from a file: what is missing then isn't missing because somebody deleted it. */
-  const asFile = async (now: { doc: Document; review: ReviewLayer }): Promise<ReadFile | undefined> => {
+  /** What the document reads back as from a file: what is missing then isn't missing because somebody deleted it.
+   *  Without that, all that a file can't hold would be lost, so then nothing is replaced. */
+  const asFile = async (now: { doc: Document; review: ReviewLayer }): Promise<ReadFile> => {
     try {
       const copy = { doc: deserializeDocument(serializeDocument(now.doc)), review: structuredClone(now.review) };
       return await readDocx((await writeDoc(docId, copy, "docx", store, "keep", fetcher)).bytes, tracked);
     } catch (e) {
       if (e instanceof FileRefusedError && e.statusCode === 503) throw e; // busy
       report("could not tell what a Word file leaves out of a document", e);
-      return undefined;
+      // Only what a worker itself says of the document would be the same another time.
+      if (e instanceof JobError || e instanceof JobRefused) throw new FileRefusedError("this document can't be written as a Word file, so there is no telling what was changed in this one; nothing was replaced");
+      throw new BusyError("could not hold the file against the document, try again in a minute; nothing was replaced", { cause: e });
     }
   };
   const done = await documents.replace(docId, p, read, ifVersion);

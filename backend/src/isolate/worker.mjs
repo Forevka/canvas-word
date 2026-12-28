@@ -28,6 +28,7 @@ const jobs = {
     const said = documentText(doc, review, tracked);
     return said.text.length > MAX_TEXT ? refuse(422, "this document has too much text") : said;
   },
+  later: async ({ now, file, own, siteId }) => (await import("./later.js")).laterVersion(now, file, own, siteId),
 };
 
 process.on("message", async ({ kind, input }) => {
