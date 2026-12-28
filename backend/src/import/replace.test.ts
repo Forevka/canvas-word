@@ -14,6 +14,7 @@ import { newApiToken } from "../auth/apiToken";
 import { signDocToken, tokenAuthorizer } from "../auth/docToken";
 import { createPool } from "../db";
 import type { ServerEvent } from "../events";
+import { exportDoc } from "../export/serverExport";
 import { FileRefusedError, files, JobError } from "../isolate/pool";
 import { PgChangeStore, type ChangeStore } from "../store/ChangeStore";
 import { checkpoint, loadWithReview } from "../store/history";
@@ -239,6 +240,29 @@ describe.each(kinds)("a Word file in the place of a document, with %s", (_name, 
     const again = await s.exported();
     expect(again.tag).not.toBe(tag);
     expect(await s.replace(docx, `?ifTag=${tag}`)).toMatchObject({ status: 409, body: { version: 0, tag: again.tag } });
+  });
+
+  it.runIf(enabled)("never exports with the tag of a document that is made again meanwhile", async () => {
+    const { store, docId } = await setup(three());
+    const asked = new Set<string>();
+    /** Makes it again between the two things that an export asks for, whichever comes first. */
+    const between = <K extends "getBrief" | "getReviewSnapshot">(name: K): void => {
+      const ask = store[name].bind(store) as (...args: unknown[]) => Promise<unknown>;
+      store[name] = (async (...args: unknown[]) => {
+        if (asked.size === 1 && !asked.has(name)) {
+          asked.add(name);
+          await store.deleteDocument(docId);
+          await store.createDocument(serializeDocument(three()), { docId });
+        }
+        asked.add(name);
+        return ask(...args);
+      }) as ChangeStore[K];
+    };
+    between("getBrief");
+    between("getReviewSnapshot");
+    const { tag } = (await exportDoc(docId, "docx", store, "keep"))!;
+    expect(asked.size).toBe(2);
+    expect((await exportDoc(docId, "docx", store, "keep"))!.tag).not.toBe(tag);
   });
 
   it.runIf(enabled)("answers with the tag of what was stored, for the next form of the file", async () => {

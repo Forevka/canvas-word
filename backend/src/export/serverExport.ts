@@ -36,9 +36,10 @@ export async function exportDoc(
   /** What whoever asks may not have (see Principal). */
   without: { history?: false; comments?: false } = {},
 ): Promise<ExportedDoc | null> {
-  const stored = await loadWithReview(store, docId);
-  const brief = stored && (await store.getBrief(docId));
-  if (!brief) return null;
+  // This first: if the document is deleted and made again in between, the tag must not be that of the new one.
+  const brief = await store.getBrief(docId);
+  const stored = brief && (await loadWithReview(store, docId));
+  if (!stored) return null;
   const about = { version: stored.version, tag: documentTag(docId, brief.created, stored) };
   const now = { doc: soundDocument(stored.doc), review: soundReview(stored.review) };
   if (without.comments === false) now.review = { ...now.review, threads: [] };
