@@ -237,6 +237,8 @@ try {
     await until("both in both", async () => {
       const [a, c] = await Promise.all([header(ada), header(cy)]);
       return a.join() === c.join() && [...a].sort().join() === "ADAHEAD,CYHEAD";
+    }).catch(async (e: Error) => {
+      throw new Error(`${e.message}; headers ${JSON.stringify([await header(ada), await header(cy)])}, texts ${JSON.stringify([await text(ada), await text(cy)])}`);
     });
     for (const p of [ada, cy]) await p.keyboard.press("Escape");
   });
