@@ -102,7 +102,7 @@ return new JwtSecurityTokenHandler().WriteToken(token);
 |---|---|---|---|
 | See the document, comments, history; export | ✓ | ✓ | ✓ |
 | Comment, resolve threads; edit and delete own comments | | ✓ | ✓ |
-| Edit; suggest, accept and reject; add images; name and restore versions | | | ✓ |
+| Edit; suggest, accept and reject; add images; name and restore versions; put a Word file in its place | | | ✓ |
 | Delete anybody's comments and threads (never reword them) | | | ✓ |
 
 The server enforces these for every request and socket message, and takes the author

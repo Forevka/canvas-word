@@ -66,7 +66,7 @@ plugins in the `configure` option; hooks added there also run for the server's r
 | `recheckMs` | A minute: an open connection's credential goes through `authorize` and `restrict` again, so that revoking it reaches whoever is connected. 0 turns it off, for tokens that work only once |
 | `minProtocol` | 1: editors of every version may connect. Raise it when all of yours are updated ([DEPLOY.md](../docs/DEPLOY.md#closing-tabs-with-an-old-editor)) |
 | `rooms` | How instances find each other: `new RedisRooms(url)` to run more than one |
-| `onEvent` | Nothing: it tells you about sessions, documents, exports and images |
+| `onEvent` | Nothing: it tells you about sessions, documents, Word files put in their place, exports and images |
 | `onError` | Nothing: it tells you what failed on the server's side, for error tracking |
 | `fetch` | How webhooks and fonts are fetched. Pass `publicFetch` if strangers choose the URLs |
 | `admin`, `linkSecret`, `publicUrl`, `cors`, `docs`, `trustProxy`, `sessionEndMs`, `suggestionQuietMs` | The settings of the same meaning in env.example |
@@ -100,6 +100,34 @@ images, but no history. Everything in the body is optional:
 `tracked` says what becomes of suggestions: `keep` (default), `accept` or `reject`. Comments stay
 behind unless you ask for them. The images stay when the original is deleted. In your own code,
 `copyDocument(store, id, options)` does the same.
+
+## Keep a document in step with a Word file
+
+If the file is stored somewhere else and was changed there, put it in the place of the document. People
+can have it open meanwhile:
+
+```bash
+curl -D - -o report.docx -H "X-API-Key: cwk_…" "http://localhost:8787/docs/$ID/export.docx?tracked=keep"
+# x-document-version: 41
+curl -X POST -H "X-API-Key: cwk_…" --data-binary @report.docx \
+  -H "Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document" \
+  "http://localhost:8787/docs/$ID/replace?ifVersion=41"
+# {"docId":"…","version":42,"changed":true,"before":"…","warnings":[]}
+```
+
+- **What was written here since the file was saved** isn't in the file, so it goes. With `ifVersion` the answer
+  is 409 instead, with the `version` that the document is at. What people write while the file is being
+  read is kept.
+- **Undo**: `before` is the id of a named version of what there was. Restore it with
+  `POST /docs/:id/versions/<version - 1>/restore?named=<before>`.
+- **Nothing new in the file**: `changed` is false, there is no `before`, and the version stays.
+- **Paragraphs, tables and cells** that are the same as before, or a later form of it, stay the same ones.
+- **Comments** stay, with their text and status as they are here. New ones and new replies are added. Those
+  deleted here don't come back, and those deleted in Word stay. If the words of a comment are gone, it is where they were.
+- **Suggestions** become those of the file. An export without `tracked=keep` has none, so they go.
+- **What a Word file can't hold**, such as blocks of your own, stays where it was.
+
+In code it is `replaceWithDocx`, and `onEvent` gets `document.replaced`.
 
 ## Ask about documents
 

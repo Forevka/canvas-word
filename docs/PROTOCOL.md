@@ -110,6 +110,10 @@ before version 2 doesn't, so let people reload it after the update.)
 If others keep storing something in the document, or finding out where comments were at a version
 from very long ago takes more than a minute, the restore is answered with 503 and changes nothing.
 
+`POST /docs/:id/replace` puts a Word file in the place of the document, and everybody gets the same as for
+a restore: one `setDocument` by the site `server` with `replaced` and `kept`, and what makes the suggestions
+those of the file and adds its comments.
+
 ## Opening a document
 
 1. `GET /docs/:id/document` returns `{ doc, version, role, cursor }`, and `history: false` or

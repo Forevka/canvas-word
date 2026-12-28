@@ -1,6 +1,6 @@
 {
   "name": "@forevka/wordcanvas-server",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "description": "Collaboration server for @forevka/wordcanvas: live editing, comments, version history, DOCX/PDF import and export. Run it as it is, or mount it in your own Node app.",
   "license": "MIT",
