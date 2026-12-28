@@ -78,12 +78,11 @@ function knownSuggestions(read: Read, now: Read): Map<Suggestion, Suggestion> {
   const [a, b] = [textsOf(read.doc), textsOf(now.doc)];
   const what = (s: Suggestion): string => `${s.kind} ${s.structural?.op.type ?? ""}`;
   const kind = (s: Suggestion): string => `${what(s)} ${signed(s)}`;
-  const anytime = (texts: ReadonlyMap<string, string>, s: Suggestion): string => `${what(s)} ${nameOf(s)} ${textIn(texts, s)}`;
+  const anytime = (texts: ReadonlyMap<string, string>, s: Suggestion): string => `${what(s)} ${nameOf(s)} ${textIn(texts, s)} ${JSON.stringify(s.anchor)}`;
   return recognized(read.review.suggestions, now.review.suggestions,
     { of: (s) => `${kind(s)} ${JSON.stringify(s.anchor)}`, for: (s) => `${kind(s)} ${JSON.stringify(s.anchor)}` },
     { of: (s) => `${kind(s)} ${textIn(a, s)}`, for: (s) => `${kind(s)} ${textIn(b, s)}` },
     { of: kind, for: kind, single: true },
-    { of: (s) => `${anytime(a, s)} ${JSON.stringify(s.anchor)}`, for: (s) => `${anytime(b, s)} ${JSON.stringify(s.anchor)}`, zone: true },
     { of: (s) => anytime(a, s), for: (s) => anytime(b, s), zone: true });
 }
 
@@ -142,8 +141,9 @@ export interface ReadThread {
 function knownComments(read: readonly CommentThread[], known: readonly CommentThread[], gone: readonly Comment[] = []): Map<Comment, Comment> {
   const place = new Map([...read, ...known].flatMap(({ anchor: { start, end }, comments }) => comments.map((c) => [c, { paragraph: start.blockId, exact: JSON.stringify([start.blockId, start.offset, end.blockId, end.offset]) }] as const)));
   const text = (c: Comment): string => `${signed(c)} ${words(c.body)}`;
-  /** Not for one of `gone`: what somebody wrote anew would be lost if it was taken for that. */
-  const anytime = (c: Comment): string | undefined => (place.has(c) ? `${nameOf(c)} ${words(c.body)}` : undefined);
+  /** Only for one at the same place, so not for `gone`: what somebody wrote anew would be lost if it was taken for
+   *  another. To have one twice is better. */
+  const anytime = (c: Comment): string => `${nameOf(c)} ${words(c.body)}`;
   /** For one whose text was changed, here or there. */
   const by = (c: Comment): string | undefined => (c.createdAt > 0 ? signed(c) : undefined);
   const key = (what: (c: Comment) => string | undefined, where?: "exact" | "paragraph") => {
@@ -155,7 +155,7 @@ function knownComments(read: readonly CommentThread[], known: readonly CommentTh
   };
   return recognized(commentsOf(read), [...commentsOf(known), ...gone],
     key(text, "exact"), key(text, "paragraph"), key(by, "exact"), key(text), key(by, "paragraph"), { ...key(by), single: true },
-    { ...key(anytime, "exact"), zone: true }, { ...key(anytime), zone: true });
+    { ...key(anytime, "exact"), zone: true });
 }
 const commentsOf = (threads: readonly CommentThread[]): Comment[] => threads.flatMap((t) => t.comments);
 

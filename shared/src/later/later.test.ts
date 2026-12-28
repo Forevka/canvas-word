@@ -205,11 +205,21 @@ describe("a file in the place of a document", () => {
       expect(comments).toHaveLength(4);
     }
     // Which of two it is nobody can tell, on either side.
-    const [one, two] = [talk("one", at("a", 0, 3), "Why?", t), talk("two", at("a", 4, 7), "Why?", t + hour)];
-    const other = talk("other", at("b", 0, 4), "Why?", t + 3 * hour);
+    const [one, two, other] = [talk("one", at("a", 0, 3), "Why?", t), talk("two", at("a", 0, 3), "Why?", t + hour), talk("other", at("a", 0, 3), "Why?", t + 3 * hour)];
     expect(after({ threads: [one, two] }, { threads: [other] }).comments).toHaveLength(3);
     expect(after({ threads: [other] }, { threads: [one, two] }).comments).toHaveLength(3);
-    expect(after({ threads: [one] }, { threads: [other] }).comments).toEqual([{ ...one, anchor: other.anchor }]);
+    expect(after({ threads: [one] }, { threads: [other] }).comments).toEqual([one]);
+    // At another place it is another one: written here since the file was saved, and in Word an hour later.
+    const why = (id: string, by: number) => ({ ...talk(id, at("a", 0, 3), "Why?", t + by).comments[0]!, id });
+    const [first, second] = [talk("first", at("a", 0, 3), "See this", t - hour), talk("second", at("b", 0, 2), "And this", t - hour)];
+    const places = (threads: CommentThread[]) => threads.map((x) => [x.anchor.start.blockId, x.anchor.start.offset, ...x.comments.map((c) => textOfRuns(c.body))]);
+    expect(places(after({ threads: [one] }, { threads: [talk("new", at("b", 0, 2), "Why?", t + hour)] }).comments)).toEqual([["a", 0, "Why?"], ["b", 0, "Why?"]]);
+    expect(places(after({ threads: [one] }, { threads: [talk("new", at("a", 4, 7), "Why?", t + hour)] }).comments)).toEqual([["a", 0, "Why?"], ["a", 4, "Why?"]]);
+    const answered = (x: CommentThread, by: number): CommentThread => ({ ...x, comments: [...x.comments, why(`${x.id}-2`, by)] });
+    expect(places(after({ threads: [answered(first, 0), second] }, { threads: [first, answered(second, hour)] }).comments)).toEqual([["a", 0, "See this", "Why?"], ["b", 0, "And this", "Why?"]]);
+    expect(places(after({ threads: [answered(first, 0), second] }, { threads: [answered(first, hour), second] }).comments)).toEqual([["a", 0, "See this", "Why?"], ["b", 0, "And this"]]);
+    const marked = after({ suggestions: [insert("s", 4, t)] }, { suggestions: [insert("new", 14, t + hour)] }).later.suggestions;
+    expect(marked.map((x) => [x.id === "s", x.anchor.start.offset, x.createdAt])).toEqual([[false, 14, t + hour]]);
   });
 
   it("keeps comments with their paragraphs when a long document was translated", () => {

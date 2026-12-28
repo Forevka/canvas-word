@@ -131,8 +131,9 @@ curl -X POST -H "X-API-Key: cwk_…" --data-binary @report.docx \
 - **Nothing new in the file**: `changed` is false, there is no `before`, and the version stays.
 - **Paragraphs, tables and cells** that are the same as before, or a later form of it, stay the same ones.
 - **Comments** stay, with their text and status as they are here. New ones and new replies are added. Those
-  deleted here don't come back, unless the file gives their time in another time zone than before: then they can't be
-  told from new ones. Those deleted in Word stay. If the words of a comment are gone, it is where they were.
+  deleted here don't come back, and those deleted in Word stay. If the words of a comment are gone, it is where they were.
+  If the file gives the time of a comment in another time zone than before, it is the same one only at the same place.
+  Otherwise it can be there twice, and one that was deleted here can come back: better than losing a new one.
 - **Suggestions** become those of the file. An export without `tracked=keep` has none, so they go.
 - **The authors** of comments and suggestions in a file are names that the file gives, not people that anybody has
   verified. Whoever can edit the file can put any name there.
