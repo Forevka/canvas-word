@@ -222,6 +222,23 @@ describe("a file in the place of a document", () => {
     expect(marked.map((x) => [x.id === "s", x.anchor.start.offset, x.createdAt])).toEqual([[false, 14, t + hour]]);
   });
 
+  it("doesn't take a comment without a time for one at another place", () => {
+    const doc = document(Array.from({ length: 5 }, (_, i) => para(`p${i + 1}`, `Paragraph number ${i + 1}`)));
+    const [ok, more] = [talk("ok", at("p1", 0, 9), "OK", 0), talk("new", at("p5", 0, 9), "OK", 0)];
+    const after = (here: CommentThread[], there: CommentThread[], gone: CommentThread[] = []) => {
+      const now = reviewed(doc, { threads: here });
+      return commentsIn(read(now, reviewed(doc, { threads: there })), now, gone.flatMap((t) => t.comments)).map((t) => [t.anchor.start.blockId, ...t.comments.map((c) => textOfRuns(c.body))]);
+    };
+    expect(after([], [more], [ok])).toEqual([["p5", "OK"]]);
+    expect(after([ok], [more])).toEqual([["p1", "OK"], ["p5", "OK"]]);
+    expect(after([ok], [ok])).toEqual([["p1", "OK"]]);
+    // A reply that is deleted from one thread in Word and written in another.
+    const [first, second] = [talk("first", at("p1", 0, 9), "See this", 0), talk("second", at("p3", 0, 9), "And this", 0)];
+    const done = (t: CommentThread): CommentThread => ({ ...t, comments: [...t.comments, { ...ok.comments[0]!, id: `${t.id}-2`, body: [{ text: "Done", style }] }] });
+    expect(after([done(first), second], [first, done(second)])).toEqual([["p1", "See this", "Done"], ["p3", "And this", "Done"]]);
+    expect(after([done(first), second], [done(first), second])).toEqual([["p1", "See this", "Done"], ["p3", "And this"]]);
+  });
+
   it("keeps comments with their paragraphs when a long document was translated", () => {
     const n = 500;
     const now = reviewed(document(Array.from({ length: n }, (_, i) => para(`p${i}`, `the number ${i} is here`))), { threads: Array.from({ length: n }, (_, i) => talk(`t${i}`, at(`p${i}`, 4, 10))) });

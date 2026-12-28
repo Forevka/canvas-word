@@ -144,7 +144,8 @@ function knownComments(read: readonly CommentThread[], known: readonly CommentTh
   /** Only for one at the same place, so not for `gone`: what somebody wrote anew would be lost if it was taken for
    *  another. To have one twice is better. */
   const anytime = (c: Comment): string => `${nameOf(c)} ${words(c.body)}`;
-  /** For one whose text was changed, here or there. */
+  /** For one whose text was changed, here or there. Without a time, a name alone says too little, and with the same
+   *  words it can still be another one, unless it is at the same place. */
   const by = (c: Comment): string | undefined => (c.createdAt > 0 ? signed(c) : undefined);
   const key = (what: (c: Comment) => string | undefined, where?: "exact" | "paragraph") => {
     const of = (c: Comment): string | undefined => {
@@ -154,7 +155,7 @@ function knownComments(read: readonly CommentThread[], known: readonly CommentTh
     return { of, for: of };
   };
   return recognized(commentsOf(read), [...commentsOf(known), ...gone],
-    key(text, "exact"), key(text, "paragraph"), key(by, "exact"), key(text), key(by, "paragraph"), { ...key(by), single: true },
+    key(text, "exact"), key(text, "paragraph"), key(by, "exact"), key((c) => by(c) && text(c)), key(by, "paragraph"), { ...key(by), single: true },
     { ...key(anytime, "exact"), zone: true });
 }
 const commentsOf = (threads: readonly CommentThread[]): Comment[] => threads.flatMap((t) => t.comments);
