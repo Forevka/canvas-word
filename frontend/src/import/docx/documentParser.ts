@@ -477,6 +477,8 @@ interface FieldState {
   resultFieldId?: string | undefined;
   /** The field that is open, if it is only kept (keptField). */
   kept?: FieldDef | undefined;
+  /** Its instruction has braces that aren't those of a field in it. */
+  braces?: boolean;
   /** The w:fldData of it and of those in its instruction. */
   data: string[];
   /** Where its result begins. */
@@ -519,7 +521,7 @@ const isForeign = (def: FieldDef): boolean => isCustomFieldInstruction(def.instr
  *  it would say the same for ever in the file that is saved. The list of a TOC and the text of a link
  *  aren't such fields, nor are those that have more to them than their instruction. What somebody
  *  locked in Word is to stay as it says, so it is text: Word would work out an open field. */
-function keptField(instr: string, begin: XmlNode | undefined, ctx: ParseCtx, data: readonly string[] = []): FieldDef | undefined {
+function keptField(instr: string, begin: XmlNode | undefined, ctx: ParseCtx, braces: boolean, data: readonly string[] = []): FieldDef | undefined {
   if (isCustomFieldInstruction(instr)) {
     // Its picture is all that a file of ours may have of it.
     if (/^(INCLUDEPICTURE|IMPORT)$/.test(parseFieldInstruction(instr).name) && actsOnOpening(instr)) {
@@ -534,6 +536,8 @@ function keptField(instr: string, begin: XmlNode | undefined, ctx: ParseCtx, dat
   if (!name || /^(TOC|FORM\w+)$/.test(name) || (name === "HYPERLINK" && (!ctx.fieldTokens || args.some((a) => /^\\l$/i.test(a))))) return undefined;
   const lock = begin && attr(begin, "w:fldLock");
   if (lock !== undefined && !isOff(lock)) return undefined;
+  // `MACROBUTTON None {Name}`: here braces mean a field in the instruction, and it would be saved as one.
+  if (braces) return undefined;
   if (!ctx.fieldTokens) return /^(?:PAGE)?REF$/.test(name) && TOC_MARK.test(args[0] ?? "") ? undefined : addField(instr, name, undefined, ctx);
   // The numbers of captions are those of the text. What has other fields in it isn't worked out.
   const spec = name === "SEQ" || instr.includes("{") ? undefined : parseFieldSpec(parseFieldInstruction(instr), FIELD_SPEC_STYLE);
@@ -555,24 +559,26 @@ function closeKept(def: FieldDef, out: IRInline[], start: number, props: IRRunPr
     const text = result.map((x) => (x.kind === "run" ? x.text : " ")).join("");
     const first = result.find((x) => x.kind === "run");
     out.splice(start, result.length, { ...(first ?? { kind: "run", props }), text: text || " ", fieldId: def.id });
-  } else if (result.some((x) => x.kind !== "run")) letGo(def, out, ctx);
+    // Partly in a content control, or around another field, it would be written twice.
+  } else if (result.some((x) => x.kind !== "run" || inWhich(x) !== inWhich(result[0]) || (x.fieldId ?? def.id) !== def.id)) letGo(def, out, ctx);
   // One with no result in hidden text shows nothing in Word and counts for nothing, not even in the index.
   else if (props.vanish && !def.spec && !result.some((x) => x.kind === "run" && x.text)) letGo(def, out, ctx);
   // A run with no text wouldn't stay: a hidden space holds the place of a result that is empty.
-  else if (!result.some((x) => x.kind === "run" && x.text)) out.push(def.spec ? { kind: "run", text: " ", props, fieldId: def.id } : placeholder(def, props));
-  else for (const x of result) x.fieldId ??= def.id;
+  else if (!result.some((x) => x.kind === "run" && x.text)) out.push({ ...(def.spec ? { kind: "run", text: " ", props, fieldId: def.id } : placeholder(def, props)), ...inControl(ctx) });
+  else for (const x of result) x.fieldId = def.id;
 }
 
 const placeholder = (def: FieldDef, props: IRRunProps): IRInline => ({ kind: "run", text: " ", props: { ...props, vanish: true }, fieldId: def.id });
 const isPlaceholder = (x: IRInline): boolean => x.kind === "run" && x.text === " " && x.props.vanish === true;
 
+const inWhich = (x: IRInline | undefined): string => (x?.kind === "run" ? (x.sdtPath ?? []).join() : "");
+
 /** Everything from `start` on is the result. If more than one paragraph comes of it, or it
  *  goes through content controls, the field is one of blocks. */
 function tagResult(def: FieldDef, out: IRInline[], start: number): void {
-  const control = (x: IRInline | undefined): string => (x?.kind === "run" ? (x.sdtPath ?? []).join() : "");
   for (const x of out.slice(start)) {
     x.fieldId = def.id;
-    if ((x.kind !== "run" && x.kind !== "mathInline" && x.kind !== "mathPara") || control(x) !== control(out[start])) def.kind = "custom";
+    if ((x.kind !== "run" && x.kind !== "mathInline" && x.kind !== "mathPara") || inWhich(x) !== inWhich(out[start])) def.kind = "custom";
   }
 }
 
@@ -748,7 +754,7 @@ function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: Fi
         }
         if (ctx.trackFields && ctx.fieldTrack.openToc === null && isToc(instr)) ctx.fieldTrack.markToc = { instruction: instr };
         const outer = field.resultFieldId;
-        const kept = !merge && !inline && field.depth === 0 ? keptField(instr, node, ctx) : undefined;
+        const kept = !merge && !inline && field.depth === 0 ? keptField(instr, node, ctx, /[{}]/.test(instr)) : undefined;
         if (merge ?? inline ?? kept) field.resultFieldId = merge ?? (inline ?? kept)!.id;
         const start = out.length;
         walkInlines(children(node), out, ctx, field); // cached result runs
@@ -936,6 +942,7 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
           // Within an instruction Word writes what a field there said last like this too.
           if (field.depth > 0 && (field.separated || !field.suppressResult)) {
             field.instr += textOf(node);
+            if (!field.separated && /[{}]/.test(textOf(node))) field.braces = true;
             // A TOC entry's HYPERLINK/PAGEREF target — remember it so the cached
             // result runs (label + page number) get tagged as in-document links,
             // even when nested (Word nests PAGEREF inside the entry's HYPERLINK).
@@ -1098,6 +1105,7 @@ function handleFldChar(
         field.suppressResult = false;
         field.pagerefAnchor = undefined;
         field.resultFieldId = undefined;
+        field.braces = false;
         field.data = [];
       }
       if (!field.separated) {
@@ -1148,7 +1156,7 @@ function handleFldChar(
       if (token) {
         out.push({ kind: "run", props: runProps, ...token });
         field.suppressResult = true; // the cached result would duplicate the token
-      } else field.resultFieldId = (field.kept = keptField(field.instr, field.forms.at(-1)?.begin, ctx, field.data))?.id;
+      } else field.resultFieldId = (field.kept = keptField(field.instr, field.forms.at(-1)?.begin, ctx, !!field.braces, field.data))?.id;
       break;
     }
     case "end":
@@ -1188,7 +1196,7 @@ function handleFldChar(
         if (!field.suppressResult) {
           const token = ctx.fieldTokens && !field.kept && !merge ? fieldToken(field.instr, ctx) : undefined;
           if (token) out.push({ kind: "run", props: runProps, ...token });
-          else if (!field.separated && !merge) field.kept = keptField(field.instr, field.forms.at(-1)?.begin, ctx, field.data);
+          else if (!field.separated && !merge) field.kept = keptField(field.instr, field.forms.at(-1)?.begin, ctx, !!field.braces, field.data);
           if (field.kept) closeKept(field.kept, out, start, runProps, ctx);
         }
         field.kept = undefined;

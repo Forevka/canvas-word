@@ -24,7 +24,7 @@ import { countListItem, formatListNumber, markerPattern, markerText, MAX_LIST_NU
 import { noteOf } from "./model/marks";
 import { sliceRuns } from "./model/ops";
 import { soundDocument } from "./sound";
-import { paragraphsOf, textOfRuns } from "./model/text";
+import { paragraphsOf, saidByRuns, textOfRuns } from "./model/text";
 import type { DocPosition } from "./model/position";
 import { resolveSections } from "./model/sections";
 import { headingLevels, parseTocInstruction } from "./toc";
@@ -660,7 +660,7 @@ export function withoutStruck({ doc, ranges }: References, struck: StruckText): 
 export function displayText(doc: Document, p: Paragraph, listed = false): string {
   const ranges = resolveReferences(doc).ranges.get(p.id);
   const { runs } = ranges ? asShown(p, ranges) : p;
-  return textOfRuns(listed ? runs.filter((r) => noteOf(r.style) === undefined) : runs);
+  return listed ? saidByRuns(runs.filter((r) => noteOf(r.style) === undefined)) : textOfRuns(runs);
 }
 
 function asShown(p: Paragraph, ranges: ShownRange[]): Paragraph {

@@ -1,4 +1,4 @@
-import { holdsEmptyField, paragraphsOf, resolveReferences, textOfRuns, tokensIn, toModelOffset, type Document, type Paragraph, type Run, type StruckText } from "@cw/shared";
+import { blockById, holdsEmptyField, isDerivedField, isForeignField, paragraphsOf, resolveReferences, styleInPlaceOf, textOfRuns, tokensIn, toModelOffset, type Document, type FieldDef, type Op, type Paragraph, type Run, type StruckText } from "@cw/shared";
 
 export interface FindQuery {
   q: string;
@@ -61,4 +61,37 @@ export function findMatches(doc: Document, { q, matchCase, wholeWord }: FindQuer
     }
   }
   return matches;
+}
+
+/** What a match has of each run, with where that begins and ends. */
+function piecesOf(doc: Document, m: Match): { run: Run; start: number; end: number }[] {
+  let at = 0;
+  return (blockById(doc, m.blockId)?.runs ?? []).flatMap((run) => {
+    const [start, end] = [Math.max(at, m.start), Math.min((at += run.text.length), m.end)];
+    return start < end ? [{ run, start, end }] : [];
+  });
+}
+
+const isWorkedOut = (def: FieldDef | undefined): boolean => isDerivedField(def?.spec) || (def?.kind === "builtin" && !def.spec && !isForeignField(def));
+
+/** Is a caption's number or a cross-reference in it, or a field that Word works out? Those follow
+ *  from the document, and to replace their text would be to take them out, or for nothing. */
+export const hasWorkedOutText = (doc: Document, m: Match): boolean =>
+  piecesOf(doc, m).some(({ run }) => run.style.fieldId !== undefined && !holdsEmptyField(run) && isWorkedOut(doc.fields?.[run.style.fieldId]));
+
+/** Puts `replacement` in the place of a match. An empty field within the words, such as an entry for
+ *  the index, stays behind them. */
+export function replaceOps(doc: Document, m: Match, replacement: string): Op[] {
+  const style = styleInPlaceOf(blockById(doc, m.blockId)?.runs ?? [], m.start, m.end);
+  const cuts: { start: number; end: number }[] = [];
+  for (const { run, start, end } of piecesOf(doc, m)) {
+    const last = cuts.at(-1);
+    if (holdsEmptyField(run)) continue;
+    if (last?.end === start) last.end = end;
+    else cuts.push({ start, end });
+  }
+  return [
+    ...cuts.reverse().map((cut): Op => ({ type: "deleteRange", blockId: m.blockId, ...cut })),
+    ...(replacement.length > 0 ? [{ type: "insertText" as const, at: { blockId: m.blockId, offset: m.start }, text: replacement, ...(style ? { style } : {}) }] : []),
+  ];
 }

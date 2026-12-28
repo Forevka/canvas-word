@@ -33,11 +33,11 @@ export const resetParaScanStats = (): void => {
 };
 
 /** A paragraph whose every non-empty run is hidden (w:vanish): it has text but
- *  none is visible. Such a paragraph is never laid out, caret-reachable, or
+ *  none is visible, and more than an empty field. Such a paragraph is never laid out, caret-reachable, or
  *  deletable — it's preserved metadata. A truly empty paragraph (no text at all)
  *  is NOT hidden — it's a normal blank line. */
 export const isHiddenParagraph = (p: Paragraph): boolean =>
-  p.runs.some((r) => r.text.length > 0) && p.runs.every((r) => r.text.length === 0 || r.style.hidden === true);
+  p.runs.some((r) => r.text.length > 0 && !holdsEmptyField(r)) && p.runs.every((r) => r.text.length === 0 || r.style.hidden === true);
 
 /** An empty paragraph that is there only for a page break: it ends the page, and what follows
  *  begins the next one. */
@@ -432,6 +432,8 @@ export const isInCell = (doc: Document, blockId: string): boolean =>
 export const joinLines = (text: string, by: string, breaks = /\n/): string => text.replace(/\s+/g, (blank) => (breaks.test(blank) ? by : blank));
 
 export const textOfRuns = (runs: Run[]): string => runs.map((r) => r.text).join("");
+/** The same as people read it: without the blanks of empty fields. Offsets don't fit it. */
+export const saidByRuns = (runs: Run[]): string => textOfRuns(runs.filter((r) => !holdsEmptyField(r)));
 
 export const textOfBlock = (doc: Document, blockId: string): string => {
   const b = blockById(doc, blockId);

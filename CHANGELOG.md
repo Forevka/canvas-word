@@ -11,9 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Fields that the editor doesn't work out stay fields** when a Word file is saved, with what Word last put there: DOCPROPERTY, FILENAME,
   AUTHOR, LISTNUM and the like, entries for an index (XE), and page numbers behind the number of a chapter in a table of contents.
-  They became plain text, or were gone if they showed nothing. A field that was locked in Word stays text, as it is to stay as it says,
-  and so does a result of several paragraphs, such as an index. What you type at such a field goes beside it, since Word writes its text anew.
-- Text typed right behind a field that shows nothing was hidden, and the search didn't find words with such a field between them.
+  They became plain text, or were gone if they showed nothing. What you type at such a field goes beside it, and "Replace" leaves it as it is,
+  since Word writes its text anew.
+  Some are still read as text: those locked in Word, those with a tracked change in a part of what they show, those with braces of their own
+  in the instruction, and results of several paragraphs, such as an index.
+- Text typed right behind a field that shows nothing was hidden, a paragraph with nothing else disappeared, and the search didn't find
+  words with such a field between them.
 - **Vertical text of several lines is no longer cut off in Word**, or here after opening the file again, in a table whose columns fit
   their contents or the page. Word makes such a column as wide as one line, so the file now says how wide it is on the page.
 

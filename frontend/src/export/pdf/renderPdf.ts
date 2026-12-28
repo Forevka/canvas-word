@@ -9,7 +9,7 @@
 
 import PDFDocument from "pdfkit";
 import type { Document } from "@cw/shared";
-import { detectTocHeadings, soundDocument, textOfRuns } from "@cw/shared";
+import { detectTocHeadings, soundDocument, saidByRuns } from "@cw/shared";
 import type { LayoutTree, PlacedBlock } from "../../layout/layoutTree";
 import type { LayoutEngineOptions } from "../../layout/engine";
 import type { ExportResult, ImageBytes } from "../types";
@@ -279,7 +279,7 @@ function addOutline(
     if (!p) continue;
     while (stack.length > 0 && stack[stack.length - 1]!.level >= level) stack.pop();
     const parent = stack.length > 0 ? stack[stack.length - 1]!.item : pdf.outline;
-    const title = textOfRuns(block.runs).replace(/\v/g, " ").trim() || "(untitled)";
+    const title = saidByRuns(block.runs).replace(/\v/g, " ").trim() || "(untitled)";
     const opts: OutlineItemOptions = { pageNumber: before + p.pageIndex, top: p.y * PT, fit: false, expanded: true };
     const item = parent.addItem(title, opts);
     stack.push({ level, item });

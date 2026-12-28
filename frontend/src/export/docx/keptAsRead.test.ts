@@ -1,13 +1,16 @@
 // What was read and saved again is what it was: marks beside controls, empty controls, notes with a mark of their own, links that are fields, fields that are only kept.
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
-import { applyOp, DocumentEditor, isHiddenParagraph, renumberedNotes, type Document, type Paragraph } from "@cw/shared";
+import { applyOp, displayText, DocumentEditor, isHiddenParagraph, renumberedNotes, type Document, type Paragraph } from "@cw/shared";
 import { deleteBackward, deleteNoteCmd, insertFootnoteCmd, insertText, setSdtContent, splitParagraph } from "../../editor/commands";
-import { findMatches } from "../../editor/find";
+import { findMatches, hasWorkedOutText, replaceOps } from "../../editor/find";
 import { CONTENT_TYPES_XML, documentXml, makeDocx, relsXml, simpleDocx } from "../../import/docx/fixture";
 import { runImport } from "../../import/docx/pipeline";
+import { createLayoutEngine } from "../../layout/engine";
+import { installMeasureHost } from "../shared/measureHost";
 import { writeDocx } from "./writeDocx";
 
+beforeAll(() => installMeasureHost());
 const r = (text: string): string => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
 const p = (...inner: string[]): string => `<w:p>${inner.join("")}</w:p>`;
 const control = (content: string, kind = "<w:text/>"): string => `<w:sdt><w:sdtPr><w:tag w:val="T"/>${kind}</w:sdtPr><w:sdtContent>${content}</w:sdtContent></w:sdt>`;
@@ -119,6 +122,76 @@ describe("a field in the text that isn't modelled", () => {
       expect(xml(p(r("a "), empty(instruction)))).not.toContain("<w:vanish");
       expect(xml(p(r("a "), empty(instruction, "<w:rPr><w:vanish/></w:rPr>")))).not.toContain(instruction.slice(0, 6));
     }
+  });
+
+  const link = (content: string): string => `<w:hyperlink w:anchor="mark">${content}</w:hyperlink>`;
+  it("stays in its link, all of it, and keeps one that is within it", () => {
+    const [a, b] = [r("a "), r(" b")].map(link);
+    const all = p(a!, link(field("DOCPROPERTY Title", r("Title"))), b!);
+    expect(saves(p(link(r("a ") + field("DOCPROPERTY Title", r("Title")) + r(" b"))))).toEqual([all, all]);
+    same(p(field("QUOTE x", r("see ") + link(r("there")))));
+  });
+
+  it("keeps a symbol in its text", () => {
+    same(p(field("QUOTE x", '<w:r><w:sym w:font="Wingdings" w:char="F04A"/></w:r>')));
+  });
+
+  it.each(["MACROBUTTON NoMacro {Enter name}", 'XE "{braces}"', 'QUOTE "{a}"', "EQ \\b\\lc\\{\\rc\\}(x)"])("is only text if it has braces that aren't those of a field: %s", (code) => {
+    for (const body of [p(r("a "), field(code, r("shown"))), p(r("a "), `<w:fldSimple w:instr="${code.replaceAll('"', "&quot;")}">${r("shown")}</w:fldSimple>`)]) {
+      for (const saved of saves(body)) expect([saved.includes("fldChar"), saved.replace(/<[^>]*>/g, "")]).toEqual([false, "a shown"]);
+    }
+    expect(first(opened(p(char("begin"), instr("MACROBUTTON NoMacro {Enter name}"), char("end")))).runs.map((x) => x.text)).toEqual(["{Enter name}"]);
+    same(p(char("begin"), instr('QUOTE "'), char("begin"), instr("TITLE"), char("end"), instr('"'), char("separate"), r("shown"), char("end")));
+  });
+
+  it("is written once if only part of it is in a content control, and stays in the one that it is in", () => {
+    const text = p(control(r("in")), r(" out"));
+    expect(saves(p(field("DOCPROPERTY Title", control(r("in")) + r(" out"))))).toEqual([text, text]);
+    same(p(control(r("a ") + char("begin") + instr('XE "Apple"') + char("end") + r(" b"), "")));
+  });
+
+  it("is written once with another field in its text", () => {
+    const says = (x: string): unknown[] => [x.match(/"begin"/g)?.length, /QUOTE|REF/.exec(x)?.[0], x.replace(/<w:instrText.*?<\/w:instrText>|<[^>]*>/g, "")];
+    const within = (inner: string): string => p(field("QUOTE x", r("a ") + inner + r(" c")));
+    for (const saved of saves(within(field("REF mark", r("b"))))) expect(says(saved)).toEqual([1, "QUOTE", "a b c"]);
+    for (const saved of saves(within(`<w:fldSimple w:instr=" REF mark ">${r("b")}</w:fldSimple>`))) expect(says(saved)).toEqual([1, "REF", "a b c"]);
+  });
+
+  it("isn't read as another by blanks before its name, and brings in no program with them", () => {
+    const code = `${" ".repeat(120)}ADDIN x `;
+    for (const saved of saves(p(char("begin"), instr(code), char("begin"), instr("DDEAUTO cmd a"), char("end"), char("separate"), r("shown"), char("end")))) {
+      expect(saved.match(/fldCharType="begin"/g)?.length ?? 0).toBeLessThan(2);
+    }
+  });
+
+  it("doesn't hide a paragraph that has nothing else", () => {
+    const entry = char("begin") + instr('XE "Apple"') + char("end");
+    const doc = opened(p(r("Apple"), entry));
+    const at = { blockId: first(doc).id, offset: 5 };
+    const split = splitParagraph()({ doc, selection: { anchor: at, focus: at } } as never)!.ops.reduce((d, op) => applyOp(d, op).doc, doc);
+    expect(split.blocks.map((b) => isHiddenParagraph(b as Paragraph))).toEqual([false, false]);
+    expect(createLayoutEngine().layout(split).pages[0]!.blocks.map((b) => b.blockId)).toEqual(split.blocks.map((b) => b.id));
+    expect(strFromU8(unzipSync(writeDocx(split).bytes)["word/document.xml"]!)).not.toContain("<w:vanish");
+    // With hidden text beside it, it is as hidden as that.
+    expect(isHiddenParagraph(first(opened(p(entry, '<w:r><w:rPr><w:vanish/></w:rPr><w:t>note</w:t></w:r>'))))).toBe(true);
+  });
+
+  it("isn't in the way of replacing words around it, and isn't replaced itself", () => {
+    const replaced = (body: string, q: string, by: string): string | undefined => {
+      const doc = opened(body);
+      const [m] = findMatches(doc, { q, matchCase: false, wholeWord: false });
+      if (hasWorkedOutText(doc, m!)) return undefined;
+      return first(replaceOps(doc, m!, by).reduce((d, op) => applyOp(d, op).doc, doc)).runs.map((x) => (x.style.hidden ? "." : x.text)).join("");
+    };
+    const body = p(r("An apple"), char("begin"), instr('XE "Apple"'), char("end"), r(" pie"));
+    expect([replaced(body, "apple pie", "cake"), replaced(body, "apple", "plum"), replaced(body, "apple pie", "")]).toEqual(["An cake.", "An plum. pie", "An ."]);
+    const property = p(r("By "), field("DOCPROPERTY Company", r("Acme Ltd")));
+    expect([replaced(property, "acme", "x"), replaced(property, "by ac", "x"), replaced(property, "by", "To")]).toEqual([undefined, undefined, "To Acme Ltd"]);
+  });
+
+  it("leaves no gap in a table of contents", () => {
+    const doc = opened(`<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr>${r("Ap")}${char("begin")}${instr('XE "x"')}${char("end")}${r("ple")}</w:p>`);
+    expect(displayText(doc, first(doc), true)).toBe("Apple");
   });
 
   it("holds nothing that is typed: Word would write over it", () => {

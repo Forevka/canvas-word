@@ -320,8 +320,9 @@ protected for filling in forms stays in the file, but the editor doesn't enforce
 └─ in another field, or around a table .. ⚠️ what it shows, as text, with a warning (`form-fields`)
 Other instructions (AUTHOR, FILENAME, DOCPROPERTY, LISTNUM, …):
    → stays a field with its last result, or without one if it had none (LISTNUM, EQ, SYMBOL, MACROBUTTON:
-     Word works those out itself), and nothing is typed into it.  📦 Text, if it was locked in Word or its
-     result has several paragraphs (INDEX, TOA).  ⚠️ A PAGEREF is one too, but in our tables of contents only behind other
+     Word works those out itself), and nothing is typed into it.  📦 Text, if it was locked in Word, its
+     instruction has braces of its own (`MACROBUTTON None {Name}`), a part of its result is a tracked change
+     or in a content control, or the result has several paragraphs (INDEX, TOA).  ⚠️ A PAGEREF is one too, but in our tables of contents only behind other
      text, such as the number of a chapter.
 ```
 

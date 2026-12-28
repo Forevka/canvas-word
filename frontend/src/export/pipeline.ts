@@ -73,7 +73,9 @@ function verticalRoomMap(tree: LayoutTree): Map<string, VerticalRoom> {
         if (cell.rowRoom) {
           const { heights, widths } = out.get(blockId) ?? out.set(blockId, { heights: [], widths: new Map() }).get(blockId)!;
           cell.rowRoom.forEach((px, i) => (heights[cell.originRow + i] = Math.max(heights[cell.originRow + i] ?? 0, Math.ceil(px * 15 - 0.001) / 15)));
-          if (cell.blocks.reduce((n, b) => n + Math.max(1, b.lines.length), 0) > 1) widths.set(`${cell.originRow},${cell.originCol}`, { px: cell.width, share: cell.width / table!.width });
+          const at = `${cell.originRow},${cell.originCol}`;
+          // A header can be on pages of several widths.
+          if (cell.blocks.reduce((n, b) => n + Math.max(1, b.lines.length), 0) > 1 && cell.width > (widths.get(at)?.px ?? 0)) widths.set(at, { px: cell.width, share: cell.width / table!.width });
         }
         scan(cell.blocks);
       }

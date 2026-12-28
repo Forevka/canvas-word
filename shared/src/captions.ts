@@ -7,7 +7,7 @@ import { DEFAULT_CHAR_STYLE } from "./model/defaults";
 import type { ListDefinition, ListLevel, ListNumberFormat } from "./model/lists";
 import type { NamedStyle, Stylesheet } from "./model/stylesheet";
 import { resolveStyle } from "./model/stylesheet";
-import { bodyParagraphs, textOfRuns } from "./model/text";
+import { bodyParagraphs, saidByRuns, textOfRuns } from "./model/text";
 import { freshId } from "./ids";
 import { isDerivedField, listMarkers, resolveReferences } from "./references";
 import { parseTocInstruction, styleNames, tocEntryStyle, tocHeadingLevel, type TocOptions } from "./toc";
@@ -100,7 +100,7 @@ export function captionsOf(doc: Document, sequence?: string): CaptionInfo[] {
   return bodyParagraphs(doc).flatMap((p) => {
     const caption = captionIn(doc, p);
     if (!caption || (sequence !== undefined && !sameLabel(caption.sequence, sequence))) return [];
-    return [{ ...caption, text: textOfRuns(now.get(p.id)!.runs).replace(/[\t\v]+/g, " ").trim() }];
+    return [{ ...caption, text: saidByRuns(now.get(p.id)!.runs).replace(/[\t\v]+/g, " ").trim() }];
   });
 }
 
@@ -189,7 +189,7 @@ export function referenceTargets(doc: Document, agreed = doc): ReferenceTarget[]
   const out: ReferenceTarget[] = [];
   const markers = listMarkers(agreed);
   const captions = new Map(captionsOf(doc).map((c) => [c.paragraph.id, c]));
-  const now = new Map(bodyParagraphs(resolveReferences(agreed).doc).map((p) => [p.id, textOfRuns(p.runs).replace(/[\t\v]+/g, " ").trim()]));
+  const now = new Map(bodyParagraphs(resolveReferences(agreed).doc).map((p) => [p.id, saidByRuns(p.runs).replace(/[\t\v]+/g, " ").trim()]));
   const noteText = (paras: Paragraph[] | undefined): string => (paras ?? []).map((p) => textOfRuns(p.runs)).join(" ").replace(/\v/g, " ").trim();
   const nameOf = styleNames(doc);
   for (const p of bodyParagraphs(doc)) {

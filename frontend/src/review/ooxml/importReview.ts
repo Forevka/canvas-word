@@ -10,7 +10,7 @@
 // way with a bookmark at the spot. The suggestion for one holds the operation and its
 // inverse, taken from really applying it, as when somebody makes the change in the editor.
 import {
-  applyEdit, applyOp, besideRow, completeOp, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, freshId, layoutChanges, lineOpFor, rebaseReview, settleAll, soundDocument, soundReview, textOfRuns, wireOps,
+  applyEdit, applyOp, besideRow, completeOp, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, freshId, isForeignField, layoutChanges, lineOpFor, rebaseReview, settleAll, soundDocument, soundReview, textOfRuns, wireOps,
   type Block, type CharStyle, type Comment, type CommentThread, type DocPosition, type Document, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type Run, type Suggestion, type TableBlock, type UserInfo,
 } from "@cw/shared";
 import { WENT } from "../../import/docx/documentParser";
@@ -59,7 +59,7 @@ export function runImport(bytes: Uint8Array, onProgress?: (phase: ImportPhase, p
   // What is read here stays in memory while the importer reads it once more.
   const limits = { ...rest.limits, heap: (rest.limits?.heap ?? MAX_HEAP) - heapFor(xml) };
   const result = importPlain(bytes, onProgress, { ...rest, limits, rewrite: (name, text) => (name === part ? writePart(root) : text) });
-  const { doc, review } = build(result.doc, marks, prefix, readComments(archive, part), warn);
+  const { doc, review } = build(result.doc, marks, prefix, readComments(archive, part), warn, tracked);
   if (tracked) return { ...result, doc, review, warnings: [...result.warnings, ...listed(warnings)] };
 
   if (review.suggestions.length > 0) warn("tracked-changes", "Tracked changes were accepted.");
@@ -588,7 +588,38 @@ function rowOf(blocks: Block[], id: string): { table: TableBlock; row: number } 
   return undefined;
 }
 
-function build(imported: Document, marks: Mark[], prefix: string, comments: Map<string, WordComment>, warn: (code: string, message: string) => void): { doc: Document; review: ReviewLayer } {
+/** A field that is only kept is written as one piece, which came or went as a whole. One in whose
+ *  text something changed is only text, or that change would be about all of it. */
+function onlyWholeFields(doc: Document, paragraphs: readonly Paragraph[], suggestions: readonly Suggestion[]): void {
+  const changed = new Map<string, { from: number; to: number }[]>();
+  for (const { kind, anchor } of suggestions) {
+    if (kind === "format") continue;
+    const at = { from: anchor.start.offset, to: anchor.end.offset };
+    changed.get(anchor.start.blockId)?.push(at) ?? changed.set(anchor.start.blockId, [at]);
+  }
+  const partly = new Set<string>();
+  for (const p of paragraphs) {
+    const changes = changed.get(p.id);
+    if (!changes) continue;
+    const places = new Map<string, { from: number; to: number }>();
+    let at = 0;
+    for (const { text, style } of p.runs) {
+      const id = style.fieldId;
+      const def = id === undefined ? undefined : doc.fields?.[id];
+      if (def?.kind === "builtin" && !def.spec && !isForeignField(def)) places.set(id!, { from: places.get(id!)?.from ?? at, to: at + text.length });
+      at += text.length;
+    }
+    for (const [id, f] of places) if (changes.some((c) => c.from < f.to && c.to > f.from && (c.from > f.from || c.to < f.to))) partly.add(id);
+    p.runs = p.runs.map((r) => {
+      if (!partly.has(r.style.fieldId ?? "")) return r;
+      const { fieldId: _, ...style } = r.style;
+      return { ...r, style };
+    });
+  }
+  if (partly.size) doc.fields = Object.fromEntries(Object.entries(doc.fields!).filter(([id]) => !partly.has(id)));
+}
+
+function build(imported: Document, marks: Mark[], prefix: string, comments: Map<string, WordComment>, warn: (code: string, message: string) => void, tracked: boolean): { doc: Document; review: ReviewLayer } {
   // Take our bookmarks, and the paragraphs that only showed formatting, out again.
   let doc: Document = { ...imported };
   const at = new Map<number, { start: DocPosition; end: DocPosition }>();
@@ -670,6 +701,8 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
       review.suggestions.push(latest[kind]!);
     }
   }
+
+  if (tracked) onlyWholeFields(doc, order, review.suggestions);
 
   // Comments. Replies are comments of their own in Word, at the same place.
   const threads = new Map<string, CommentThread>();

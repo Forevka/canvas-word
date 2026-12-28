@@ -224,7 +224,12 @@ function runBodyWithFields(text: string, rPr: string): string {
   return out;
 }
 
-function singleRun(run: Run, ctx: PartCtx): string {
+/** Around what is in a link. An anchor (#name) is in the document; otherwise it is an external rel. */
+const linkXml = (link: string, inner: string, ctx: PartCtx): string =>
+  el("w:hyperlink", link.startsWith("#") ? { "w:anchor": link.slice(1) } : { "r:id": ctx.rels.add(REL.hyperlink, link, true) }, inner);
+
+/** `within` the w:hyperlink of its link already. */
+function singleRun(run: Run, ctx: PartCtx, within = false): string {
   const edge = EDGES.get(run);
   if (edge !== undefined) return edge;
   const s = run.style;
@@ -241,12 +246,7 @@ function singleRun(run: Run, ctx: PartCtx): string {
   // under w:hyperlink) so the link survives a round-trip.
   if (s.equation) {
     const oMath = mathmlToOmml({ root: s.equation.root, display: false }, equationLook(s.fontSizePx));
-    if (s.link) {
-      if (s.link.startsWith("#")) return el("w:hyperlink", { "w:anchor": s.link.slice(1) }, oMath);
-      const id = ctx.rels.add(REL.hyperlink, s.link, true);
-      return el("w:hyperlink", { "r:id": id }, oMath);
-    }
-    return oMath;
+    return s.link && !within ? linkXml(s.link, oMath, ctx) : oMath;
   }
   // A link is blue and underlined here, whatever its text looks like.
   const isLink = s.link !== undefined && !s.link.startsWith("#") && !s.underline && s.carried?.[PLAIN_LINK] === undefined;
@@ -273,13 +273,7 @@ function singleRun(run: Run, ctx: PartCtx): string {
     return runBodyWithFields(run.text, rPr);
   }
   const r = el("w:r", undefined, rPr + runContent(run.text)) + place;
-  // Hyperlink wrapper. Anchor (#name) is in-document; otherwise an external rel.
-  if (s.link) {
-    if (s.link.startsWith("#")) return el("w:hyperlink", { "w:anchor": s.link.slice(1) }, r);
-    const id = ctx.rels.add(REL.hyperlink, s.link, true);
-    return el("w:hyperlink", { "r:id": id }, r);
-  }
-  return r;
+  return s.link && !within ? linkXml(s.link, r, ctx) : r;
 }
 
 /** Serialize a run list, reconstructing NESTED inline content controls from each
@@ -337,8 +331,13 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
       }
       const empty = !def.spec && seg.length === 1 && seg[0]!.text === " " && !!seg[0]!.style.hidden; // see closeKept
       const isToken = empty || def.spec?.type === "PAGE" || def.spec?.type === "NUMPAGES" || (!!ctx.fieldTokens && seg.some((r) => PAGE_TOKEN_TEST.test(r.text)));
-      const foreign = !isToken && isForeignField(def);
-      const result = seg.map((r) => (foreign ? singleRun(r, ctx) : el("w:r", undefined, rPrXml(r.style, ctx) + (isToken ? "" : runContent(r.text))))).join("");
+      // By its first word it may not look like one: what is in it isn't to be written as a field then, either.
+      const foreign = isForeignField(def) || isAddinField(def);
+      const kept = !isToken && !def.spec;
+      // All of a field can be in a link. Within the field, Word would write over it.
+      const { link } = seg[0]!.style;
+      const linked = kept && !foreign && link !== undefined && seg.every((r) => r.style.link === link) ? link : undefined;
+      const result = seg.map((r) => (kept ? singleRun(r, ctx, linked !== undefined) : el("w:r", undefined, rPrXml(r.style, ctx) + (isToken ? "" : runContent(r.text))))).join("");
       // An older version of the editor, asked to update a field, leaves out what it shows.
       const { spec } = def;
       let instruction = spec?.type === "REF" && spec.show && !/\\[nrwp]\b/i.test(def.instruction) ? buildInstruction(spec) : def.instruction;
@@ -347,9 +346,10 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
       if ((spec?.type === "REF" || (spec?.type === "STYLEREF" && !spec.number)) && !instruction.includes("\\*")) instruction = `${instruction.trimEnd()} \\* CHARFORMAT `;
       // What Word itself works out from the instruction has no result in the file.
       const bare = empty || /^\s*MACROBUTTON\b/i.test(instruction);
-      const begin = isForeignField(def) ? beginXml(def) : fldRun("begin") + (!spec ? nestedXml(instruction) : instrXml(instruction)) + (bare ? "" : fldRun("separate"));
+      const begin = foreign ? beginXml(def) : fldRun("begin") + (!spec ? nestedXml(instruction) : instrXml(instruction)) + (bare ? "" : fldRun("separate"));
       // Only the blank in its place is hidden. Hidden itself, an entry isn't in Word's index, nor is an old equation seen.
-      out += marksLike(rPrXml(empty && !isForeignField(def) ? shown(seg[0]!.style) : seg[0]!.style, ctx), begin + (bare ? "" : result) + fldRun("end"));
+      const whole = marksLike(rPrXml(empty && !foreign ? shown(seg[0]!.style) : seg[0]!.style, ctx), begin + (bare ? "" : result) + fldRun("end"));
+      out += linked === undefined ? whole : linkXml(linked, whole, ctx);
       i = j;
     } else {
       out += singleRun(runs[i]!, ctx);

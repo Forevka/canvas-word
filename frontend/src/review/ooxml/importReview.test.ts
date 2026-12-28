@@ -1,5 +1,6 @@
 import { bakeReview, rejectSuggestion, acceptSuggestion, shownSuggestions, applyOp, applyReviewOp, parseReview, rebaseReview, serializeReview, textOfRuns, type Block, type Document, type Paragraph, type ReviewLayer } from "@cw/shared";
 import { describe, expect, it } from "vitest";
+import { strFromU8, unzipSync } from "fflate";
 import { documentXml, makeDocx, CONTENT_TYPES_XML, relsXml } from "../../import/docx/fixture";
 import { runExport } from "./exportReview";
 import { runImport } from "./importReview";
@@ -53,6 +54,20 @@ describe("tracked changes from Word", () => {
     expect([listed(words), words.warnings]).toEqual([['delete "xy" Ada'], ["review-breaks"]]);
     // One that nobody touched, and one for a line.
     expect(open(p(PAGE + added(r("a") + "<w:r><w:br/></w:r>"))).warnings).toEqual([]);
+  });
+
+  it("within the text of a field that is only kept leave that as text, and of all of it are about the field", async () => {
+    const char = (type: string): string => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+    const author = (result: string): string => `${char("begin")}<w:r><w:instrText xml:space="preserve"> AUTHOR </w:instrText></w:r>${char("separate")}${result}${char("end")}`;
+    for (const [result, accepted, rejected] of [[removed(r("Ann")) + added(r("Bob")), "By Bob.", "By Ann."], [r("Ann") + added(r(" Lee")), "By Ann Lee.", "By Ann."], [r("Ann") + removed(r(" Lee")), "By Ann.", "By Ann Lee."]]) {
+      const o = open(p(r("By ") + author(result!) + r(".")));
+      expect(Object.keys(o.doc.fields ?? {})).toEqual([]);
+      const saved = wordText(strFromU8(unzipSync((await runExport(o.doc, "docx", {}, undefined, undefined, o.review)).bytes)["word/document.xml"]!), "accept");
+      expect(saved).toEqual([accepted]);
+      expect((["accept", "reject"] as const).map((how) => texts(bakeReview(o.doc, o.review, how).blocks))).toEqual([[accepted], [rejected]]);
+    }
+    const whole = open(p(r("By ") + removed(author(r("Ann")).replaceAll("w:t>", "w:delText>").replace("<w:t ", "<w:delText "))));
+    expect([Object.keys(whole.doc.fields ?? {}).length, listed(whole)]).toEqual([1, ['delete "Ann" Ada']]);
   });
 
   it("say so where a field came or went but not what it shows, as with MERGEFORMAT in Word", () => {
