@@ -37,8 +37,9 @@ export async function exportDoc(
   without: { history?: false; comments?: false } = {},
 ): Promise<ExportedDoc | null> {
   const stored = await loadWithReview(store, docId);
-  if (!stored) return null;
-  const about = { version: stored.version, tag: documentTag(docId, stored) };
+  const brief = stored && (await store.getBrief(docId));
+  if (!brief) return null;
+  const about = { version: stored.version, tag: documentTag(docId, brief.created, stored) };
   const now = { doc: soundDocument(stored.doc), review: soundReview(stored.review) };
   if (without.comments === false) now.review = { ...now.review, threads: [] };
   if (without.history === false) now.doc = withoutLeftovers(now.doc, now.review.suggestions);

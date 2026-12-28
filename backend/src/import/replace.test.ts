@@ -138,7 +138,7 @@ describe.each(kinds)("a Word file in the place of a document, with %s", (_name, 
     });
     const { status, body } = await replace(docx, "", undefined, { "x-user": JSON.stringify(bob) });
     expect(status).toBe(200);
-    expect(body).toEqual({ docId, version: 1, changed: true, before: expect.any(String), warnings: [] });
+    expect(body).toEqual({ docId, version: 1, tag: expect.any(String), changed: true, before: expect.any(String), warnings: [] });
     const { doc } = await now();
     expect(texts(doc.blocks)).toEqual(["The first paragraph stays as it is", "The second one was really changed in Word", "Something entirely new", "And here is the end of it"]);
     expect([ids(doc.blocks)[0], ids(doc.blocks)[1], ids(doc.blocks)[3]]).toEqual(["a", "b", "c"]);
@@ -158,7 +158,7 @@ describe.each(kinds)("a Word file in the place of a document, with %s", (_name, 
     );
     const { replace, save, store, docId, events, now } = await setup(rich, { suggestions: [mark("s", "delete", anchor("z", 4, 8))], threads: [talk("t1", anchor("a", 0, 4), "Which?", comment("r", "All of it", bob, T + 5000))] });
     const before = await now();
-    expect((await replace(await save())).body).toEqual({ docId, version: 0, changed: false, warnings: [] });
+    expect((await replace(await save())).body).toEqual({ docId, version: 0, tag: expect.any(String), changed: false, warnings: [] });
     expect(await store.getChanges(docId, 0)).toEqual([]);
     expect(await store.listVersions(docId)).toEqual([]);
     expect(await store.getReviewOps(docId)).toEqual([]);
@@ -229,6 +229,39 @@ describe.each(kinds)("a Word file in the place of a document, with %s", (_name, 
     expect(tag).toMatch(/^[\w-]{22}$/);
     expect(await checkpoint(s.store, s.docId)).toBe(1);
     expect((await s.exported()).tag).toBe(tag);
+  });
+
+  it.runIf(enabled)("gives another tag to a document that is made again with the same id", async () => {
+    const s = await setup(three());
+    const { docx, tag } = await s.exported();
+    expect(await s.store.deleteDocument(s.docId)).toBe(true);
+    await s.store.createDocument(serializeDocument(three()), { docId: s.docId });
+    const again = await s.exported();
+    expect(again.tag).not.toBe(tag);
+    expect(await s.replace(docx, `?ifTag=${tag}`)).toMatchObject({ status: 409, body: { version: 0, tag: again.tag } });
+  });
+
+  it.runIf(enabled)("answers with the tag of what was stored, for the next form of the file", async () => {
+    const s = await setup(three(), { suggestions: [mark("d", "delete", anchor("a", 4, 9)), mark("e", "insert", anchor("b", 4, 10))], threads: [talk("t", anchor("c", 0, 3), "And?")] });
+    const { docx: saved, tag } = await s.exported();
+    const same = await s.replace(saved, `?ifTag=${tag}`);
+    expect(same).toMatchObject({ status: 200, body: { changed: false, tag } });
+    // One suggestion is settled in Word, and there is a new one.
+    const docx = edit(edit(saved, swap("was changed in Word", "was really changed in Word")), (xml) => xml.replace(/<w:del [^]*?<\/w:del>/, "").replace(paragraphWith(xml, "the end of it"), (p) =>
+      p.replace("</w:p>", `<w:ins w:id="77" w:author="Eve Word" w:date="2026-12-01T10:00:00Z"><w:r><w:t> and more</w:t></w:r></w:ins></w:p>`)));
+    const first = await s.replace(docx, `?ifTag=${same.body.tag}`);
+    expect(first).toMatchObject({ status: 200, body: { changed: true, tag: (await s.exported()).tag } });
+    expect(first.body.tag).not.toBe(tag);
+    expect((await s.now()).review.suggestions).toHaveLength(2);
+    // The next form of that file, with nothing exported in between.
+    const next = edit(docx, swap("stays as it is", "stays as it was"));
+    const second = await s.replace(next, `?ifTag=${first.body.tag}`);
+    expect(second).toMatchObject({ status: 200, body: { changed: true, tag: (await s.exported()).tag } });
+    // What somebody writes after that is safe, also if the file said nothing new.
+    const nothing = await s.replace(next, `?ifTag=${second.body.tag}`);
+    expect(nothing).toMatchObject({ status: 200, body: { changed: false, tag: second.body.tag } });
+    await s.change([{ type: "insertText", at: { blockId: "a", offset: 0 }, text: "x" }]);
+    expect((await s.replace(edit(next, swap("stays as it was", "stays")), `?ifTag=${nothing.body.tag}`)).status).toBe(409);
   });
 
   it.runIf(enabled)("is refused if another server stores something at the very last moment", async () => {

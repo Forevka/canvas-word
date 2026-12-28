@@ -709,7 +709,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
           type: "object",
           properties: {
             tracked: { type: "string", enum: ["keep", "accept"], default: "keep", description: "What to do with the file's tracked changes and comments: keep them as suggestions and comments, or accept the changes and leave the comments out" },
-            ifTag: { type: "string", description: "The x-document-tag of the export that the file was made from. Only if the document and its suggestions are still the same. Otherwise 409. New comments don't count" },
+            ifTag: { type: "string", description: "The x-document-tag of the export that the file was made from, or the `tag` of the last answer. Only if the document and its suggestions are still the same. Otherwise 409. New comments don't count" },
           },
         },
         consumes: [DOCX_MIME, OCTET_STREAM_MIME],
@@ -719,6 +719,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
             properties: {
               docId: { type: "string", format: "uuid" },
               version: { type: "integer", description: "the version of the document now" },
+              tag: { type: "string", description: "`ifTag` for the next file, if that is made from this one and this one was sent with `ifTag`: otherwise what people wrote while it was read is in the document, but not in the file" },
               changed: { type: "boolean" },
               before: { type: "string", format: "uuid" },
               warnings: { type: "array", items: { type: "object", properties: { code: { type: "string" }, message: { type: "string" } } } },

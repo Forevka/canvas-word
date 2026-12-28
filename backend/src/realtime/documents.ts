@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { WebSocket } from "ws";
 import {
   blockExists, canCite, commentsIn, definitionOps, isPossibleOp, locateParagraph, mappersOf, mapReviewOpAnchors, needsTable, onTopOf, placeBlocks, putsBack,
-  serializeDocument, textsKept, textsReplaced, transformOps, withoutLeftovers,
+  replayingWithReview, serializeDocument, textsKept, textsReplaced, transformOps, withoutLeftovers,
   type Change, type CommentThread, type Document, type LaterVersion, type Op, type ReviewLayer, type ReviewOp, type ReviewOpEnvelope, type Suggestion,
 } from "@cw/shared";
 import { allows, type Principal } from "../auth/access";
@@ -16,7 +16,7 @@ import { threadsBefore } from "../store/earlierPlaces";
 import { checkpoint, CHECKPOINT_EVERY, CHECKPOINT_OPS, documentTag, loadDocument, loadWithReview, type LoadedDocument } from "../store/history";
 import { BusyError, RefusedError, StoreFailures, VersionError, withStored } from "../store/refused";
 import { storable } from "../store/storable";
-import { pause } from "../store/turns";
+import { inTurns, pause } from "../store/turns";
 import { logged, type Report } from "../report";
 import type { WebhookDispatcher } from "../webhooks/dispatcher";
 import type { Broadcaster } from "./Broadcaster";
@@ -227,17 +227,17 @@ export class Documents {
    *  the document as it is; it takes a while, and what others do meanwhile is carried over. With `ifTag`
    *  a VersionError is thrown if the document has another tag (documentTag) when this is stored. What there was before is
    *  a named version afterwards, `before`. Without `before` the file said nothing new, and nothing was stored.
-   *  Null if there is no such document. */
-  async replace(docId: string, p: Principal, read: (now: Reviewed) => Promise<LaterVersion>, ifTag?: string): Promise<{ version: number; before?: string } | null> {
+   *  `tag` is that of what is there then, before anybody changes it again. Null if there is no such document. */
+  async replace(docId: string, p: Principal, read: (now: Reviewed) => Promise<LaterVersion>, ifTag?: string): Promise<{ version: number; tag: string; before?: string } | null> {
     const store = failures.watch(this.store.scoped(p.namespace));
     const load = async (from: ChangeStore) => {
       const now = await loadWithReview(from, docId);
-      if (now && ifTag !== undefined) {
-        const tag = documentTag(docId, now);
-        if (tag !== ifTag) throw new VersionError(now.version, tag);
-      }
+      const brief = now && (await from.getBrief(docId));
+      if (!brief) return null;
+      const tag = documentTag(docId, brief.created, now);
+      if (ifTag !== undefined && tag !== ifTag) throw new VersionError(now.version, tag);
       await pause();
-      return now;
+      return { ...now, created: brief.created, tag };
     };
     return this.inOrder(`${docId} restore`, async () => {
       for (let round = 0; round < RESTORE_TRIES; round++) {
@@ -245,12 +245,21 @@ export class Documents {
         if (!was) return null;
         const later = await read(was);
         await pause();
+        /** The tag of what was stored. What others do right after it isn't in there. */
+        let tagOf = async (): Promise<string> => was.tag;
         try {
           const done = await this.inPlace(store, docId, p, "replaced", async (on) => {
             const now = await load(on);
-            return now && this.replaceOnce(on, docId, p, was, later, now);
+            if (!now) return null;
+            const placed = await this.replaceOnce(on, docId, p, was, later, now);
+            tagOf = async () => {
+              if (typeof placed === "string" || !("change" in placed)) return now.tag;
+              const { review } = await inTurns(replayingWithReview(docId, serializeDocument(now.doc), now.version, [placed.change], placed.review, { layer: now.review, version: now.version }));
+              return documentTag(docId, now.created, { version: now.version + 1, review });
+            };
+            return placed;
           });
-          if (done !== "outdated") return done;
+          if (done !== "outdated") return done && { ...done, tag: await tagOf() };
         } catch (e) {
           throw failures.refusal(e) ?? e;
         }

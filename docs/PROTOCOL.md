@@ -115,6 +115,9 @@ a restore: one `setDocument` by the site `server` with `replaced` and `kept`, an
 those of the file and adds its comments. Only a server-side credential may send it. `?ifTag=` takes the
 `x-document-tag` of an export, and the answer is 409 if the document or its suggestions have changed since:
 suggestions don't raise the version, so that alone wouldn't tell. The comparison and the storing are one step.
+A document made again with the id of a deleted one has other tags. The answer has the `tag` of what was stored, or of
+what is there if the file said nothing new, before anybody changes it again: the next form of the same file can be sent
+with that, if this one was sent with `?ifTag=`.
 
 ## Opening a document
 

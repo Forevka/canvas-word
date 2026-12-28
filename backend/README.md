@@ -113,13 +113,18 @@ curl -D - -o report.docx -H "X-API-Key: cwk_…" "http://localhost:8787/docs/$ID
 curl -X POST -H "X-API-Key: cwk_…" --data-binary @report.docx \
   -H "Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document" \
   "http://localhost:8787/docs/$ID/replace?ifTag=q0Yw7Hn1cT4mZbX2vK8sLd"
-# {"docId":"…","version":42,"changed":true,"before":"…","warnings":[]}
+# {"docId":"…","version":42,"tag":"Zr3kP0sWq8uLx5NfYb1GhA","changed":true,"before":"…","warnings":[]}
 ```
 
 - **It takes an API key**, or a dashboard admin. A user's token never allows it: your backend answers for the file.
 - **What was written or suggested here since the file was saved** isn't in the file, so it goes. With `ifTag`, the
   `x-document-tag` of the export, the answer is 409 instead, with the `version` and `tag` that the document has now.
   The tag changes with the text and with the suggestions, but not with comments, which stay anyway. To go on, export again.
+  A document that is deleted and made again with the same id has another tag.
+- **The next time that file changes**, send the `tag` of the last answer as `ifTag`, without another export. It is the tag
+  of what was stored, so it also tells what people wrote right after that. This holds for `changed: false` too. If you
+  sent the file without `ifTag`, export again instead: what people wrote while it was read is in the document, but not
+  in your file.
 - **What people write while the file is being read** is kept, also in a paragraph that the file doesn't have any more.
 - **Undo**: `before` is the id of a named version of what there was. Restore it with
   `POST /docs/:id/versions/<version - 1>/restore?named=<before>`.

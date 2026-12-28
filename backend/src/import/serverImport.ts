@@ -108,6 +108,9 @@ export interface ReplaceOptions {
 export interface ReplaceResult {
   docId: string;
   version: number;
+  /** Of what was stored, for `ifTag` with the next form of this file. Only if this one came with `ifTag`: otherwise
+   *  what people wrote while it was read is in the document, but not in the file. */
+  tag: string;
   /** False if the file says what the document says. Then nothing was stored. */
   changed: boolean;
   /** The id of a named version of what there was before. */
@@ -146,7 +149,7 @@ export async function replaceWithDocx(store: ChangeStore, documents: Documents, 
     }
   };
   const done = await documents.replace(docId, p, read, ifTag);
-  return done && { docId, version: done.version, changed: done.before !== undefined, ...(done.before !== undefined ? { before: done.before } : {}), warnings: file!.warnings };
+  return done && { docId, version: done.version, tag: done.tag, changed: done.before !== undefined, ...(done.before !== undefined ? { before: done.before } : {}), warnings: file!.warnings };
 }
 
 /** "report.docx" -> "report"; tolerant of paths and missing extensions. */
