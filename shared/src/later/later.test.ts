@@ -193,9 +193,11 @@ describe("a file in the place of a document", () => {
       expect(later.suggestions).toEqual(at0(0).suggestions);
       expect(comments).toEqual(at0(0).threads);
       expect(after(at0(0), at0(by), [], doc).later.same).toBe(true);
-      // Of one that was deleted here nobody knows the place, so it has to be the only one.
-      expect(after({}, { threads: at0(by).threads!.slice(0, 1) }, at0(0).threads!.slice(0, 1)).comments).toEqual([]);
     }
+    // It can also be a new one with the same words as one that was deleted here, and must not get lost.
+    const [deleted, again] = [talk("deleted", at("a", 0, 3), "Why?", t), talk("again", at("a", 0, 3), "Why?", t + hour)];
+    expect(after({}, { threads: [again] }, [deleted]).comments).toMatchObject([{ anchor: again.anchor, comments: [{ createdAt: t + hour }] }]);
+    expect(after({}, { threads: [deleted, again] }, [deleted]).comments).toMatchObject([{ comments: [{ createdAt: t + hour }] }]);
     // No time zone is like that.
     for (const by of [15 * hour, hour + 60_000]) {
       const { later, comments } = after(at0(0), at0(by));

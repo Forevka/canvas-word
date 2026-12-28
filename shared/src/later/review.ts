@@ -142,7 +142,8 @@ export interface ReadThread {
 function knownComments(read: readonly CommentThread[], known: readonly CommentThread[], gone: readonly Comment[] = []): Map<Comment, Comment> {
   const place = new Map([...read, ...known].flatMap(({ anchor: { start, end }, comments }) => comments.map((c) => [c, { paragraph: start.blockId, exact: JSON.stringify([start.blockId, start.offset, end.blockId, end.offset]) }] as const)));
   const text = (c: Comment): string => `${signed(c)} ${words(c.body)}`;
-  const anytime = (c: Comment): string => `${nameOf(c)} ${words(c.body)}`;
+  /** Not for one of `gone`: what somebody wrote anew would be lost if it was taken for that. */
+  const anytime = (c: Comment): string | undefined => (place.has(c) ? `${nameOf(c)} ${words(c.body)}` : undefined);
   /** For one whose text was changed, here or there. */
   const by = (c: Comment): string | undefined => (c.createdAt > 0 ? signed(c) : undefined);
   const key = (what: (c: Comment) => string | undefined, where?: "exact" | "paragraph") => {
