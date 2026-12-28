@@ -1,0 +1,381 @@
+// A Word file in the place of a document: exported here, changed as Word would, and put back.
+// With both stores.
+import { randomUUID } from "node:crypto";
+import {
+  mediaIdForBytes, serializeDocument, textOfRuns,
+  type Block, type Change, type CommentThread, type Document, type Op, type Paragraph, type ReviewLayer, type ReviewOp, type Suggestion, type TableBlock,
+} from "@cw/shared";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { createApp, type AppOptions, type CreatedApp } from "../app";
+import { newApiToken } from "../auth/apiToken";
+import { signDocToken, tokenAuthorizer } from "../auth/docToken";
+import { createPool } from "../db";
+import type { ServerEvent } from "../events";
+import { PgChangeStore, type ChangeStore } from "../store/ChangeStore";
+import { loadWithReview } from "../store/history";
+import { MemoryChangeStore } from "../store/memoryStore";
+
+const pool = createPool();
+const dbUp = !process.env.SKIP_DB_TESTS && (await pool.query("SELECT 1").then(() => true, () => false));
+const servers: CreatedApp[] = [];
+afterEach(async () => void (await Promise.all(servers.splice(0).map((s) => s.app.close()))));
+afterAll(() => pool.end());
+
+const KEY = { kid: "k", secret: "s".repeat(32) };
+const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const style = { fontFamily: "Georgia", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000000" };
+type RunSpec = string | [string, object];
+const para = (id: string, ...runs: RunSpec[]): Paragraph => ({
+  kind: "paragraph", id, revision: 0,
+  runs: runs.map((r) => (typeof r === "string" ? { text: r, style } : { text: r[0], style: { ...style, ...r[1] } })),
+  style: { align: "left", lineHeight: 1.2, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 },
+});
+const cell = (id: string, ...blocks: Block[]) => ({ id, blocks });
+const table = (id: string, ...rows: ReturnType<typeof cell>[][]): TableBlock => ({ kind: "table", id, revision: 0, rows: rows.map((cells) => ({ cells })) });
+const image = (id: string, mediaId: string): Block => ({ kind: "image", id, revision: 0, src: "", mediaId, widthPx: 120, heightPx: 60, align: "center" });
+const section = { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } };
+const document = (blocks: Block[], more: object = {}): Document => ({ section, blocks, ...more }) as Document;
+const anchor = (blockId: string, start: number, end: number) => ({ start: { blockId, offset: start }, end: { blockId, offset: end } });
+const ada = { id: "ada", firstName: "Ada", lastName: "King" };
+const bob = { id: "bob", firstName: "Bob", lastName: "" };
+const T = 1_700_000_000_123;
+const mark = (id: string, kind: "insert" | "delete", at: ReturnType<typeof anchor>): Suggestion => ({ id, kind, anchor: at, exact: true, author: ada, createdAt: T });
+const comment = (id: string, text: string, author = ada, createdAt = T) => ({ id, author, body: [{ text, style }], createdAt });
+const talk = (id: string, at: ReturnType<typeof anchor>, text: string, ...more: ReturnType<typeof comment>[]): CommentThread => ({ id, status: "open", anchor: at, comments: [comment(`${id}-1`, text), ...more] });
+const png = (n: number): Uint8Array => new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, n, 2, 3]);
+
+/** Change a part of a .docx. */
+function edit(docx: Uint8Array, change: (xml: string) => string, part = "word/document.xml"): Uint8Array {
+  const files = unzipSync(docx);
+  const [before, after] = [strFromU8(files[part]!), change(strFromU8(files[part]!))];
+  expect(after).not.toBe(before);
+  return zipSync({ ...files, [part]: strToU8(after) });
+}
+const swap = (from: string, to: string) => (xml: string): string => xml.replace(from, () => to);
+/** The XML of the paragraph that has this text. */
+const paragraphWith = (xml: string, text: string): string => [...xml.matchAll(/<w:p[ >](?:(?!<w:p[ >])[^])*?<\/w:p>/g)].map((m) => m[0]).find((p) => p.includes(text))!;
+
+const texts = (blocks: readonly Block[] = []): string[] => blocks.map((b) => (b.kind === "paragraph" ? textOfRuns(b.runs) : b.kind));
+const ids = (blocks: readonly Block[] = []): string[] => blocks.map((b) => b.id);
+const everyId = (doc: Document): string[] => {
+  const found: string[] = [];
+  const look = (v: unknown): void => {
+    if (typeof v !== "object" || v === null) return;
+    const it = v as { id?: unknown; kind?: unknown; revision?: unknown; blocks?: unknown };
+    if (typeof it.id === "string" && ((typeof it.kind === "string" && it.revision !== undefined) || Array.isArray(it.blocks))) found.push(it.id);
+    Object.values(v).forEach(look);
+  };
+  look(doc);
+  return found;
+};
+
+const kinds: Array<[string, boolean, () => ChangeStore]> = [
+  ["MemoryChangeStore", true, () => new MemoryChangeStore()],
+  ["PgChangeStore", dbUp, () => new PgChangeStore(pool)],
+];
+describe.each(kinds)("a Word file in the place of a document, with %s", (_name, enabled, make) => {
+  const setup = async (doc: Document, review: Partial<ReviewLayer> = {}, opts: AppOptions = {}) => {
+    const root = make();
+    const ns = `ns-${randomUUID()}`;
+    const store = root.scoped(ns);
+    const events: ServerEvent[] = [];
+    const { app } = await createApp(root, { authorize: tokenAuthorizer([KEY]), onEvent: (e) => void events.push(e), ...opts }).then((s) => (servers.push(s), s));
+    const { token: key, tokenHash, prefix } = newApiToken();
+    await store.createApiToken({ name: "host", tokenHash, prefix });
+    const { docId } = await store.createDocument(serializeDocument(doc), { review: { docId: "", baseVersion: 0, suggestions: [], threads: [], ...review } });
+    const token = (role: string, more: object = {}): string => signDocToken(KEY, { sub: "ada", name: "Ada King", ns, doc: docId, role, exp: Math.floor(Date.now() / 1000) + 300, ...more } as never);
+    const headers = (credential: string) => ({ authorization: `Bearer ${credential}` });
+    const save = async (): Promise<Uint8Array> => {
+      const res = await app.inject({ method: "GET", url: `/docs/${docId}/export.docx?tracked=keep`, headers: headers(key) });
+      expect(res.statusCode).toBe(200);
+      return new Uint8Array(res.rawPayload);
+    };
+    const replace = async (docx: Uint8Array, query = "", credential = key, more: Record<string, string> = {}) => {
+      const res = await app.inject({ method: "POST", url: `/docs/${docId}/replace${query}`, headers: { ...headers(credential), "content-type": DOCX, ...more }, payload: Buffer.from(docx) });
+      return { status: res.statusCode, body: res.json() as { version: number; changed: boolean; before?: string; error?: string; docId: string; warnings: unknown[] } };
+    };
+    const now = async () => (await loadWithReview(store, docId))!;
+    const change = async (ops: Op[], baseVersion?: number): Promise<void> => {
+      const payload: Change = { id: randomUUID(), docId, baseVersion: baseVersion ?? (await store.getHead(docId))!, siteId: "s", origin: "typing", ts: 1, ops };
+      expect((await app.inject({ method: "POST", url: `/docs/${docId}/changes`, headers: headers(token("write")), payload })).statusCode).toBe(200);
+    };
+    const reviewed = async (op: ReviewOp, role = "write"): Promise<number> =>
+      (await app.inject({ method: "POST", url: `/docs/${docId}/review/ops`, headers: headers(token(role)), payload: { id: randomUUID(), op, dependsOnSeq: (await store.getHead(docId))! } })).statusCode;
+    const restore = async (version: number, named: string) => (await app.inject({ method: "POST", url: `/docs/${docId}/versions/${version}/restore?named=${named}`, headers: headers(key) })).statusCode;
+    return { app, root, store, docId, events, key, token, save, replace, now, change, reviewed, restore };
+  };
+
+  /** Does something while the file is being read. */
+  const meanwhile = (root: ChangeStore, work: () => Promise<unknown>): void => {
+    const scoped = root.scoped.bind(root);
+    let done = false;
+    root.scoped = (ns) => {
+      const s = scoped(ns);
+      const linkMedia = s.linkMedia.bind(s);
+      s.linkMedia = async (...args) => {
+        if (!done) {
+          done = true;
+          await work();
+        }
+        return linkMedia(...args);
+      };
+      return s;
+    };
+  };
+
+  const three = () => document([para("a", "The first paragraph stays as it is"), para("b", "The second one was changed in Word"), para("c", "And here is the end of it")]);
+
+  it.runIf(enabled)("keeps the ids of what is the same or a later form of it, and says who did it", async () => {
+    const { replace, save, now, events, store, docId } = await setup(three());
+    const docx = edit(edit(await save(), swap("was changed in Word", "was really changed in Word")), (xml) => {
+      const last = paragraphWith(xml, "the end of it");
+      return xml.replace(last, () => paragraphWith(xml, "The first paragraph").replace("The first paragraph stays as it is", "Something entirely new").replace(/ w14:paraId="[^"]*"/, "") + last);
+    });
+    const { status, body } = await replace(docx, "", undefined, { "x-user": JSON.stringify(bob) });
+    expect(status).toBe(200);
+    expect(body).toEqual({ docId, version: 1, changed: true, before: expect.any(String), warnings: [] });
+    const { doc } = await now();
+    expect(texts(doc.blocks)).toEqual(["The first paragraph stays as it is", "The second one was really changed in Word", "Something entirely new", "And here is the end of it"]);
+    expect([ids(doc.blocks)[0], ids(doc.blocks)[1], ids(doc.blocks)[3]]).toEqual(["a", "b", "c"]);
+    expect(new Set(everyId(doc)).size).toBe(everyId(doc).length);
+    expect((await store.getChanges(docId, 0)).map((c) => [c.siteId, c.userId, c.ops.map((o) => o.type)])).toEqual([["server", "bob", ["setDocument"]]]);
+    expect(events.filter((e) => e.type === "document.replaced")).toMatchObject([{ docId, version: 1, before: body.before, userId: "bob" }]);
+  });
+
+  it.runIf(enabled)("stores nothing if the file says nothing new", async () => {
+    const rich = document(
+      [
+        para("a", "Some ", ["bold", { bold: true }], " text", ["1", { footnoteRef: "n" }]),
+        table("t", [cell("c1", para("c1p", "One")), cell("c2", para("c2p", "Two"))], [cell("c3", para("c3p", "Three")), cell("c4", para("c4p", "Four"))]),
+        para("z", "The old end"),
+      ],
+      { section: { ...section, header: [para("h", "A header")], footer: [para("f", "A footer")] }, footnotes: { n: [para("np", "A note")] } },
+    );
+    const { replace, save, store, docId, events, now } = await setup(rich, { suggestions: [mark("s", "delete", anchor("z", 4, 8))], threads: [talk("t1", anchor("a", 0, 4), "Which?", comment("r", "All of it", bob, T + 5000))] });
+    const before = await now();
+    expect((await replace(await save())).body).toEqual({ docId, version: 0, changed: false, warnings: [] });
+    expect(await store.getChanges(docId, 0)).toEqual([]);
+    expect(await store.listVersions(docId)).toEqual([]);
+    expect(await store.getReviewOps(docId)).toEqual([]);
+    expect(await now()).toEqual(before);
+    expect(events.filter((e) => e.type === "document.replaced")).toEqual([]);
+  });
+
+  it.runIf(enabled)("keeps what somebody types meanwhile, in a paragraph that stays and in one that was changed", async () => {
+    const { root, replace, save, now, change } = await setup(three());
+    const docx = edit(await save(), swap("was changed in Word", "was really changed in Word"));
+    meanwhile(root, async () => {
+      await change([{ type: "insertText", at: { blockId: "a", offset: 10 }, text: "long " }]);
+      await change([{ type: "insertText", at: { blockId: "b", offset: 10 }, text: " (mine)" }]);
+    });
+    expect((await replace(docx)).body).toMatchObject({ version: 3, changed: true });
+    expect(texts((await now()).doc.blocks)).toEqual(["The first long paragraph stays as it is", "The second (mine) one was really changed in Word", "And here is the end of it"]);
+    // Somebody whose edits from before arrive late.
+    await change([{ type: "insertText", at: { blockId: "a", offset: 0 }, text: "Late: " }, { type: "insertText", at: { blockId: "b", offset: 34 }, text: "!" }], 0);
+    expect(texts((await now()).doc.blocks)).toEqual(["Late: The first long paragraph stays as it is", "The second (mine) one was really changed in Word!", "And here is the end of it"]);
+  });
+
+  it.runIf(enabled)("is refused if somebody wrote since `ifVersion`, also while the file is being read", async () => {
+    const { root, store, docId, replace, save, now, change } = await setup(three());
+    const docx = edit(await save(), swap("was changed in Word", "was really changed in Word"));
+    await change([{ type: "insertText", at: { blockId: "a", offset: 0 }, text: "x" }]);
+    expect(await replace(docx, "?ifVersion=0")).toMatchObject({ status: 409, body: { version: 1, error: expect.any(String) } });
+    expect((await replace(docx, "?ifVersion=x")).status).toBe(400);
+    meanwhile(root, () => change([{ type: "insertText", at: { blockId: "a", offset: 0 }, text: "y" }]));
+    expect(await replace(docx, "?ifVersion=1")).toMatchObject({ status: 409, body: { version: 2 } });
+    expect(texts((await now()).doc.blocks)[0]).toBe("yxThe first paragraph stays as it is");
+    expect(await store.listVersions(docId)).toEqual([]);
+    expect(await replace(docx, "?ifVersion=2")).toMatchObject({ status: 200, body: { version: 3 } });
+  });
+
+  it.runIf(enabled)("is refused if another server stores something at the very last moment", async () => {
+    const { root, docId, replace, save, now } = await setup(three());
+    const docx = edit(await save(), swap("was changed in Word", "was really changed in Word"));
+    const scoped = root.scoped.bind(root);
+    let others = 0;
+    root.scoped = (ns) => {
+      const s = scoped(ns);
+      const append = s.appendWithReview.bind(s);
+      s.appendWithReview = async (...args) => {
+        if (others++ === 0) await scoped(ns).appendChange(docId, { id: randomUUID(), docId, baseVersion: 0, siteId: "other", origin: "typing", ts: 1, ops: [{ type: "insertText", at: { blockId: "c", offset: 0 }, text: "x" }] });
+        return append(...args);
+      };
+      return s;
+    };
+    expect(await replace(docx, "?ifVersion=0")).toMatchObject({ status: 409, body: { version: 1 } });
+    expect(texts((await now()).doc.blocks)[1]).toBe("The second one was changed in Word");
+    // Without it, what the other writes is kept. The first "x" is older than this reading of the file, which doesn't have it.
+    others = 0;
+    expect(await replace(docx)).toMatchObject({ status: 200, body: { version: 3 } });
+    expect(texts((await now()).doc.blocks)).toEqual(["The first paragraph stays as it is", "The second one was really changed in Word", "xAnd here is the end of it"]);
+  });
+
+  it.runIf(enabled)("keeps comments where their words are, and takes each one only once", async () => {
+    const s = await setup(three(), { threads: [talk("t", anchor("b", 4, 10), "Second to what?", comment("t-2", "To the first", bob, T + 60_000)), talk("gone", anchor("c", 4, 8), "Where?"), talk("deleted", anchor("a", 0, 3), "Never mind")] });
+    const first = await s.save();
+    expect(await s.reviewed({ type: "removeThread", id: "deleted" })).toBe(200);
+    // A new comment and a reply, as Word writes them; the third paragraph goes.
+    const withComments = edit(first, (xml) => {
+      const third = paragraphWith(xml, "the end of it");
+      return xml.replace(third, "").replace(/>The (?=<\/w:t>)/, ">Now the ");
+    });
+    const files = unzipSync(withComments);
+    const known = strFromU8(files["word/comments.xml"]!);
+    const own = `<w:comment w:id="90" w:author="Eve Word" w:date="2026-12-01T10:00:00Z" w:initials="E"><w:p><w:r><w:t>From Word</w:t></w:r></w:p></w:comment>`;
+    const docx = edit(zipSync({ ...files, "word/comments.xml": strToU8(known.replace("</w:comments>", `${own}</w:comments>`)) }), (xml) => {
+      const p = paragraphWith(xml, " first paragraph");
+      return xml.replace(p, () => p.replace(/<w:r>|<w:r /, (m) => `<w:commentRangeStart w:id="90"/>${m}`).replace("</w:p>", `<w:commentRangeEnd w:id="90"/><w:r><w:commentReference w:id="90"/></w:r></w:p>`));
+    });
+    expect((await s.replace(docx)).status).toBe(200);
+    const check = async () => {
+      const { review, doc } = await s.now();
+      expect(review.threads.map((t) => t.comments.map((c) => textOfRuns(c.body))).sort()).toEqual([["From Word"], ["Second to what?", "To the first"], ["Where?"]]);
+      const byText = (text: string): CommentThread => review.threads.find((t) => textOfRuns(t.comments[0]!.body) === text)!;
+      expect(byText("Second to what?")).toMatchObject({ id: "t", comments: [{ id: "t-1", author: ada, createdAt: T }, { id: "t-2", author: bob }] });
+      const { start, end } = byText("Second to what?").anchor;
+      expect(textOfRuns((doc.blocks.find((b) => b.id === "b") as Paragraph).runs).slice(start.offset, end.offset)).toBe("second");
+      expect(byText("Where?").lost).toBeTruthy();
+      expect(byText("From Word")).toMatchObject({ anchor: { start: { blockId: "a" } }, comments: [{ author: { firstName: "Eve", lastName: "Word" } }] });
+      return review.threads;
+    };
+    const after = await check();
+    // Again, saved here and changed there.
+    expect((await s.replace(edit(await s.save(), swap("stays as it is", "stays as it was")))).body).toMatchObject({ changed: true });
+    expect((await check()).map((t) => t.id).sort()).toEqual(after.map((t) => t.id).sort());
+    expect((await s.replace(await s.save())).body.changed).toBe(false);
+  });
+
+  it.runIf(enabled)("makes the suggestions those of the file", async () => {
+    const s = await setup(document([para("a", "One new word here"), para("b", "An old word there"), para("c", "The last line")]), { suggestions: [mark("i", "insert", anchor("a", 4, 8)), mark("d", "delete", anchor("b", 3, 7))] });
+    // Accepted in Word: the deletion. Changed elsewhere.
+    const docx = edit(await s.save(), (xml) => xml.replace(/<w:del [^]*?<\/w:del>/, "").replace("The last line", "The very last line"));
+    expect((await s.replace(docx)).body.changed).toBe(true);
+    const { doc, review } = await s.now();
+    expect(texts(doc.blocks)).toEqual(["One new word here", "An word there", "The very last line"]);
+    expect(review.suggestions).toEqual([mark("i", "insert", anchor("a", 4, 8))]);
+    // A new one, made in Word.
+    const more = edit(await s.save(), (xml) => xml.replace("</w:p><w:sectPr", "</w:p><w:sectPr").replace(paragraphWith(xml, "very last line"), (p) => p.replace("</w:p>", `<w:ins w:id="77" w:author="Eve" w:date="2026-12-01T10:00:00Z"><w:r><w:t>, really</w:t></w:r></w:ins></w:p>`)));
+    expect((await s.replace(more)).body.changed).toBe(true);
+    const then = await s.now();
+    expect(texts(then.doc.blocks)[2]).toBe("The very last line, really");
+    expect(then.review.suggestions).toHaveLength(2);
+    expect(then.review.suggestions).toContainEqual(mark("i", "insert", anchor("a", 4, 8)));
+    expect(then.review.suggestions.find((x) => x.id !== "i")).toMatchObject({ kind: "insert", anchor: anchor("c", 18, 26), author: { firstName: "Eve" } });
+    // With the changes made, none are left.
+    expect((await s.replace(await s.save(), "?tracked=accept")).body.changed).toBe(true);
+    expect((await s.now()).review.suggestions).toEqual([]);
+    expect(texts((await s.now()).doc.blocks)).toEqual(["One new word here", "An word there", "The very last line, really"]);
+    expect((await s.replace(await s.save(), "?tracked=accept")).body.changed).toBe(false);
+  });
+
+  it.runIf(enabled)("follows tables, headers, footers and notes", async () => {
+    const s = await setup(document(
+      [
+        para("a", "A sentence with a note", ["1", { footnoteRef: "n" }], " and another", ["2", { footnoteRef: "m" }]),
+        table("t", [cell("c1", para("p1", "Name")), cell("c2", para("p2", "Amount"))], [cell("c3", para("p3", "Apples")), cell("c4", para("p4", "Twelve"))], [cell("c5", para("p5", "Pears")), cell("c6", para("p6", "Seven"))]),
+        para("z", "Behind the table"),
+      ],
+      { section: { ...section, header: [para("h", "Draft of the report")], footer: [para("f", "Page footer")] }, footnotes: { n: [para("np", "The first note")], m: [para("mp", "The other note")] } },
+    ));
+    let docx = edit(await s.save(), (xml) => {
+      const rows = xml.match(/<w:tr[ >][^]*?<\/w:tr>/g)!;
+      const added = rows[1]!.replace("Apples", "Plums").replace("Twelve", "Forty").replace(/ w14:paraId="[^"]*"/g, "");
+      return xml.replace("Twelve", "Thirteen").replace(rows[2]!, () => added + rows[2]!);
+    });
+    const part = (text: string): string => Object.entries(unzipSync(docx)).find(([name, data]) => name.endsWith(".xml") && strFromU8(data).includes(text))![0];
+    docx = edit(docx, swap("Draft of the report", "Final report"), part("Draft of the report"));
+    docx = edit(docx, swap("The other note", "The other, longer note"), part("The other note"));
+    expect((await s.replace(docx)).body.changed).toBe(true);
+    const { doc } = await s.now();
+    const t = doc.blocks[1] as TableBlock;
+    expect(ids(doc.blocks)).toEqual(["a", "t", "z"]);
+    expect(t.rows.map((r) => r.cells.map((c) => texts(c.blocks)[0]))).toEqual([["Name", "Amount"], ["Apples", "Thirteen"], ["Plums", "Forty"], ["Pears", "Seven"]]);
+    expect([0, 1, 3].map((i) => t.rows[i]!.cells.map((c) => [c.id, c.blocks[0]!.id]))).toEqual([[["c1", "p1"], ["c2", "p2"]], [["c3", "p3"], ["c4", "p4"]], [["c5", "p5"], ["c6", "p6"]]]);
+    expect([doc.section.header, doc.section.footer].map((b) => [ids(b), texts(b)])).toEqual([[["h"], ["Final report"]], [["f"], ["Page footer"]]]);
+    expect(Object.fromEntries(Object.entries(doc.footnotes!).map(([id, ps]) => [id, [ids(ps), texts(ps)]]))).toEqual({ n: [["np"], ["The first note"]], m: [["mp"], ["The other, longer note"]] });
+    expect(new Set(everyId(doc)).size).toBe(everyId(doc).length);
+  });
+
+  it.runIf(enabled)("takes new pictures, and keeps those it has", async () => {
+    const [one, two] = [png(1), png(2)];
+    const [hash1, hash2] = [await mediaIdForBytes(one), await mediaIdForBytes(two)];
+    const s = await setup(document([para("a", "A picture"), image("i", hash1), para("b", "Below it")]));
+    await s.store.putMedia({ hash: hash1, mime: "image/png", bytes: one });
+    await s.store.linkMedia(s.docId, [hash1]);
+    const docx = edit(await s.save(), swap("Below it", "Under it"));
+    expect((await s.replace(docx)).body.changed).toBe(true);
+    expect((await s.now()).doc.blocks[1]).toMatchObject({ id: "i", mediaId: hash1 });
+    expect(s.events.filter((e) => e.type === "media.stored")).toEqual([]);
+    const files = unzipSync(await s.save());
+    const name = Object.keys(files).find((f) => f.startsWith("word/media/"))!;
+    expect((await s.replace(zipSync({ ...files, [name]: two }))).body.changed).toBe(true);
+    expect((await s.now()).doc.blocks[1]).toMatchObject({ kind: "image", mediaId: hash2 });
+    expect(await s.store.documentHasMedia(s.docId, hash2)).toBe(true);
+    expect(s.events.filter((e) => e.type === "media.stored")).toMatchObject([{ hash: hash2, bytes: two.byteLength, docId: s.docId }]);
+  });
+
+  it.runIf(enabled)("keeps what a Word file can't hold", async () => {
+    const custom = { kind: "custom", id: "x", revision: 0, customType: "chart", data: { of: [1, 2] } } as unknown as Block;
+    const s = await setup(document([para("a", "Before the chart"), custom, para("b", "Behind the chart")], { sources: { book: { id: "book", type: "book", title: "Never cited" } } }));
+    const start = await s.now();
+    expect((await s.replace(await s.save())).body.changed).toBe(false);
+    expect((await s.replace(edit(await s.save(), swap("Behind the chart", "After the chart")))).body.changed).toBe(true);
+    const { doc } = await s.now();
+    expect(doc.blocks[1]).toEqual(custom);
+    expect(texts(doc.blocks)).toEqual(["Before the chart", "custom", "After the chart"]);
+    expect({ ...doc, blocks: [] }).toEqual({ ...start.doc, blocks: [] });
+  });
+
+  it.runIf(enabled)("leaves everything as it is if the file is damaged or there is no such document", async () => {
+    const s = await setup(three());
+    const docx = await s.save();
+    for (const damaged of [docx.slice(0, docx.length / 2), new Uint8Array(), strToU8("not a file")]) {
+      const upload = await s.app.inject({ method: "POST", url: "/upload", headers: { "x-api-key": s.key, "content-type": DOCX }, payload: Buffer.from(damaged) });
+      const { status, body } = await s.replace(damaged);
+      expect([status, body.error]).toEqual([upload.statusCode, (upload.json() as { error: string }).error]);
+      expect([400, 422]).toContain(status);
+    }
+    expect((await s.now()).version).toBe(0);
+    expect(await s.store.listVersions(s.docId)).toEqual([]);
+    const elsewhere = await s.app.inject({ method: "POST", url: `/docs/${randomUUID()}/replace`, headers: { authorization: `Bearer ${s.key}`, "content-type": DOCX }, payload: Buffer.from(docx) });
+    expect(elsewhere.statusCode).toBe(404);
+  });
+
+  it.runIf(enabled)("is only for those who may write and see the past", async () => {
+    const s = await setup(three());
+    const docx = edit(await s.save(), swap("The first", "My first"));
+    for (const role of ["read", "comment"]) expect((await s.replace(docx, "", s.token(role))).status).toBe(403);
+    expect((await s.replace(docx, "", s.token("write", { history: false }))).status).toBe(403);
+    expect((await s.replace(docx, "", "nonsense")).status).toBe(401);
+    expect((await s.now()).version).toBe(0);
+    expect((await s.replace(docx, "", s.token("write"))).status).toBe(200);
+    expect((await s.store.getChanges(s.docId, 0))[0]!.userId).toBe("ada");
+  });
+
+  it.runIf(enabled)("can be taken back by restoring `before`", async () => {
+    const s = await setup(three(), { suggestions: [mark("d", "delete", anchor("a", 0, 4))], threads: [talk("t", anchor("c", 0, 3), "And?")] });
+    const was = await s.now();
+    const docx = edit(await s.save(), (xml) => xml.replace(paragraphWith(xml, "the end of it"), "").replace(/<w:del [^]*?<\/w:del>/, ""));
+    const { body } = await s.replace(docx);
+    expect(texts((await s.now()).doc.blocks)).toEqual(["first paragraph stays as it is", "The second one was changed in Word"]);
+    const [named] = await s.store.listVersions(s.docId);
+    expect(named).toMatchObject({ id: body.before, version: 0 });
+    expect(await s.restore(0, body.before!)).toBe(200);
+    const back = await s.now();
+    expect(back.doc.blocks.map((b) => ({ ...b, revision: 0 }))).toEqual(was.doc.blocks);
+    expect(back.review.suggestions).toEqual(was.review.suggestions);
+    expect(back.review.threads).toEqual(was.review.threads);
+  });
+
+  it.runIf(enabled)("says which version a file is of, also to other sites", async () => {
+    const s = await setup(three());
+    await s.change([{ type: "insertText", at: { blockId: "a", offset: 0 }, text: "x" }]);
+    for (const format of ["docx", "pdf"]) {
+      const res = await s.app.inject({ method: "GET", url: `/docs/${s.docId}/export.${format}`, headers: { authorization: `Bearer ${s.key}`, origin: "https://example.com" } });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers["x-document-version"]).toBe("1");
+      expect(String(res.headers["access-control-expose-headers"])).toContain("x-document-version");
+    }
+  });
+});

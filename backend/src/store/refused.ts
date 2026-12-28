@@ -14,6 +14,13 @@ export class RefusedError extends Error {
   }
 }
 
+/** It was meant for another version of the document than the one there is now. */
+export class VersionError extends RefusedError {
+  constructor(readonly version: number) {
+    super(409, "the document is at another version");
+  }
+}
+
 /** Nothing is wrong with what was asked; it may work later. The message is for whoever asked. */
 export class BusyError extends Error {
   readonly statusCode = 503;

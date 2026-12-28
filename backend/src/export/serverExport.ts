@@ -6,7 +6,7 @@
 // images map keyed by the same id, pulling bytes from the media table.
 
 import type { ResolvedFontsConfig } from "@forevka/wordcanvas/export";
-import { forEachImage, forEachReviewImage, soundDocument, soundReview, withoutLeftovers, type BakeMode, type ImageSource, type TocOptions } from "@cw/shared";
+import { forEachImage, forEachReviewImage, soundDocument, soundReview, withoutLeftovers, type BakeMode, type Document, type ImageSource, type ReviewLayer, type TocOptions } from "@cw/shared";
 import type { ChangeStore } from "../store/ChangeStore";
 import { loadWithReview } from "../store/history";
 import { files } from "../isolate/pool";
@@ -17,6 +17,8 @@ export type ExportFormat = "docx" | "pdf";
 export interface ExportedDoc {
   bytes: Uint8Array;
   title: string | null;
+  /** Which version of the document it is. */
+  version: number;
   /** Codes of what could not be written as it is in the document. */
   warnings: string[];
 }
@@ -38,11 +40,22 @@ export async function exportDoc(
   if (without.comments === false) now.review = { ...now.review, threads: [] };
   if (without.history === false) now.doc = withoutLeftovers(now.doc, now.review.suggestions);
 
+  return { ...(await writeDoc(docId, now, format, store, tracked, fetcher)), version: stored.version, title: await store.getDocumentTitle(docId) };
+}
+
+/** `now`, a version of the document, as a file. */
+export async function writeDoc(
+  docId: string,
+  { doc, review }: { doc: Document; review: ReviewLayer },
+  format: ExportFormat,
+  store: ChangeStore,
+  tracked: BakeMode | "keep",
+  fetcher?: typeof fetch,
+): Promise<{ bytes: Uint8Array; warnings: string[] }> {
   // The worker folds the review overlay into a clean document so the review-blind writer
   // emits a plain file. Default "reject" = the original baseline (insertions removed,
   // deletions kept); "accept" = the final text. The core writer never sees review.
   const keep = tracked === "keep" && format === "docx";
-  const { doc, review } = now;
 
   // Hydrate media: src = mediaId (stable key), bytes pulled from the store.
   // Including those in what was deleted, which rejecting brings back and a .docx with
@@ -69,8 +82,7 @@ export async function exportDoc(
   // The document's saved custom-font config (set at create time) — fetched + cached to
   // bytes so server-side layout/embedding matches the editor.
   const fonts = await resolveCustomFontBytes((await store.getFontsConfig(docId)) ?? undefined, fetcher);
-  const { bytes, warnings } = await files.export({ doc, format, images, fonts, review, ...(keep ? {} : { bake: tracked === "accept" ? "accept" : "reject" }) });
-  return { bytes, warnings, title: await store.getDocumentTitle(docId) };
+  return files.export({ doc, format, images, fonts, review, ...(keep ? {} : { bake: tracked === "accept" ? "accept" : "reject" }) });
 }
 
 /** Stateless headless render: a raw .docx in, a PDF out — the "calculate layout +

@@ -6,6 +6,7 @@
 // Set SEEDS to run more rounds, or SEED to repeat one.
 import type { AddressInfo } from "node:net";
 import type { FastifyInstance } from "fastify";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import {
   acceptAllSuggestions, adoptDocument, applyEdit, applyReviewOp, captionNumberSpec, completeOp, emptyReview, freshId, mapReviewAnchors, rejectAllSuggestions, resolveReferences, serializeDocument, textOfRuns, tryApplyEdit,
   type Block, type Change, type CharStyle, type Document, type Op, type Paragraph, type ReviewLayer, type ReviewOp, type TableBlock,
@@ -686,6 +687,42 @@ describe("versions", () => {
     expect(allText(b.doc)).toMatch(/^paragraph\./);
     await expectSame(s);
     expect((await app.inject({ url: `/docs/${s.docId}/versions/99/document` })).statusCode).toBe(404);
+  }, 100_000);
+});
+
+describe("a Word file in the place of the document", () => {
+  it.each(seeds)("comes to everyone the same, whatever they are doing (seed %i)", async (seed) => {
+    const rng = new Rng(seed * 104729);
+    net = new Rng(seed);
+    const s = new Session(new MemoryChangeStore());
+    await s.start();
+    for (let i = 0; i < 3; i++) await s.join();
+    await s.settle();
+    const app = s.apps[0]!;
+    for (let round = 0; round < 6; round++) {
+      const file = unzipSync(new Uint8Array((await app.inject({ url: `/docs/${s.docId}/export.docx?tracked=keep` })).rawPayload));
+      const xml = strFromU8(file["word/document.xml"]!);
+      const word = `word${round}x`;
+      // In one paragraph or another, or as a new one in front.
+      const texts = [...xml.matchAll(/<w:t(?: [^>]*)?>/g)];
+      const at = texts.length > 0 && rng.chance(0.8) ? rng.pick(texts) : undefined;
+      const edited = at ? xml.slice(0, at.index + at[0].length) + word + xml.slice(at.index + at[0].length) : xml.replace("<w:body>", `<w:body><w:p><w:r><w:t>${word}</w:t></w:r></w:p>`);
+      const payload = Buffer.from(zipSync({ ...file, "word/document.xml": strToU8(edited) }));
+      let done = false;
+      const replaced = app.inject({ method: "POST", url: `/docs/${s.docId}/replace`, headers: { "content-type": "application/octet-stream" }, payload }).then((res) => ((done = true), res));
+      while (!done) {
+        randomEdit(rng.pick(s.editors), rng, false);
+        await sleep(rng.int(8));
+      }
+      const res = await replaced;
+      expect(res.statusCode, res.body).toBe(200);
+      expect(res.json()).toMatchObject({ changed: true });
+      await s.settle();
+      const { doc } = (await loadWithReview(s.store, s.docId))!;
+      for (const e of s.editors) expect(content(e.doc)).toEqual(content(doc));
+      const ids = paragraphs(doc.blocks).map((p) => p.id);
+      expect(new Set(ids).size).toBe(ids.length);
+    }
   }, 100_000);
 });
 

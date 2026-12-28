@@ -21,6 +21,8 @@ export type ServerEvent =
   /** Not sent if the process is killed; a listener should give sessions a longest life. */
   | (Happened & { type: "session.closed"; sessionId: string; userId?: string; durationMs: number; changes: number })
   | (Happened & { type: "document.created"; userId?: string })
+  /** A Word file took its place, as this version. `before` is the id of a named version of what there was. */
+  | (Happened & { type: "document.replaced"; version: number; before: string; userId?: string })
   /** Moved to the trash, taken out of it, or gone for good. */
   | (Happened & { type: "document.trashed" | "document.restored" | "document.deleted" })
   | (Happened & { type: "export.completed"; format: "docx" | "pdf"; bytes: number; durationMs: number })

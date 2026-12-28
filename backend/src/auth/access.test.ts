@@ -9,6 +9,7 @@ import { WebSocket } from "ws";
 import { createApp } from "../app";
 import type { ServerEvent } from "../events";
 import { AdminAuth, adminFromEnv } from "../admin/auth";
+import { exportDoc } from "../export/serverExport";
 import { files } from "../isolate/pool";
 import { MemoryChangeStore } from "../store/memoryStore";
 import type { Principal } from "./access";
@@ -51,6 +52,7 @@ const store = new MemoryChangeStore();
 const events: ServerEvent[] = [];
 const image = new TextEncoder().encode("image bytes");
 let imageHash = "";
+let docx: Uint8Array;
 let docId = "";
 let otherDoc = "";
 let base = "";
@@ -68,6 +70,7 @@ const call = (method: string, path: string, tok: string | null, body?: unknown):
 beforeAll(async () => {
   imageHash = await mediaIdForBytes(image);
   docId = (await store.createDocument(serializeDocument(text("hello")))).docId;
+  docx = (await exportDoc(docId, "docx", store))!.bytes;
   otherDoc = (await store.createDocument(serializeDocument(text("other")))).docId;
   await store.putMedia({ hash: imageHash, mime: "image/png", bytes: image });
   await store.linkMedia(docId, [imageHash]);
@@ -96,6 +99,7 @@ const ROUTES: Array<[string, () => string, "read" | "comment" | "write", (() => 
   ["POST", () => `/docs/${docId}/versions`, "write", () => ({ name: "v" })],
   ["GET", () => `/docs/${docId}/versions/0/document`, "read"],
   ["POST", () => `/docs/${docId}/versions/0/restore`, "write"],
+  ["POST", () => `/docs/${docId}/replace`, "write", () => docx],
 ];
 
 describe.each(ROUTES)("%s %s", (method, path, role, body) => {

@@ -20,6 +20,7 @@ export {
 export { MemoryChangeStore } from "./store/memoryStore";
 export { copyDocument, type CopyOptions } from "./store/copyDocument";
 export { loadDocument, loadWithReview } from "./store/history";
+export { VersionError } from "./store/refused";
 
 export { S3MediaStorage, type MediaStorage, type S3Options } from "./media/MediaStorage";
 export { MemoryRooms, type Member, type Rooms } from "./realtime/Rooms";
@@ -27,7 +28,7 @@ export { RedisRooms, type RedisRoomsOptions } from "./realtime/RedisRooms";
 export type { ServerEvent, ServerEventListener } from "./events";
 export { isPublicAddress, publicFetch } from "./http/publicFetch";
 export { exportDoc, type ExportFormat } from "./export/serverExport";
-export { parseAndStore } from "./import/serverImport";
+export { parseAndStore, replaceWithDocx, type ReplaceOptions, type ReplaceResult } from "./import/serverImport";
 export { FileRefusedError } from "./isolate/pool";
 export { WebhookDispatcher, type MayDeliver, type WebhookDispatcherOptions } from "./webhooks/dispatcher";
 export { PROTOCOL_VERSION, serializeDocument, WEBHOOK_EVENT, WS_CLOSE, type Document, type SerializedDocument, type UserInfo } from "@cw/shared";
