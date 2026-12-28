@@ -6,6 +6,7 @@ import { partMarks, soundDocument, type Block, type Document, type StruckText, g
 import type { ExportFormat, ExportResult, ImageBytes } from "./types";
 import { renderPdf } from "./pdf/renderPdf";
 import { writeDocx } from "./docx/writeDocx";
+import type { VerticalRoom } from "./docx/documentXml";
 import { installMeasureHost, loadCjkFor } from "./shared/measureHost";
 import { registerCustomFontBytes, clearCustomFontBytes } from "./shared/fontRegistry";
 import {
@@ -63,15 +64,17 @@ function columnOfTableMap(tree: LayoutTree): Map<string, number> {
 /** Does it have vertical text that makes its rows higher, which Word doesn't do by itself? */
 const hasRoomForVertical = (doc: Document): boolean => getTables(doc).some(({ rows }) => rows.some((row, r) => row.cells.some((c) => makesRoom(rows, r, c))));
 
-/** How high such rows are, by the id of their table. */
-function rowRoomMap(tree: LayoutTree): Map<string, number[]> {
-  const out = new Map<string, number[]>();
+/** How high such rows are, and how wide a cell is where the text has several lines, by the id of their table. */
+function verticalRoomMap(tree: LayoutTree): Map<string, VerticalRoom> {
+  const out = new Map<string, VerticalRoom>();
   const scan = (blocks: readonly PlacedBlock[] = []): void => {
     for (const { blockId, table } of blocks)
       for (const cell of table?.rows.flatMap((r) => r.cells) ?? []) {
-        const rows = out.get(blockId) ?? [];
-        cell.rowRoom?.forEach((px, i) => (rows[cell.originRow + i] = Math.max(rows[cell.originRow + i] ?? 0, Math.ceil(px * 15 - 0.001) / 15)));
-        if (cell.rowRoom) out.set(blockId, rows);
+        if (cell.rowRoom) {
+          const { heights, widths } = out.get(blockId) ?? out.set(blockId, { heights: [], widths: new Map() }).get(blockId)!;
+          cell.rowRoom.forEach((px, i) => (heights[cell.originRow + i] = Math.max(heights[cell.originRow + i] ?? 0, Math.ceil(px * 15 - 0.001) / 15)));
+          if (cell.blocks.reduce((n, b) => n + Math.max(1, b.lines.length), 0) > 1) widths.set(`${cell.originRow},${cell.originCol}`, { px: cell.width, share: cell.width / table!.width });
+        }
         scan(cell.blocks);
       }
   };
@@ -130,7 +133,7 @@ async function runExportInner(
   if (fonts) registerCustomFontBytes(fonts.faces);
   try {
     const tree = createLayoutEngine(fontReg, cjkOpts).layout(doc);
-    return writeDocx(doc, images, pageOfBlockMap(tree), columnOfTableMap(tree), rowRoomMap(tree), struck);
+    return writeDocx(doc, images, pageOfBlockMap(tree), columnOfTableMap(tree), verticalRoomMap(tree), struck);
   } finally {
     clearCustomFontBytes(fontReg);
     setActiveFontRegistry(defaultFontRegistry());

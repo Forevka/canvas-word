@@ -1,8 +1,9 @@
-// What was read and saved again is what it was: marks beside controls, empty controls, notes with a mark of their own, links that are fields.
+// What was read and saved again is what it was: marks beside controls, empty controls, notes with a mark of their own, links that are fields, fields that are only kept.
 import { describe, expect, it } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
 import { applyOp, DocumentEditor, isHiddenParagraph, renumberedNotes, type Document, type Paragraph } from "@cw/shared";
-import { deleteNoteCmd, insertFootnoteCmd, setSdtContent } from "../../editor/commands";
+import { deleteBackward, deleteNoteCmd, insertFootnoteCmd, insertText, setSdtContent, splitParagraph } from "../../editor/commands";
+import { findMatches } from "../../editor/find";
 import { CONTENT_TYPES_XML, documentXml, makeDocx, relsXml, simpleDocx } from "../../import/docx/fixture";
 import { runImport } from "../../import/docx/pipeline";
 import { writeDocx } from "./writeDocx";
@@ -69,6 +70,87 @@ describe("an in-line content control without content", () => {
     for (const now of [new DocumentEditor(doc).setSdtText(id, "Ann").doc, typed]) {
       expect(first(now).runs.map((x) => [x.text, !!x.style.hidden, x.style.sdtPath])).toEqual([["a ", false, undefined], ["Ann", false, [id]], [" b", false, undefined]]);
     }
+  });
+});
+
+describe("a field in the text that isn't modelled", () => {
+  it.each([["DOCPROPERTY Title", "The title"], ["FILENAME \\p", "C:\\a.docx"], ["AUTHOR", "Ann"], ["NUMWORDS \\# 0", "12"]])("stays one, with what Word last said: %s", (instruction, result) => {
+    const body = p(r("a "), field(instruction, r(result)), r(" b"));
+    same(body);
+    expect(first(opened(body)).runs.map((x) => x.text).join("")).toBe(`a ${result} b`);
+  });
+
+  it.each(["LISTNUM NumberDefault \\l 1", "EQ \\f(1,2)", "SYMBOL 183", 'MACROBUTTON None [Click]'])("stays without a result, if Word works it out itself: %s", (instruction) => {
+    same(p(r("a "), char("begin"), instr(instruction), char("end"), r(" b")));
+  });
+
+  it("keeps the fields within its instruction", () => {
+    same(p(char("begin"), instr("MACROBUTTON None (2)").replace(" </w:instrText>", "</w:instrText>"), char("begin"), instr("SEQ MTEqn \\h"), char("end"), char("end")));
+  });
+
+  it.each([
+    ["an open one", p(r("a "), '<w:r><w:fldChar w:fldCharType="begin" w:fldLock="1"/></w:r>', instr("DOCPROPERTY Status"), char("separate"), r("Draft"), char("end"))],
+    ["a simple one", p(r("a "), `<w:fldSimple w:instr=" DOCPROPERTY Status " w:fldLock="true">${r("Draft")}</w:fldSimple>`)],
+  ])("is text if it was locked, so that Word doesn't work it out anew: %s", (_, body) => {
+    const text = p(r("a "), r("Draft"));
+    expect(saves(body).map((x) => x.replace(/<\/w:t><\/w:r><w:r><w:t xml:space="preserve">/g, ""))).toEqual([p(r("a Draft")), p(r("a Draft"))]);
+    expect(first(opened(body)).runs.map((x) => x.text).join("")).toBe(first(opened(text)).runs.map((x) => x.text).join(""));
+  });
+
+  it("brings in nothing that has Word start a program", () => {
+    const shown = p(r("shown"));
+    expect(saves(p(field('QUOTE "{ DDEAUTO cmd }"', r("shown"))))).toEqual([shown, shown]);
+    expect(saves(p(char("begin"), instr("QUOTE"), char("begin"), instr("DDEAUTO cmd"), char("end"), char("separate"), r("shown"), char("end")))).toEqual([shown, shown]);
+  });
+
+  /** What a command makes of the first paragraph, with the text of fields in braces and what is hidden as a dot. */
+  const after = (body: string, command: ReturnType<typeof insertText>, from: number, to = from): string => {
+    const doc = opened(body);
+    const at = (offset: number) => ({ blockId: first(doc).id, offset });
+    const now = command({ doc, selection: { anchor: at(from), focus: at(to) } } as never)!.ops.reduce((d, op) => applyOp(d, op).doc, doc);
+    return first(now).runs.map((x) => (x.style.hidden ? "." : x.style.fieldId ? `{${x.text}}` : x.text)).join("");
+  };
+
+  it("isn't hidden in the file where it shows nothing here: Word has no hidden entry in the index, and draws no hidden equation", () => {
+    const xml = (body: string): string => strFromU8(unzipSync(writeDocx(opened(body)).bytes)["word/document.xml"]!);
+    const empty = (instruction: string, rPr = ""): string => [char("begin"), instr(instruction), char("end")].join("").replaceAll("<w:r>", `<w:r>${rPr}`);
+    for (const instruction of ['XE "Apple"', "EQ \\f(1,2)", "LISTNUM"]) {
+      expect(xml(p(r("a "), empty(instruction)))).toContain(instruction.slice(0, 6));
+      expect(xml(p(r("a "), empty(instruction)))).not.toContain("<w:vanish");
+      expect(xml(p(r("a "), empty(instruction, "<w:rPr><w:vanish/></w:rPr>")))).not.toContain(instruction.slice(0, 6));
+    }
+  });
+
+  it("holds nothing that is typed: Word would write over it", () => {
+    const body = p(r("By "), field("AUTHOR", r("Annabel")), r(" x"));
+    expect([3, 6, 10].map((at) => after(body, insertText("Z"), at))).toEqual(["By Z{Annabel} x", "By {Annabel}Z x", "By {Annabel}Z x"]);
+    expect([after(body, insertText("Z"), 4, 6), after(body, deleteBackward(), 10)]).toEqual(["By Z x", "By  x"]);
+  });
+
+  it("that shows nothing, such as an entry for the index, hides nothing beside it", () => {
+    const entry = char("begin") + instr('XE "Apple"') + char("end");
+    const body = p(r("Apple"), entry, r(" pie"));
+    same(body);
+    expect([5, 6].map((at) => after(body, insertText("Z"), at))).toEqual(["AppleZ. pie", "Apple.Z pie"]);
+    expect([0, 1].map((at) => after(p(entry, r("Apple")), insertText("Z"), at))).toEqual(["Z.Apple", ".ZApple"]);
+    const doc = opened(p(r("Apple"), entry));
+    const at = { blockId: first(doc).id, offset: 6 };
+    const split = splitParagraph()({ doc, selection: { anchor: at, focus: at } } as never)!.ops.reduce((d, op) => applyOp(d, op).doc, doc);
+    const next = { blockId: split.blocks[1]!.id, offset: 0 };
+    const typed = insertText("Z")({ doc: split, selection: { anchor: next, focus: next } } as never)!.ops.reduce((d, op) => applyOp(d, op).doc, split);
+    expect((typed.blocks[1] as Paragraph).runs.map((x) => [x.text, !!x.style.hidden, x.style.fieldId])).toEqual([["Z", false, undefined]]);
+    const find = (q: string): number[][] => findMatches(opened(body), { q, matchCase: false, wholeWord: true }).map((m) => [m.start, m.end]);
+    expect([find("apple pie"), find("pie"), find("apple")]).toEqual([[[0, 10]], [[7, 10]], [[0, 5]]]);
+  });
+
+  it("a page number behind that of its chapter in the contents, while the other entries are ours", () => {
+    const entry = (name: string, number: string): string => `<w:hyperlink w:anchor="${name}">${r("Title")}<w:r><w:tab/></w:r>${number}${field(`PAGEREF ${name} \\h`, r("12"))}</w:hyperlink>`;
+    const heading = (id: number, name: string): string => p(`<w:bookmarkStart w:id="${id}" w:name="${name}"/>`, r("Title"), `<w:bookmarkEnd w:id="${id}"/>`);
+    const contents = (number: string): string => p(char("begin"), instr('TOC \\o "1-3" \\h'), char("separate"), entry("_Toc1", number)) + p(entry("_Toc2", number)) + p(char("end")) + heading(1, "_Toc1") + heading(2, "_Toc2");
+    const [chapters, again] = saves(contents(r("2-")));
+    for (const xml of [chapters!, again!]) expect(xml.match(/PAGEREF _Toc[12] /g)).toEqual(["PAGEREF _Toc1 ", "PAGEREF _Toc2 "]);
+    expect(first(opened(contents(r("2-")))).runs.map((x) => x.text).join("")).toBe("Title\t2-12");
+    expect(opened(contents("")).blocks.slice(0, 2).map((b) => (b as Paragraph).style.tocEntry?.level)).toEqual([1, 1]);
   });
 });
 

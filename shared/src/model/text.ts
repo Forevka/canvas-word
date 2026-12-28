@@ -492,8 +492,25 @@ export function typingStyleAt(runs: Run[], offset: number): CharStyle | undefine
   const style = at && besideMark(at, runs, offset);
   if (style?.fieldId === undefined || (offset > 0 && styleOfCharAt(runs, offset)?.fieldId === style.fieldId)) return style;
   const { fieldId: _, ...plain } = style;
+  // One that shows nothing, such as an entry for the index, is hidden, and text beside it isn't.
+  if (plain.hidden && !textBeside(runs, offset)?.style.hidden) delete plain.hidden;
   return plain;
 }
+
+/** The run with the closest text before `offset`, or else after it, that isn't an empty field. */
+function textBeside(runs: readonly Run[], offset: number): Run | undefined {
+  let found: Run | undefined;
+  let at = 0;
+  for (const r of runs) {
+    if (at >= offset && found) break;
+    if (r.text !== "" && !holdsEmptyField(r)) found = r;
+    at += r.text.length;
+  }
+  return found;
+}
+
+/** The blank that holds the place of a field which shows nothing. Nobody sees it. */
+export const holdsEmptyField = ({ text, style }: Run): boolean => text === " " && style.hidden === true && style.fieldId !== undefined;
 
 /** Style of the character AT `index` (the run covering it), or undefined when out
  *  of range. Distinct from styleAtRuns (which returns the char BEFORE a caret

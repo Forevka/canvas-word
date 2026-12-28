@@ -1,4 +1,4 @@
-import { paragraphsOf, resolveReferences, textOfRuns, tokensIn, toModelOffset, type Document, type Paragraph, type StruckText } from "@cw/shared";
+import { holdsEmptyField, paragraphsOf, resolveReferences, textOfRuns, tokensIn, toModelOffset, type Document, type Paragraph, type Run, type StruckText } from "@cw/shared";
 
 export interface FindQuery {
   q: string;
@@ -13,6 +13,14 @@ export interface Match {
 }
 
 const isWordChar = (c: string | undefined): boolean => c !== undefined && /[\p{L}\p{N}]/u.test(c);
+
+/** Where each letter is that isn't the place of an empty field. */
+function placesSeen(runs: readonly Run[]): number[] {
+  const seen: number[] = [];
+  let at = 0;
+  for (const r of runs) for (let i = 0; i < r.text.length; i++, at++) if (!holdsEmptyField(r)) seen.push(at);
+  return seen;
+}
 
 /** Every place of a text: in the body with its tables and text boxes, then in headers and footers,
  *  then in notes. `isShown` leaves out what is on no page, such as the first page's header when
@@ -29,6 +37,9 @@ export function findMatches(doc: Document, { q, matchCase, wholeWord }: FindQuer
     let text = textOfRuns(p.runs);
     // Nobody sees the letters of a page number, so they aren't found.
     for (const t of tokensIn(shown, p)) text = text.slice(0, t.start) + "\0".repeat(t.end - t.start) + text.slice(t.end);
+    // Nor is there anything to see where a field shows nothing: the words around it are one text.
+    const seen = p.runs.some(holdsEmptyField) ? placesSeen(p.runs) : undefined;
+    if (seen) text = seen.map((at) => text[at]).join("");
     const hay = fold(text);
     let from = 0;
     for (;;) {
@@ -39,7 +50,7 @@ export function findMatches(doc: Document, { q, matchCase, wholeWord }: FindQuer
       if (ok) {
         if (matches.at(-1)?.blockId !== p.id && !isShown(p)) break;
         const differ = ranges.get(p.id);
-        const [start, stop] = [toModelOffset(differ, i), toModelOffset(differ, end, true)];
+        const [start, stop] = [toModelOffset(differ, seen ? seen[i]! : i), toModelOffset(differ, seen ? seen[end - 1]! + 1 : end, true)];
         if (struck?.get(p.id)?.some((s) => s.start < stop && s.end > start)) {
           from = i + 1;
           continue;

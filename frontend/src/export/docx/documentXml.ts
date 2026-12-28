@@ -156,8 +156,17 @@ export interface PartCtx {
   parts?: PartWriter;
   /** By the id of a table, how many twips wide the place is that it stands in. */
   tableRoom?: ReadonlyMap<string, number>;
-  /** By the id of a table, how high its rows are that vertical text makes higher. */
-  rowRoom?: ReadonlyMap<string, readonly number[]>;
+  /** By the id of a table, the room that its vertical text has. */
+  verticalRoom?: ReadonlyMap<string, VerticalRoom>;
+}
+
+/** What Word is told of vertical text on our page. By itself it would give a row the height of one
+ *  line, and a column that fits its contents the width of one, and cut off the rest. In px. */
+export interface VerticalRoom {
+  /** Of the rows that the text makes higher. */
+  heights: number[];
+  /** Of the cells with several lines, by row and column ("0,2"): `share` is that of the table's width. */
+  widths: Map<string, { px: number; share: number }>;
 }
 
 // ---------------------------------------------------------------------------
@@ -336,8 +345,11 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
       // Updating, Word takes the size and the colour along from the caption or heading, whose
       // runs have them here. With this switch it goes by the first letter of the instruction.
       if ((spec?.type === "REF" || (spec?.type === "STYLEREF" && !spec.number)) && !instruction.includes("\\*")) instruction = `${instruction.trimEnd()} \\* CHARFORMAT `;
-      const begin = isForeignField(def) ? beginXml(def) : fldRun("begin") + (ctx.fieldTokens && !spec ? nestedXml(instruction) : instrXml(instruction)) + fldRun("separate");
-      out += marksLike(rPrXml(seg[0]!.style, ctx), begin + result + fldRun("end"));
+      // What Word itself works out from the instruction has no result in the file.
+      const bare = empty || /^\s*MACROBUTTON\b/i.test(instruction);
+      const begin = isForeignField(def) ? beginXml(def) : fldRun("begin") + (!spec ? nestedXml(instruction) : instrXml(instruction)) + (bare ? "" : fldRun("separate"));
+      // Only the blank in its place is hidden. Hidden itself, an entry isn't in Word's index, nor is an old equation seen.
+      out += marksLike(rPrXml(empty && !isForeignField(def) ? shown(seg[0]!.style) : seg[0]!.style, ctx), begin + (bare ? "" : result) + fldRun("end"));
       i = j;
     } else {
       out += singleRun(runs[i]!, ctx);
@@ -966,16 +978,19 @@ function tableXml(source: TableBlock, ctx: PartCtx): string {
   };
 
   const rowsXml: string[] = [];
-  const vertical = ctx.rowRoom?.get(table.id) ?? verticalRowHeights(table.rows);
+  const room = ctx.verticalRoom?.get(table.id);
+  const vertical = room?.heights ?? verticalRowHeights(table.rows);
   let continued: XmlNode[] | undefined;
   for (const [at, row] of table.rows.entries()) {
     continued = continuedAsRead(row.props, pending.filter((m) => m && m.remaining > 0).length);
     let col = 0;
     const out: string[] = [];
     const gaps = gapsOf(row, pending);
-    for (const cell of row.cells) {
+    for (const given of row.cells) {
       // Continue cells for merges still spanning down from a row above.
       col = emitContinues(col, out);
+      const wide = mode === "fixed" || given.preferredWidth ? undefined : room?.widths.get(`${at},${col}`);
+      const cell: TableCell = !wide ? given : { ...given, preferredWidth: mode === "autofitWindow" ? { type: "pct", px: wide.share } : { type: "abs", px: wide.px } };
       const span = cell.colSpan ?? 1;
       if (col < gaps.before || col >= colCount - gaps.after) {
         col += span;
@@ -1392,6 +1407,7 @@ const fldRun = (type: "begin" | "separate" | "end"): string =>
 /** The marks and the instruction of a field in the format of its text. Without one Word gives
  *  them that of the paragraph's style, a line of smaller text becomes as tall as that, and so does
  *  the result when Word updates it. */
+const shown = ({ hidden: _, ...style }: CharStyle): CharStyle => style;
 const marksLike = (rPr: string, xml: string): string => (rPr ? xml.replace(/<w:r>(?=<w:(?:fldChar|instrText)\b)/g, () => `<w:r>${rPr}`) : xml);
 const instrRun = (instr: string): string =>
   el("w:r", undefined, el("w:instrText", { "xml:space": "preserve" }, escapeText(instr)));
