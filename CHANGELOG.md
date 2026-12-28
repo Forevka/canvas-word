@@ -5,6 +5,21 @@ All notable changes to **`@forevka/wordcanvas`** are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.1] — 2026-12-28
+
+### Fixed
+
+- **Fields that the editor doesn't work out stay fields** when a Word file is saved, with what Word last put there: DOCPROPERTY, FILENAME,
+  AUTHOR, LISTNUM and the like, entries for an index (XE), and page numbers behind the number of a chapter in a table of contents.
+  They became plain text, or were gone if they showed nothing. What you type at such a field goes beside it, and "Replace" leaves it as it is,
+  since Word writes its text anew.
+  Some are still read as text: those locked in Word, those with a tracked change in a part of what they show, those with braces of their own
+  in the instruction, and results of several paragraphs, such as an index.
+- Text typed right behind a field that shows nothing was hidden, a paragraph with nothing else disappeared, and the search didn't find
+  words with such a field between them.
+- **Vertical text of several lines is no longer cut off in Word**, or here after opening the file again, in a table whose columns fit
+  their contents or the page. Word makes such a column as wide as one line, so the file now says how wide it is on the page.
+
 ## [0.14.0] — 2026-12-28
 
 This version is for people who write long and shared documents: a thesis, a report, a contract. The most important, in short:

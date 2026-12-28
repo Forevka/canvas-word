@@ -318,9 +318,12 @@ protected for filling in forms stays in the file, but the editor doesn't enforce
 ├─ FORMTEXT ............................. ✅ likewise, also over several paragraphs; empty, it shows Word's five blanks.
 │                                            Type, format and greatest length are kept, and not enforced here
 └─ in another field, or around a table .. ⚠️ what it shows, as text, with a warning (`form-fields`)
-Other instructions (AUTHOR, FILENAME, …):
-   → in a header or footer it stays a field with its last result, and in the text
-     the cached result is imported as static text.  ⚠️ not individually modeled
+Other instructions (AUTHOR, FILENAME, DOCPROPERTY, LISTNUM, …):
+   → stays a field with its last result, or without one if it had none (LISTNUM, EQ, SYMBOL, MACROBUTTON:
+     Word works those out itself), and nothing is typed into it.  📦 Text, if it was locked in Word, its
+     instruction has braces of its own (`MACROBUTTON None {Name}`), a part of its result is a tracked change
+     or in a content control, or the result has several paragraphs (INDEX, TOA).  ⚠️ A PAGEREF is one too, but in our tables of contents only behind other
+     text, such as the number of a chapter.
 ```
 
 ---

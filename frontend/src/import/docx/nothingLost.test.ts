@@ -108,7 +108,7 @@ const WARNED: Record<string, [code: string, (word: string) => string]> = {
 };
 
 describe("text in every place where it can stand", () => {
-  const times = (doc: Document): number => JSON.stringify(doc).split("Findling").length - 1;
+  const times = (doc: Document): number => JSON.stringify({ ...doc, fields: {} }).split("Findling").length - 1; // shown, not only in the instruction of a field
 
   it.each(Object.entries(KEPT))("is kept: %s", (_, body) => {
     for (const open of [plain, withReview]) {

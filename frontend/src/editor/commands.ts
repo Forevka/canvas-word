@@ -4,7 +4,7 @@
 import { hasRtlChars } from "../layout/bidi";
 import type { Block, CellBorder, CellBorders, CharStyle, EquationBlock, FieldDef, FieldSpec, ImageBlock, MathEquation, ParaStyle, Paragraph, Run, RowProps, SdtProps, SectionBreakType, SdtType, ShapeBlock, ShapeGroupChild, ShapePreset, ShapeTextBody, TableBlock, TableCell, TableRow, TableStyle, TocOptions, TocSwitches, Watermark } from "@cw/shared";
 import { bakeTableStyleRows, DEFAULT_TBL_LOOK, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "@cw/shared";
-import { buildTocParagraphs, contentsUpdate, isContentsEntry, keepTocBreaks, sameContent, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isForeignField, isMergeField, resolveReferences } from "@cw/shared";
+import { buildTocParagraphs, contentsUpdate, isContentsEntry, keepTocBreaks, sameContent, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isMergeField, resolveReferences } from "@cw/shared";
 import type { BookmarkRange, DocPosition, DocSelection, GridRect, GridSlot } from "@cw/shared";
 import { insertedSpacing, isCollapsed, BAND_CONTAINERS } from "@cw/shared";
 import type { Container, ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
@@ -102,8 +102,8 @@ export function orderedRange(state: EditorState, sel: DocSelection): [DocPositio
 }
 
 /** Is the text of this field worked out (references.ts), different in each letter (a merge
- *  field) or written by another program (Zotero)? Then it is one piece for typing: what is typed into it would be lost. */
-const isOnePiece = (def: FieldDef | undefined): boolean => isDerivedField(def?.spec) || isMergeField(def) || (def?.kind === "builtin" && isForeignField(def));
+ *  field) or written by another program (Zotero, or Word itself: AUTHOR)? Then it is one piece for typing: what is typed into it would be lost. */
+const isOnePiece = (def: FieldDef | undefined): boolean => isDerivedField(def?.spec) || isMergeField(def) || (def?.kind === "builtin" && !def.spec);
 
 /** The field of that kind a place is inside of, a page number, or the number of a note. */
 function wholeFieldAround(doc: EditorState["doc"], at: DocPosition): { start: number; end: number } | null {

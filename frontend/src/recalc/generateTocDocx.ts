@@ -14,7 +14,7 @@ import {
   detectTocHeadings,
   inRange,
   parseTocInstruction,
-  textOfRuns,
+  saidByRuns,
   tocEntryStyle,
   type Document,
   type TocOptions,
@@ -198,7 +198,7 @@ export function generateTocInDocx(docxBytes: Uint8Array, opts: TocOptions = {}):
   let bmId = 900000;
   let synthN = 0;
   const plans: EntryPlan[] = headings.map((h, i) => {
-    const label = textOfRuns(h.block.runs).replace(/\v/g, " ").trim();
+    const label = saidByRuns(h.block.runs).replace(/\v/g, " ").trim();
     const wantNumber = showNumbers && !inRange(switches.hidePageNumberRange, h.level);
     let anchor: string | undefined;
     if (wantNumber || hyperlink) {

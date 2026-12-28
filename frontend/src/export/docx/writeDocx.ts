@@ -9,7 +9,7 @@ import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
 import { soundWatermark, watermarkSize } from "../../layout/watermark";
 import { watermarkRunXml } from "./watermarkXml";
-import { buildDocumentXml, type AddBandPart, type ExportBookmarkMark, type PartCtx } from "./documentXml";
+import { buildDocumentXml, type AddBandPart, type ExportBookmarkMark, type PartCtx, type VerticalRoom } from "./documentXml";
 import { contentTypesXml, CT } from "./contentTypes";
 import { footnotesXml } from "./footnotesXml";
 import { endnotesXml } from "./endnotesXml";
@@ -32,8 +32,8 @@ export function writeDocx(
   tocPages?: Map<string, string>,
   /** How wide the column is that a table stands in, where columns differ. In px, by its id. */
   columnOfTable?: ReadonlyMap<string, number>,
-  /** The heights of rows that vertical text makes higher. In px, by the id of the table. */
-  rowRoom?: ReadonlyMap<string, readonly number[]>,
+  /** The room that vertical text has, by the id of the table. */
+  verticalRoom?: ReadonlyMap<string, VerticalRoom>,
   /** What is suggested to go: what refers to it leaves it out, as Word does. */
   struck?: StruckText,
 ): ExportResult {
@@ -170,7 +170,7 @@ export function writeDocx(
     ...(theme !== undefined ? { theme } : {}),
     tableStyles: doc.tableStyles,
     tableRoom: tableRoom(doc.blocks, (i) => (columnOfTable?.get(doc.blocks[i]!.id) ?? 0) * 15 || room(i)),
-    ...(rowRoom ? { rowRoom } : {}),
+    ...(verticalRoom ? { verticalRoom } : {}),
     evenAndOdd,
     ownEndnotes: endnoteIds.length > 0 && !endnoteIds.some(noteFromFile),
     ...(doc.watermark ? { watermark: { even: evenAndOdd, notOnFirst: !!doc.watermark.notOnFirst } } : {}),
@@ -225,7 +225,7 @@ export function writeDocx(
       ...(theme !== undefined ? { theme } : {}),
       tableStyles: doc.tableStyles,
       tableRoom: tableRoom(blocks, () => textWidth(section)),
-      ...(rowRoom ? { rowRoom } : {}),
+      ...(verticalRoom ? { verticalRoom } : {}),
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
       citing,
     };

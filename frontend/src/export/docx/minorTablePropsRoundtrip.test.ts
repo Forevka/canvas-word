@@ -4,7 +4,7 @@
 // w:tblDescription) and the cell-level props (w:textDirection, w:noWrap,
 // w:tcFitText, w:hideMark). The importer is the oracle: a model → writeDocx →
 // re-import that drops any of these would surface here.
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
 import type { CharStyle, Document, Paragraph, SectionProps, TableBlock, TableCell } from "@cw/shared";
 import { CUT_AS_IN_WORD } from "@cw/shared";
@@ -12,7 +12,10 @@ import { runImport } from "../../import/docx/pipeline";
 import { simpleDocx } from "../../import/docx/fixture";
 import { createLayoutEngine } from "../../layout/engine";
 import { runExport } from "../pipeline";
+import { installMeasureHost } from "../shared/measureHost";
 import { writeDocx } from "./writeDocx";
+
+beforeAll(() => installMeasureHost());
 
 const CHAR: CharStyle = { fontFamily: "Georgia, serif", fontSizePx: 14, bold: false, italic: false, underline: false, strikethrough: false, color: "#202124" };
 const PARA = { align: "left" as const, lineHeight: 1.5, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 };
@@ -127,6 +130,35 @@ describe("minor & advanced table properties — issue #61", () => {
     expect(heights([{ cells: [cell("a", { textDirection: "tbRl", rowSpan: 2 }), cell("b")] }, { cells: [cell("c")] }])).toEqual([two(567), two(567)]);
     expect(heights([{ ...turned, props: { height: { value: 20, rule: "atLeast" } } }])).toEqual([two(300)]);
     expect(heights([{ ...turned, props: { carried: { [CUT_AS_IN_WORD]: "" } } }])).toEqual(["none"]);
+  });
+
+  it.each(["autofitContents", "autofitWindow"] as const)("shows all lines of a long vertical text after opening the file again, also in a merged cell (%s)", async (widthMode) => {
+    const hidden = (doc: Document): number[] => {
+      const cells = createLayoutEngine().layout(doc).pages.flatMap((p) => p.blocks).flatMap((b) => b.table?.rows.flatMap((r) => r.cells) ?? []).filter((c) => c.rotation);
+      return cells.map((c) => c.blocks.flatMap((b) => b.lines.map((l) => b.y + l.y + l.height)).filter((end) => end > c.contentClip!.width + 0.5).length);
+    };
+    for (const words of [10, 30, 60, 100]) for (const rowSpan of [1, 2]) {
+      const long = cell("word ".repeat(words).trim(), { textDirection: "btLr", ...(rowSpan > 1 ? { rowSpan } : {}) });
+      const doc: Document = { section: SECTION, blocks: [{ kind: "table", id: "T1", revision: 0, widthMode, rows: [{ cells: [long, cell("alpha")] }, { cells: rowSpan > 1 ? [cell("beta")] : [cell("beta"), cell("gamma")] }] }] };
+      expect([words, rowSpan, hidden(doc)]).toEqual([words, rowSpan, [0]]);
+      const { bytes } = await runExport(doc, "docx");
+      const again = runImport(bytes).doc;
+      expect([words, rowSpan, hidden(again)]).toEqual([words, rowSpan, [0]]);
+      // Word gives the column the width of one line, whatever the text needs, unless the cell says how wide it is.
+      const widthOf = (d: Document): number => createLayoutEngine().layout(d).pages[0]!.blocks[0]!.table!.rows[0]!.cells[0]!.width;
+      expect(Math.abs(widthOf(again) - widthOf(doc))).toBeLessThan(0.2);
+      const said = /<w:tcW w:w="(\d+)" w:type="(\w+)"\/>/.exec(strFromU8(unzipSync(bytes)["word/document.xml"]!));
+      const lines = createLayoutEngine().layout(doc).pages[0]!.blocks[0]!.table!.rows[0]!.cells[0]!.blocks[0]!.lines.length;
+      if (lines > 1) expect([said?.[2], Math.abs(Number(said?.[1]) - (widthMode === "autofitWindow" ? (widthOf(doc) / 624) * 5000 : widthOf(doc) * 15)) < 1]).toEqual([widthMode === "autofitWindow" ? "pct" : "dxa", true]);
+      else expect(said).toBeNull();
+    }
+  });
+
+  it("leaves a column of vertical text as Word has it where the author said how high or how wide it is", async () => {
+    const table = (props: object, own: Partial<TableCell>): Document => ({ section: SECTION, blocks: [{ kind: "table", id: "T1", revision: 0, widthMode: "autofitContents", rows: [{ ...props, cells: [cell("word ".repeat(40).trim(), { textDirection: "btLr", ...own }), cell("alpha")] }] }] });
+    const widths = async (doc: Document): Promise<string[]> => strFromU8(unzipSync((await runExport(doc, "docx")).bytes)["word/document.xml"]!).match(/<w:tcW [^>]*>/g) ?? [];
+    expect(await widths(table({ props: { height: { value: 100, rule: "exact" } } }, {}))).toEqual([]);
+    expect(await widths(table({}, { preferredWidth: { type: "abs", px: 200 } }))).toEqual(['<w:tcW w:w="3000" w:type="dxa"/>']);
   });
 
   it("saves such rows as high as they are on the page, in cells, merged and with a height that is too low", async () => {

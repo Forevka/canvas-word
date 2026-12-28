@@ -15,7 +15,7 @@ import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
 import { soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, onlyOnce, shareStyles, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes } from "@cw/shared";
 import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
-import { displayDocument, isBibliography, isContentsEntry, sameShown, struckText, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData, mapSuggestion, mapThread, type MapPosition, styleInPlaceOf, withTableLines, applyOps, navigableBandParagraphs, tableById, applyOp, bytesToBase64 } from "@cw/shared";
+import { displayDocument, saidByRuns, isBibliography, isContentsEntry, sameShown, struckText, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData, mapSuggestion, mapThread, type MapPosition, withTableLines, applyOps, navigableBandParagraphs, tableById, applyOp, bytesToBase64 } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { uuid } from "./app/uuid";
 import { createLayoutEngine, rowMargins, type LayoutEngine } from "./layout/engine";
@@ -53,7 +53,7 @@ import type { LayoutTree, Page, PlacedBlock } from "./layout/layoutTree";
 import { getPages } from "./layout/pages";
 import { computeTocEdits } from "./recalc/recalcToc";
 import { createSdtPopup } from "./editor/sdtPopup";
-import { findMatches, type FindQuery, type Match } from "./editor/find";
+import { findMatches, hasWorkedOutText, replaceOps, type FindQuery, type Match } from "./editor/find";
 import { createCommentController, type CommentDraft } from "./editor/commentController";
 import { createPaintLayer, type RemoteCaret, type PaintLayerOptions, type ReviewDecorations } from "./paint/renderer";
 import { scrollAlong, seenOf, seenOfWindow } from "./paint/intoView";
@@ -3117,29 +3117,8 @@ export function createEditor(
     return searchState();
   };
 
-  /** Is a caption's number or a cross-reference in it? Those follow from the document, and
-   *  to replace their text would be to take them out. */
-  const hasWorkedOutText = (m: Match): boolean => {
-    let at = 0;
-    return (blockById(doc, m.blockId)?.runs ?? []).some((r) => {
-      const start = at;
-      at += r.text.length;
-      return start < m.end && at > m.start && r.style.fieldId !== undefined && isDerivedField(doc.fields?.[r.style.fieldId]?.spec);
-    });
-  };
-
-  const replaceMatchOps = (m: Match, replacement: string): Op[] => {
-    const style = styleInPlaceOf(blockById(doc, m.blockId)?.runs ?? [], m.start, m.end);
-    return [
-      { type: "deleteRange", blockId: m.blockId, start: m.start, end: m.end },
-      ...(replacement.length > 0
-        ? [{ type: "insertText" as const, at: { blockId: m.blockId, offset: m.start }, text: replacement, ...(style ? { style } : {}) }]
-        : []),
-    ];
-  };
-
   const replaceMatchTr = (m: Match, replacement: string): Command => () => ({
-    ops: replaceMatchOps(m, replacement),
+    ops: replaceOps(doc, m, replacement),
     selectionAfter: {
       anchor: { blockId: m.blockId, offset: m.start },
       focus: { blockId: m.blockId, offset: m.start + replacement.length },
@@ -3150,7 +3129,7 @@ export function createEditor(
     if (matchIndex < 0 || !matches[matchIndex]) return searchState();
     const from = matchIndex;
     const { blockId, start } = matches[from]!;
-    if (hasWorkedOutText(matches[from]!)) { gotoMatch(from + 1); return searchState(); }
+    if (hasWorkedOutText(doc, matches[from]!)) { gotoMatch(from + 1); return searchState(); }
     dispatch(replaceMatchTr(matches[from]!, replacement));
     // afterMutation re-ran the search; go on behind what was put in, which may hold the same word
     const next = matches.findIndex((m, i) => i >= from && (m.blockId !== blockId || m.start >= start + replacement.length));
@@ -3160,11 +3139,11 @@ export function createEditor(
 
   const searchReplaceAll: Editor["searchReplaceAll"] = (replacement) => {
     // Back-to-front so earlier offsets stay valid — ONE transaction, one undo.
-    const all = matches.filter((m) => !hasWorkedOutText(m)).reverse();
+    const all = matches.filter((m) => !hasWorkedOutText(doc, m)).reverse();
     const count = all.length;
     if (count === 0) return 0;
     const cmd: Command = () => ({
-      ops: all.flatMap((m) => replaceMatchOps(m, replacement)),
+      ops: all.flatMap((m) => replaceOps(doc, m, replacement)),
       selectionAfter: selection,
       origin: "command",
     });
@@ -3941,7 +3920,7 @@ export function createEditor(
     const first: (string | undefined)[] = [];
     for (const { runs, style } of paragraphsOf(doc)) {
       const level = levelOf(style.namedStyle);
-      if (level) first[level - 1] ||= textOfRuns(runs).replace(/\v/g, " ");
+      if (level) first[level - 1] ||= saidByRuns(runs).replace(/\v/g, " ");
     }
     return first;
   };
