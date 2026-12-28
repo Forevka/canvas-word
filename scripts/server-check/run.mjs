@@ -13,6 +13,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const npmCli = process.env.npm_execpath;
@@ -87,8 +88,8 @@ try {
     }
   });
 
+  const docId = randomUUID();
   await step("creates, edits and exports a document for a known session only", async () => {
-    const docId = randomUUID();
     const style = { fontFamily: "Georgia", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000" };
     const doc = {
       section: { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } },
@@ -118,6 +119,27 @@ try {
       assert.equal(res.status, 200);
       assert(Buffer.from(await res.arrayBuffer()).toString("latin1").startsWith(magic), format);
     }
+  });
+
+  await step("puts a changed Word file in its place, with an API key", async () => {
+    const url = new URL(adminUrl);
+    url.pathname = `/${database}`;
+    const key = execFileSync(process.execPath, ["--input-type=module", "-e",
+      `import { createPool, newApiToken, PgChangeStore } from "@forevka/wordcanvas-server"; const p = createPool(${JSON.stringify(url.href)}); const { token, tokenHash, prefix } = newApiToken(); await new PgChangeStore(p).scoped("my-app").createApiToken({ name: "check", tokenHash, prefix }); await p.end(); console.log(token);`,
+    ], { cwd: project, encoding: "utf8" }).trim();
+    const headers = { "x-api-key": key, "content-type": "application/octet-stream" };
+    const exported = await fetch(`${base}/docs/${docId}/export.docx?tracked=keep`, { headers });
+    assert.equal(exported.status, 200);
+    const file = unzipSync(new Uint8Array(await exported.arrayBuffer()));
+    const xml = strFromU8(file["word/document.xml"]);
+    assert(xml.includes("world"));
+    const body = zipSync({ ...file, "word/document.xml": strToU8(xml.replace("world", "Word")) });
+    const replaced = await fetch(`${base}/docs/${docId}/replace?ifTag=${exported.headers.get("x-document-tag")}`, { method: "POST", headers, body });
+    const said = await replaced.json();
+    assert.equal(replaced.status, 200, JSON.stringify(said));
+    assert.equal(said.changed, true);
+    const now = await (await fetch(`${base}/docs/${docId}/document`, { headers })).json();
+    assert.deepEqual(now.doc.blocks.map((b) => [b.id, b.runs.map((r) => r.text).join("")]), [["p", "hello Word"]]);
   });
 
   await step("the command line starts too, and refuses to guess who may do what", async () => {
