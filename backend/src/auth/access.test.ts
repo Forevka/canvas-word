@@ -9,7 +9,6 @@ import { WebSocket } from "ws";
 import { createApp } from "../app";
 import type { ServerEvent } from "../events";
 import { AdminAuth, adminFromEnv } from "../admin/auth";
-import { exportDoc } from "../export/serverExport";
 import { files } from "../isolate/pool";
 import { MemoryChangeStore } from "../store/memoryStore";
 import type { Principal } from "./access";
@@ -52,7 +51,6 @@ const store = new MemoryChangeStore();
 const events: ServerEvent[] = [];
 const image = new TextEncoder().encode("image bytes");
 let imageHash = "";
-let docx: Uint8Array;
 let docId = "";
 let otherDoc = "";
 let base = "";
@@ -70,7 +68,6 @@ const call = (method: string, path: string, tok: string | null, body?: unknown):
 beforeAll(async () => {
   imageHash = await mediaIdForBytes(image);
   docId = (await store.createDocument(serializeDocument(text("hello")))).docId;
-  docx = (await exportDoc(docId, "docx", store))!.bytes;
   otherDoc = (await store.createDocument(serializeDocument(text("other")))).docId;
   await store.putMedia({ hash: imageHash, mime: "image/png", bytes: image });
   await store.linkMedia(docId, [imageHash]);
@@ -99,7 +96,6 @@ const ROUTES: Array<[string, () => string, "read" | "comment" | "write", (() => 
   ["POST", () => `/docs/${docId}/versions`, "write", () => ({ name: "v" })],
   ["GET", () => `/docs/${docId}/versions/0/document`, "read"],
   ["POST", () => `/docs/${docId}/versions/0/restore`, "write"],
-  ["POST", () => `/docs/${docId}/replace`, "write", () => docx],
 ];
 
 describe.each(ROUTES)("%s %s", (method, path, role, body) => {
@@ -132,7 +128,7 @@ describe("routes that must have a guard", () => {
         seen.push(path);
       }
     }
-    expect(seen.length).toBe(ROUTES.length + 6); // + creating and copying, and the four for the backend only
+    expect(seen.length).toBe(ROUTES.length + 7); // + creating and copying, and the five for the backend only
     // The hash-only image routes exist on an open server only.
     expect((await call("GET", `/media/${imageHash}`, token())).status).toBe(404);
   });
@@ -814,14 +810,14 @@ describe("restrict", () => {
       (await app.inject({ method, url, headers: { authorization: `Bearer ${as}` }, ...(method === "POST" ? { payload: { name: "n" } } : {}) })).statusCode;
     const all = async (): Promise<number[]> => [
       await status("DELETE", `/docs/${id}?permanent=true`, key), await status("POST", `/docs/${id}/restore`, key), await status("POST", "/upload", key),
-      await status("GET", "/admin/docs", admin), await status("POST", "/admin/tokens", admin),
+      await status("GET", "/admin/docs", admin), await status("POST", "/admin/tokens", admin), await status("POST", `/docs/${id}/replace`, key),
     ];
     change = () => null;
-    expect(await all()).toEqual([401, 401, 401, 401, 401]);
+    expect(await all()).toEqual([401, 401, 401, 401, 401, 401]);
     change = (p) => ({ ...p, role: "read" });
-    expect(await all()).toEqual([403, 403, 403, 200, 403]);
+    expect(await all()).toEqual([403, 403, 403, 200, 403, 403]);
     change = (p) => ({ ...p, docId: randomUUID() });
-    expect(await all()).toEqual([403, 403, 403, 403, 403]);
+    expect(await all()).toEqual([403, 403, 403, 403, 403, 403]);
     expect(await mem.hasDocument(id)).toBe(true);
     change = (p) => p;
     expect(await status("GET", "/admin/docs", key)).toBe(401);

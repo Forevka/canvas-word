@@ -24,7 +24,7 @@ import { loadDocument, loadWithReview } from "../store/history";
 import { cut, DocumentTexts } from "../export/plainText";
 import { exportDoc } from "../export/serverExport";
 import { normalizeFontsConfig } from "../export/fontsConfig";
-import { attachment, cleanTitle, headerStr, safeParseUser, sanitizeFilename } from "../http/headers";
+import { attachment, cleanTitle, fileIn, headerStr, safeParseUser, sanitizeFilename } from "../http/headers";
 import { replaceWithDocx } from "../import/serverImport";
 import { FileRefusedError } from "../isolate/pool";
 import { VersionError } from "../store/refused";
@@ -689,23 +689,27 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
   app.post(
     "/docs/:id/replace",
     {
-      onRequest: access.guard("write", { past: true }),
+      onRequest: access.guard("write", { past: true, backend: true }),
       schema: {
         tags: ["docs"],
         summary: "Put a .docx in the place of the document, as a new version",
         description:
-          "Body = raw .docx bytes, as for /upload. For a document that is also kept as a Word file somewhere else and was changed there. " +
+          "Body = raw .docx bytes, as for /upload. Needs an API key or a dashboard admin: a user's token never allows it. For a document that is also kept as a Word file somewhere else and was changed there. " +
           "Paragraphs, tables and cells that are the same or a later form of what is there keep their ids, so carets, comments and what others " +
           "are typing stay where they are. Comments stay, and those that only the file has are added. Suggestions become those of the file. " +
+          "Their authors are names that the file gives, not people anybody has verified. No webhooks are sent for comments that come with a file; " +
+          "the host is told `document.replaced`. " +
+          "A paragraph that somebody types in meanwhile stays, also if the file doesn't have it any more. " +
           "What a .docx can't hold stays where the file wasn't changed. `before` is the id of a named version of what there was: restore it to take this back. " +
           "If the file says what the document says, `changed` is false, there is no `before`, and nothing is stored. " +
-          "With an API key, X-User (JSON) says whose change it is.",
+          "X-User (JSON) says whose change it is.",
+        security: [{ ApiKeyAuth: [] }, { BearerAuth: [] }],
         params: docIdParam,
         querystring: {
           type: "object",
           properties: {
             tracked: { type: "string", enum: ["keep", "accept"], default: "keep", description: "What to do with the file's tracked changes and comments: keep them as suggestions and comments, or accept the changes and leave the comments out" },
-            ifVersion: { type: "integer", minimum: 0, description: "Only if the document is still at this version (x-document-version of an export, or `version` in /info). Otherwise 409" },
+            ifTag: { type: "string", description: "The x-document-tag of the export that the file was made from. Only if the document and its suggestions are still the same. Otherwise 409. New comments don't count" },
           },
         },
         consumes: [DOCX_MIME, OCTET_STREAM_MIME],
@@ -721,28 +725,28 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
             },
           },
           400: { $ref: "Error#" }, 401: { $ref: "Error#" }, 403: { $ref: "Error#" }, 404: { $ref: "Error#" },
-          409: { type: "object", properties: { error: { type: "string" }, version: { type: "integer", description: "the version it is at" } } },
-          413: { $ref: "Error#" }, 422: { $ref: "Error#" }, 503: { $ref: "Error#" },
+          409: { type: "object", properties: { error: { type: "string" }, version: { type: "integer", description: "the version it is at" }, tag: { type: "string", description: "its tag now" } } },
+          413: { $ref: "Error#" }, 415: { $ref: "Error#" }, 422: { $ref: "Error#" }, 503: { $ref: "Error#" },
         },
       },
     },
     async (req, reply) => {
       const { id: docId } = req.params as { id: string };
-      const { tracked, ifVersion } = req.query as { tracked: "keep" | "accept"; ifVersion?: number };
-      const bytes = (req.body as Buffer | undefined) ?? Buffer.alloc(0);
+      const { tracked, ifTag } = req.query as { tracked: "keep" | "accept"; ifTag?: string };
+      const bytes = fileIn(req);
       const userHeader = headerStr(req.headers["x-user"]);
       const user = req.principal.user ?? (userHeader ? safeParseUser(userHeader) : undefined);
       const { namespace } = req.principal;
       const images: { hash: string; bytes: number }[] = [];
       try {
         const done = await replaceWithDocx(rootStore.scoped(namespace), documents, docId, { ...req.principal, ...(user ? { user } : {}) }, new Uint8Array(bytes), {
-          tracked, fetcher, report, onStored: (hash, size) => images.push({ hash, bytes: size }), ...(ifVersion !== undefined ? { ifVersion } : {}),
+          tracked, fetcher, report, onStored: (hash, size) => images.push({ hash, bytes: size }), ...(ifTag !== undefined ? { ifTag } : {}),
         });
         if (!done) return reply.code(404).send({ error: "document not found" });
         if (done.before !== undefined) emit({ type: "document.replaced", namespace, docId, version: done.version, before: done.before, ...(user ? { userId: user.id } : {}) });
         return done;
       } catch (e) {
-        if (e instanceof VersionError) return reply.code(409).send({ error: e.message, version: e.version });
+        if (e instanceof VersionError) return reply.code(409).send({ error: e.message, version: e.version, tag: e.tag });
         if (e instanceof FileRefusedError) return reply.code(e.statusCode).send({ error: e.message });
         throw e;
       } finally {
@@ -759,7 +763,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
     ({
       tags: ["docs"],
       summary: `Export the document as ${format.toUpperCase()}`,
-      description: "The header X-Document-Version says which version it is, and X-Export-Warnings what could not be written as it is in the document.",
+      description: "The header X-Document-Version says which version it is, X-Document-Tag stands for that version and its suggestions (see `ifTag` of /replace), and X-Export-Warnings what could not be written as it is in the document.",
       params: docIdParam,
       querystring: {
         type: "object",
@@ -790,6 +794,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       .code(200)
       .header("content-disposition", attachment(filename))
       .header("x-document-version", exported.version)
+      .header("x-document-tag", exported.tag)
       .type(mime)
       // What could not be written as it is in the document. Codes only, no content.
       .headers(exported.warnings.length > 0 ? { "x-export-warnings": exported.warnings.join(",") } : {})

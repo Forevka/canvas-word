@@ -14,10 +14,13 @@ export class RefusedError extends Error {
   }
 }
 
-/** It was meant for another version of the document than the one there is now. */
+/** It was meant for the document as it was before. `version` and `tag` are what it has now. */
 export class VersionError extends RefusedError {
-  constructor(readonly version: number) {
-    super(409, "the document is at another version");
+  constructor(
+    readonly version: number,
+    readonly tag: string,
+  ) {
+    super(409, "the document was changed meanwhile");
   }
 }
 

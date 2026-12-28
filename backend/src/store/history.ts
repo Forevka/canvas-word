@@ -2,6 +2,7 @@
 // its newest snapshot plus the changes since. A new snapshot is written every CHECKPOINT_EVERY
 // changes, or after CHECKPOINT_OPS ops if that is sooner (accepting every suggestion is one
 // change with thousands), so opening one never replays more than that.
+import { createHash } from "node:crypto";
 import {
   deserializeDocument,
   replayingWithReview,
@@ -84,6 +85,15 @@ export async function loadWithReview(
   // An older server wrote those in between (see getSnapshot). The next one may be far off.
   if (version === undefined && now.version - (last?.version ?? 0) > CHECKPOINT_EVERY) await checkpoint(store, docId, now);
   return now;
+}
+
+/** Another one for every change to the document or its suggestions, which don't count as versions. Comments
+ *  make no difference. Whichever store or snapshot it was read from, the same is the same. */
+export function documentTag(docId: string, { version, review }: { version: number; review: ReviewLayer }): string {
+  // Postgres gives the keys of an object back in an order of its own.
+  const inOrder = (_: string, v: unknown): unknown => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v);
+  const suggestions = [...review.suggestions].sort((a, b) => (a.id < b.id ? -1 : 1));
+  return createHash("sha256").update(JSON.stringify([docId, version, suggestions], inOrder)).digest("base64url").slice(0, 22);
 }
 
 /** Write a snapshot, and return its version. Failing to is harmless: the next stretch

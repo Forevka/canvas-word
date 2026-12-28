@@ -176,8 +176,11 @@ docToken({ id, name: `${askedName || "Guest"} (guest)` }, docId, "comment");
 ## Your backend talking to the server
 
 Create an API key in the dashboard and send it as `X-API-Key`. It can upload, read,
-export and delete every document in its namespace, so keep it on your backend. Deleting is
-only possible this way: a user's token never allows it, whatever the role. The dashboard's
+export, replace and delete every document in its namespace, so keep it on your backend. Deleting a
+document, and putting a Word file in its place (`POST /docs/:id/replace`), are
+only possible this way: a user's token never allows it, whatever the role. The authors of comments and
+suggestions in a Word file are names that the file gives, not people you have verified, so your
+backend answers for what it sends. The dashboard's
 own login works the same way, and so do size, versions and open connections of documents
 (`GET /docs/:id/info`, `POST /docs/info`).
 

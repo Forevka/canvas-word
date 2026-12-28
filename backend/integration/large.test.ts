@@ -14,6 +14,7 @@ import { SyncClient, type SyncEditor } from "../../frontend/src/sync/SyncClient"
 
 vi.hoisted(() => Object.assign(process.env, { WS_MAX_PAYLOAD: "60000", BACKEND_BODY_LIMIT: "400000" }));
 const { createApp } = await import("../src/app");
+const { newApiToken } = await import("../src/auth/apiToken");
 const { MemoryChangeStore } = await import("../src/store/memoryStore");
 const { loadDocument } = await import("../src/store/history");
 
@@ -153,8 +154,10 @@ it("goes on without an edit that is too large for the server, once that is undon
 
 it("refuses a Word file that is too large, and leaves the document as it is", async () => {
   const { store, docId, url, served } = await start();
+  const { token, tokenHash, prefix } = newApiToken();
+  await store.createApiToken({ name: "host", tokenHash, prefix });
   const before = content(await served());
-  const res = await fetch(`${url}/docs/${docId}/replace`, { method: "POST", headers: { "content-type": "application/octet-stream" }, body: noise(400_001) });
+  const res = await fetch(`${url}/docs/${docId}/replace`, { method: "POST", headers: { "x-api-key": token, "content-type": "application/octet-stream" }, body: noise(400_001) });
   expect([res.status, await res.json()]).toEqual([413, { error: "Request body is too large" }]);
   expect(await store.getHead(docId)).toBe(0);
   expect(await store.listVersions(docId)).toEqual([]);

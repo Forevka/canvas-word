@@ -13,7 +13,7 @@ import { allows, type Principal } from "../auth/access";
 import { authoriseChange, authoriseReviewOp, deletedComments, DeletedError, ForbiddenError, mediaIdsIn } from "../auth/authorship";
 import type { ChangeStore } from "../store/ChangeStore";
 import { threadsBefore } from "../store/earlierPlaces";
-import { checkpoint, CHECKPOINT_EVERY, CHECKPOINT_OPS, loadDocument, loadWithReview, type LoadedDocument } from "../store/history";
+import { checkpoint, CHECKPOINT_EVERY, CHECKPOINT_OPS, documentTag, loadDocument, loadWithReview, type LoadedDocument } from "../store/history";
 import { BusyError, RefusedError, StoreFailures, VersionError, withStored } from "../store/refused";
 import { storable } from "../store/storable";
 import { pause } from "../store/turns";
@@ -224,15 +224,18 @@ export class Documents {
   }
 
   /** Put what a Word file says in the place of the document, as a new version. `read` makes that version from
-   *  the document as it is; it takes a while, and what others do meanwhile is carried over. With `ifVersion`
-   *  a VersionError is thrown if the document is at another version when this is stored. What there was before is
+   *  the document as it is; it takes a while, and what others do meanwhile is carried over. With `ifTag`
+   *  a VersionError is thrown if the document has another tag (documentTag) when this is stored. What there was before is
    *  a named version afterwards, `before`. Without `before` the file said nothing new, and nothing was stored.
    *  Null if there is no such document. */
-  async replace(docId: string, p: Principal, read: (now: Reviewed) => Promise<LaterVersion>, ifVersion?: number): Promise<{ version: number; before?: string } | null> {
+  async replace(docId: string, p: Principal, read: (now: Reviewed) => Promise<LaterVersion>, ifTag?: string): Promise<{ version: number; before?: string } | null> {
     const store = failures.watch(this.store.scoped(p.namespace));
     const load = async (from: ChangeStore) => {
       const now = await loadWithReview(from, docId);
-      if (now && ifVersion !== undefined && now.version !== ifVersion) throw new VersionError(now.version);
+      if (now && ifTag !== undefined) {
+        const tag = documentTag(docId, now);
+        if (tag !== ifTag) throw new VersionError(now.version, tag);
+      }
       await pause();
       return now;
     };

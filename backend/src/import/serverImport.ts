@@ -96,8 +96,9 @@ export async function parseAndStore(
 export interface ReplaceOptions {
   /** As for parseAndStore: whether the file's tracked changes and comments are read. */
   tracked?: "keep" | "accept";
-  /** Only if the document is still at this version. Otherwise a VersionError is thrown. */
-  ifVersion?: number;
+  /** Only if the document and its suggestions are still what they were when it was exported with this `tag`
+   *  (see exportDoc). Otherwise a VersionError is thrown. */
+  ifTag?: string;
   onStored?: (hash: string, bytes: number) => void;
   /** Fetches the document's own fonts (see exportDoc). */
   fetcher?: typeof fetch;
@@ -116,7 +117,7 @@ export interface ReplaceResult {
 
 /** Put a .docx in the place of a document, as its next version. Null if there is no such document. */
 export async function replaceWithDocx(store: ChangeStore, documents: Documents, docId: string, p: Principal, bytes: Uint8Array, opts: ReplaceOptions = {}): Promise<ReplaceResult | null> {
-  const { tracked = "keep", ifVersion, onStored, fetcher, report = logged } = opts;
+  const { tracked = "keep", ifTag, onStored, fetcher, report = logged } = opts;
   let file: ReadFile | undefined;
   const read = async (was: { doc: Document; review: ReviewLayer }): Promise<LaterVersion> => {
     file ??= await readDocx(bytes, tracked);
@@ -144,7 +145,7 @@ export async function replaceWithDocx(store: ChangeStore, documents: Documents, 
       throw new BusyError("could not hold the file against the document, try again in a minute; nothing was replaced", { cause: e });
     }
   };
-  const done = await documents.replace(docId, p, read, ifVersion);
+  const done = await documents.replace(docId, p, read, ifTag);
   return done && { docId, version: done.version, changed: done.before !== undefined, ...(done.before !== undefined ? { before: done.before } : {}), warnings: file!.warnings };
 }
 

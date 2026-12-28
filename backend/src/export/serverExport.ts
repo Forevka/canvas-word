@@ -8,7 +8,7 @@
 import type { ResolvedFontsConfig } from "@forevka/wordcanvas/export";
 import { forEachImage, forEachReviewImage, soundDocument, soundReview, withoutLeftovers, type BakeMode, type Document, type ImageSource, type ReviewLayer, type TocOptions } from "@cw/shared";
 import type { ChangeStore } from "../store/ChangeStore";
-import { loadWithReview } from "../store/history";
+import { documentTag, loadWithReview } from "../store/history";
 import { files } from "../isolate/pool";
 import { resolveCustomFontBytes } from "./fontCache";
 
@@ -19,6 +19,8 @@ export interface ExportedDoc {
   title: string | null;
   /** Which version of the document it is. */
   version: number;
+  /** Stands for this version and its suggestions as they are here (see replaceWithDocx). */
+  tag: string;
   /** Codes of what could not be written as it is in the document. */
   warnings: string[];
 }
@@ -36,11 +38,12 @@ export async function exportDoc(
 ): Promise<ExportedDoc | null> {
   const stored = await loadWithReview(store, docId);
   if (!stored) return null;
+  const about = { version: stored.version, tag: documentTag(docId, stored) };
   const now = { doc: soundDocument(stored.doc), review: soundReview(stored.review) };
   if (without.comments === false) now.review = { ...now.review, threads: [] };
   if (without.history === false) now.doc = withoutLeftovers(now.doc, now.review.suggestions);
 
-  return { ...(await writeDoc(docId, now, format, store, tracked, fetcher)), version: stored.version, title: await store.getDocumentTitle(docId) };
+  return { ...(await writeDoc(docId, now, format, store, tracked, fetcher)), ...about, title: await store.getDocumentTitle(docId) };
 }
 
 /** `now`, a version of the document, as a file. */

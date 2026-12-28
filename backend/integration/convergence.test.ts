@@ -16,6 +16,7 @@ import { WebSocket as NodeWebSocket } from "ws";
 import { SyncClient, type ConnectionState, type SyncEditor } from "../../frontend/src/sync/SyncClient";
 import { intercept } from "../../frontend/src/review/intercept";
 import { createApp } from "../src/app";
+import { newApiToken } from "../src/auth/apiToken";
 import { createPool } from "../src/db";
 import { RedisRooms } from "../src/realtime/RedisRooms";
 import { PgChangeStore, type ChangeStore } from "../src/store/ChangeStore";
@@ -699,6 +700,8 @@ describe("a Word file in the place of the document", () => {
     for (let i = 0; i < 3; i++) await s.join();
     await s.settle();
     const app = s.apps[0]!;
+    const { token, tokenHash, prefix } = newApiToken();
+    await s.store.createApiToken({ name: "host", tokenHash, prefix });
     for (let round = 0; round < 6; round++) {
       const file = unzipSync(new Uint8Array((await app.inject({ url: `/docs/${s.docId}/export.docx?tracked=keep` })).rawPayload));
       const xml = strFromU8(file["word/document.xml"]!);
@@ -709,7 +712,7 @@ describe("a Word file in the place of the document", () => {
       const edited = at ? xml.slice(0, at.index + at[0].length) + word + xml.slice(at.index + at[0].length) : xml.replace("<w:body>", `<w:body><w:p><w:r><w:t>${word}</w:t></w:r></w:p>`);
       const payload = Buffer.from(zipSync({ ...file, "word/document.xml": strToU8(edited) }));
       let done = false;
-      const replaced = app.inject({ method: "POST", url: `/docs/${s.docId}/replace`, headers: { "content-type": "application/octet-stream" }, payload }).then((res) => ((done = true), res));
+      const replaced = app.inject({ method: "POST", url: `/docs/${s.docId}/replace`, headers: { "x-api-key": token, "content-type": "application/octet-stream" }, payload }).then((res) => ((done = true), res));
       while (!done) {
         randomEdit(rng.pick(s.editors), rng, false);
         await sleep(rng.int(8));

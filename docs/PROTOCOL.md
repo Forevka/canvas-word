@@ -112,7 +112,9 @@ from very long ago takes more than a minute, the restore is answered with 503 an
 
 `POST /docs/:id/replace` puts a Word file in the place of the document, and everybody gets the same as for
 a restore: one `setDocument` by the site `server` with `replaced` and `kept`, and what makes the suggestions
-those of the file and adds its comments.
+those of the file and adds its comments. Only a server-side credential may send it. `?ifTag=` takes the
+`x-document-tag` of an export, and the answer is 409 if the document or its suggestions have changed since:
+suggestions don't raise the version, so that alone wouldn't tell. The comparison and the storing are one step.
 
 ## Opening a document
 

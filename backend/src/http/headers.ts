@@ -7,6 +7,13 @@ export function headerStr(h: string | string[] | undefined): string | undefined 
   return Array.isArray(h) ? h[0] : h;
 }
 
+/** The bytes of a file that was sent. What was sent as JSON isn't one, and can claim to be of any length. */
+export function fileIn(req: { body: unknown }): Buffer {
+  if (req.body === undefined) return Buffer.alloc(0);
+  if (!Buffer.isBuffer(req.body)) throw Object.assign(new Error("send the file itself, not JSON"), { statusCode: 415 });
+  return req.body;
+}
+
 /** Parse the X-User header into a UserInfo (ignores malformed input). */
 export function safeParseUser(raw: string): UserInfo | undefined {
   try {
