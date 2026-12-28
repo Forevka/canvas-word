@@ -185,6 +185,8 @@ describe("a field in the text that isn't modelled", () => {
     };
     const body = p(r("An apple"), char("begin"), instr('XE "Apple"'), char("end"), r(" pie"));
     expect([replaced(body, "apple pie", "cake"), replaced(body, "apple", "plum"), replaced(body, "apple pie", "")]).toEqual(["An cake.", "An plum. pie", "An ."]);
+    const atStart = p(r("Apple"), char("begin"), instr('XE "Apple"'), char("end"), r(" pie is good"));
+    expect([replaced(atStart, "apple pie", "Cake"), replaced(atStart, "apple", "Plum"), replaced(atStart, "apple pie is good", "Cake")]).toEqual(["Cake. is good", "Plum. pie is good", "Cake."]);
     const property = p(r("By "), field("DOCPROPERTY Company", r("Acme Ltd")));
     expect([replaced(property, "acme", "x"), replaced(property, "by ac", "x"), replaced(property, "by", "To")]).toEqual([undefined, undefined, "To Acme Ltd"]);
   });

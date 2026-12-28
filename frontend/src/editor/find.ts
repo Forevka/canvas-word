@@ -1,4 +1,4 @@
-import { blockById, holdsEmptyField, isDerivedField, isForeignField, paragraphsOf, resolveReferences, styleInPlaceOf, textOfRuns, tokensIn, toModelOffset, type Document, type FieldDef, type Op, type Paragraph, type Run, type StruckText } from "@cw/shared";
+import { blockById, holdsEmptyField, isDerivedField, isForeignField, paragraphsOf, resolveReferences, styleInPlaceOf, textOfRuns, tokensIn, toModelOffset, type CharStyle, type Document, type FieldDef, type Op, type Paragraph, type Run, type StruckText } from "@cw/shared";
 
 export interface FindQuery {
   q: string;
@@ -82,14 +82,18 @@ export const hasWorkedOutText = (doc: Document, m: Match): boolean =>
 /** Puts `replacement` in the place of a match. An empty field within the words, such as an entry for
  *  the index, stays behind them. */
 export function replaceOps(doc: Document, m: Match, replacement: string): Op[] {
-  const style = styleInPlaceOf(blockById(doc, m.blockId)?.runs ?? [], m.start, m.end);
   const cuts: { start: number; end: number }[] = [];
-  for (const { run, start, end } of piecesOf(doc, m)) {
+  const pieces = piecesOf(doc, m);
+  for (const { run, start, end } of pieces) {
     const last = cuts.at(-1);
     if (holdsEmptyField(run)) continue;
     if (last?.end === start) last.end = end;
     else cuts.push({ start, end });
   }
+  // Where such a field stays, the text would become part of it, and be as hidden as that.
+  const [first] = pieces;
+  const { fieldId: _, ...own } = first?.run.style ?? ({} as CharStyle);
+  const style = first && pieces.some(({ run }) => holdsEmptyField(run)) ? own : styleInPlaceOf(blockById(doc, m.blockId)?.runs ?? [], m.start, m.end);
   return [
     ...cuts.reverse().map((cut): Op => ({ type: "deleteRange", blockId: m.blockId, ...cut })),
     ...(replacement.length > 0 ? [{ type: "insertText" as const, at: { blockId: m.blockId, offset: m.start }, text: replacement, ...(style ? { style } : {}) }] : []),
