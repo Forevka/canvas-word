@@ -8,7 +8,7 @@
 import type { ResolvedFontsConfig } from "@forevka/wordcanvas/export";
 import { forEachImage, forEachReviewImage, soundDocument, soundReview, withoutLeftovers, type BakeMode, type Document, type ImageSource, type ReviewLayer, type TocOptions } from "@cw/shared";
 import type { ChangeStore } from "../store/ChangeStore";
-import { documentTag, loadWithReview } from "../store/history";
+import { loadTagged } from "../store/history";
 import { files } from "../isolate/pool";
 import { resolveCustomFontBytes } from "./fontCache";
 
@@ -36,11 +36,9 @@ export async function exportDoc(
   /** What whoever asks may not have (see Principal). */
   without: { history?: false; comments?: false } = {},
 ): Promise<ExportedDoc | null> {
-  // This first: if the document is deleted and made again in between, the tag must not be that of the new one.
-  const brief = await store.getBrief(docId);
-  const stored = brief && (await loadWithReview(store, docId));
+  const stored = await loadTagged(store, docId);
   if (!stored) return null;
-  const about = { version: stored.version, tag: documentTag(docId, brief.created, stored) };
+  const about = { version: stored.version, tag: stored.tag };
   const now = { doc: soundDocument(stored.doc), review: soundReview(stored.review) };
   if (without.comments === false) now.review = { ...now.review, threads: [] };
   if (without.history === false) now.doc = withoutLeftovers(now.doc, now.review.suggestions);

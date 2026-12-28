@@ -19,6 +19,7 @@ import { inTurns, pause } from "./turns";
 
 export const CHECKPOINT_EVERY = 500;
 export const CHECKPOINT_OPS = 2_000;
+const READ_TRIES = 3;
 
 export interface LoadedDocument {
   doc: Document;
@@ -95,6 +96,20 @@ export function documentTag(docId: string, created: string | undefined, { versio
   const inOrder = (_: string, v: unknown): unknown => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v);
   const suggestions = [...review.suggestions].sort((a, b) => (a.id < b.id ? -1 : 1));
   return createHash("sha256").update(JSON.stringify([docId, created, version, suggestions], inOrder)).digest("base64url").slice(0, 22);
+}
+
+/** The document as it is, with its tag. Its text and suggestions are read one after the other, so both are read again if
+ *  somebody stored something in between. Not forever: the tag can then be one that the document never had, and with
+ *  that nothing is replaced. */
+export async function loadTagged(store: ChangeStore, docId: string): Promise<(NonNullable<Awaited<ReturnType<typeof loadWithReview>>> & { created: string | undefined; tag: string }) | null> {
+  let brief = await store.getBrief(docId);
+  for (let tries = 1; brief; tries++) {
+    const now = await loadWithReview(store, docId);
+    const after = await store.getBrief(docId);
+    if (after?.revision === brief.revision || tries === READ_TRIES) return now && { ...now, created: brief.created, tag: documentTag(docId, brief.created, now) };
+    brief = after;
+  }
+  return null;
 }
 
 /** Write a snapshot, and return its version. Failing to is harmless: the next stretch

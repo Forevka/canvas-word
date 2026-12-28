@@ -13,7 +13,7 @@ import { allows, type Principal } from "../auth/access";
 import { authoriseChange, authoriseReviewOp, deletedComments, DeletedError, ForbiddenError, mediaIdsIn } from "../auth/authorship";
 import type { ChangeStore } from "../store/ChangeStore";
 import { threadsBefore } from "../store/earlierPlaces";
-import { checkpoint, CHECKPOINT_EVERY, CHECKPOINT_OPS, documentTag, loadDocument, loadWithReview, type LoadedDocument } from "../store/history";
+import { checkpoint, CHECKPOINT_EVERY, CHECKPOINT_OPS, documentTag, loadDocument, loadTagged, loadWithReview, type LoadedDocument } from "../store/history";
 import { BusyError, RefusedError, StoreFailures, VersionError, withStored } from "../store/refused";
 import { storable } from "../store/storable";
 import { inTurns, pause } from "../store/turns";
@@ -231,13 +231,10 @@ export class Documents {
   async replace(docId: string, p: Principal, read: (now: Reviewed) => Promise<LaterVersion>, ifTag?: string): Promise<{ version: number; tag: string; before?: string } | null> {
     const store = failures.watch(this.store.scoped(p.namespace));
     const load = async (from: ChangeStore) => {
-      const now = await loadWithReview(from, docId);
-      const brief = now && (await from.getBrief(docId));
-      if (!brief) return null;
-      const tag = documentTag(docId, brief.created, now);
-      if (ifTag !== undefined && tag !== ifTag) throw new VersionError(now.version, tag);
+      const now = await loadTagged(from, docId);
+      if (now && ifTag !== undefined && now.tag !== ifTag) throw new VersionError(now.version, now.tag);
       await pause();
-      return { ...now, created: brief.created, tag };
+      return now;
     };
     return this.inOrder(`${docId} restore`, async () => {
       for (let round = 0; round < RESTORE_TRIES; round++) {
@@ -251,6 +248,7 @@ export class Documents {
           const done = await this.inPlace(store, docId, p, "replaced", async (on) => {
             const now = await load(on);
             if (!now) return null;
+            if (now.created !== was.created) return "outdated"; // deleted and made again with the same id
             const placed = await this.replaceOnce(on, docId, p, was, later, now);
             tagOf = async () => {
               if (typeof placed === "string" || !("change" in placed)) return now.tag;
@@ -268,7 +266,7 @@ export class Documents {
     });
   }
 
-  private async replaceOnce(store: ChangeStore, docId: string, p: Principal, was: Reviewed, later: LaterVersion, now: Reviewed & { lastReviewOp: number }) {
+  private async replaceOnce(store: ChangeStore, docId: string, p: Principal, was: Reviewed, later: LaterVersion, now: Reviewed & { lastReviewOp: number; created: string | undefined }) {
     const edits = now.version > was.version ? (await store.getChanges(docId, was.version, now.version)).flatMap((c) => c.ops) : [];
     if (edits.some((op) => op.type === "setDocument")) return "outdated"; // another version was restored meanwhile
     const next = withStored(() => onTopOf(later, was, now, edits));
@@ -318,7 +316,7 @@ export class Documents {
 
   /** Store `next` in the place of `now`, and `now` as a version with this name. `replaced`: the paragraphs and
    *  tables that say something else. */
-  private async placeOnce(store: ChangeStore, docId: string, p: Principal, now: Reviewed & { lastReviewOp: number }, next: Document, replaced: string[], ops: readonly ReviewOp[], name: string): Promise<Placed | "changed"> {
+  private async placeOnce(store: ChangeStore, docId: string, p: Principal, now: Reviewed & { lastReviewOp: number; created?: string | undefined }, next: Document, replaced: string[], ops: readonly ReviewOp[], name: string): Promise<Placed | "changed"> {
     const { doc } = serializeDocument(next);
     await pause();
     const kept = textsKept(now.doc, next, replaced);
@@ -331,7 +329,7 @@ export class Documents {
     const suggestion = review.find(({ op }) => /Suggestion$/.test(op.type));
     if (suggestion) await this.dispatcher.beforeSuggestion(docId, p.namespace, suggestion, store);
     if (p.user) await store.upsertUser(p.user);
-    const done = await store.appendWithReview(docId, change, review, now.lastReviewOp, { name, ...(p.user ? { createdBy: p.user.id } : {}) });
+    const done = await store.appendWithReview(docId, change, review, now.lastReviewOp, { name, ...(p.user ? { createdBy: p.user.id } : {}) }, now.created);
     return done ? { ...done, review, suggestion } : "changed"; // another process was faster
   }
 

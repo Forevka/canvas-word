@@ -219,12 +219,12 @@ export class MemoryChangeStore implements ChangeStore {
   }
 
   async appendWithReview(
-    docId: string, change: Change, review: ReviewOpEnvelope[], seen: number, keep: { name: string; createdBy?: string },
+    docId: string, change: Change, review: ReviewOpEnvelope[], seen: number, keep: { name: string; createdBy?: string }, created?: string,
   ): Promise<{ change: Change; before: string } | null> {
     const d = this.doc(docId);
     if (!d || d.trashedAt !== null) throw new RefusedError(404, "document not found");
     const log = this.t.reviewOps.get(docId) ?? [];
-    if (change.baseVersion !== d.head || log.length > seen) return null;
+    if (change.baseVersion !== d.head || log.length > seen || (created !== undefined && created !== d.nonce)) return null;
     const named = this.t.versions.get(docId)?.find((v) => v.version === d.head && v.lastOp === log.length);
     const { id: before } = named ?? (await this.createVersion(docId, { version: d.head, ...keep }));
     this.t.reviewOps.set(docId, [...log, ...review]);

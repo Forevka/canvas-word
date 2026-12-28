@@ -242,6 +242,63 @@ describe.each(kinds)("a Word file in the place of a document, with %s", (_name, 
     expect(await s.replace(docx, `?ifTag=${tag}`)).toMatchObject({ status: 409, body: { version: 0, tag: again.tag } });
   });
 
+  it.runIf(enabled)("leaves a document alone that is made again right before the file is stored", async () => {
+    const s = await setup(three());
+    const { docx: saved, tag } = await s.exported();
+    const docx = edit(saved, swap("was changed in Word", "was really changed in Word"));
+    const scoped = s.root.scoped.bind(s.root);
+    let times = 0;
+    s.root.scoped = (ns) => {
+      const store = scoped(ns);
+      const append = store.appendWithReview.bind(store);
+      store.appendWithReview = async (...args) => {
+        if (times++ === 0) {
+          await scoped(ns).deleteDocument(s.docId);
+          await scoped(ns).createDocument(serializeDocument(document([para("n", "Another document")])), { docId: s.docId });
+        }
+        return append(...args);
+      };
+      return store;
+    };
+    const refused = await s.replace(docx, `?ifTag=${tag}`);
+    expect(refused).toMatchObject({ status: 409, body: { version: 0 } });
+    expect(texts((await s.now()).doc.blocks)).toEqual(["Another document"]);
+    expect(refused.body.tag).toBe((await s.exported()).tag);
+    // Without it, the file takes the place of the new one, which can be brought back.
+    times = 0;
+    const { status, body } = await s.replace(docx);
+    expect({ status, body }).toMatchObject({ status: 200, body: { version: 1, tag: (await s.exported()).tag } });
+    expect(await s.restore(0, body.before!)).toBe(200);
+    expect(texts((await s.now()).doc.blocks)).toEqual(["Another document"]);
+  });
+
+  it.runIf(enabled)("exports a text with its own suggestions, and with the tag of both", async () => {
+    const s = await setup(three());
+    const ask = s.store.getReviewOps.bind(s.store);
+    let times = 0;
+    /** Something is stored each time between reading the suggestions and the text, `most` times. */
+    const busy = (most: number): void => {
+      times = 0;
+      s.store.getReviewOps = async (...args) => {
+        const ops = await ask(...args);
+        if (times++ < most) {
+          const [version, seen] = [(await s.store.getHead(s.docId))!, (await ask(s.docId)).at(-1)?.serial ?? 0];
+          const change: Change = { id: randomUUID(), docId: s.docId, baseVersion: version, siteId: "other", origin: "typing", ts: 1, ops: [{ type: "insertText", at: { blockId: "a", offset: 0 }, text: "New " }] };
+          await s.store.appendWithReview(s.docId, change, [{ id: randomUUID(), op: { type: "addSuggestion", s: mark(`s${version}`, "insert", anchor("a", 0, 4)) }, dependsOnSeq: version + 1 }], seen, { name: "Before" });
+        }
+        return ops;
+      };
+    };
+    busy(1);
+    const first = (await exportDoc(s.docId, "docx", s.store, "keep"))!;
+    expect(strFromU8(unzipSync(first.bytes)["word/document.xml"]!)).toMatch(/<w:ins /);
+    expect(first).toMatchObject({ version: 1, tag: (await exportDoc(s.docId, "docx", s.store, "keep"))!.tag });
+    // It doesn't go on forever.
+    busy(Infinity);
+    expect((await exportDoc(s.docId, "docx", s.store, "keep"))!.version).toBeGreaterThan(1);
+    expect(times).toBeLessThan(6);
+  });
+
   it.runIf(enabled)("never exports with the tag of a document that is made again meanwhile", async () => {
     const { store, docId } = await setup(three());
     const asked = new Set<string>();
@@ -252,7 +309,7 @@ describe.each(kinds)("a Word file in the place of a document, with %s", (_name, 
         if (asked.size === 1 && !asked.has(name)) {
           asked.add(name);
           await store.deleteDocument(docId);
-          await store.createDocument(serializeDocument(three()), { docId });
+          await store.createDocument(serializeDocument(document([para("n", "Another document")])), { docId });
         }
         asked.add(name);
         return ask(...args);
@@ -260,9 +317,10 @@ describe.each(kinds)("a Word file in the place of a document, with %s", (_name, 
     };
     between("getBrief");
     between("getReviewSnapshot");
-    const { tag } = (await exportDoc(docId, "docx", store, "keep"))!;
+    const { tag, bytes } = (await exportDoc(docId, "docx", store, "keep"))!;
     expect(asked.size).toBe(2);
-    expect((await exportDoc(docId, "docx", store, "keep"))!.tag).not.toBe(tag);
+    expect(strFromU8(unzipSync(bytes)["word/document.xml"]!)).toContain("Another document");
+    expect((await exportDoc(docId, "docx", store, "keep"))!.tag).toBe(tag);
   });
 
   it.runIf(enabled)("answers with the tag of what was stored, for the next form of the file", async () => {
