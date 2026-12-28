@@ -91,10 +91,15 @@ export function userOf(author: string | undefined): UserInfo {
   const [firstName, ...others] = name.split(/\s+/);
   return { id: `word:${name}`, firstName: firstName!, lastName: others.join(" ") };
 }
-const timeOf = (date: string | undefined): number => {
-  const t = date ? Date.parse(date) : NaN;
-  return Number.isFinite(t) ? t : 0;
+/** Word writes the time of day where somebody was as `w:date`, and only newer ones say besides what that was in UTC. */
+const timeOf = (date: string | undefined, utc?: string): number => {
+  for (const said of [utc && (/(?:Z|[+-]\d\d:\d\d)$/.test(utc) ? utc : `${utc}Z`), date]) {
+    const t = said ? Date.parse(said) : NaN;
+    if (Number.isFinite(t)) return t;
+  }
+  return 0;
 };
+const timeOfChange = (by: XmlEl | undefined): number => timeOf(attrOf(by, "w:date"), attrOf(by, "w16du:dateUtc"));
 const DRAWINGS = ["w:drawing", "w:pict", "w:object", "mc:AlternateContent"];
 /** An object of another program stands in its line like text, and can be tracked like it. */
 const isEmbedded = (n: XmlEl): boolean => n.tagName === "w:object" && has(n, "o:OLEObject");
@@ -189,11 +194,11 @@ class Rewriter {
   private start = (n: number): XmlEl => make("w:bookmarkStart", { "w:id": this.prefix + n, "w:name": this.prefix + n });
   private end = (n: number): XmlEl => make("w:bookmarkEnd", { "w:id": this.prefix + n });
   private point(kind: Kind, by: XmlEl | undefined): XmlEl[] {
-    const n = this.add({ kind, author: userOf(attrOf(by, "w:author")), at: timeOf(attrOf(by, "w:date")) });
+    const n = this.add({ kind, author: userOf(attrOf(by, "w:author")), at: timeOfChange(by) });
     return [this.start(n), this.end(n)];
   }
   private around(kind: Kind, by: XmlEl, content: XmlChild[], ref?: string, group?: string): XmlChild[] {
-    const n = this.add({ kind, author: userOf(attrOf(by, "w:author")), at: timeOf(attrOf(by, "w:date")), ...(ref !== undefined ? { ref } : {}), ...(group ? { group } : {}) });
+    const n = this.add({ kind, author: userOf(attrOf(by, "w:author")), at: timeOfChange(by), ...(ref !== undefined ? { ref } : {}), ...(group ? { group } : {}) });
     return [this.start(n), ...content, this.end(n)];
   }
 
@@ -540,6 +545,14 @@ function readComments(archive: Archive, part: string): Map<string, WordComment> 
     if (!c) continue;
     c.parent = attrOf(ex, "w15:paraIdParent")?.toUpperCase();
     c.done = ["1", "true"].includes(attrOf(ex, "w15:done") ?? "");
+  }
+  // When it was in UTC is in another part, by an id that is in a third.
+  const [ids, utc] = [file("commentsIds"), file("commentsExtensible")];
+  if (ids === undefined || utc === undefined) return out;
+  const byDurable = new Map(elsOf(child(parsePart(ids, "commentsIds.xml"), "w16cid:commentsIds") ?? make("")).map((x) => [attrOf(x, "w16cid:durableId")?.toUpperCase(), byPara.get(attrOf(x, "w16cid:paraId")?.toUpperCase() ?? "")]));
+  for (const ex of elsOf(child(parsePart(utc, "commentsExtensible.xml"), "w16cex:commentsExtensible") ?? make(""))) {
+    const c = byDurable.get(attrOf(ex, "w16cex:durableId")?.toUpperCase());
+    if (c) c.comment.createdAt = timeOf(undefined, attrOf(ex, "w16cex:dateUtc")) || c.comment.createdAt;
   }
   return out;
 }
