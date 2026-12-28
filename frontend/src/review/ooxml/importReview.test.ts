@@ -322,7 +322,7 @@ describe("tracked changes from Word", () => {
   it("were made when the file says in UTC, and without that at the time it gives", () => {
     const at = (more: string): number[] => open(p(r("a") + `<w:ins ${by()}${more}>${r("b")}</w:ins>`) + p(r("c"), `<w:del ${by()}${more}/>`) + p(r("d"))).review.suggestions.map((s) => s.createdAt);
     expect(at(' w16du:dateUtc="2026-03-01T08:00:07Z"')).toEqual([Date.UTC(2026, 2, 1, 8, 0, 7), Date.UTC(2026, 2, 1, 8, 0, 7)]);
-    for (const more of ["", ' w16du:dateUtc=""', ' w16du:dateUtc="nonsense"']) expect(at(more)).toEqual([Date.UTC(2026, 2, 1, 10), Date.UTC(2026, 2, 1, 10)]);
+    for (const more of ["", ' w16du:dateUtc=""', ' w16du:dateUtc="nonsense"', ' w16du:dateUtc="0001-01-01T00:00:00Z"', ' w16du:dateUtc="+275760-01-01T00:00:00Z"']) expect(at(more)).toEqual([Date.UTC(2026, 2, 1, 10), Date.UTC(2026, 2, 1, 10)]);
   });
 
   it("that can't be shown are reported, not lost silently", () => {
@@ -372,6 +372,12 @@ describe("comments from Word", () => {
     expect(times({})).toEqual(given);
     expect(times({ "word/commentsExtensible.xml": utc })).toEqual(given);
     expect(times({ "word/commentsIds.xml": ids, "word/commentsExtensible.xml": utc })).toEqual(["03-01T08:00:07", given[1], given[2], "03-01T08:30:00"]);
+    for (const unknown of ["0001-01-01T00:00:00Z", "+275760-01-01T00:00:00Z"]) expect(times({ "word/commentsIds.xml": ids, "word/commentsExtensible.xml": utc.replaceAll(/dateUtc="[^"]*"/g, `dateUtc="${unknown}"`) })).toEqual(given);
+    // Without an id there is no telling whose time it is.
+    for (const none of ["", 'durableId=""']) {
+      const [a, b] = [ids, utc].map((xml) => xml.replaceAll(/w16c(id|ex):durableId="[^"]*"/g, (_, part: string) => none && `w16c${part}:${none}`));
+      expect(times({ "word/commentsIds.xml": a, "word/commentsExtensible.xml": b })).toEqual(given);
+    }
   });
 
   it("keep their place in a table row that came or went", () => {

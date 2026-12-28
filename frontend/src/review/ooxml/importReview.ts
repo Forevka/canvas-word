@@ -91,11 +91,13 @@ export function userOf(author: string | undefined): UserInfo {
   const [firstName, ...others] = name.split(/\s+/);
   return { id: `word:${name}`, firstName: firstName!, lastName: others.join(" ") };
 }
-/** Word writes the time of day where somebody was as `w:date`, and only newer ones say besides what that was in UTC. */
+const YEAR_10000 = Date.UTC(10_000, 0);
+/** Word writes the time of day where somebody was as `w:date`, and only newer ones say besides what that was in UTC.
+ *  Programs that don't know put the year 1 there. */
 const timeOf = (date: string | undefined, utc?: string): number => {
   for (const said of [utc && (/(?:Z|[+-]\d\d:\d\d)$/.test(utc) ? utc : `${utc}Z`), date]) {
     const t = said ? Date.parse(said) : NaN;
-    if (Number.isFinite(t)) return t;
+    if (t > 0 && t < YEAR_10000) return t;
   }
   return 0;
 };
@@ -549,9 +551,10 @@ function readComments(archive: Archive, part: string): Map<string, WordComment> 
   // When it was in UTC is in another part, by an id that is in a third.
   const [ids, utc] = [file("commentsIds"), file("commentsExtensible")];
   if (ids === undefined || utc === undefined) return out;
-  const byDurable = new Map(elsOf(child(parsePart(ids, "commentsIds.xml"), "w16cid:commentsIds") ?? make("")).map((x) => [attrOf(x, "w16cid:durableId")?.toUpperCase(), byPara.get(attrOf(x, "w16cid:paraId")?.toUpperCase() ?? "")]));
+  const byDurable = new Map(elsOf(child(parsePart(ids, "commentsIds.xml"), "w16cid:commentsIds") ?? make("")).map((x) => [attrOf(x, "w16cid:durableId")?.toUpperCase() ?? "", byPara.get(attrOf(x, "w16cid:paraId")?.toUpperCase() ?? "")]));
+  byDurable.delete("");
   for (const ex of elsOf(child(parsePart(utc, "commentsExtensible.xml"), "w16cex:commentsExtensible") ?? make(""))) {
-    const c = byDurable.get(attrOf(ex, "w16cex:durableId")?.toUpperCase());
+    const c = byDurable.get(attrOf(ex, "w16cex:durableId")?.toUpperCase() ?? "");
     if (c) c.comment.createdAt = timeOf(undefined, attrOf(ex, "w16cex:dateUtc")) || c.comment.createdAt;
   }
   return out;
