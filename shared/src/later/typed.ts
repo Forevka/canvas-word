@@ -43,6 +43,7 @@ interface List {
   /** The block that all of it is in, or for a note the paragraph that points to it. */
   owner?: Block;
 }
+const isNote = (key: string): boolean => /^(foot|end)notes /.test(key);
 const cellKey = (id: string): string => `cell ${id}`;
 const bandKey = (band: string, of?: Paragraph): string => `${of ? `${of.id} ` : ""}${band}`;
 
@@ -75,7 +76,8 @@ function* listsIn(doc: Document): Generator<List> {
     yield* within(doc.section[band] ?? []);
   }
   const notes = new Map<string, Block>();
-  for (const b of blocksIn(doc)) {
+  // Not those in notes: a note can point to itself.
+  for (const b of blocksIn({ ...doc, footnotes: {}, endnotes: {} })) {
     if (b.kind === "paragraph") for (const { style: s } of b.runs) for (const id of [s.footnoteRef && `footnotes ${s.footnoteRef}`, s.endnoteRef && `endnotes ${s.endnoteRef}`]) if (id) notes.set(id, b);
   }
   for (const kind of ["footnotes", "endnotes"] as const) {
@@ -85,6 +87,17 @@ function* listsIn(doc: Document): Generator<List> {
       yield* within(blocks);
     }
   }
+}
+
+const homesIn = (lists: Iterable<List>): Map<string, { list: List; index: number }> => new Map([...lists].flatMap((list) => list.blocks.map((b, index) => [b.id, { list, index }] as const)));
+
+/** A line of a note as text: what points to a note in it would bring that back too, maybe the one it is from. */
+function outOfNote(b: Block): Block {
+  if (b.kind !== "paragraph") return b;
+  return { ...b, runs: b.runs.map((r) => {
+    const { footnoteRef: _foot, endnoteRef: _end, ...style } = r.style;
+    return { ...r, style };
+  }) };
 }
 
 /** The document with other blocks in the lists of `put`, and those of `behind` after the block with that id. */
@@ -114,12 +127,16 @@ export function withTyped(was: Document, doc: Document, edits: readonly Op[]): {
   const typed = new Set(edits.flatMap((op) => (op.type === "splitParagraph" ? op.at : insertedBy(op)?.at)?.blockId ?? []).filter((id) => !there.has(id)));
   const kept = new Set<string>();
   if (typed.size === 0) return { doc, kept };
-  const homes = new Map<string, { list: List; index: number }>();
-  for (const list of listsIn(was)) list.blocks.forEach((b, index) => homes.set(b.id, { list, index }));
-  const now = new Map([...listsIn(doc)].map((l) => [l.key, l.blocks]));
+  const homes = homesIn(listsIn(was));
+  const now = new Map([...listsIn(doc)].map((l) => [l.key, l]));
+  const homesNow = homesIn(now.values());
+  /** Edits don't get to what is in a table or box that is in another one (text.ts). */
+  const reached = ({ key, owner }: List): boolean =>
+    !owner || isNote(key) || ((key.startsWith("cell ") || key === `shape ${owner.id}`) && !homesNow.get(owner.id)?.list.owner);
   /** What comes back, by the list and the index it had there. */
   const lost = new Map<List, Map<number, Set<Block>>>();
-  const behind = new Map<string, Block[]>();
+  /** What goes behind the block with this id, in the order of `was`. */
+  const beside = new Map<string, Set<Block>>();
   for (const id of typed) {
     let home = homes.get(id);
     let block = home?.list.blocks[home.index];
@@ -132,7 +149,9 @@ export function withTyped(was: Document, doc: Document, edits: readonly Op[]): {
       } else if (!list.owner) break;
       else if (there.has(list.owner.id)) {
         // Its row or column was deleted, the number of its note, or the text of its box.
-        behind.set(list.owner.id, [...(behind.get(list.owner.id) ?? []), block]);
+        let by = list.owner.id;
+        for (let at = homesNow.get(by); typed.has(block.id) && at && !reached(at.list); at = homesNow.get(by)) by = at.list.owner!.id;
+        beside.set(by, (beside.get(by) ?? new Set()).add(block));
       } else {
         // Unless the file has some of it somewhere else.
         if (![...allBlocks([list.owner])].some((b) => there.has(b.id))) block = list.owner;
@@ -143,7 +162,9 @@ export function withTyped(was: Document, doc: Document, edits: readonly Op[]): {
       break;
     }
   }
-  const put = new Map([...lost].map(([{ key, blocks }, places]) => [key, withLost(now.get(key)!, blocks, new Map([...places].map(([i, all]) => [i, [...all]])), (b) => (b as Block | undefined)?.id)] as const));
+  const order = new Map([...blocksIn(was)].map((b, i) => [b.id, i]));
+  const behind = new Map([...beside].map(([id, all]) => [id, [...all].sort((a, b) => order.get(a.id)! - order.get(b.id)!).map((b) => (isNote(homes.get(b.id)!.list.key) ? outOfNote(b) : b))]));
+  const put = new Map([...lost].map(([{ key, blocks }, places]) => [key, withLost(now.get(key)!.blocks, blocks, new Map([...places].map(([i, all]) => [i, [...all]])), (b) => (b as Block | undefined)?.id)] as const));
   const back = [...[...lost.values()].flatMap((places) => [...places.values()].flatMap((all) => [...all])), ...[...behind.values()].flat()];
   const out = rebuilt(doc, put, behind);
   for (const [kind, all] of Object.entries(definitionsFor(was, back)) as ["fields", Document["fields"]][]) out[kind] = { ...all, ...out[kind] };

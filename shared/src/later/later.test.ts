@@ -337,7 +337,90 @@ describe("a file in the place of a document", () => {
     const { text: _, ...empty } = box as unknown as { text: unknown };
     const boxed = meanwhile(reviewed(document([para("a", "Before"), box])), reviewed(document([para("a", "Before"), empty as unknown as Block])), [type("in")]);
     expect(texts(boxed.doc)).toEqual(["Before", "Typed In a box"]);
-    for (const { doc } of [whole, row, header, note, number, boxed]) expect(new Set(all(doc)).size).toBe(all(doc).length);
+    // Several lines of it, not typed in their order, and one that has a note that somebody typed in too.
+    const noted = (id: string, text: string, footnoteRef: string): Paragraph => ({ ...para(id, text), runs: [{ text, style }, { text: "1", style: { ...style, footnoteRef } as typeof style }] });
+    const notes = { footnotes: { m: [para("m1", "First line"), para("m2", "Second line"), para("m3", "Third line")] } };
+    const lines = meanwhile(reviewed(document([noted("a", "Before", "m")], notes)), reviewed(document([para("a", "Before")])), [type("m3"), type("m1")]);
+    expect(texts(lines.doc)).toEqual(["Before", "Typed First line", "Typed Third line"]);
+    const inBox = { ...box, text: { blocks: [noted("in", "In a box", "m"), para("in2", "Below it")] } } as unknown as Block;
+    const twice = meanwhile(reviewed(document([para("a", "Before"), inBox], notes)), reviewed(document([para("a", "Before"), empty as unknown as Block])), [type("m2"), type("in2"), type("in"), type("m1")]);
+    expect(ids(twice.doc.blocks)).toEqual(["a", "box", "in", "in2"]);
+    expect(twice.doc.footnotes!.m!.map((p) => textOfRuns(p.runs))).toEqual(["Typed First line", "Typed Second line", "Third line"]);
+    const inRow = { ...t, rows: [t.rows[0]!, { cells: [{ id: "e", blocks: [noted("ep", "three", "m")] }, t.rows[1]!.cells[1]!] }] };
+    const rowTwice = meanwhile(reviewed(document([para("a", "Before"), inRow], notes)), reviewed(document([para("a", "Before"), { ...t, rows: [t.rows[0]!] }])), [type("fp"), type("m1"), type("ep")]);
+    expect(ids(rowTwice.doc.blocks)).toEqual(["a", "t", "ep", "fp"]);
+    // A note that points to itself.
+    const self = meanwhile(reviewed(document([noted("a", "Before", "m")], { footnotes: { m: [noted("m1", "A note", "m")] } })), reviewed(document([para("a", "Before")])), [type("m1")]);
+    expect(ids(self.doc.blocks)).toEqual(["a", "m1"]);
+    for (const { doc } of [whole, row, header, note, number, boxed, lines, twice, rowTwice, self]) expect(new Set(all(doc)).size).toBe(all(doc).length);
+  });
+
+  it("has everything that was typed once, whatever is gone from the file", () => {
+    let seed = 11;
+    const random = (n: number): number => (seed = (seed * 48271) % 2147483647) % n;
+    const some = <T,>(most: number, make: () => T): T[] => Array.from({ length: 1 + random(most) }, make);
+    for (let round = 0; round < 400; round++) {
+      let n = 0;
+      const footnotes: Record<string, Paragraph[]> = {};
+      const line = (): Paragraph => para(`p${++n}`, `line ${n} says word${n}`);
+      const noted = (): Paragraph => {
+        const p = line();
+        if (random(3) > 0) return p;
+        footnotes[`n${n}`] = some(3, line);
+        return { ...p, runs: [...p.runs, { text: "1", style: { ...style, footnoteRef: p.id.replace("p", "n") } as typeof style }] };
+      };
+      const block = (deep: number): Block => {
+        const kind = deep > 2 ? 0 : random(4);
+        if (kind === 1) return { kind: "table", id: `t${++n}`, revision: 0, rows: some(3, () => ({ cells: [0, 1].map(() => ({ id: `c${++n}`, blocks: some(2, () => block(deep + 1)) })) })) };
+        if (kind === 2) return { kind: "shape", id: `s${++n}`, revision: 0, geometry: { preset: "rect" }, widthPx: 90, heightPx: 90, text: { blocks: some(3, noted) } } as unknown as Block;
+        return noted();
+      };
+      const was = reviewed(document([line(), ...some(4, () => block(0)), line()], { footnotes }));
+      // What somebody deletes in Word: blocks, rows, all of the text in a box, the number of a note, lines of a note.
+      const used = new Set<string>();
+      const left = (blocks: readonly Block[], all = false): Block[] => {
+        const stay = blocks.filter((b, i) => (all && (i === 0 || i === blocks.length - 1)) || random(4) > 0).map((b): Block => {
+          if (b.kind === "table") {
+            const rows = b.rows.filter((_, i) => i === 0 || random(3) > 0);
+            return { ...b, rows: rows.map((r) => ({ cells: r.cells.map((c) => ({ ...c, blocks: left(c.blocks) })) })) };
+          }
+          if (b.kind === "shape") {
+            const { text, ...rest } = b;
+            return random(3) === 0 ? rest : { ...b, text: { ...text!, blocks: left(text!.blocks) as Paragraph[] } };
+          }
+          if (b.kind !== "paragraph" || b.runs.length < 2) return b;
+          if (random(3) === 0) return { ...b, runs: b.runs.slice(0, 1) };
+          used.add(b.id.replace("p", "n"));
+          return b;
+        });
+        return stay.length > 0 ? stay : [para(`e${++n}`, "")];
+      };
+      const blocks = left(was.doc.blocks, true);
+      const file = reviewed({ ...was.doc, blocks, footnotes: Object.fromEntries([...used].map((id) => [id, left(footnotes[id]!)])) } as Document);
+      // Nobody can type in what is in a table in a table.
+      const paras = [...blocksIn(was.doc)].filter((b) => b.kind === "paragraph" && tryApplyEdit(was.doc, { type: "insertText", at: { blockId: b.id, offset: 0 }, text: "x" })).map((b) => b.id);
+      const ops = some(8, (): Op => {
+        const blockId = paras[random(paras.length)]!;
+        if (random(4) > 0) return { type: "insertText", at: { blockId, offset: 0 }, text: `<${++n}>` };
+        paras.push(`q${++n}`);
+        return { type: "splitParagraph", at: { blockId, offset: 0 }, newBlockId: `q${n}` };
+      });
+      const { doc } = meanwhile(was, file, ops);
+      const there = all(doc);
+      expect(new Set(there).size, `round ${round}`).toBe(there.length);
+      const said = texts(doc).join("\n");
+      for (const op of ops) if (op.type === "insertText") expect(said.split(op.text), `round ${round}`).toHaveLength(2);
+      const place = new Map(there.map((id, i) => [id, i]));
+      const inOrder = (list: readonly Block[]): void => {
+        const at = list.flatMap((b) => place.get(b.id) ?? []);
+        expect(at, `round ${round}`).toEqual([...at].sort((x, y) => x - y));
+      };
+      for (const list of [was.doc.blocks, ...Object.values(footnotes)]) inOrder(list);
+      for (const b of blocksIn(was.doc)) {
+        if (b.kind === "shape") inOrder(b.text!.blocks);
+        if (b.kind === "table") for (const r of b.rows) for (const c of r.cells) inOrder(c.blocks);
+      }
+    }
   });
 
   it("keeps what a file can't hold beside what is left of what it was beside", () => {
