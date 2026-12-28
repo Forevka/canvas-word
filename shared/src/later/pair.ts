@@ -56,7 +56,7 @@ class Pairing {
   private readonly taken = Object.fromEntries(SPACES.map((s) => [s, new Set<string>()])) as Record<Space, Set<string>>;
   /** How often a paragraph of one list was paired with one of another. */
   private readonly lists = new Map<string, { theirs: string; mine: string; count: number }>();
-  private readonly unpaired = { a: [] as Paragraph[], b: [] as Paragraph[] };
+  private readonly unpaired = { a: [] as Block[], b: [] as Block[] };
   /** Paragraphs that Word itself says are the same, by both ids. */
   private readonly known = new Map<Block, string>();
 
@@ -109,8 +109,8 @@ class Pairing {
       const versions = goes.length === comes.length && (goes.length === 1 || !whole || !canWeigh(mine.slice(...a), theirs.slice(...b))) && goes.every((x, i) => x.kind === comes[i]!.kind);
       if (versions) goes.forEach((x, i) => this.block(x, comes[i]!));
       else {
-        this.unpaired.a.push(...goes.filter((x) => x.kind === "paragraph"));
-        this.unpaired.b.push(...comes.filter((x) => x.kind === "paragraph"));
+        this.unpaired.a.push(...goes);
+        this.unpaired.b.push(...comes);
       }
     }
   }
@@ -171,10 +171,10 @@ class Pairing {
   /** What went in one place and came in another, if there is only one like it. */
   private moved(): void {
     const [mine, theirs] = (["a", "b"] as const).map((side) => {
-      const found = new Map<string, Paragraph | null>();
-      for (const p of this.unpaired[side]) {
-        const { key, size } = this.describe(p, side === "a" ? "was" : "file");
-        if (size >= MOVED_WORDS) found.set(key, found.has(key) ? null : p);
+      const found = new Map<string, Block | null>();
+      for (const b of this.unpaired[side]) {
+        const { key, size } = this.describe(b, side === "a" ? "was" : "file");
+        if (b.kind !== "paragraph" || size >= MOVED_WORDS) found.set(key, found.has(key) ? null : b);
       }
       return found;
     });

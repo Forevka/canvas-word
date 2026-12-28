@@ -131,9 +131,8 @@ export function withTyped(was: Document, doc: Document, edits: readonly Op[]): {
         lost.set(list, places);
       } else if (!list.owner) break;
       else if (there.has(list.owner.id)) {
-        // Its row or column was deleted.
-        if (list.key.startsWith("cell ")) behind.set(list.owner.id, [...(behind.get(list.owner.id) ?? []), block]);
-        else break;
+        // Its row or column was deleted, the number of its note, or the text of its box.
+        behind.set(list.owner.id, [...(behind.get(list.owner.id) ?? []), block]);
       } else {
         // Unless the file has some of it somewhere else.
         if (![...allBlocks([list.owner])].some((b) => there.has(b.id))) block = list.owner;

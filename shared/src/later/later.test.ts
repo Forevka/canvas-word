@@ -66,6 +66,22 @@ describe("a file in the place of a document", () => {
     expect(ids(doc.blocks)).toEqual(["b", "a", "c"]);
   });
 
+  it("knows a table or picture that was moved, if there is only one like it", () => {
+    const [t1, t2] = [table("t1", [["c1", "Apples"], ["d1", "Twelve"]]), table("t2", [["c2", "Quite another thing"], ["d2", "with other words"]])];
+    const image = (id: string, mediaId: string): Block => ({ kind: "image", id, revision: 0, src: "", mediaId, widthPx: 100, heightPx: 50, align: "left" });
+    const [a, b, c] = [para("a", "The first paragraph"), para("b", "One in the middle"), para("c", "Something at the end")];
+    const was = reviewed(document([a, t1, image("i1", "one"), b, t2, image("i2", "two"), c]));
+    const file = reviewed(document([a, t2, image("i2", "two"), b, t1, image("i1", "one"), c]));
+    const next = meanwhile(was, file, [{ type: "insertText", at: { blockId: "c1p", offset: 0 }, text: "Red " }, { type: "setImageProps", blockId: "i1", patch: { align: "right" } }]);
+    expect(ids(next.doc.blocks)).toEqual(["a", "t2", "i2", "b", "t1", "i1", "c"]);
+    expect(texts(next.doc)).toEqual(["The first paragraph", "Quite another thing", "with other words", "One in the middle", "Red Apples", "Twelve", "Something at the end"]);
+    expect(next.doc.blocks[5]).toMatchObject({ align: "right" });
+    // One of two that say the same can be either.
+    const twice = read(reviewed(document([a, t1, b, table("t3", [["c3", "Apples"], ["d3", "Twelve"]]), t2, c])), reviewed(document([a, t2, b, c, t1])));
+    expect(new Set(all(twice.doc)).size).toBe(all(twice.doc).length);
+    expect(texts(twice.doc)).toHaveLength(7);
+  });
+
   it("follows the rows and columns of a table", () => {
     const now = reviewed(document([table("t", [["a", "Name"], ["b", "Sum"]], [["c", "Apples"], ["d", "Twelve"]])]));
     const { doc } = read(now, reviewed(document([table("t", [["a", "Name"], ["x", "Unit"], ["b", "Sum"]], [["c", "Apples"], ["y", "kg"], ["d", "Twelve"]])])));
@@ -313,7 +329,15 @@ describe("a file in the place of a document", () => {
     const note = meanwhile(reviewed(full), without(full.blocks.slice(0, 2)), [type("np")]);
     expect(ids(note.doc.blocks)).toEqual(["a", "t", "z"]);
     expect(note.doc.footnotes!.n!.map((p) => textOfRuns(p.runs))).toEqual(["Typed A note"]);
-    for (const { doc } of [whole, row, header, note]) expect(new Set(all(doc)).size).toBe(all(doc).length);
+    // Only its number was deleted, or only the text of a box: what they were at is there.
+    const number = meanwhile(reviewed(full), without([full.blocks[0]!, t, para("z", "Behind")]), [type("np")]);
+    expect(ids(number.doc.blocks)).toEqual(["a", "t", "z", "np"]);
+    expect(texts(number.doc)).toContain("Typed A note");
+    const box = { kind: "shape", id: "box", revision: 0, geometry: "rect", widthPx: 90, heightPx: 90, text: { blocks: [para("in", "In a box")] } } as unknown as Block;
+    const { text: _, ...empty } = box as unknown as { text: unknown };
+    const boxed = meanwhile(reviewed(document([para("a", "Before"), box])), reviewed(document([para("a", "Before"), empty as unknown as Block])), [type("in")]);
+    expect(texts(boxed.doc)).toEqual(["Before", "Typed In a box"]);
+    for (const { doc } of [whole, row, header, note, number, boxed]) expect(new Set(all(doc)).size).toBe(all(doc).length);
   });
 
   it("keeps what a file can't hold beside what is left of what it was beside", () => {
