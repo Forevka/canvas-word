@@ -98,7 +98,7 @@ async function start(rows = 2, columns = 2) {
       const head = await store.getHead(docId);
       for (const e of people) expect([e.sync.status(), e.sync.getVersion()]).toEqual([{ state: "online", pending: 0 }, head]);
     }, { timeout: 15_000 });
-  return { store, docId, join, served, settled };
+  return { store, docId, url, join, served, settled };
 }
 /** Revisions are each editor's own. */
 const content = (d: Document): unknown => JSON.parse(JSON.stringify(d, (k, v: unknown) => (k === "revision" ? undefined : v)));
@@ -149,6 +149,16 @@ it("goes on without an edit that is too large for the server, once that is undon
   expect(ann.doc.blocks.map((b) => b.id)).toEqual(["a", "t", "z"]);
   expect(content(ann.doc)).toEqual(content(await served()));
   expect(ann.refused).toHaveLength(1);
+});
+
+it("refuses a Word file that is too large, and leaves the document as it is", async () => {
+  const { store, docId, url, served } = await start();
+  const before = content(await served());
+  const res = await fetch(`${url}/docs/${docId}/replace`, { method: "POST", headers: { "content-type": "application/octet-stream" }, body: noise(400_001) });
+  expect([res.status, await res.json()]).toEqual([413, { error: "Request body is too large" }]);
+  expect(await store.getHead(docId)).toBe(0);
+  expect(await store.listVersions(docId)).toEqual([]);
+  expect(content(await served())).toEqual(before);
 });
 
 it("tells a tab with 0.13.0 that an edit is too large, where it would send it for ever", async () => {

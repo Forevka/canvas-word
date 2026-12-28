@@ -1,6 +1,7 @@
 // A Word file in the place of a document: exported here, changed as Word would, and put back.
 // With both stores.
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import {
   mediaIdForBytes, serializeDocument, textOfRuns,
   type Block, type Change, type CommentThread, type Document, type Op, type Paragraph, type ReviewLayer, type ReviewOp, type Suggestion, type TableBlock,
@@ -325,6 +326,37 @@ describe.each(kinds)("a Word file in the place of a document, with %s", (_name, 
     expect(doc.blocks[1]).toEqual(custom);
     expect(texts(doc.blocks)).toEqual(["Before the chart", "custom", "After the chart"]);
     expect({ ...doc, blocks: [] }).toEqual({ ...start.doc, blocks: [] });
+  });
+
+  // Saved by Word itself, and changed in the way Word wrote them.
+  it.runIf(enabled).each([
+    ["real-word-basic", [["A2", "A2 and more", "word/document.xml"], ["Centered paragraph", "Centred paragraph", "word/document.xml"]]],
+    ["real-word-chapter-headers", [["Where they end.", "Where they all end.", "word/document.xml"], ["More about rivers.", "Even more about rivers.", "word/document.xml"]]],
+  ] as const)("changes only what was changed in a file that Word saved: %s", async (name, edits) => {
+    const s = await setup(three());
+    const word = new Uint8Array(readFileSync(new URL(`../../../frontend/src/import/docx/__fixtures__/${name}.docx`, import.meta.url)));
+    const send = async (url: string, docx: Uint8Array) => {
+      const res = await s.app.inject({ method: "POST", url, headers: { authorization: `Bearer ${s.key}`, "content-type": DOCX }, payload: Buffer.from(docx) });
+      expect(res.statusCode, res.body).toBe(url === "/upload" ? 201 : 200);
+      return res.json() as { docId: string; version: number; changed: boolean };
+    };
+    const { docId } = await send("/upload", word);
+    const now = async () => (await loadWithReview(s.store, docId))!;
+    const first = await now();
+    expect(await send(`/docs/${docId}/replace`, word)).toMatchObject({ version: 0, changed: false });
+    const ours = await s.app.inject({ method: "GET", url: `/docs/${docId}/export.docx?tracked=keep`, headers: { authorization: `Bearer ${s.key}` } });
+    expect(await send(`/docs/${docId}/replace`, new Uint8Array(ours.rawPayload))).toMatchObject({ version: 0, changed: false });
+
+    const content = (doc: Document): string => JSON.stringify(doc, (k, v: unknown) => (k === "revision" ? undefined : v));
+    let docx: Uint8Array = word;
+    let expected = content(first.doc);
+    for (const [i, [from, to, part]] of edits.entries()) {
+      docx = edit(docx, swap(`>${from}<`, `>${to}<`), part);
+      expect(expected.split(`"text":"${from}"`)).toHaveLength(2);
+      expected = expected.replace(`"text":"${from}"`, `"text":"${to}"`);
+      expect(await send(`/docs/${docId}/replace`, docx)).toMatchObject({ version: i + 1, changed: true });
+      expect(JSON.parse(content((await now()).doc))).toEqual(JSON.parse(expected));
+    }
   });
 
   it.runIf(enabled)("leaves everything as it is if the file is damaged or there is no such document", async () => {
