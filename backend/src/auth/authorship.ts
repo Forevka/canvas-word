@@ -41,6 +41,13 @@ function recall(docId: string, first: ReviewLayer | undefined, log: ReviewOpEnve
   return { suggestions, comments, ids: new Set(log.map((env) => env.id)), threads: new Map(layer.threads.map((t) => [t.id, t])) };
 }
 
+/** Comments that were written here, or came with the document, and aren't there any more. */
+export async function deletedComments(store: ChangeStore, docId: string, now: ReviewLayer): Promise<Comment[]> {
+  const [first, log] = await Promise.all([store.getReviewSnapshot(docId, 0), store.getReviewOps(docId)]);
+  const there = new Set(now.threads.flatMap((t) => t.comments.map((c) => c.id)));
+  return [...withStored(() => recall(docId, first?.layer, log)).comments.values()].filter((c) => !there.has(c.id));
+}
+
 /** The envelope as it may be stored, or a ForbiddenError or DeletedError. Without a verified
  *  user nobody's words are checked, only the role. `seen` is there if that depends on the ops
  *  stored before: it holds as long as the one with this serial is the last. */

@@ -50,7 +50,7 @@ describe("a comparison for Word", () => {
       doc([p("The fee is 100 euro."), p("This goes."), p("Look at me"), table(["Item", "Price"], ["Chair", "10"], ["Table", "20"]), p("End.")]),
       doc([p("The fee is 120 euro."), p([run("Look at "), run("me", { bold: true })], { align: "center" }), p("Something new comes here."), table(["Item", "Price"], ["Chair", "12"], ["Rug", "7"], ["Lamp", "9"]), p("End.")]),
     );
-    expect(xml("document")).toMatch(/<w:ins w:id="\d+" w:author="Offer v2" w:date="2026-03-01T00:00:00Z">/);
+    expect(xml("document")).toMatch(/<w:ins w:id="\d+" w:author="Offer v2" w:date="2026-03-01T00:00:00Z" w16du:dateUtc="2026-03-01T00:00:00Z">/);
     expect(xml("document")).toContain("<w:pPrChange");
     expect(xml("document")).toContain("<w:rPrChange");
     expect(xml("document")).toMatch(/<w:trPr>.*?<w:ins /);

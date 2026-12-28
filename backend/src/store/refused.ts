@@ -14,6 +14,16 @@ export class RefusedError extends Error {
   }
 }
 
+/** It was meant for the document as it was before. `version` and `tag` are what it has now. */
+export class VersionError extends RefusedError {
+  constructor(
+    readonly version: number,
+    readonly tag: string,
+  ) {
+    super(409, "the document was changed meanwhile");
+  }
+}
+
 /** Nothing is wrong with what was asked; it may work later. The message is for whoever asked. */
 export class BusyError extends Error {
   readonly statusCode = 503;

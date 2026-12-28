@@ -616,6 +616,9 @@ function rewrite(bytes: Uint8Array, before: Uint8Array | undefined, marks: Mark[
       unlike ||= marker.unlike;
       for (const n of marker.found) found.add(n);
     }
+    const { attributes } = elsOf(root).find((e) => !e.tagName.startsWith("?"))!;
+    attributes["xmlns:w16du"] = NS["xmlns:w16du"];
+    attributes["mc:Ignorable"] = `${attributes["mc:Ignorable"] ?? ""} w16du`.trim();
     parts[name] = strToU8(writePart(root));
   }
   comments.write(parts);
@@ -858,7 +861,7 @@ class Marker {
   }
 
   private by(m: Mark): Record<string, string> {
-    return { "w:id": String(this.nextId++), "w:author": userDisplayName(m.author), ...(m.at > 0 ? { "w:date": wordDate(m.at) } : {}) };
+    return { "w:id": String(this.nextId++), "w:author": userDisplayName(m.author), ...(m.at > 0 ? { "w:date": wordDate(m.at), "w16du:dateUtc": wordDate(m.at) } : {}) };
   }
   /** What text here came and went with. */
   private sides(row: Sides | undefined, open: ReadonlySet<number> = this.open): Sides {
@@ -1060,6 +1063,8 @@ class Marker {
   }
 }
 
+/** Word takes `w:date` for the time of day where somebody is, whatever its Z says. We only know UTC, which has a
+ *  place of its own in newer files. */
 const wordDate = (ms: number): string => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
 
 // ---- comments -------------------------------------------------------------------------------
@@ -1068,19 +1073,27 @@ const NS = {
   "xmlns:w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
   "xmlns:w14": "http://schemas.microsoft.com/office/word/2010/wordml",
   "xmlns:w15": "http://schemas.microsoft.com/office/word/2012/wordml",
+  "xmlns:w16cid": "http://schemas.microsoft.com/office/word/2016/wordml/cid",
+  "xmlns:w16cex": "http://schemas.microsoft.com/office/word/2018/wordml/cex",
+  "xmlns:w16du": "http://schemas.microsoft.com/office/word/2023/wordml/word16du",
   "xmlns:mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
-  "mc:Ignorable": "w14 w15",
+  "mc:Ignorable": "w14 w15 w16cid w16cex w16du",
 };
 const REL_BASE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const FILES = [
   { file: "comments.xml", type: `${REL_BASE}/comments`, content: "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml" },
   { file: "commentsExtended.xml", type: "http://schemas.microsoft.com/office/2011/relationships/commentsExtended", content: "application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml" },
+  { file: "commentsIds.xml", type: "http://schemas.microsoft.com/office/2016/09/relationships/commentsIds", content: "application/vnd.openxmlformats-officedocument.wordprocessingml.commentsIds+xml" },
+  { file: "commentsExtensible.xml", type: "http://schemas.microsoft.com/office/2018/08/relationships/commentsExtensible", content: "application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtensible+xml" },
 ];
 
 class Comments {
   private readonly threads = new Map<CommentThread, number[]>();
   private readonly items: XmlEl[] = [];
   private readonly extended: XmlEl[] = [];
+  private readonly ids: XmlEl[] = [];
+  /** When they were made, in UTC. */
+  private readonly extensible: XmlEl[] = [];
 
   start(t: CommentThread): XmlEl[] {
     if (!this.threads.has(t)) this.add(t);
@@ -1111,6 +1124,8 @@ class Comments {
         "w:initials": name.split(/\s+/).map((w) => w[0] ?? "").join("").slice(0, 9).toUpperCase(),
       }, lines.map((runs, i) => make("w:p", i === lines.length - 1 ? { "w14:paraId": paraId } : {}, runs))));
       this.extended.push(make("w15:commentEx", { "w15:paraId": paraId, ...(parent ? { "w15:paraIdParent": parent } : {}), "w15:done": t.status === "resolved" ? "1" : "0" }));
+      this.ids.push(make("w16cid:commentId", { "w16cid:paraId": paraId, "w16cid:durableId": paraId }));
+      this.extensible.push(make("w16cex:commentExtensible", { "w16cex:durableId": paraId, ...(c.createdAt > 0 ? { "w16cex:dateUtc": wordDate(c.createdAt) } : {}) }));
       parent ??= paraId;
       return id;
     }));
@@ -1122,6 +1137,8 @@ class Comments {
       strToU8(writePart(make("", {}, [make("?xml", { version: "1.0", encoding: "UTF-8", standalone: "yes" }), "\n", make(tag, NS, children)])));
     parts["word/comments.xml"] = part("w:comments", this.items);
     parts["word/commentsExtended.xml"] = part("w15:commentsEx", this.extended);
+    parts["word/commentsIds.xml"] = part("w16cid:commentsIds", this.ids);
+    parts["word/commentsExtensible.xml"] = part("w16cex:commentsExtensible", this.extensible);
     const change = (name: string, tag: string, add: (root: XmlEl) => void): void => {
       const root = parsePart(strFromU8(parts[name]!), name);
       add(child(root, tag)!);

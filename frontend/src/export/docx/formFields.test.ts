@@ -367,7 +367,7 @@ describe("tracked changes in a form", () => {
     expect(review!.suggestions.map((s) => s.kind).sort()).toEqual(["delete", "insert", "insert"]);
     const { bytes, warnings } = await runExport(shown, "docx", {}, undefined, undefined, review);
     expect(warnings).toEqual([]);
-    const plain = (xml: string): string => xml.replace(/ (w:(id|date|author)="[^"]*"|xml:space="preserve")/g, "");
+    const plain = (xml: string): string => xml.replace(/ (w:(id|date|author)="[^"]*"|w16du:dateUtc="[^"]*"|xml:space="preserve")/g, "");
     expect(plain(xmlOf(bytes))).toBe(plain(tracked));
   });
 });

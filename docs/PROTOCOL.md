@@ -110,6 +110,15 @@ before version 2 doesn't, so let people reload it after the update.)
 If others keep storing something in the document, or finding out where comments were at a version
 from very long ago takes more than a minute, the restore is answered with 503 and changes nothing.
 
+`POST /docs/:id/replace` puts a Word file in the place of the document, and everybody gets the same as for
+a restore: one `setDocument` by the site `server` with `replaced` and `kept`, and what makes the suggestions
+those of the file and adds its comments. Only a server-side credential may send it. `?ifTag=` takes the
+`x-document-tag` of an export, and the answer is 409 if the document or its suggestions have changed since:
+suggestions don't raise the version, so that alone wouldn't tell. The comparison and the storing are one step.
+A document made again with the id of a deleted one has other tags. The answer has the `tag` of what was stored, or of
+what is there if the file said nothing new, before anybody changes it again: the next form of the same file can be sent
+with that, if this one was sent with `?ifTag=`.
+
 ## Opening a document
 
 1. `GET /docs/:id/document` returns `{ doc, version, role, cursor }`, and `history: false` or

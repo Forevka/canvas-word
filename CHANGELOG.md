@@ -5,6 +5,16 @@ All notable changes to **`@forevka/wordcanvas`** are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.2] — 2026-12-28
+
+### Fixed
+
+- **Comments and tracked changes from Word have the right time.** Word writes the time on the author's clock into the file, and newer
+  versions also say what that was in UTC. Only the first was read, so a comment written in Word at 12:00 in Berlin came in as if it had been
+  12:00 UTC. The UTC time is read now, and written when you save a Word file, so the time stays the same when a document goes back and forth.
+  Files without it, such as those from older versions of Word, are read as before. In a file saved here, Word itself may still show the
+  UTC time for those comments and changes.
+
 ## [0.14.1] — 2026-12-28
 
 ### Fixed

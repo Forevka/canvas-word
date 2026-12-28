@@ -7,7 +7,7 @@ import type { FastifyInstance } from "fastify";
 import type { AppContext } from "../context";
 import { FileRefusedError } from "../isolate/pool";
 import { uploadAuthHook } from "../http/auth";
-import { filenameHeader, headerStr, safeParseUser } from "../http/headers";
+import { fileIn, filenameHeader, headerStr, safeParseUser } from "../http/headers";
 import { parseAndStore } from "../import/serverImport";
 
 export function registerUploadRoutes(app: FastifyInstance, { store, access, emit }: AppContext): void {
@@ -27,12 +27,12 @@ export function registerUploadRoutes(app: FastifyInstance, { store, access, emit
         response: {
           201: { type: "object", properties: { docId: { type: "string", format: "uuid" } }, additionalProperties: true },
           400: { $ref: "Error#" },
-          401: { $ref: "Error#" }, 413: { $ref: "Error#" }, 422: { $ref: "Error#" }, 503: { $ref: "Error#" },
+          401: { $ref: "Error#" }, 413: { $ref: "Error#" }, 415: { $ref: "Error#" }, 422: { $ref: "Error#" }, 503: { $ref: "Error#" },
         },
       },
     },
     async (req, reply) => {
-      const bytes = (req.body as Buffer | undefined) ?? Buffer.alloc(0);
+      const bytes = fileIn(req);
       const filename = filenameHeader(req.headers["x-filename"]) ?? "Untitled.docx";
       const userHeader = headerStr(req.headers["x-user"]);
       const user = userHeader ? safeParseUser(userHeader) : undefined;

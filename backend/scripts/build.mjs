@@ -1,5 +1,5 @@
-// Builds the published package: dist/index.js, dist/cli.js and one self-contained
-// dist/index.d.ts. @cw/shared is private, so it is bundled into all three; everything
+// Builds the published package: dist/index.js, dist/cli.js, what the workers run, and one self-contained
+// dist/index.d.ts. @cw/shared is private, so it is bundled into all of them; everything
 // else stays a dependency.
 import { chmod, copyFile, readFile, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -13,7 +13,7 @@ const external = Object.keys(pkg.dependencies).flatMap((d) => [d, `${d}/*`]);
 
 await rm("dist", { recursive: true, force: true });
 await build({
-  entryPoints: ["src/index.ts", "src/cli.ts"],
+  entryPoints: { index: "src/index.ts", cli: "src/cli.ts", later: "src/isolate/later.ts" }, // later.js is for worker.mjs
   outdir: "dist",
   bundle: true,
   splitting: true,

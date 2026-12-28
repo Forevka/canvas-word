@@ -66,4 +66,5 @@ export * from "./excerpt";
 export { isPossibleOp, soundDocument, soundReview, soundReviewOp } from "./sound";
 export * from "./documentText";
 export * from "./compare";
+export { commentsIn, laterVersion, onTopOf, type LaterVersion } from "./later";
 export * from "./mailMerge";

@@ -104,7 +104,7 @@ export class PartWriter {
 const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** What the exporter writes itself. */
-export const OWN_PARTS: ReadonlySet<string> = new Set(["document", "styles", "numbering", "settings", "footnotes", "endnotes", "comments", "commentsExtended"].map((n) => `word/${n}.xml`));
+export const OWN_PARTS: ReadonlySet<string> = new Set(["document", "styles", "numbering", "settings", "footnotes", "endnotes", "comments", "commentsExtended", "commentsIds", "commentsExtensible"].map((n) => `word/${n}.xml`));
 
 interface Into { rels: RelManager; parts?: PartWriter; nextId: () => number; seenDrawingIds: Set<string> }
 

@@ -6,7 +6,7 @@
 import { mediaIdForBytes, OCTET_STREAM_MIME } from "@cw/shared";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AppContext } from "../context";
-import { headerStr } from "../http/headers";
+import { fileIn, headerStr } from "../http/headers";
 import type { ChangeStore } from "../store/ChangeStore";
 
 const hash = { type: "string", description: "sha256 hex of the bytes" } as const;
@@ -18,6 +18,7 @@ const putSchema = (params: object) => ({
   response: {
     200: { type: "object", properties: { hash: { type: "string" } }, additionalProperties: true },
     400: { $ref: "Error#" },
+    415: { $ref: "Error#" },
   },
 });
 const getSchema = (params: object) => ({
@@ -31,7 +32,7 @@ const getSchema = (params: object) => ({
 export function registerMediaRoutes(app: FastifyInstance, { store: rootStore, access, emit }: AppContext): void {
   const put = async (store: ChangeStore, req: FastifyRequest, reply: FastifyReply): Promise<{ hash: string; bytes: number; fresh: boolean } | null> => {
     const { hash } = req.params as { hash: string };
-    const bytes = new Uint8Array((req.body as Buffer | undefined) ?? Buffer.alloc(0));
+    const bytes = new Uint8Array(fileIn(req));
     if ((await mediaIdForBytes(bytes)) !== hash) {
       await reply.code(400).send({ error: "the bytes do not match the hash" });
       return null;

@@ -1,22 +1,33 @@
 // Runs in processes of their own what a document can make slow: imports, exports, folding
-// suggestions into the text, and working out what captions and references say. A file or a
+// suggestions into the text, holding a file against the document it takes the place of, and
+// working out what captions and references say. A file or a
 // document from a stranger can be made to take forever or to need all memory, by accident or
 // on purpose; here it costs one worker, which is replaced, and everybody else goes on editing.
 //
 // Not threads: their memory limit doesn't cover byte arrays, gives way to NODE_OPTIONS, and
 // a thread could read the server's secrets.
 import { fork, type ChildProcess } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { CustomFontPayload } from "@forevka/wordcanvas/export";
 import type { ImportLimits, runImport } from "@forevka/wordcanvas/import";
-import type { BakeMode, Document, ReviewLayer, TocOptions } from "@cw/shared";
+import type { BakeMode, Document, LaterVersion, ReviewLayer, TocOptions } from "@cw/shared";
+
+interface Reviewed {
+  doc: Document;
+  review: ReviewLayer;
+}
 
 interface Jobs {
   import: { input: { bytes: Uint8Array; tracked: boolean; limits: ImportLimits }; output: ReturnType<typeof runImport> };
   export: { input: { doc: Document; format: "docx" | "pdf"; images: Record<string, Uint8Array>; fonts: CustomFontPayload | undefined; review?: ReviewLayer | undefined; /** Fold `review` in first. */ bake?: BakeMode; /** Fill the table of contents first. */ toc?: TocOptions }; output: { bytes: Uint8Array; /** Codes of what could not be written as it is. */ warnings: string[] } };
   bake: { input: { doc: Document; review: ReviewLayer; mode: BakeMode }; output: { doc: Document; review: ReviewLayer } };
   text: { input: { doc: Document; review: ReviewLayer; tracked: BakeMode }; output: { text: string; words: number } };
+  later: { input: { now: Reviewed; file: Reviewed; own: Reviewed; siteId: string }; output: LaterVersion };
 }
+
+/** From the sources, a worker has to read TypeScript as well (later.ts). */
+const FROM_SOURCES = import.meta.url.endsWith(".ts") ? ["--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href] : [];
 
 /** Far more than any text needs. The callers of an index ask often. */
 const TEXT_TIMEOUT_MS = 20_000;
@@ -67,6 +78,11 @@ export class WorkerPool {
   text(input: Jobs["text"]["input"]): Promise<Jobs["text"]["output"]> {
     return this.run("text", input);
   }
+  /** What a document becomes with a file in its place (laterVersion). */
+  later(now: Reviewed, file: Reviewed, own: Reviewed, siteId: string): Promise<Jobs["later"]["output"]> {
+    const only = ({ doc, review }: Reviewed): Reviewed => ({ doc, review });
+    return this.run("later", { now: only(now), file: only(file), own: only(own), siteId });
+  }
 
   private async run<K extends keyof Jobs>(kind: K, input: Jobs[K]["input"]): Promise<Jobs[K]["output"]> {
     if (this.busy >= this.opts.size) {
@@ -94,7 +110,7 @@ export class WorkerPool {
 
   private start(): ChildProcess {
     const worker = fork(fileURLToPath(new URL("./worker.mjs", import.meta.url)), {
-      execArgv: [`--max-old-space-size=${this.opts.memoryMb}`],
+      execArgv: [`--max-old-space-size=${this.opts.memoryMb}`, ...FROM_SOURCES],
       env: {}, // nothing here is any of its business
       serialization: "advanced", // like postMessage: byte arrays stay byte arrays
       stdio: ["ignore", "inherit", "ignore", "ipc"], // Node's account of running out of memory is long

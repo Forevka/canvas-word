@@ -172,13 +172,20 @@ export class Access {
   /** onRequest hook (so it runs before the body is read) for `/docs/:id/…`: 401 without a valid credential, 403 when it does
    *  not cover this document or action, 404 when the document is not in its
    *  namespace. `signedLink` also accepts an expiring export link; `past` is for what
-   *  shows how the document used to be. */
-  guard(role: Role, opts: { signedLink?: boolean; past?: boolean } = {}) {
+   *  shows how the document used to be; `backend` accepts a server-side credential only. */
+  guard(role: Role, opts: { signedLink?: boolean; past?: boolean; backend?: boolean } = {}) {
     return async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
       const { id } = req.params as { id: string };
       const link = opts.signedLink ? this.links.verify(req.url) : null;
       const covers = (q: Principal): boolean => (q.docId === "*" || q.docId === id) && allows(q, role);
       let p: Principal | null = null;
+      if (opts.backend) {
+        p = await this.resolveBackend(req);
+        if (!p) {
+          const person = await this.resolveRequest(req, id);
+          return void (await reply.code(person && !person.open ? 403 : 401).send({ error: "needs an API key" }));
+        }
+      }
       if (link && this.credential(req, id).token) {
         // Somebody with a credential of their own may do what that allows, link or not.
         const own = await (this.isOpen ? this.resolveBackend(req) : this.resolveRequest(req, id));

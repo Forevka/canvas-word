@@ -519,6 +519,7 @@ w:ins / w:del (table row, whole table) .. ✅ structural suggestions ¹ (accepti
 w:rPrChange (run formatting) ............ ✅ format suggestions ¹
 w:moveFrom / w:moveTo ................... ⚠️ a deletion and an insertion; the link between them is lost ¹ (written by Compare)
 w:comment* / w:commentRange* ............ ✅ threads with replies and resolved state, both ways ¹
+w16du:dateUtc / w16cex:dateUtc .......... ✅ when changes and comments were made, in UTC; without it w:date is read as UTC
 w:pPrChange (paragraph formatting) ...... ✅ structural suggestions, both ways ¹ (accepted in a row that came or went)
 w:tblPrChange / w:sectPrChange … ........ ⚠️ accepted, with a warning
 w:cellIns / w:cellDel / w:cellMerge ..... ⚠️ accepted, with a warning

@@ -316,9 +316,10 @@ export interface ChangeStore {
   /** Append a change together with what it does to comments and suggestions, and name the
    *  version before it, unless that has a name already: all of it or nothing. `before` is the
    *  id of that named version. Null, and nothing is stored, if there is a newer version than
-   *  the one the change was made on, or a review op after `seen`. */
+   *  the one the change was made on, or a review op after `seen`, or if it is another document
+   *  with the same id: one that wasn't `created` then (see getBrief). */
   appendWithReview(
-    docId: string, change: Change, review: ReviewOpEnvelope[], seen: number, keep: { name: string; createdBy?: string },
+    docId: string, change: Change, review: ReviewOpEnvelope[], seen: number, keep: { name: string; createdBy?: string }, created?: string,
   ): Promise<{ change: Change; before: string } | null>;
   /** Do something while no other process can store an edit, a comment or a suggestion in the
    *  document. Only `appendWithReview` of the store that `work` is given can. */
@@ -550,14 +551,15 @@ export class PgChangeStore implements ChangeStore {
   }
 
   async appendWithReview(
-    docId: string, change: Change, review: ReviewOpEnvelope[], seen: number, keep: { name: string; createdBy?: string },
+    docId: string, change: Change, review: ReviewOpEnvelope[], seen: number, keep: { name: string; createdBy?: string }, created?: string,
   ): Promise<{ change: Change; before: string } | null> {
     const append = async (client: PoolClient): Promise<{ change: Change; before: string } | null> => {
-      const doc = await client.query<{ head_version: string }>(
-        "SELECT head_version FROM documents WHERE id = $1 AND namespace = $2 AND deleted_at IS NULL FOR UPDATE",
+      const doc = await client.query<{ head_version: string; created: string }>(
+        "SELECT head_version, extract(epoch from created_at)::text AS created FROM documents WHERE id = $1 AND namespace = $2 AND deleted_at IS NULL FOR UPDATE",
         [docId, this.namespace],
       );
       if (!doc.rows[0]) throw new RefusedError(404, "document not found");
+      if (created !== undefined && doc.rows[0].created !== created) return null;
       const seq = Number(doc.rows[0].head_version);
       const newer = await client.query("SELECT 1 FROM review_ops WHERE doc_id = $1 AND id > $2 LIMIT 1", [docId, seen]);
       if (seq !== change.baseVersion || newer.rows.length > 0) return null;

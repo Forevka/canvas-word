@@ -1,5 +1,5 @@
 import { applyEdit, applyOp, applyReviewOp, bakeReview, blankDocument, configureIds, DEFAULT_PARA_STYLE, emptyReview, rebaseReview, rejectSuggestion, shownSuggestions, textOfRuns, type Block, type DocSelection, type Document, type Op, type Paragraph, type ReviewLayer, type TableBlock } from "@cw/shared";
-import { strFromU8, unzipSync } from "fflate";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CONTENT_TYPES_XML, documentXml, headerPartXml, makeDocx, REL_TYPES, relsXml } from "../../import/docx/fixture";
@@ -582,6 +582,24 @@ describe("tracked changes for Word", () => {
     // Formatting goes back to exactly what it was.
     const reject = (d: Reviewed): Paragraph => bakeReview(d.doc, d.review, "reject").blocks.find((x): x is Paragraph => x.kind === "paragraph" && textOfRuns(x.runs) === textOfRuns(c!.runs))!;
     expect(reject(again).runs.map((x) => [x.text, x.style.bold, x.style.highlightColor])).toEqual(reject({ doc, review }).runs.map((x) => [x.text, x.style.bold, x.style.highlightColor]));
+  });
+
+  it("keep the time they were made, also after Word has written its own time of day", async () => {
+    const at = Date.UTC(2026, 2, 1, 10, 0, 7);
+    const first = open(makeDocx({ "[Content_Types].xml": CONTENT_TYPES_XML, "word/document.xml": documentXml(p(r("One ") + ins("two")) + p(r("three"), `<w:del ${by()}/>`) + p(r("four"))) }));
+    const [a] = first.doc.blocks;
+    const ann = { id: "ann", firstName: "Ann", lastName: "" };
+    const suggestions = first.review.suggestions.map((s) => ({ ...s, createdAt: at }));
+    const threads: ReviewLayer["threads"] = [{ id: "t", status: "open", anchor: { start: { blockId: a!.id, offset: 0 }, end: { blockId: a!.id, offset: 3 } }, comments: [0, 60_000].map((later, i) => ({ id: `${i}`, author: ann, createdAt: at + later, body: [{ text: "Why?", style: (a as Paragraph).runs[0]!.style }] })) }];
+    const { bytes, xml } = await save({ doc: first.doc, review: { ...first.review, suggestions, threads } });
+    const [root] = /<w:document [^>]*>/.exec(xml)!;
+    expect(root).toContain(' xmlns:w16du="http://schemas.microsoft.com/office/word/2023/wordml/word16du"');
+    expect(root).toMatch(/ mc:Ignorable="[^"]* w16du"/);
+    const files = unzipSync(bytes);
+    for (const name of ["word/document.xml", "word/comments.xml"]) files[name] = strToU8(strFromU8(files[name]!).replace(/w:date="2026-03-01T10:/g, 'w:date="2026-03-01T12:'));
+    const { review } = open(zipSync(files));
+    expect(review.suggestions.map((x) => x.createdAt)).toEqual([at, at]);
+    expect(review.threads.map((t) => t.comments.map((c) => c.createdAt))).toEqual([[at, at + 60_000]]);
   });
 
   it("of how paragraphs look are Word's own, and one change with their text", async () => {

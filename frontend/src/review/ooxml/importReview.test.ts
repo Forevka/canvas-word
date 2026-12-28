@@ -319,6 +319,18 @@ describe("tracked changes from Word", () => {
     expect(o.review.suggestions.filter((s) => s.kind === "format")).toEqual([]);
   });
 
+  it("were made when the file says in UTC, and without that at the time it gives", () => {
+    const at = (more: string): number[] => open(p(r("a") + `<w:ins ${by()}${more}>${r("b")}</w:ins>`) + p(r("c"), `<w:del ${by()}${more}/>`) + p(r("d"))).review.suggestions.map((s) => s.createdAt);
+    expect(at(' w16du:dateUtc="2026-03-01T08:00:07Z"')).toEqual([Date.UTC(2026, 2, 1, 8, 0, 7), Date.UTC(2026, 2, 1, 8, 0, 7)]);
+    for (const more of ["", ' w16du:dateUtc=""', ' w16du:dateUtc="nonsense"', ' w16du:dateUtc="0001-01-01T00:00:00Z"', ' w16du:dateUtc="+275760-01-01T00:00:00Z"']) expect(at(more)).toEqual([Date.UTC(2026, 2, 1, 10), Date.UTC(2026, 2, 1, 10)]);
+  });
+
+  it("have no time if it says that it isn't known, or is before 1970", () => {
+    const at = (date: string): number => open(p(r("a") + ins("b", undefined, date))).review.suggestions[0]!.createdAt;
+    expect(at("1970-01-01T00:00:01Z")).toBe(1000);
+    for (const none of ["1969-12-31T23:59:59Z", "0001-01-01T00:00:00Z", "1601-01-01T00:00:00Z", "1899-12-30T00:00:00Z", "1900-01-01T00:00:00Z", "+275760-01-01T00:00:00Z", "nonsense"]) expect(at(none), none).toBe(0);
+  });
+
   it("that can't be shown are reported, not lost silently", () => {
     const { warnings } = open(
       p(`<w:moveFrom ${by()}>${r("x")}</w:moveFrom>`) + p(r("y"), "", `<w:jc w:val="center"/><w:pPrChange ${by()}><w:pPr/></w:pPrChange>`) +
@@ -354,6 +366,24 @@ describe("comments from Word", () => {
     expect(second).toMatchObject({ status: "open", anchor: { start: { offset: 5 }, end: { offset: 5 } } });
     expect(textOfRuns(second!.comments[0]!.body)).toBe("Here\ntwice");
     expect(o.warnings).toEqual([]);
+  });
+
+  it("were made when the file says in UTC, and without that at the time it gives", () => {
+    const cid = (n: string) => `<w16cid:commentId w16cid:paraId="0000000${n}" w16cid:durableId="2BC0000${n}"/>`;
+    const cex = (n: string, utc?: string) => `<w16cex:commentExtensible w16cex:durableId="2bc0000${n}"${utc ? ` w16cex:dateUtc="${utc}"` : ""}/>`;
+    const ids = `<w16cid:commentsIds xmlns:w16cid="http://schemas.microsoft.com/office/word/2016/wordml/cid">${["1", "2", "3", "5"].map(cid).join("")}</w16cid:commentsIds>`;
+    const utc = `<w16cex:commentsExtensible xmlns:w16cex="http://schemas.microsoft.com/office/word/2018/wordml/cex">${cex("1", "2026-03-01T08:00:07Z")}${cex("2", "nonsense")}${cex("3")}${cex("5", "2026-03-01T08:30:00")}${cex("9", "2026-03-01T08:00:00Z")}</w16cex:commentsExtensible>`;
+    const times = (more: object) => open(body, { ...parts, ...more }).review.threads.flatMap((t) => t.comments.map((c) => new Date(c.createdAt).toISOString().slice(5, 19)));
+    const given = ["03-01T10:00:00", "03-02T10:00:00", "03-03T10:00:00", "03-01T10:00:00"];
+    expect(times({})).toEqual(given);
+    expect(times({ "word/commentsExtensible.xml": utc })).toEqual(given);
+    expect(times({ "word/commentsIds.xml": ids, "word/commentsExtensible.xml": utc })).toEqual(["03-01T08:00:07", given[1], given[2], "03-01T08:30:00"]);
+    for (const unknown of ["0001-01-01T00:00:00Z", "+275760-01-01T00:00:00Z"]) expect(times({ "word/commentsIds.xml": ids, "word/commentsExtensible.xml": utc.replaceAll(/dateUtc="[^"]*"/g, `dateUtc="${unknown}"`) })).toEqual(given);
+    // Without an id there is no telling whose time it is.
+    for (const none of ["", 'durableId=""']) {
+      const [a, b] = [ids, utc].map((xml) => xml.replaceAll(/w16c(id|ex):durableId="[^"]*"/g, (_, part: string) => none && `w16c${part}:${none}`));
+      expect(times({ "word/commentsIds.xml": a, "word/commentsExtensible.xml": b })).toEqual(given);
+    }
   });
 
   it("keep their place in a table row that came or went", () => {

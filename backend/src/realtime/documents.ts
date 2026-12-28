@@ -2,19 +2,21 @@
 // transport brought it: checked, stored, and broadcast. Changes are broadcast in the
 // order the store gave them.
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { WebSocket } from "ws";
 import {
-  blockExists, canCite, definitionOps, isPossibleOp, locateParagraph, mappersOf, mapReviewOpAnchors, needsTable, placeBlocks, putsBack,
-  serializeDocument, textsKept, textsReplaced, transformOps, withoutLeftovers, type Change, type CommentThread, type Document, type Op, type ReviewLayer, type ReviewOp, type ReviewOpEnvelope,
+  blockExists, canCite, commentsIn, definitionOps, isPossibleOp, locateParagraph, mappersOf, mapReviewOpAnchors, needsTable, onTopOf, placeBlocks, putsBack,
+  replayingWithReview, serializeDocument, textsKept, textsReplaced, transformOps, withoutLeftovers,
+  type Change, type CommentThread, type Document, type LaterVersion, type Op, type ReviewLayer, type ReviewOp, type ReviewOpEnvelope, type Suggestion,
 } from "@cw/shared";
 import { allows, type Principal } from "../auth/access";
-import { authoriseChange, authoriseReviewOp, DeletedError, ForbiddenError, mediaIdsIn } from "../auth/authorship";
+import { authoriseChange, authoriseReviewOp, deletedComments, DeletedError, ForbiddenError, mediaIdsIn } from "../auth/authorship";
 import type { ChangeStore } from "../store/ChangeStore";
 import { threadsBefore } from "../store/earlierPlaces";
-import { checkpoint, CHECKPOINT_EVERY, CHECKPOINT_OPS, loadDocument, loadWithReview, type LoadedDocument } from "../store/history";
-import { BusyError, RefusedError, StoreFailures, withStored } from "../store/refused";
+import { checkpoint, CHECKPOINT_EVERY, CHECKPOINT_OPS, documentTag, loadDocument, loadTagged, loadWithReview, type LoadedDocument } from "../store/history";
+import { BusyError, RefusedError, StoreFailures, VersionError, withStored } from "../store/refused";
 import { storable } from "../store/storable";
-import { pause } from "../store/turns";
+import { inTurns, pause } from "../store/turns";
 import { logged, type Report } from "../report";
 import type { WebhookDispatcher } from "../webhooks/dispatcher";
 import type { Broadcaster } from "./Broadcaster";
@@ -42,18 +44,21 @@ const REMEMBERED = 1_000;
 /** How many changes a late comment is moved past before others get their turn. */
 const STRETCH = 100;
 
-/** The siteId of a restored version. */
+/** The siteId of a version that takes the place of all there is: an earlier one, or a file. */
 const RESTORED = "server";
 const BEFORE = "Before restoring";
+const BEFORE_FILE = "Before replacing it with a Word file";
 /** So long is looked for the places that comments had, and so long while others wait for it. */
 const SEARCH_MS = 60_000;
 const SEARCH_HELD_MS = 5_000;
-/** So often is it tried to store the restored version. The last time, other servers have to wait. */
+/** So often is it tried to store such a version. The last time, other servers have to wait. */
 const RESTORE_TRIES = 4;
 /** How many documents with a long history are restored at a time. */
 const LONG_ONES = 2;
 
 const NOTHING = { blocks: [] } as unknown as Document;
+
+const busy = (what: string): string => `Others are changing this document right now. Nothing was ${what}, try again in a moment.`;
 
 const failures = new StoreFailures();
 
@@ -65,19 +70,33 @@ function unplaced(then: Reviewed, now: Reviewed, places: ReadonlyMap<string, Com
   return now.review.threads.filter((t) => !known.has(t.id) && !places.has(t.id));
 }
 
-/** What makes the suggestions of `now` those of `then`, and puts every comment where its words
- *  are in that version: later ones to `places`. */
-function reviewBack(then: Reviewed, now: ReviewLayer, places: ReadonlyMap<string, CommentThread>): ReviewOp[] {
-  const [wanted, present] = [then.review, now].map((l) => new Map(l.suggestions.map((s) => [s.id, JSON.stringify(s)])));
+/** Every comment where its words are in that version: later ones at `places`. */
+function threadsBack(then: Reviewed, now: ReviewLayer, places: ReadonlyMap<string, CommentThread>): CommentThread[] {
   const known = new Map(then.review.threads.map((t) => [t.id, t]));
+  return now.threads.map(({ lost: _, ...t }) => {
+    const { anchor, lost } = known.get(t.id) ?? places.get(t.id)!;
+    return { ...t, anchor, ...(lost ? { lost } : {}) };
+  });
+}
+
+/** What makes the suggestions of `now` these, and adds the threads that are new or not as they were. */
+function reviewOps(now: ReviewLayer, suggestions: readonly Suggestion[], threads: readonly CommentThread[]): ReviewOp[] {
+  const wanted = new Set(suggestions.map((s) => s.id));
+  const present = new Map<string, Suggestion | CommentThread>([...now.suggestions, ...now.threads].map((x) => [x.id, x]));
+  const isNew = (x: Suggestion | CommentThread): boolean => !isDeepStrictEqual(present.get(x.id), x);
   return [
-    ...now.suggestions.filter((s) => !wanted!.has(s.id)).map(({ id }): ReviewOp => ({ type: "removeSuggestion", id })),
-    ...then.review.suggestions.filter((s) => present!.get(s.id) !== wanted!.get(s.id)).map((s): ReviewOp => ({ type: "addSuggestion", s })),
-    ...now.threads.flatMap(({ lost: was, ...t }): ReviewOp[] => {
-      const { anchor, lost } = known.get(t.id) ?? places.get(t.id)!;
-      return JSON.stringify([anchor, lost]) === JSON.stringify([t.anchor, was]) ? [] : [{ type: "addThread", t: { ...t, anchor, ...(lost ? { lost } : {}) } }];
-    }),
+    ...now.suggestions.filter((s) => !wanted.has(s.id)).map(({ id }): ReviewOp => ({ type: "removeSuggestion", id })),
+    ...suggestions.filter(isNew).map((s): ReviewOp => ({ type: "addSuggestion", s })),
+    ...threads.filter(isNew).map((t): ReviewOp => ({ type: "addThread", t })),
   ];
+}
+
+/** A version that was stored in the place of all there was. */
+interface Placed {
+  change: Change;
+  before: string;
+  review: ReviewOpEnvelope[];
+  suggestion: ReviewOpEnvelope | undefined;
 }
 
 export class Documents {
@@ -191,24 +210,86 @@ export class Documents {
           const { then, now } = both;
           if (!(await this.findPlaces(store, docId, then, now, places))) break;
         }
-        return this.inOrder(docId, () => this.inOrder(`${docId} review`, async () => {
-          for (let tries = 1; tries <= RESTORE_TRIES; tries++) {
-            const attempt = async (on: ChangeStore) => {
-              const both = await load(on);
-              if (!both) return null;
-              const { then, now } = both;
-              await this.findPlaces(on, docId, then, now, places, true);
-              return this.restoreOnce(on, docId, p, then, now, places, meant?.name);
-            };
-            const done = tries < RESTORE_TRIES ? await attempt(store) : await this.inOrder(" held", () => store.held(docId, attempt));
-            if (done !== "changed") return done && this.tellRestored(store, docId, p, done);
-          }
-          throw new BusyError("Others are changing this document right now. Nothing was restored, try again in a moment.");
-        }));
+        return this.inPlace(store, docId, p, "restored", async (on) => {
+          const both = await load(on);
+          if (!both) return null;
+          const { then, now } = both;
+          await this.findPlaces(on, docId, then, now, places, true);
+          return this.restoreOnce(on, docId, p, then, now, places, meant?.name);
+        });
       });
     } catch (e) {
       throw failures.refusal(e) ?? e;
     }
+  }
+
+  /** Put what a Word file says in the place of the document, as a new version. `read` makes that version from
+   *  the document as it is; it takes a while, and what others do meanwhile is carried over. With `ifTag`
+   *  a VersionError is thrown if the document has another tag (documentTag) when this is stored. What there was before is
+   *  a named version afterwards, `before`. Without `before` the file said nothing new, and nothing was stored.
+   *  `tag` is that of what is there then, before anybody changes it again. Null if there is no such document. */
+  async replace(docId: string, p: Principal, read: (now: Reviewed) => Promise<LaterVersion>, ifTag?: string): Promise<{ version: number; tag: string; before?: string } | null> {
+    const store = failures.watch(this.store.scoped(p.namespace));
+    const load = async (from: ChangeStore) => {
+      const now = await loadTagged(from, docId);
+      if (now && ifTag !== undefined && now.tag !== ifTag) throw new VersionError(now.version, now.tag);
+      await pause();
+      return now;
+    };
+    return this.inOrder(`${docId} restore`, async () => {
+      for (let round = 0; round < RESTORE_TRIES; round++) {
+        const was = await load(store);
+        if (!was) return null;
+        const later = await read(was);
+        await pause();
+        /** The tag of what was stored. What others do right after it isn't in there. */
+        let tagOf = async (): Promise<string> => was.tag;
+        try {
+          const done = await this.inPlace(store, docId, p, "replaced", async (on) => {
+            const now = await load(on);
+            if (!now) return null;
+            if (now.created !== was.created) return "outdated"; // deleted and made again with the same id
+            const placed = await this.replaceOnce(on, docId, p, was, later, now);
+            tagOf = async () => {
+              if (typeof placed === "string" || !("change" in placed)) return now.tag;
+              const { review } = await inTurns(replayingWithReview(docId, serializeDocument(now.doc), now.version, [placed.change], placed.review, { layer: now.review, version: now.version }));
+              return documentTag(docId, now.created, { version: now.version + 1, review });
+            };
+            return placed;
+          });
+          if (done !== "outdated") return done && { ...done, tag: await tagOf() };
+        } catch (e) {
+          throw failures.refusal(e) ?? e;
+        }
+      }
+      throw new BusyError(busy("replaced"));
+    });
+  }
+
+  private async replaceOnce(store: ChangeStore, docId: string, p: Principal, was: Reviewed, later: LaterVersion, now: Reviewed & { lastReviewOp: number; created: string | undefined }) {
+    const edits = now.version > was.version ? (await store.getChanges(docId, was.version, now.version)).flatMap((c) => c.ops) : [];
+    if (edits.some((op) => op.type === "setDocument")) return "outdated"; // another version was restored meanwhile
+    const next = withStored(() => onTopOf(later, was, now, edits));
+    await pause();
+    const threads = commentsIn(next, now, next.threads.length > 0 ? await deletedComments(store, docId, now.review) : []);
+    if (next.same && isDeepStrictEqual(threads, now.review.threads)) return { version: now.version };
+    await pause();
+    const doc = withoutLeftovers(next.doc, next.suggestions, true);
+    const replaced = textsReplaced(now.doc, doc);
+    await pause();
+    return this.placeOnce(store, docId, p, now, doc, replaced, reviewOps(now.review, next.suggestions, threads), BEFORE_FILE);
+  }
+
+  /** Runs `attempt` until no other process has stored something meanwhile, and tells everybody what it stored. */
+  private inPlace<T>(store: ChangeStore, docId: string, p: Principal, what: string, attempt: (on: ChangeStore) => Promise<Placed | "changed" | T>): Promise<{ version: number; before: string } | T> {
+    return this.inOrder(docId, () => this.inOrder(`${docId} review`, async () => {
+      for (let tries = 1; tries <= RESTORE_TRIES; tries++) {
+        const done = tries < RESTORE_TRIES ? await attempt(store) : await this.inOrder(" held", () => store.held(docId, attempt));
+        if (done === "changed") continue;
+        return typeof done === "object" && done !== null && "change" in done ? this.tellPlaced(store, docId, p, done as Placed) : (done as T);
+      }
+      throw new BusyError(busy(what));
+    }));
   }
 
   /** Adds to `places` where the comments that are later than `then` were at that version, and
@@ -226,30 +307,33 @@ export class Documents {
     // Everybody who has the document open gets all of it, also who may not see its history.
     // To lose a source would be worse than to show one.
     const back = withoutLeftovers(then.doc, then.review.suggestions, true);
-    const { doc } = serializeDocument(back);
     await pause();
     const replaced = textsReplaced(now.doc, then.doc);
     await pause();
-    const kept = textsKept(now.doc, back, replaced);
+    const review = withStored(() => reviewOps(now.review, then.review.suggestions, threadsBack(then, now.review, places)));
+    return this.placeOnce(store, docId, p, now, back, replaced, review, name && !name.startsWith(BEFORE) ? `${BEFORE} \u201c${name}\u201d` : `${BEFORE} an earlier version`);
+  }
+
+  /** Store `next` in the place of `now`, and `now` as a version with this name. `replaced`: the paragraphs and
+   *  tables that say something else. */
+  private async placeOnce(store: ChangeStore, docId: string, p: Principal, now: Reviewed & { lastReviewOp: number; created?: string | undefined }, next: Document, replaced: string[], ops: readonly ReviewOp[], name: string): Promise<Placed | "changed"> {
+    const { doc } = serializeDocument(next);
+    await pause();
+    const kept = textsKept(now.doc, next, replaced);
     await pause();
     const change = authoriseChange(p, {
       id: randomUUID(), docId, baseVersion: now.version, siteId: RESTORED, origin: "command", ts: Date.now(),
       ops: [{ type: "setDocument", doc, replaced, kept }],
     });
-    const review = withStored(() => reviewBack(then, now.review, places)).map(
-      (op): ReviewOpEnvelope => ({ id: randomUUID(), op, dependsOnSeq: now.version + 1, ...(p.user ? { author: p.user } : {}) }),
-    );
+    const review = ops.map((op): ReviewOpEnvelope => ({ id: randomUUID(), op, dependsOnSeq: now.version + 1, ...(p.user ? { author: p.user } : {}) }));
     const suggestion = review.find(({ op }) => /Suggestion$/.test(op.type));
     if (suggestion) await this.dispatcher.beforeSuggestion(docId, p.namespace, suggestion, store);
     if (p.user) await store.upsertUser(p.user);
-    const done = await store.appendWithReview(docId, change, review, now.lastReviewOp, {
-      name: name && !name.startsWith(BEFORE) ? `${BEFORE} \u201c${name}\u201d` : `${BEFORE} an earlier version`,
-      ...(p.user ? { createdBy: p.user.id } : {}),
-    });
+    const done = await store.appendWithReview(docId, change, review, now.lastReviewOp, { name, ...(p.user ? { createdBy: p.user.id } : {}) }, now.created);
     return done ? { ...done, review, suggestion } : "changed"; // another process was faster
   }
 
-  private tellRestored(store: ChangeStore, docId: string, p: Principal, { change, before, review, suggestion }: { change: Change; before: string; review: ReviewOpEnvelope[]; suggestion: ReviewOpEnvelope | undefined }): { version: number; before: string } {
+  private tellPlaced(store: ChangeStore, docId: string, p: Principal, { change, before, review, suggestion }: Placed): { version: number; before: string } {
     this.bcast.publish(p.namespace, docId, change);
     for (const env of review) this.bcast.publishReview(p.namespace, docId, env);
     this.dispatcher.onChange(docId, p.namespace, change.userId);
@@ -330,11 +414,11 @@ export class Documents {
 
   /** An op from before the last checkpoint, moved to where its text is now. As it is,
    *  everybody who opens the document would have to replay all changes since. What somebody
-   *  decided about a suggestion before a version was restored is refused: that has brought back
-   *  the suggestion along with its text, and they have to see it again. */
+   *  decided about a suggestion before a version was restored, or a file put in, is refused: that
+   *  has brought back the suggestion along with its text, and they have to see it again. */
   private async upToDate(store: ChangeStore, docId: string, env: ReviewOpEnvelope): Promise<ReviewOpEnvelope> {
     if (/Suggestion$/.test(env.op.type) && (await this.restoredSince(store, docId, env.dependsOnSeq))) {
-      throw new DeletedError("An earlier version was restored meanwhile.");
+      throw new DeletedError("Another version took the place of this one meanwhile.");
     }
     const from = await this.recent(store, docId);
     if (env.dependsOnSeq >= from) return env;

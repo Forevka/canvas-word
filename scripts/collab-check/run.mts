@@ -236,7 +236,10 @@ try {
     await Promise.all([ada.keyboard.type("ADAHEAD"), cy.keyboard.type("CYHEAD")]);
     await until("both in both", async () => {
       const [a, c] = await Promise.all([header(ada), header(cy)]);
-      return a.join() === c.join() && [...a].sort().join() === "ADAHEAD,CYHEAD";
+      // In one line if the one's header was there before the other's first letter: then that is typed in it.
+      return a.join("|") === c.join("|") && ["ADAHEADCYHEAD", "CYHEADADAHEAD"].includes(a.join(""));
+    }).catch(async (e: Error) => {
+      throw new Error(`${e.message}; headers ${JSON.stringify([await header(ada), await header(cy)])}, texts ${JSON.stringify([await text(ada), await text(cy)])}`);
     });
     for (const p of [ada, cy]) await p.keyboard.press("Escape");
   });

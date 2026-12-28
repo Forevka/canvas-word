@@ -66,7 +66,7 @@ plugins in the `configure` option; hooks added there also run for the server's r
 | `recheckMs` | A minute: an open connection's credential goes through `authorize` and `restrict` again, so that revoking it reaches whoever is connected. 0 turns it off, for tokens that work only once |
 | `minProtocol` | 1: editors of every version may connect. Raise it when all of yours are updated ([DEPLOY.md](../docs/DEPLOY.md#closing-tabs-with-an-old-editor)) |
 | `rooms` | How instances find each other: `new RedisRooms(url)` to run more than one |
-| `onEvent` | Nothing: it tells you about sessions, documents, exports and images |
+| `onEvent` | Nothing: it tells you about sessions, documents, Word files put in their place, exports and images |
 | `onError` | Nothing: it tells you what failed on the server's side, for error tracking |
 | `fetch` | How webhooks and fonts are fetched. Pass `publicFetch` if strangers choose the URLs |
 | `admin`, `linkSecret`, `publicUrl`, `cors`, `docs`, `trustProxy`, `sessionEndMs`, `suggestionQuietMs` | The settings of the same meaning in env.example |
@@ -100,6 +100,55 @@ images, but no history. Everything in the body is optional:
 `tracked` says what becomes of suggestions: `keep` (default), `accept` or `reject`. Comments stay
 behind unless you ask for them. The images stay when the original is deleted. In your own code,
 `copyDocument(store, id, options)` does the same.
+
+## Keep a document in step with a Word file
+
+If the file is stored somewhere else and was changed there, put it in the place of the document. People
+can have it open meanwhile:
+
+```bash
+curl -D - -o report.docx -H "X-API-Key: cwk_…" "http://localhost:8787/docs/$ID/export.docx?tracked=keep"
+# x-document-version: 41
+# x-document-tag: q0Yw7Hn1cT4mZbX2vK8sLd
+
+# Somebody changes report.docx in Word and saves it.
+
+curl -X POST -H "X-API-Key: cwk_…" --data-binary @report.docx \
+  -H "Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document" \
+  "http://localhost:8787/docs/$ID/replace?ifTag=q0Yw7Hn1cT4mZbX2vK8sLd"
+# {"docId":"…","version":42,"tag":"Zr3kP0sWq8uLx5NfYb1GhA","changed":true,"before":"…","warnings":[]}
+```
+
+- **It takes an API key**, or a dashboard admin. A user's token never allows it: your backend answers for the file.
+- **What was written or suggested here since the file was saved** isn't in the file, so it goes. With `ifTag`, the
+  `x-document-tag` of the export, the answer is 409 instead, with the `version` and `tag` that the document has now.
+  The tag changes with the text and with the suggestions, but not with comments, which stay anyway. To go on, export again.
+  A document that is deleted and made again with the same id has another tag.
+- **The next time that file changes**, send the `tag` of the last answer as `ifTag`, without another export. It is the tag
+  of what was stored, so it also tells what people wrote right after that. This holds for `changed: false` too. If you
+  sent the file without `ifTag`, export again instead: what people wrote while it was read is in the document, but not
+  in your file.
+- **What people write while the file is being read** is kept, also in a paragraph that the file doesn't have any more.
+- **Undo**: `before` is the id of a named version of what there was. Restore it with
+  `POST /docs/:id/versions/<version - 1>/restore?named=<before>`.
+- **Nothing new in the file**: `changed` is false, there is no `before`, and the version stays.
+- **Paragraphs, tables and cells** that are the same as before, or a later form of it, stay the same ones.
+- **Comments** stay, with their text and status as they are here. New ones and new replies are added. Those
+  deleted here don't come back, and those deleted in Word stay. If the words of a comment are gone, it is where they were.
+  If the file gives the time of a comment in another time zone than before, it is the same one only at the same place.
+  Otherwise it can be there twice, and one that was deleted here can come back: better than losing a new one.
+  The same goes for comments for which the file gives no time.
+- **With `&tracked=accept`** the changes tracked in the file are taken as made, and its comments and replies are left out;
+  `warnings` says so. Those that are here stay. By default (`keep`) both are read.
+- **Suggestions** become those of the file. An export without `tracked=keep` has none, so they go.
+- **The authors** of comments and suggestions in a file are names that the file gives, not people that anybody has
+  verified. Whoever can edit the file can put any name there.
+- **What a Word file can't hold**, such as blocks of your own, stays where it was. To tell that from what was deleted in
+  Word, the document is written as a file for comparison. If that fails, nothing is replaced: 503 if it is worth
+  trying again, 422 if this document can't be written as a file at all.
+- **Webhooks**: none for the comments that come with a file.
+
+In code it is `replaceWithDocx`, and `onEvent` gets `document.replaced`.
 
 ## Ask about documents
 

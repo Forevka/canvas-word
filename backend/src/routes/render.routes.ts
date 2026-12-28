@@ -14,7 +14,7 @@ import { renderPdfFromDocx } from "../export/serverExport";
 import { FontFetchError } from "../export/fontCache";
 import { normalizeFontsConfig } from "../export/fontsConfig";
 import { uploadAuthHook } from "../http/auth";
-import { headerStr } from "../http/headers";
+import { fileIn, headerStr } from "../http/headers";
 import { parseMultipart } from "../http/multipart";
 
 export function registerRenderRoutes(app: FastifyInstance, { access, fetch: fetcher }: AppContext): void {
@@ -36,12 +36,12 @@ export function registerRenderRoutes(app: FastifyInstance, { access, fetch: fetc
         security: [{ ApiKeyAuth: [] }, { BearerAuth: [] }],
         consumes: ["multipart/form-data", DOCX_MIME],
         produces: [PDF_MIME],
-        response: { 200: { type: "string", format: "binary" }, 400: { $ref: "Error#" }, 401: { $ref: "Error#" }, 413: { $ref: "Error#" }, 422: { $ref: "Error#" }, 503: { $ref: "Error#" } },
+        response: { 200: { type: "string", format: "binary" }, 400: { $ref: "Error#" }, 401: { $ref: "Error#" }, 413: { $ref: "Error#" }, 415: { $ref: "Error#" }, 422: { $ref: "Error#" }, 503: { $ref: "Error#" } },
       },
     },
     async (req, reply) => {
       const ctype = headerStr(req.headers["content-type"]) ?? "";
-      const body = (req.body as Buffer | undefined) ?? Buffer.alloc(0);
+      const body = fileIn(req);
       let docx: Buffer | undefined;
       let opts: TocOptions = {};
       let fonts: ResolvedFontsConfig | undefined;

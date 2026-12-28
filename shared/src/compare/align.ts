@@ -51,18 +51,17 @@ export function likeness(a: Alignable, b: Alignable): number {
   return Math.max((2 * both) / (a.size + b.size), part) + extra;
 }
 
+/** Whether there aren't too many of them to hold each against each. */
+export function canWeigh(a: readonly Alignable[], b: readonly Alignable[]): boolean {
+  const words = (list: readonly Alignable[]): number => list.reduce((n, x) => n + x.words.size, 0);
+  return a.length * b.length <= WEIGH_LIMIT && Math.min(b.length * words(a), a.length * words(b)) <= WORDS_LIMIT;
+}
+
 /** Pairs that are the same or alike, in order in both. */
 export function align(a: readonly Alignable[], b: readonly Alignable[]): Pair[] {
   const [ka, kb] = numbered(a.map((x) => x.key), b.map((x) => x.key)) as [Int32Array, Int32Array];
   const out: Pair[] = [];
   const same = (i: number, j: number): boolean => ka[i] === kb[j];
-  const words = (list: readonly Alignable[], from: number, to: number): number => {
-    let n = 0;
-    for (let i = from; i < to; i++) n += list[i]!.words.size;
-    return n;
-  };
-  const canWeigh = (a0: number, a1: number, b0: number, b1: number): boolean =>
-    (a1 - a0) * (b1 - b0) <= WEIGH_LIMIT && Math.min((b1 - b0) * words(a, a0, a1), (a1 - a0) * words(b, b0, b1)) <= WORDS_LIMIT;
   const within = (a0: number, a1: number, b0: number, b1: number, divide: boolean): void => {
     while (a0 < a1 && b0 < b1 && same(a0, b0)) out.push([a0++, b0++]);
     let tail = 0;
@@ -78,11 +77,11 @@ export function align(a: readonly Alignable[], b: readonly Alignable[]): Pair[] 
           [i, j] = [ai + 1, bi + 1];
         }
         within(i, aEnd, j, bEnd, true);
-      } else if (canWeigh(a0, aEnd, b0, bEnd)) weigh(a, a0, aEnd, b, b0, bEnd, same, out);
+      } else if (canWeigh(a.slice(a0, aEnd), b.slice(b0, bEnd))) weigh(a, a0, aEnd, b, b0, bEnd, same, out);
       else {
         let [i, j] = [a0, b0];
         const step = (ai: number, bi: number): void => {
-          if (canWeigh(i, ai, j, bi)) weigh(a, i, ai, b, j, bi, same, out);
+          if (canWeigh(a.slice(i, ai), b.slice(j, bi))) weigh(a, i, ai, b, j, bi, same, out);
           [i, j] = [ai + 1, bi + 1];
         };
         for (const [ai, bi] of common(ka.subarray(a0, aEnd), kb.subarray(b0, bEnd))) {

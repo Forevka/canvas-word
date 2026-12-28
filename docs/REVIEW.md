@@ -550,6 +550,9 @@ pattern. `view` reuses the existing readonly chrome-hiding path.
     A changed link is written as text that was deleted and added. Never track only the field around it:
     Word removes the text with it when that is refused.
     All of this was tried in Word itself; `word.ts` knows about text only.
+  - *Times*: Word takes `w:date` for the time of day where the author was, whatever its Z says. What that
+    was in UTC is in `w16du:dateUtc`, and for comments in `commentsExtensible.xml`. We read that first and
+    write both, with UTC in both. Without it, as from an older Word, `w:date` is read as UTC.
   - What Word would give for accept-all and reject-all is worked out from the XML alone in
     `word.ts`, and the tests hold both sides to it.
 

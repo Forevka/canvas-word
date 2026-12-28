@@ -128,7 +128,7 @@ describe("routes that must have a guard", () => {
         seen.push(path);
       }
     }
-    expect(seen.length).toBe(ROUTES.length + 6); // + creating and copying, and the four for the backend only
+    expect(seen.length).toBe(ROUTES.length + 7); // + creating and copying, and the five for the backend only
     // The hash-only image routes exist on an open server only.
     expect((await call("GET", `/media/${imageHash}`, token())).status).toBe(404);
   });
@@ -810,14 +810,14 @@ describe("restrict", () => {
       (await app.inject({ method, url, headers: { authorization: `Bearer ${as}` }, ...(method === "POST" ? { payload: { name: "n" } } : {}) })).statusCode;
     const all = async (): Promise<number[]> => [
       await status("DELETE", `/docs/${id}?permanent=true`, key), await status("POST", `/docs/${id}/restore`, key), await status("POST", "/upload", key),
-      await status("GET", "/admin/docs", admin), await status("POST", "/admin/tokens", admin),
+      await status("GET", "/admin/docs", admin), await status("POST", "/admin/tokens", admin), await status("POST", `/docs/${id}/replace`, key),
     ];
     change = () => null;
-    expect(await all()).toEqual([401, 401, 401, 401, 401]);
+    expect(await all()).toEqual([401, 401, 401, 401, 401, 401]);
     change = (p) => ({ ...p, role: "read" });
-    expect(await all()).toEqual([403, 403, 403, 200, 403]);
+    expect(await all()).toEqual([403, 403, 403, 200, 403, 403]);
     change = (p) => ({ ...p, docId: randomUUID() });
-    expect(await all()).toEqual([403, 403, 403, 403, 403]);
+    expect(await all()).toEqual([403, 403, 403, 403, 403, 403]);
     expect(await mem.hasDocument(id)).toBe(true);
     change = (p) => p;
     expect(await status("GET", "/admin/docs", key)).toBe(401);
