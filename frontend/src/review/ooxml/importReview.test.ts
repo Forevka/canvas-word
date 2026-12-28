@@ -325,11 +325,10 @@ describe("tracked changes from Word", () => {
     for (const more of ["", ' w16du:dateUtc=""', ' w16du:dateUtc="nonsense"', ' w16du:dateUtc="0001-01-01T00:00:00Z"', ' w16du:dateUtc="+275760-01-01T00:00:00Z"']) expect(at(more)).toEqual([Date.UTC(2026, 2, 1, 10), Date.UTC(2026, 2, 1, 10)]);
   });
 
-  it("keep a time before 1970, but not one that says that it isn't known", () => {
+  it("have no time if it says that it isn't known, or is before 1970", () => {
     const at = (date: string): number => open(p(r("a") + ins("b", undefined, date))).review.suggestions[0]!.createdAt;
-    expect(at("1969-12-31T23:59:59Z")).toBe(-1000);
-    expect(at("1903-05-01T12:00:00Z")).toBe(Date.UTC(1903, 4, 1, 12));
-    for (const none of ["0001-01-01T00:00:00Z", "1601-01-01T00:00:00Z", "1899-12-30T00:00:00Z", "1900-01-01T00:00:00Z", "+275760-01-01T00:00:00Z", "nonsense"]) expect(at(none), none).toBe(0);
+    expect(at("1970-01-01T00:00:01Z")).toBe(1000);
+    for (const none of ["1969-12-31T23:59:59Z", "0001-01-01T00:00:00Z", "1601-01-01T00:00:00Z", "1899-12-30T00:00:00Z", "1900-01-01T00:00:00Z", "+275760-01-01T00:00:00Z", "nonsense"]) expect(at(none), none).toBe(0);
   });
 
   it("that can't be shown are reported, not lost silently", () => {

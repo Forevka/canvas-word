@@ -91,13 +91,13 @@ export function userOf(author: string | undefined): UserInfo {
   const [firstName, ...others] = name.split(/\s+/);
   return { id: `word:${name}`, firstName: firstName!, lastName: others.join(" ") };
 }
-/** Programs that don't know put the day there from which they count: in the year 1, 1601, 1899 or 1900. */
-const [YEAR_1901, YEAR_10000] = [Date.UTC(1901, 0), Date.UTC(10_000, 0)];
-/** Word writes the time of day where somebody was as `w:date`, and only newer ones say besides what that was in UTC. */
+const YEAR_10000 = Date.UTC(10_000, 0);
+/** Word writes the time of day where somebody was as `w:date`, and only newer ones say besides what that was in UTC.
+ *  Programs that don't know put the day there from which they count, in 1970 or long before that. */
 const timeOf = (date: string | undefined, utc?: string): number => {
   for (const said of [utc && (/(?:Z|[+-]\d\d:\d\d)$/.test(utc) ? utc : `${utc}Z`), date]) {
     const t = said ? Date.parse(said) : NaN;
-    if (t >= YEAR_1901 && t < YEAR_10000) return t;
+    if (t > 0 && t < YEAR_10000) return t;
   }
   return 0;
 };
