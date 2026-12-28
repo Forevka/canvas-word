@@ -3,7 +3,7 @@
 // a later form of it, gets the id that it has in the document, so that carets, comments and what
 // others are typing stay where they belong. Everything else gets a new one.
 
-import { align, bagOf, describeBlock, describeRow, textOfBlocks, type Alignable } from "../compare/align";
+import { align, bagOf, canWeigh, describeBlock, describeRow, textOfBlocks, type Alignable } from "../compare/align";
 import { ownText } from "../compare/text";
 import { BAND_CONTAINERS, type Block, type Document, type FieldDef, type Paragraph, type SectionPatch, type SectionProps, type TableCell, type TableRow } from "../model/document";
 import { noteFromFile } from "../model/notes";
@@ -98,13 +98,15 @@ class Pairing {
   private readonly textOf = (side: "was" | "file") => (runs: Parameters<typeof ownText>[0]): string => ownText(runs, (id) => this[side].fields?.[id]);
 
   private list(as: readonly Block[] = [], bs: readonly Block[] = [], whole = false): void {
-    const pairs = align(as.map((x) => this.describe(x, "was")), bs.map((x) => this.describe(x, "file")));
+    const [mine, theirs] = [as.map((x) => this.describe(x, "was")), bs.map((x) => this.describe(x, "file"))];
+    const pairs = align(mine, theirs);
     for (const [i, j] of pairs) this.block(as[i]!, bs[j]!);
     for (const { a, b } of gaps(pairs, as.length, bs.length)) {
       const [goes, comes] = [as.slice(...a), bs.slice(...b)].map((l) => l.filter((x) => !this.known.has(x))) as [Block[], Block[]];
       // One for one: a new version of it, however different. In a table cell or a header that
-      // goes for as many as there are. (As compareDocuments has it.)
-      const versions = goes.length === comes.length && (goes.length === 1 || !whole) && goes.every((x, i) => x.kind === comes[i]!.kind);
+      // goes for as many as there are. (As compareDocuments has it.) And where there were too many
+      // to tell which are alike, as in a translation.
+      const versions = goes.length === comes.length && (goes.length === 1 || !whole || !canWeigh(mine.slice(...a), theirs.slice(...b))) && goes.every((x, i) => x.kind === comes[i]!.kind);
       if (versions) goes.forEach((x, i) => this.block(x, comes[i]!));
       else {
         this.unpaired.a.push(...goes.filter((x) => x.kind === "paragraph"));

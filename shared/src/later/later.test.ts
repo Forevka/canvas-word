@@ -148,6 +148,43 @@ describe("a file in the place of a document", () => {
     expect(threads[1]!.anchor).toEqual(at("a", 10, 15));
   });
 
+  it("tells comments apart that somebody wrote within a minute, by where they are", () => {
+    const doc = document([para("a", "The quick brown fox"), para("b", "will go"), para("c", "The slow green fox")]);
+    const longer = document([para("a", "The very quick brown fox"), para("b", "will go"), para("c", "Look: the slow green fox")]);
+    const [first, second] = [talk("first", at("a", 4, 9), "Fix this"), talk("second", at("c", 4, 8), "Fix this", 6000)];
+    const edited = (t: CommentThread): CommentThread => ({ ...t, comments: t.comments.map((c) => ({ ...c, body: [{ text: `${t.id}, edited`, style }] })) });
+    const reply = { ...talk("r", at("a", 0, 1), "Done", 90_000).comments[0]!, author: { id: "word:Bob", firstName: "Bob", lastName: "" } };
+    const after = (here: CommentThread[], there: CommentThread[], file: Document, gone: CommentThread[] = []) =>
+      commentsIn(read(reviewed(doc, { threads: here }), reviewed(file, { threads: there })), reviewed(doc, { threads: here }), gone.flatMap((t) => t.comments))
+        .map((t) => [t.id, textOfRuns((file.blocks.find((b) => b.id === t.anchor.start.blockId) as Paragraph).runs).slice(t.anchor.start.offset, t.anchor.end.offset), ...t.comments.map((c) => textOfRuns(c.body))]);
+    const moved = [{ ...first, anchor: at("a", 9, 14) }, { ...second, anchor: at("c", 10, 14) }];
+    for (const [file, threads] of [[doc, [first, second]], [longer, moved]] as const) {
+      const [x, y] = threads as [CommentThread, CommentThread];
+      // Deleted here, or in Word.
+      expect(after([second], [x, y], file, [first])).toEqual([["second", "slow", "Fix this"]]);
+      expect(after([first], [x, y], file, [second])).toEqual([["first", "quick", "Fix this"]]);
+      expect(after([first, second], [y], file)).toEqual([["first", "quick", "Fix this"], ["second", "slow", "Fix this"]]);
+      // Edited here, one or both, or one while the other was deleted, and answered in Word.
+      expect(after([edited(first), edited(second)], [x, y], file)).toEqual([["first", "quick", "first, edited"], ["second", "slow", "second, edited"]]);
+      expect(after([edited(first), second], [x, y], file)).toEqual([["first", "quick", "first, edited"], ["second", "slow", "Fix this"]]);
+      expect(after([edited(second)], [x, { ...y, comments: [...y.comments, reply] }], file, [first])).toEqual([["second", "slow", "second, edited", "Done"]]);
+    }
+    // One that was moved in Word still moves.
+    expect(after([first], [{ ...first, anchor: at("c", 4, 8) }], doc)).toEqual([["first", "slow", "Fix this"]]);
+  });
+
+  it("keeps comments with their paragraphs when a long document was translated", () => {
+    const n = 500;
+    const now = reviewed(document(Array.from({ length: n }, (_, i) => para(`p${i}`, `the number ${i} is here`))), { threads: Array.from({ length: n }, (_, i) => talk(`t${i}`, at(`p${i}`, 4, 10))) });
+    const translated = (count: number) => reviewed(document(Array.from({ length: count }, (_, i) => para(`x${i}`, `ось \u2116${i}x`))));
+    const later = read(now, translated(n));
+    expect(ids(later.doc.blocks)).toEqual(ids(now.doc.blocks));
+    expect(texts(later.doc)).toEqual(texts(translated(n).doc));
+    expect(commentsIn(later, now, []).map((t) => t.anchor.start.blockId)).toEqual(now.review.threads.map((t) => t.anchor.start.blockId));
+    // With one more there is no telling which is which.
+    expect(ids(read(now, translated(n + 1)).doc.blocks).filter((id) => id.startsWith("p"))).toEqual([]);
+  });
+
   it("puts comments and suggestions on the right words where the file has another page number", () => {
     const now = reviewed(document([para("a", "See page 1, please"), para("b", "End")]));
     const own = reviewed(document([para("a", "See page 119, please"), para("b", "End")]));

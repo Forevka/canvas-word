@@ -115,15 +115,27 @@ export interface ReadThread {
   moved: boolean;
 }
 
-const commentKeys = [
-  { of: (c: Comment) => `${signed(c)} ${words(c.body)}`, for: (c: Comment) => `${signed(c)} ${words(c.body)}` },
-  // Its text was changed, here or there.
-  { of: (c: Comment) => (c.createdAt > 0 ? signed(c) : undefined), for: (c: Comment) => (c.createdAt > 0 ? signed(c) : undefined), single: true as const },
-];
+/** Which of the comments that are `known` here those of the file are. Somebody can write the same in several places
+ *  within a minute, so the place counts first. `gone` were deleted here, and nobody knows from where. */
+function knownComments(read: readonly CommentThread[], known: readonly CommentThread[], gone: readonly Comment[] = []): Map<Comment, Comment> {
+  const place = new Map([...read, ...known].flatMap(({ anchor: { start, end }, comments }) => comments.map((c) => [c, { paragraph: start.blockId, exact: JSON.stringify([start.blockId, start.offset, end.blockId, end.offset]) }] as const)));
+  const text = (c: Comment): string => `${signed(c)} ${words(c.body)}`;
+  /** For one whose text was changed, here or there. */
+  const by = (c: Comment): string | undefined => (c.createdAt > 0 ? signed(c) : undefined);
+  const key = (what: (c: Comment) => string | undefined, where?: "exact" | "paragraph") => {
+    const of = (c: Comment): string | undefined => {
+      const [said, at] = [what(c), where && place.get(c)?.[where]];
+      return said === undefined || (where && at === undefined) ? undefined : `${said} ${at}`;
+    };
+    return { of, for: of };
+  };
+  return recognized(commentsOf(read), [...commentsOf(known), ...gone],
+    key(text, "exact"), key(text, "paragraph"), key(by, "exact"), key(text), key(by, "paragraph"), { ...key(by), single: true });
+}
 const commentsOf = (threads: readonly CommentThread[]): Comment[] => threads.flatMap((t) => t.comments);
 
 export function readThreads(own: ReviewLayer, file: ReviewLayer): ReadThread[] {
-  const known = recognized(commentsOf(file.threads), commentsOf(own.threads), ...commentKeys);
+  const known = knownComments(file.threads, own.threads);
   const places = new Map(own.threads.map((t) => [t.comments[0], t.anchor]));
   return file.threads.map((thread) => {
     const was = places.get(known.get(thread.comments[0]!));
@@ -135,7 +147,7 @@ export function readThreads(own: ReviewLayer, file: ReviewLayer): ReadThread[] {
  *  lacks, and its place in the file if somebody moved it. What was deleted here (`gone`) stays so. */
 export function withRead(threads: readonly CommentThread[], read: readonly ReadThread[], gone: readonly Comment[]): CommentThread[] {
   const homes = new Map(threads.flatMap((t) => t.comments.map((c) => [c, t] as const)));
-  const known = recognized(commentsOf(read.map((r) => r.thread)), [...homes.keys(), ...gone], ...commentKeys);
+  const known = knownComments(read.map((r) => r.thread), threads, gone);
   const out = new Map(threads.map((t) => [t.id, t]));
   const replies = new Map<string, Comment[]>();
   for (const { thread, moved } of read) {
