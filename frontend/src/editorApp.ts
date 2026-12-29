@@ -1203,6 +1203,8 @@ const setDocumentFromApi = (next: Document): void => {
   });
 };
 
+/** Closes the message about the changes that the file opened last couldn't keep. */
+let acceptedNotice = (): void => {};
 const openDocxFile = async (file: File | ArrayBuffer): Promise<void> => {
   const i0 = performance.now();
   const busy = showBusy("Opening document…");
@@ -1218,6 +1220,10 @@ const openDocxFile = async (file: File | ArrayBuffer): Promise<void> => {
     importWarnings = result.warnings; // drive the fidelity badge (Move 3)
     refreshFidelity();
     setDocTitleFromFile(file instanceof File ? file.name : null); // reflect the opened file's name
+    acceptedNotice();
+    const accepted = result.warnings.find((w) => w.code === "changes-accepted");
+    acceptedNotice = accepted ? showNotice(accepted.message, "warning", 0) : () => {}; // until closed: saving over the file would lose them
+    runtime.onEvent?.({ type: "imported", warnings: result.warnings });
   } catch (e) {
     console.error("[docx-import]", e);
     const name = file instanceof File ? file.name : "document";

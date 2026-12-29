@@ -11,7 +11,7 @@ const docx = (body: string, more: Record<string, string> = {}): Uint8Array => ma
 const open = (body: string, more?: Record<string, string>): { doc: Document; review: ReviewLayer; warnings: string[] } => {
   const res = runImport(docx(body, more), undefined, { tracked: true, collectMediaBytes: true });
   // As it is after being stored.
-  return { doc: res.doc, review: parseReview(serializeReview(res.review!)), warnings: res.warnings.map((w) => w.code) };
+  return { doc: res.doc, review: parseReview(serializeReview(res.review!)), warnings: res.warnings.map((w) => w.code).filter((w) => w !== "changes-accepted") }; // which says it once more
 };
 /** Each change with the text it is about. */
 const listed = ({ doc, review }: { doc: Document; review: ReviewLayer }): string[] =>

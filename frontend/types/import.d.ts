@@ -17,6 +17,13 @@ export type ImportPhase = "unzip" | "styles" | "parse" | "map";
 export interface ImportWarning {
   code: string;
   message: string;
+  /** With the code "changes-accepted", which is there when `tracked` was asked for and some tracked
+   *  changes couldn't be kept: how many were accepted, and where. `message` says the same in a
+   *  sentence for people. A place is "table-in-table", "text-box", "earlier-header",
+   *  "paragraph-break", "page-break", "picture", "equation", "field", "formatting" or "other", or
+   *  "whole-file" when none could be read. There may be more of them later. */
+  count?: number;
+  places?: { place: string; count: number }[];
 }
 
 /** A collected embedded image (Node/backend path — see RunImportOpts.collectMediaBytes). */

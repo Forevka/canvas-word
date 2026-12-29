@@ -41,7 +41,7 @@ const said = (doc: Document): string[] => texts(doc.blocks).filter((x) => x && x
 const texts = (blocks: Block[]): string[] => blocks.flatMap((b) => (b.kind === "paragraph" ? [textOfRuns(b.runs)] : b.kind === "table" ? b.rows.flatMap((x) => x.cells.flatMap((c) => texts(c.blocks))) : []));
 const open = (bytes: Uint8Array, tracked = true) => {
   const res = runImport(bytes, undefined, { tracked, collectMediaBytes: true });
-  return { doc: res.doc, review: res.review && parseReview(serializeReview(res.review)), warnings: res.warnings.map((w) => w.code) };
+  return { doc: res.doc, review: res.review && parseReview(serializeReview(res.review)), warnings: res.warnings.map((w) => w.code).filter((w) => w !== "changes-accepted") }; // which says it once more
 };
 const save = async ({ doc, review }: ReturnType<typeof open>) => {
   const { bytes, warnings } = await runExport(doc, "docx", {}, undefined, undefined, review);

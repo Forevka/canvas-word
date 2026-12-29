@@ -42,6 +42,12 @@ frontend/src/import/docx/
 Everything except `importDocx.ts`/`worker.ts` is pure functions over `Uint8Array`/parsed
 XML — testable headless, same philosophy as the command layer.
 
+## Tracked changes that couldn't be kept
+
+With `tracked`, a warning `changes-accepted` says how many were accepted instead, and where: `count`, `places`
+(`[{ place: "text-box", count: 3 }]`) and a `message` for people. The file itself still has them until somebody saves
+over it. The editor shows the message until it is closed, and hosts get all warnings with the event `imported`.
+
 ## Main-thread API
 
 ```ts

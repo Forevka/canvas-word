@@ -90,6 +90,16 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
 - **Names from a Word file** aren't checked: anybody can write any name into a file. Comments and
   suggestions that came with one say "from the file" next to the name. Where you show or use
   authors yourself, `isFileAuthor(comment.author)` tells them from people who signed in.
+- **A .docx was opened** with the toolbar or `openDocx`: `imported` has the warnings. One with the code
+  `changes-accepted` says that tracked changes in the file couldn't be kept. The file still has them, so ask before you
+  write the document back over it:
+
+  ```js
+  editor.on("imported", ({ warnings }) => {
+    const accepted = warnings.find((w) => w.code === "changes-accepted");
+    if (accepted) askBeforeSaving(accepted.message); // accepted.count, accepted.places
+  });
+  ```
 - **A document that can't be opened** leaves an empty, view-only page and emits
   `loadError`, also when the server sends nothing for 60 seconds. A slow line is no
   problem as long as something arrives.

@@ -22,6 +22,7 @@ import type { Feature, FeatureOptions } from "./features";
 import type { BadgeDecoration, DecorationSpec, RangeDecoration } from "./decorations";
 import type { AuthTokenRequest, GetAuthToken } from "./sync/backend";
 import type { ConnectionState } from "./sync/SyncClient";
+import type { ImportWarning } from "./import/docx/types";
 import { isFileAuthor } from "@cw/shared";
 import { registerBlockType } from "./blockRegistry";
 import type { CustomBlockType, CustomBlockBox, CustomBlockMeasureCtx, CustomBlockSize } from "./blockRegistry";
@@ -259,6 +260,10 @@ export interface WordCanvasEventMap {
   /** The document named by `docId` could not be opened. The editor shows an empty,
    *  view-only page. */
   loadError: { docId: string; status?: number; message: string };
+  /** A .docx was opened, from the toolbar or with `openDocx`. The warnings say what in it is shown
+   *  or saved differently. With one that has the code "changes-accepted", tracked changes couldn't be
+   *  kept: ask before you write the document back over the file. */
+  imported: { warnings: ImportWarning[] };
   /** A custom ribbon button emitted an event via `ctx.emit(name, payload)`. */
   custom: { name: string; payload?: unknown };
 }

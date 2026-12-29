@@ -17,7 +17,8 @@ it.each([true, false])("opens with the changes accepted, and says so (tracked: %
   const moved = p(`<w:moveFrom ${by()}>${r("there")}</w:moveFrom><w:moveTo ${by()}>${r("here")}</w:moveTo>`);
   const noted = p(`<w:commentRangeStart w:id="1"/>${r("noted")}<w:commentRangeEnd w:id="1"/>`);
   const o = runImport(file(p(r("a ") + del("old") + ins("new")) + moved + noted + table(row([r("stays")]), row([r("went")], gone)) + table(row([r("all went")], gone)) + p(r("z"))), undefined, { tracked });
-  expect([texts(o.doc.blocks), o.warnings.map((w) => w.code)]).toEqual([["a new", "here", "noted", "stays", "z"], ["tracked-changes", "comments"]]);
+  expect([texts(o.doc.blocks), o.warnings.map((w) => w.code)]).toEqual([["a new", "here", "noted", "stays", "z"], ["tracked-changes", "comments", ...(tracked ? ["changes-accepted"] : [])]]);
+  if (tracked) expect(o.warnings.at(-1)).toEqual({ code: "changes-accepted", message: "The tracked changes in this file (6) couldn't be read, and were all accepted. Its comments were left out. The file itself is unchanged until it is saved over.", count: 6, places: [{ place: "whole-file", count: 6 }] });
   expect(said.mock.calls.map(([, e]) => String(e))).toEqual(["Error: paragraph i0 not found"]);
   said.mockRestore();
   expect(o.review).toEqual(tracked ? { docId: "local", baseVersion: 0, suggestions: [], threads: [] } : undefined);

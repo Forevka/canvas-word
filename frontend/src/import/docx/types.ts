@@ -24,6 +24,10 @@ export class ImportError extends Error {
 export interface ImportWarning {
   code: string;
   message: string;
+  /** With "changes-accepted", which is there when tracked changes were asked for and some couldn't be
+   *  kept: how many were accepted, and where. */
+  count?: number;
+  places?: { place: string; count: number }[];
 }
 
 /** Deduplicating warning collector — a 70-page doc with 400 tabs should say
