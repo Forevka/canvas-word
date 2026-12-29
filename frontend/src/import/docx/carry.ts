@@ -88,7 +88,7 @@ export const WORD_GOAL_VAR = "WordCanvas.WordGoal";
 export const VERTICAL_ROOM_VAR = "WordCanvas.VerticalRoom";
 
 const escapeText = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const escapeAttr = (s: string): string => escapeText(s).replace(/"/g, "&quot;").replace(/\n/g, "&#10;").replace(/\t/g, "&#9;");
+export const escapeAttr = (s: string): string => escapeText(s).replace(/"/g, "&quot;").replace(/\n/g, "&#10;").replace(/\t/g, "&#9;");
 
 /** A node as XML again, or undefined if it uses a prefix that wouldn't be known where it is
  *  written later. */

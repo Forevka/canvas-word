@@ -147,6 +147,8 @@ export interface IRRunProps {
   /** w:rFonts w:eastAsia / w:eastAsiaTheme — East-Asian (CJK) slot (→ fontFamilyEastAsia). */
   fontEastAsia?: string;
   fontThemeEastAsia?: string;
+  /** The run names its Latin font for East Asian text as well, where its styles name another. */
+  ownEastAsia?: boolean;
   /** w:color w:themeColor — theme color slot ("accent1", "text1", …). */
   colorTheme?: string;
   /** w:color w:themeTint — hex byte ("00".."FF"); lightens the theme color toward white. */
