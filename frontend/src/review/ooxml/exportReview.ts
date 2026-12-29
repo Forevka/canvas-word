@@ -88,7 +88,7 @@ const apart = (from: number, to: number, others: (readonly [number, number])[]):
 
 /** Fields of whose text only a part changed. Where they say without the deleted text what they say
  *  now, as after an update in Word, they are written with both, as fields that nothing works out.
- *  Otherwise what they say now is written, and no change is about all of that: those places are `unwritten`. */
+ *  Otherwise what they say now is written, and a change of a part can't be: those places are `unwritten`. */
 function partlyChanged(doc: Document, review: ReviewLayer, paragraphs: readonly Paragraph[]): { fields: Document["fields"]; unwritten: Map<string, [number, number][]> } {
   const unwritten = new Map<string, [number, number][]>();
   const changes = changesByParagraph(review);
@@ -123,6 +123,31 @@ function changesByParagraph(review: ReviewLayer): Map<string, { from: number; to
   const out = new Map<string, { from: number; to: number; gone: boolean }[]>();
   for (const s of review.suggestions) {
     if (s.kind !== "structural") for (const { start, end } of rangesOf(s)) out.set(start.blockId, [...(out.get(start.blockId) ?? []), { from: start.offset, to: end.blockId === start.blockId ? end.offset : Infinity, gone: s.kind === "delete" }]);
+  }
+  return out;
+}
+
+interface Place { mark: Mark; blockId: string; from: number; to: number }
+/** Changes as they can be written, with `unwritten` fields: one comes or goes only as a whole. It does
+ *  so with a change that is about all of it. Where several together are, as when somebody deletes a
+ *  sentence of which a part was deleted before, it goes with the last of them, and comes with the first. */
+function aboutWholeFields(places: Place[], unwritten: ReadonlyMap<string, [number, number][]>, lost: () => void): Place[] {
+  let out = places;
+  for (const [blockId, fields] of unwritten) {
+    for (const [a, b] of fields) {
+      const partly = out.filter((x) => x.blockId === blockId && x.from < b && x.to > a && (x.from > a || x.to < b));
+      if (partly.length === 0) continue;
+      lost();
+      const all = new Set<Place>();
+      for (const kind of ["ins", "del"] as const) {
+        const about = out.filter((x) => x.blockId === blockId && x.mark.kind === kind && x.from < b && x.to > a);
+        if (about.some((x) => !partly.includes(x)) || apart(a, b, about.map((x) => [x.from, x.to] as const)).length > 0) continue;
+        const inTime = about.sort((x, y) => x.mark.at - y.mark.at);
+        all.add(inTime.at(kind === "ins" ? 0 : -1)!);
+      }
+      out = out.flatMap((x) =>
+        all.has(x) ? [{ ...x, from: Math.min(x.from, a), to: Math.max(x.to, b) }] : partly.includes(x) ? apart(x.from, x.to, [[a, b]]).map(([from, to]) => ({ ...x, from, to })) : [x]);
+    }
   }
   return out;
 }
@@ -543,17 +568,17 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
   const lengthOf = (id: string): number => textOfRuns(paragraphs.get(id)!.runs).length;
   const bookmarks: Record<string, BookmarkRange> = { ...doc.bookmarks };
   const put = (mark: Mark, start: DocPosition, end: DocPosition): void => void (bookmarks[markName(prefix, marks.push(mark) - 1, mark.kind)] = { start, end });
+  const places: Place[] = [];
   for (const { mark, blockId, whole, textOnly } of spots) {
     if (!paragraphs.has(blockId)) { unsupported(); continue; }
-    const start = { blockId, offset: 0 };
-    if (!textOnly) put(mark, start, start);
+    if (!textOnly) places.push({ mark, blockId, from: 0, to: 0 });
     // Of the text in it that was added or deleted by somebody else or before, that is said below.
     const came = mark.kind === "joinIns";
     const theirs = whole ? review.suggestions.filter((s) => s.kind === (came ? "insert" : "delete") && (s.author.id !== mark.author.id || s.createdAt !== mark.at)).flatMap(rangesOf).filter((r) => r.start.blockId === blockId && r.end.blockId === blockId) : [];
-    if (whole) for (const [a, b] of apart(0, lengthOf(blockId), theirs.map((r) => [r.start.offset, r.end.offset] as const))) put({ ...mark, kind: came ? "ins" : "del" }, { blockId, offset: a }, { blockId, offset: b });
+    if (whole) for (const [a, b] of apart(0, lengthOf(blockId), theirs.map((r) => [r.start.offset, r.end.offset] as const))) places.push({ mark: { ...mark, kind: came ? "ins" : "del" }, blockId, from: a, to: b });
   }
 
-  for (const { mark, blockId, from, to } of twice) put(mark, { blockId, offset: from }, { blockId, offset: to });
+  places.push(...twice);
 
   // A change can be in several paragraphs, once somebody divided the one it was in.
   const inOrder = [...paragraphs.values()];
@@ -597,11 +622,13 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
         continue;
       }
       const kind = ({ insert: "ins", delete: "del", format: "format" } as const)[s.kind];
-      for (const [a, b] of apart(from, to, unwritten.get(p.id) ?? [])) put({ kind, author: s.author, at: s.createdAt }, { blockId: p.id, offset: a }, { blockId: p.id, offset: b });
+      places.push({ mark: { kind, author: s.author, at: s.createdAt }, blockId: p.id, from, to });
       if (kind !== "format") continue;
       earlier.push([p.id, from, to, formatBefore(s)]);
     }
   }
+  const inFields = (): void => warn("review-in-fields", "Tracked changes of a part of what some fields say, such as a new page number, can't be written for Word, and were saved as accepted.");
+  for (const { mark, blockId, from, to } of aboutWholeFields(places, unwritten, inFields)) put(mark, { blockId, offset: from }, { blockId, offset: to });
   // The last change is taken back first, as the look before it is what the one before had made.
   let before = looked.size > 0 ? withStyles(doc, looked) : undefined;
   for (const [id, from, to, look] of earlier.reverse()) {

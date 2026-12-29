@@ -1256,6 +1256,7 @@ const sayWhatIsMissing = (warnings: ExportWarning[], format: ExportFormat = "pdf
     const among = (...codes: string[]): boolean => warnings.some((w) => codes.includes(w.code));
     const where = [
       ...(among("review-in-controls") ? ["in paragraphs with fields to fill in"] : []),
+      ...(among("review-in-fields") ? ["within a page number or another field"] : []),
       ...(among("review-structure", "review-links") ? ["to tables, breaks or links"] : []),
     ];
     if (where.length > 0) showNotice(`Not every suggestion could be marked in the Word file. Those ${where.join(" and ")} look accepted there. Accept or reject them here first.`, "warning");

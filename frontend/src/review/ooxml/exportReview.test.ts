@@ -680,6 +680,67 @@ describe("tracked changes for Word", () => {
       expect(line(again)).toBe("see Figure 7 here");
       expect(again.review.suggestions.map((s) => [s.kind, s.anchor.start.offset, s.anchor.end.offset])).toEqual([["delete", 0, 4]]);
     });
+    /** `line` as it is after all changes in the file were accepted, and rejected. */
+    const settled = (bytes: Uint8Array): string[] => (["accept", "reject"] as const).map((how) => line(open(settle(bytes, how))));
+    const bob = { id: "bob", firstName: "Bob", lastName: "" };
+    const change = (first: Reviewed, kind: "insert" | "delete", from: number, to: number, createdAt: number, author = bob): void => {
+      const id = first.doc.blocks.at(-1)!.id;
+      first.review.suggestions.push({ id: `${kind}${from}`, kind, anchor: { start: { blockId: id, offset: from }, end: { blockId: id, offset: to } }, author, createdAt });
+    };
+    // "keep. " is 6 long, "see " 4, both figures 16 and " here" 5.
+    const sentence = (instruction: string, around = r): Reviewed => open(file(caption("Figure 7") + p(r("keep. ") + around("see ") + field(instruction, updated) + around(" here"))));
+
+    it.each(["REF _Ref1 \\h", "PAGEREF _Ref1 \\h"])("go with the field when what is around it is deleted too (%s)", async (instruction) => {
+      const first = sentence(instruction);
+      change(first, "delete", 6, 31, Date.UTC(2026, 6, 1));
+      const { bytes, warnings } = await save(first);
+      const [now, was] = settled(bytes);
+      expect(now).toBe("keep. ");
+      expect(was).toMatch(/^keep\. see (Figure 7|1) here$/);
+      expect(warnings).toEqual(["review-in-fields"]);
+    });
+    it("go with the field when all around it was added", async () => {
+      const first = sentence("REF _Ref1 \\h");
+      change(first, "insert", 6, 31, 1);
+      expect(settled((await save(first)).bytes)).toEqual(["keep. see Figure 7 here", "keep. "]);
+    });
+    it("go with the field when several people together deleted all of it", async () => {
+      // As Word writes it: what somebody had deleted already isn't deleted once more.
+      const first = sentence("REF _Ref1 \\h");
+      for (const [from, to] of [[6, 10], [18, 26], [26, 31]] as const) change(first, "delete", from, to, Date.UTC(2026, 6, 1));
+      const { bytes } = await save(first);
+      expect(settled(bytes)).toEqual(["keep. ", "keep. see Figure 7 here"]);
+      expect(open(bytes).review.suggestions.map((s) => [s.kind, s.author.firstName])).toEqual([["delete", "Bob"]]);
+    });
+    it("go with the field when several people together added all of it", async () => {
+      const first = sentence("REF _Ref1 \\h");
+      for (const [from, to] of [[6, 18], [26, 31]] as const) change(first, "insert", from, to, 1);
+      expect(settled((await save(first)).bytes)).toEqual(["keep. see Figure 7 here", "keep. "]);
+    });
+    it("go with one field and not with another of which only a part was deleted", async () => {
+      const first = open(file(caption("Figure 7") + p(r("keep. ") + field("REF _Ref1 \\h", updated) + r(" and ") + field("REF _Ref1 \\h", updated) + r(" here"))));
+      change(first, "delete", 6, 30, Date.UTC(2026, 6, 1));
+      const { bytes, warnings } = await save(first);
+      expect(settled(bytes)).toEqual(["keep. Figure 7 here", "keep. Figure 7 and Figure 7 here"]);
+      expect(warnings).toEqual(["review-in-fields"]);
+    });
+    it("go with a paragraph that is deleted as a whole", async () => {
+      const first = open(file(caption("Figure 7") + p(r("see ") + field("REF _Ref1 \\h", updated) + r(" here")) + p(r("end"))));
+      const { id } = first.doc.blocks[1]!;
+      const res = intercept({ ops: [{ type: "removeBlock", blockId: id }], origin: "command" } as never, first.review, first.doc, bob, Date.UTC(2026, 6, 1));
+      let { doc, review } = first;
+      for (const op of res.core.ops) {
+        const next = applyEdit(doc, op);
+        [doc, review] = [next.doc, rebaseReview(review, next.mapPosition)];
+      }
+      for (const op of res.reviewOps) review = applyReviewOp(review, op).layer;
+      const { bytes } = await save({ doc, review });
+      expect(both(open(settle(bytes, "accept")))[0]).toEqual(["Figure 7", "end"]);
+      expect(both(open(settle(bytes, "reject")))[0]).toEqual(["Figure 7", "see Figure 7 here", "end"]);
+    });
+    it.each(["PAGEREF _Ref1 \\h", "REF _Ref1 \\h"])("say so where they can't be written (%s)", async (instruction) => {
+      expect((await save(sentence(instruction))).warnings).toEqual(["review-in-fields"]);
+    });
     it("are written when the one who made them began before it", async () => {
       const first = open(file(caption("Figure 2") + p(r("see ") + field("QUOTE x", r("Figure 2")) + r(" here"))));
       const id = first.doc.blocks[1]!.id;
