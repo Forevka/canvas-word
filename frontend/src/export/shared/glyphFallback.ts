@@ -5,6 +5,7 @@
 // canvasToPdf.ts), so that text is painted where it was measured.
 
 import { KERNED, standInsFor } from "../../fonts/clones";
+import { likeSymbol } from "../../fonts/symbolFonts";
 import { resolveFont, type ResolvedFont } from "./fontRegistry";
 
 /** A contiguous run of text that is drawn with one face. */
@@ -47,6 +48,8 @@ function spaceIn(face: ResolvedFont, char: string): FaceSegment | undefined {
 }
 
 function facesFor(cluster: string, primary: ResolvedFont): FaceSegment[] {
+  const like = primary.symbols && likeSymbol(primary.symbols, cluster);
+  if (like) return facesFor(like, primary);
   const space = spaceIn(primary, cluster);
   if (space) return [space];
   const visible = [...cluster].filter((c) => !INVISIBLE.test(c));
@@ -101,7 +104,7 @@ export function segmentByFace(text: string, primary: ResolvedFont): FaceSegment[
   if (!cache) known.set(primary.font, (cache = new Map()));
   const segs: FaceSegment[] = [];
   for (const [cluster] of text.matchAll(CLUSTER)) {
-    const key = `${primary.family}|${primary.bold}|${primary.italic}|${cluster}`;
+    const key = `${primary.symbols ?? ""}|${primary.family}|${primary.bold}|${primary.italic}|${cluster}`;
     let found = cache.get(key);
     if (!found) cache.set(key, (found = facesFor(cluster, primary)));
     for (const seg of found) {

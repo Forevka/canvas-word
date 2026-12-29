@@ -181,7 +181,8 @@ Node-only dependency, so the browser worker never touches `fs`.
   bundled fonts (see `FONTS.md`). Not byte-identical: the browser and Node PDF
   *bytes* still differ slightly (pdfkit timestamp + zlib implementation), but the
   layout/page count is the same.
-- **Symbol/decorative fonts** (e.g. Symbol, Wingdings) fall back → `font-substituted`.
+- **Symbol/decorative fonts** (e.g. Symbol, Wingdings) fall back → `font-substituted`. In a PDF the common characters
+  of Symbol, Wingdings and Wingdings 2 are drawn as those of Unicode that look like them (`fonts/symbolFonts.ts`).
 - **Characters that a font lacks** come from its stand-ins, in the order of `standInsFor` in `fonts/clones.ts`. The canvas gets
   the same list, so lines break alike. What no font has is drawn as □ → `character-missing`, whose `detail` lists the characters.
 - **Pictures in a PDF** are PNGs and JPEGs. In the browser, others that it can show (GIF, WebP, AVIF, BMP) are made into
