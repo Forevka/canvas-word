@@ -37,8 +37,8 @@ describe("the handles of a shape", () => {
     expect(corners(box("hexagon", { adj: 40000 }))).toEqual([[40, 0], [160, 0], [200, 50], [160, 100], [40, 100], [0, 50]]);
   });
 
-  it("are there when it is painted, also in a group", () => {
-    installMeasureHost();
+  it("are there when it is painted, also in a group", async () => {
+    await installMeasureHost();
     const shape = (id: string, more: Partial<ShapeBlock>): ShapeBlock => ({ kind: "shape", id, revision: 0, geometry: { preset: "roundRect", adjust: { adj: 30000 } }, widthPx: 100, heightPx: 50, align: "left", ...more });
     const group = shape("g", { geometry: { preset: "rect" }, group: { childOffsetXPx: 0, childOffsetYPx: 0, childExtentXPx: 100, childExtentYPx: 50, children: [{ xPx: 0, yPx: 0, shape: shape("c", {}) }] } });
     const placed = createLayoutEngine().layout({ ...blankDocument(), blocks: [shape("s", {}), group] }).pages[0]!.blocks.map((b) => b.shape!);
