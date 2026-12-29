@@ -1505,6 +1505,7 @@ function parseWspCore(wsp: XmlNode, ctx: ParseCtx): WspCore | undefined {
       const fmla = attr(gd, "fmla");
       const m = fmla?.match(/^val\s+(-?\d+)$/);
       if (name && m) adjust[name] = Number(m[1]);
+      else ctx.warnings.add("shape-handle", "Handles of shapes that are given as a formula got their usual value.");
     }
     if (Object.keys(adjust).length > 0) core.adjust = adjust;
   }
