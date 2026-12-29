@@ -720,6 +720,7 @@ const editorOpts = {
   onCommentLeft: ({ text, onSettled }: CommentDraft) => void showNotice(NOT_SENT, "warning", 0, text, onSettled),
   onModeChanged: (mode: EditMode) => {
     runtime.onEvent?.({ type: "modeChanged", mode });
+    showMode();
     syncMode();
     syncToolbar();
     refreshReview();
@@ -787,6 +788,14 @@ const accessOpts = () =>
   : access === "comment" ? { mode: "view" as const, allowedModes: ["view" as const], commentOnly: true }
   : { mode: "view" as const, allowedModes: ["view" as const] };
 let editor = createEditor(app, doc, { ...editorOpts, ...hostOpts(), ...accessOpts() });
+let leaveStyles: () => void = () => {};
+/** While the text can't be changed, what changes it isn't offered beside it either. */
+const showMode = (): void => {
+  const viewing = editor.getMode() === "view";
+  shell.root.classList.toggle("cw-viewing", viewing);
+  if (viewing) leaveStyles();
+};
+showMode();
 // A click on the tools, the outline, a ruler or the status bar leaves the keyboard with the
 // text. A finger doesn't call up the keys with it.
 for (const part of [shell.toolbar, shell.outline, shell.ruler, shell.vruler, shell.statusbar]) {
@@ -1155,6 +1164,7 @@ const replaceDocument = (next: typeof doc): void => {
   editor = createEditor(app, doc, { ...editorOpts, ...hostOpts(), ...accessOpts() });
   applyGridView(); // re-seed grid state onto the fresh paint layer
   showChromeForAccess(); // before the rulers, which can't be drawn while hidden
+  showMode();
   refreshOutline();
   refreshStatus();
   refreshRuler();
@@ -1887,15 +1897,18 @@ if (toolbar) {
     colorPicker.click();
   };
   /** Makes `cells` one stop for Tab: the arrows go along them, Home and End to the ends. */
-  const arrowKeys = (cells: HTMLElement[], cols: number): void => {
+  const arrowKeys = (all: HTMLElement[], cols: number): void => {
+    let cells = all;
     const go = (i: number): void => {
       const j = Math.max(0, Math.min(cells.length - 1, i));
-      cells.forEach((c, k) => (c.tabIndex = k === j ? 0 : -1));
+      for (const c of all) c.tabIndex = c === cells[j] ? 0 : -1;
       cells[j]!.focus();
     };
-    cells.forEach((c, i) => {
-      c.tabIndex = i === 0 ? 0 : -1;
+    all.forEach((c, first) => {
+      c.tabIndex = first === 0 ? 0 : -1;
       c.addEventListener("keydown", (ev: KeyboardEvent) => {
+        cells = all.filter((x) => x.offsetParent); // some can be hidden
+        const i = cells.indexOf(c);
         switch (ev.key) {
           case "ArrowRight": go(i + 1); break;
           case "ArrowLeft": go(i - 1); break;
@@ -4292,6 +4305,12 @@ if (toolbar) {
     railBtn("objects", ICONS.shapes, "Objects");
     railBtn("styles", ICONS.styleNew, "Styles");
     railBtn("marks", ICONS.bookmark, "Marks");
+    const stylesTab = railBtns.get("styles")!;
+    stylesTab.classList.add("cw-changes");
+    leaveStyles = (): void => {
+      if (stylesTab.classList.contains("active")) setNav("headings");
+      railBtns.forEach((b, id) => (b.tabIndex = id === "headings" ? 0 : -1));
+    };
     arrowKeys([...railBtns.values()], 1);
 
     // Objects tab: images / shapes / tables / equations, click to reveal.
@@ -4326,7 +4345,7 @@ if (toolbar) {
     const buildPages = (): void => {
       pagesPanel.textContent = "";
       if (config.organizePages) {
-        const act = el("button", "cw-nav-action");
+        const act = el("button", "cw-nav-action cw-changes");
         act.textContent = "Reorder pages…";
         act.addEventListener("mousedown", (e) => e.preventDefault());
         act.addEventListener("click", () => openOrganize());
@@ -4675,6 +4694,7 @@ if (toolbar) {
         // Drag-to-reorder this heading's section.
         row.draggable = true;
         row.addEventListener("dragstart", (ev) => {
+          if (editor.getMode() === "view") return ev.preventDefault();
           dragFromId = e.id;
           if (ev.dataTransfer) { ev.dataTransfer.setData("text/plain", e.id); ev.dataTransfer.effectAllowed = "move"; }
           row.classList.add("cw-outline-dragging");
@@ -4766,7 +4786,7 @@ if (toolbar) {
   // ---- Bookmarks panel (list + Go To + add/rename/delete) -----------------
   {
     // Bookmarks render into the Navigator's Marks tab (row 17), not a drawer.
-    const addBtn = el("button", "cw-nav-action");
+    const addBtn = el("button", "cw-nav-action cw-changes");
     addBtn.textContent = "＋ Add bookmark";
     addBtn.title = "Add a bookmark for the current selection";
     const list = el("div", "cw-outline-list");
@@ -4789,7 +4809,7 @@ if (toolbar) {
       list.textContent = "";
       if (names.length === 0) {
         const empty = el("div", "outline-empty");
-        empty.textContent = "No bookmarks. Select text (or place the caret) and press + to add one.";
+        empty.textContent = editor.getMode() === "view" ? "No bookmarks." : "No bookmarks. Select text (or place the caret) and press + to add one.";
         list.appendChild(empty);
         return;
       }
@@ -4806,7 +4826,7 @@ if (toolbar) {
           editor.focus();
         });
         const iconBtn = (glyph: string, tip: string, onClick: () => void): HTMLButtonElement => {
-          const b = el("button");
+          const b = el("button", "cw-changes");
           b.textContent = glyph;
           b.title = tip;
           b.style.cssText = "border:none;background:transparent;cursor:pointer;color:#605e5c;width:24px;height:24px;border-radius:4px;font-size:13px;";

@@ -19,6 +19,7 @@ const CSS = `
 }
 
 .cw-off { display: none !important; } /* a feature that the host leaves out */
+.cw-viewing .cw-changes { display: none !important; } /* what only does something where the text can be changed */
 
 /* ===== Word-style ribbon ============================================ */
 /* Someone who may only read the document: pages, find and zoom, nothing to edit with. */

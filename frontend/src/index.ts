@@ -5137,7 +5137,10 @@ export function createEditor(
       // Off-page right-clicks are clamped onto the edge — don't let them "hit" a
       // background image there (mirrors the left-click rule).
       const imageId = pt.inside ? hitTestSelectableObject(objects(), pt.pageIndex, pt.x, pt.y, scope())?.blockId ?? null : null;
-      if (imageId) {
+      const at = readonly && imageId ? hitTest(tree, pt.pageIndex, pt.x, pt.y, scope()) : null;
+      if (at && positionWithinSelection(at)) {
+        // The picture can't be selected instead here, only copied with what is selected around it.
+      } else if (imageId) {
         // Preserve an F5 multi-select when the right-click lands on one of its
         // members, so "Group" stays reachable from the menu; otherwise select it.
         if (!(coSelected.length && allSelectedObjectIds().includes(imageId))) selectObject(imageId);

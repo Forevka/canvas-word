@@ -1887,6 +1887,62 @@ try {
     await online.close();
   });
 
+  await step("somebody who can't change the text is offered nothing that would, and can copy what is around a picture", async () => {
+    await page.evaluate(async () => {
+      const doc = (await a.whenReady()).getDocument();
+      const p = doc.blocks.find((x) => x.kind === "paragraph" && x.runs.length > 0);
+      const canvas = Object.assign(document.createElement("canvas"), { width: 300, height: 200 });
+      const para = (id, text) => ({ ...p, id, runs: [{ text, style: p.runs[0].style }] });
+      const read = { ...doc, footnotes: {}, blocks: [para("one", "Before"), { id: "pic", kind: "image", src: canvas.toDataURL(), widthPx: 300, heightPx: 200, align: "left" }, para("two", "After")], bookmarks: { Here: { start: { blockId: "two", offset: 0 }, end: { blockId: "two", offset: 5 } } } };
+      window.reader = new WordCanvas({ container: document.getElementById("b"), readonly: true, organizePages: true });
+      await reader.whenReady();
+      await reader.setDocument(read);
+    });
+    const b = page.locator("#b");
+    const offered = async () => {
+      const there = [await b.locator('.cw-nav-tab[title="Styles"]').isVisible()];
+      await b.locator('.cw-nav-tab[title="Pages"]').click();
+      there.push(await b.getByText("Reorder pages").isVisible());
+      await b.locator('.cw-nav-tab[title="Marks"]').click();
+      await b.getByText("Here", { exact: true }).waitFor();
+      return [...there, await b.getByText("Add bookmark").isVisible(), await b.getByTitle("Rename bookmark").isVisible(), await b.getByTitle("Delete bookmark").isVisible()];
+    };
+    assert.deepEqual(await offered(), [false, false, false, false, false]);
+    await b.locator('.cw-nav-tab[title="Pages"]').press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await page.evaluate(() => document.activeElement.title), "Marks", "the arrows stop at the tab that isn't shown");
+
+    const picture = await page.evaluate(() => {
+      const area = document.querySelector("#b .cw-app");
+      const [at] = __cw.editor.getLayoutTree().pages[0].blocks.filter((x) => x.blockId === "pic");
+      const sheet = area.querySelector("canvas").getBoundingClientRect();
+      return { x: sheet.x + at.x + 100, y: sheet.y + at.y + 60 };
+    });
+    await b.getByLabel("Document editor").focus();
+    await page.keyboard.press("Control+a");
+    await page.mouse.click(picture.x, picture.y, { button: "right" });
+    const copy = page.locator(".cw-menu [role=menuitem]", { hasText: "Copy" });
+    assert.equal(await copy.getAttribute("aria-disabled"), null, "nothing can be copied");
+    await page.keyboard.press("Escape");
+    assert.equal(await page.evaluate(async () => (await reader.whenReady()).getSelection().focus.blockId), "two", "what was selected isn't any more");
+
+    // The same for a writer who has gone over to viewing, and back.
+    await page.evaluate(async () => {
+      const doc = (await reader.whenReady()).getDocument();
+      reader.destroy();
+      window.writer = new WordCanvas({ container: document.getElementById("b"), organizePages: true });
+      await writer.whenReady();
+      await writer.setDocument(doc);
+    });
+    await b.locator('.cw-nav-tab[title="Styles"]').click();
+    await page.evaluate(async () => (await writer.whenReady()).setMode("view"));
+    assert.equal(await b.locator(".cw-nav-tab.active").getAttribute("title"), "Headings");
+    assert.deepEqual(await offered(), [false, false, false, false, false]);
+    await page.evaluate(async () => (await writer.whenReady()).setMode("edit"));
+    assert.deepEqual(await offered(), [true, true, true, true, true]);
+    await page.evaluate(() => writer.destroy());
+  });
+
   await step("destroy before ready cancels the mount (React StrictMode)", async () => {
     await page.evaluate(async () => {
       const w = new WordCanvas({ container: document.getElementById("b") });
