@@ -731,8 +731,10 @@ function withoutUnreachable(doc: Document, marks: Mark[], at: Places, looks: Rea
       const next = applyEdit(now, { type: "deleteRange", blockId: start.blockId, start: start.offset, end: end.offset });
       [now, review] = [next.doc, rebaseReview(review, next.mapPosition)];
     }
+    // Another call around this one has its own there too, and takes them back itself.
+    const back = new Set(stays.map((n) => `${prefix}${n}`));
     for (const [name, range] of Object.entries(now.bookmarks ?? {})) {
-      if (name.startsWith(prefix)) at.set(Number(name.slice(prefix.length)), range);
+      if (back.has(name)) at.set(Number(name.slice(prefix.length)), range);
       else doc.bookmarks![name] = range;
     }
     return now.blocks;
