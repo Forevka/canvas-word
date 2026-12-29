@@ -101,7 +101,8 @@ good, along with images no other document uses. Contents of webhook deliveries a
 Importing, exporting, drawing pictures of pages, working out a document's text and accepting or rejecting all
 suggestions for a copy happen in
 separate processes, `EXPORT_CONCURRENCY` (2) at a time, so that a damaged or malicious file can't hold up or bring down
-the server. A text may take 20 seconds, a picture 15, and only one picture is drawn at a time. A file is refused
+the server. A text may take 20 seconds, a picture 15, and only one picture is drawn at a time, so with an
+`EXPORT_CONCURRENCY` of 2 or more a picture never takes the last process. A file is refused
 when it takes longer than `FILE_JOB_TIMEOUT_MS`
 (60000), needs more memory than `FILE_JOB_MEMORY_MB` (1024), or unpacks to more than `FILE_MAX_UNPACKED_MB`
 (300). The answer is 422 then, with the reason. For a very long text the memory is what counts: 1024 MB are enough for about 66 MB

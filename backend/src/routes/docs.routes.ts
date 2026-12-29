@@ -848,7 +848,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
         summary: "A page of the document as a picture",
         description:
           "A PNG that looks like the page in /export.pdf: without suggestions and comments. Ask with If-None-Match: 304 costs next to nothing, " +
-          "and the ETag is another one after every change to the document. There is none as long as an image of the page hasn't been uploaded. " +
+          "and the ETag is another one after every change to the document. There is none as long as an image of the page hasn't been uploaded. X-Page-Empty: true means that nothing is to be seen on the page. " +
           "Of a long document only the beginning is laid out, as far as the page takes it. The number of pages in \"1 of 12\" is then \"…\", unless the page has " +
           "a table of contents or a reference to another page. " +
           "Pictures are drawn one after another. With 503 there are too many waiting, or it failed this time: ask again after Retry-After seconds. With 422 this version of the document can't be drawn.",
@@ -889,7 +889,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
         const { picture, version, lacking } = drawn;
         if (!picture) return reply.code(404).send({ error: "the document has fewer pages", code: "no-such-page" });
         return reply
-          .headers({ ...(lacking ? { "cache-control": "no-store" } : kept), "x-document-version": version, ...(picture.pages === undefined ? {} : { "x-page-count": picture.pages }) })
+          .headers({ ...(lacking ? { "cache-control": "no-store" } : kept), "x-document-version": version, ...(picture.pages === undefined ? {} : { "x-page-count": picture.pages }), ...(picture.empty ? { "x-page-empty": "true" } : {}) })
           .type("image/png")
           .send(Buffer.from(picture.png.buffer, picture.png.byteOffset, picture.png.byteLength));
       } catch (e) {

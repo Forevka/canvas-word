@@ -13,7 +13,7 @@ Pictures of pages, for lists of documents. They come from `@forevka/wordcanvas-s
 
 - **Server: `GET /docs/:id/pages/:page/image`** gives a page of a document as a PNG, so that people see in a list what each document
   looks like before they open it. It looks like the page of the PDF, takes the right to read, and has an `ETag` that changes with the
-  document. Only as much of a long document is laid out as the page takes, and one picture is drawn at a time, in the processes
+  document. `X-Page-Empty: true` tells a page on which nothing is to be seen. Only as much of a long document is laid out as the page takes, and one picture is drawn at a time, in the processes
   for files, so it doesn't hold up those who write. See [the server's README](backend/README.md#show-a-page-as-a-picture). The server package has a new dependency for it,
   `@embedpdf/pdfium` (PDFium as WebAssembly, 7 MB, with MIT, BSD and Apache licences); nothing has to be installed on the machine.
 - **`exportPage(doc, page)`** from `@forevka/wordcanvas/export` gives one page as a PDF of its own, without laying out all of a long document.

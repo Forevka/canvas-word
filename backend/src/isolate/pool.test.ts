@@ -100,6 +100,30 @@ describe("the file workers", () => {
     await expect(small.export(job(doc(60_000), "pdf"))).rejects.toMatchObject({ statusCode: 422, message: expect.stringContaining("memory") });
   });
 
+  it("go on with exports while a picture hangs, and stop that one", async () => {
+    const pool = make({ size: 2, timeoutMs: 6_000 });
+    const started = (pool as unknown as { start(): { killed: boolean; pid?: number } });
+    const workers: { killed: boolean }[] = [];
+    const start = started.start.bind(pool);
+    started.start = () => {
+      const w = start();
+      workers.push(w);
+      return w;
+    };
+    await Promise.all([pool.export(job(doc())), pool.export(job(doc()))]); // both have started
+    const d = doc();
+    d.blocks.push({ kind: "image", id: "i", revision: 0, src: "x", widthPx: 10, heightPx: 10, align: "left" } as Document["blocks"][number]);
+    const input = { doc: d, review: { docId: "", baseVersion: 0, suggestions: [], threads: [] }, fonts: undefined, page: 1, width: 100 };
+    let over = false;
+    const picture = pool.picture(input, () => new Promise(() => undefined)).finally(() => (over = true)); // its image never comes
+    const refused = expect(picture).rejects.toMatchObject({ statusCode: 422, message: expect.stringContaining("too long") });
+    for (let i = 0; i < 3; i++) expect(magic(await pool.export(job(doc(), "pdf")))).toBe("%P");
+    expect(over).toBe(false);
+    await refused;
+    expect(workers.map((w) => w.killed).sort()).toEqual([false, true]);
+    expect((await pool.picture({ ...input, doc: doc() }, async () => ({})))!.width).toBe(100);
+  });
+
   it("refuse work when too much is waiting", async () => {
     const pool = make({ queue: 1 });
     const [a, b, c] = [pool.export(job(doc())), pool.export(job(doc())), pool.export(job(doc()))];

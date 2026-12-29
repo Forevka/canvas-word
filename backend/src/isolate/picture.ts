@@ -1,6 +1,11 @@
 // Draws a page of a document as a PNG, for worker.mjs: the engine makes a PDF of that page
 // (exportPage) and PDFium, compiled to WebAssembly, turns it into pixels. So a picture looks like
 // the PDF. Bundled into dist/picture.js.
+//
+// PDFium gets only PDFs that were written here a moment ago, never one from outside: reading PDFs of
+// strangers is what its security holes are about. Keep it so. What does come from outside in them is
+// the images of a document, whose data can be embedded as it is, and parts of the fonts that its host
+// brings. They meet the sandbox of WebAssembly, in a process without the server's secrets.
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { crc32, deflateSync } from "node:zlib";
@@ -21,6 +26,8 @@ export interface Picture {
   png: Uint8Array;
   width: number;
   height: number;
+  /** Nothing is to be seen on the page: every pixel is white. */
+  empty: boolean;
   /** How many pages the document has, if that came to light. */
   pages?: number;
 }
@@ -62,9 +69,9 @@ export async function picture({ doc, review, fonts, page, width }: PictureInput,
   const h = Math.max(1, Math.round(ratio > MAX_RATIO ? width * MAX_RATIO : width * ratio));
   const lib = await (running ??= start(maxWasm));
   try {
-    const png = drawn(lib, made.bytes, w, h);
+    const seen = drawn(lib, made.bytes, w, h);
     if (memoryOf(lib).length > KEEP_WASM) running = undefined;
-    return { png, width: w, height: h, ...(made.pages === undefined ? {} : { pages: made.pages }) };
+    return { ...seen, width: w, height: h, ...(made.pages === undefined ? {} : { pages: made.pages }) };
   } catch (e) {
     running = undefined; // it stopped halfway
     // It stops when it doesn't get the memory it asks for.
@@ -76,7 +83,7 @@ const RGBA = 0x10; // FPDF_REVERSE_BYTE_ORDER: red first
 const FORMAT_BGRX = 3;
 
 /** The first page of `pdf` on white. */
-function drawn(lib: WrappedPdfiumModule, pdf: Uint8Array, width: number, height: number): Uint8Array {
+function drawn(lib: WrappedPdfiumModule, pdf: Uint8Array, width: number, height: number): Pick<Picture, "png" | "empty"> {
   const { pdfium } = lib;
   const file = pdfium.wasmExports.malloc(pdf.length);
   if (!file) throw new Error("no memory for the PDF");
@@ -88,12 +95,14 @@ function drawn(lib: WrappedPdfiumModule, pdf: Uint8Array, width: number, height:
   lib.FPDFBitmap_FillRect(bitmap, 0, 0, width, height, 0xffffffff);
   lib.FPDF_RenderPageBitmap(bitmap, page, 0, 0, width, height, 0, RGBA);
   const at = lib.FPDFBitmap_GetBuffer(bitmap);
-  const png = pngOf(memoryOf(lib).subarray(at, at + width * height * 4), width, height);
+  const pixels = memoryOf(lib).subarray(at, at + width * height * 4);
+  const png = pngOf(pixels, width, height);
+  const empty = pixels.every((v, i) => v === 255 || i % 4 === 3);
   lib.FPDFBitmap_Destroy(bitmap);
   lib.FPDF_ClosePage(page);
   lib.FPDF_CloseDocument(doc);
   pdfium.wasmExports.free(file);
-  return png;
+  return { png, empty };
 }
 
 /** A PNG of pixels with four bytes each, the last of which says nothing. */

@@ -188,13 +188,19 @@ curl -D - -o page.png -H "Authorization: Bearer $TOKEN" "http://localhost:8787/d
 - **Only the beginning of a long document is laid out**, as far as the page takes it, so the first page of 300 is there about as
   soon as that of one. Where the page says "1 of 300", the picture says "1 of …". If the page has a table of
   contents or a reference to another page, all of it is laid out, and the numbers are right. `x-page-count` is there if the
-  number of pages came to light.
+  number of pages came to light, and `x-page-empty: true` if nothing is to be seen on the page: you may want to show
+  something else than a white sheet then.
 - **Pictures are drawn one after another** and share the processes for files (`EXPORT_CONCURRENCY`), so that a page full of them
   doesn't slow down those who write. Load them as they come into view, and stop the requests that nobody needs any more:
   they aren't drawn.
 - **503** comes with `Retry-After`, in seconds: 40 are waiting already, it would take over half a minute, or this one failed and it
-  isn't sure why. **422** means that this version of the document can't be drawn, because it takes over 15 seconds or too much
+  isn't sure why. **422** means that this version of the document can't be drawn, because it took over 15 seconds twice, or takes too much
   memory: leave it until the document changes. **404** has the `code` `no-such-page` if there is a document, but no such page.
+- **The server keeps no pictures.** It remembers in memory which ones it couldn't draw, as a hash of the document's id and
+  revision, for up to 10,000 and until it is restarted. That says nothing about the document, and a new document with the
+  id of a deleted one has other hashes.
+- **Suggestions are left out for everybody**, whatever they may see: what somebody suggests to insert isn't there, and what
+  somebody suggests to delete still is.
 - **Very large images are left out**, as an empty box: more than 53 million pixels, a PNG of more than 20 million, and what goes
   beyond 64 MB on one page.
 

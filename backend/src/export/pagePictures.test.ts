@@ -1,8 +1,9 @@
 // The picture of a page over HTTP: when it is another one, who may see it, and what happens when
 // more are asked for than can be drawn, or one can't be.
-import { mediaIdForBytes, serializeDocument, type Block, type Change, type Document, type Paragraph } from "@cw/shared";
+import { blankDocument, mediaIdForBytes, serializeDocument, type Block, type Change, type Document, type Paragraph, type ReviewLayer } from "@cw/shared";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app";
+import { signDocToken, tokenAuthorizer } from "../auth/docToken";
 import { files, FileRefusedError, JobError, JobRefused, type WorkerPool } from "../isolate/pool";
 import { pngOf } from "../isolate/picture";
 import type { MediaRecord } from "../store/ChangeStore";
@@ -79,7 +80,7 @@ describe("GET /docs/:id/pages/:page/image", () => {
     const drawing = vi.spyOn(files, "picture").mockImplementation(async ({ doc }) => {
       asked.push(doc.blocks[0]!.id);
       if (asked.length === 1) await held;
-      return { png: new Uint8Array(1), width: 1, height: 1 };
+      return { png: new Uint8Array(1), width: 1, height: 1, empty: false };
     });
     const first = fetch(`${base}/docs/${one}/pages/1/image`);
     await vi.waitFor(() => expect(asked).toEqual(["one"]));
@@ -114,8 +115,48 @@ describe("GET /docs/:id/pages/:page/image", () => {
   });
 });
 
+describe("what the picture of a page may show", () => {
+  it("is the same for everybody who may read: no comments, and the text without suggestions", async () => {
+    const KEY = { kid: "k", secret: "s".repeat(32) };
+    const own = new MemoryChangeStore();
+    const other = await createApp(own, { authorize: tokenAuthorizer([KEY]), linkSecret: "l".repeat(32), admin: false });
+    try {
+      const ada = { id: "ada", firstName: "Ada", lastName: "" };
+      const at = (start: number, end: number) => ({ start: { blockId: "a", offset: start }, end: { blockId: "a", offset: end } });
+      const ns = own.scoped("ns");
+      const make = async (text: string, review?: ReviewLayer): Promise<string> =>
+        (await ns.createDocument(serializeDocument({ section, blocks: [para("a", text)] } as Document), review ? { review } : {})).docId;
+      const discussed = await make("Hello new world", {
+        docId: "", baseVersion: 0,
+        suggestions: [{ id: "i", kind: "insert", anchor: at(6, 10), author: ada, createdAt: 1 }, { id: "d", kind: "delete", anchor: at(0, 6), author: ada, createdAt: 1 }],
+        threads: [{ id: "t", status: "open", anchor: at(0, 5), comments: [{ id: "c", author: ada, body: [{ text: "Secret", style }], createdAt: 1 }] }],
+      } as ReviewLayer);
+      const plain = await make("Hello world");
+      const draw = async (doc: string, more: object): Promise<Buffer> => {
+        const token = signDocToken(KEY, { sub: "ada", name: "Ada", ns: "ns", doc, exp: Math.floor(Date.now() / 1000) + 300, ...more });
+        const res = await other.app.inject({ url: `/docs/${doc}/pages/1/image`, headers: { authorization: `Bearer ${token}` } });
+        expect(res.statusCode).toBe(200);
+        return res.rawPayload;
+      };
+      const expected = await draw(plain, { role: "read" });
+      for (const more of [{ role: "write" }, { role: "read" }, { role: "read", history: false, comments: false }]) expect((await draw(discussed, more)).equals(expected), JSON.stringify(more)).toBe(true);
+    } finally {
+      await other.app.close();
+    }
+  });
+
+  it("is a white page for a new document, never a 404", async () => {
+    const { docId } = await store.createDocument(serializeDocument(blankDocument()));
+    const res = await get(`${docId}/pages/1/image`);
+    expect([res.statusCode, res.headers["x-page-empty"], res.headers["x-page-count"]]).toEqual([200, "true", "1"]);
+    const none = await get(`${await create([])}/pages/1/image`);
+    expect([none.statusCode, none.headers["x-page-empty"]]).toEqual([200, "true"]);
+    expect((await get(`${await create([para("a", "x")])}/pages/1/image`)).headers["x-page-empty"]).toBeUndefined();
+  });
+});
+
 describe("the queue for pictures", () => {
-  const picture = { png: new Uint8Array(1), width: 1, height: 1, pages: 1 };
+  const picture = { png: new Uint8Array(1), width: 1, height: 1, empty: false, pages: 1 };
   /** A pool in which each picture waits to be let go, or fails. */
   const make = (answer: () => Promise<typeof picture> = async () => picture) => {
     const asked: string[] = [];

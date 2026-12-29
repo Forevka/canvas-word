@@ -115,10 +115,22 @@ describe("a picture of a page", () => {
     const doc: Document = { section: SECTION, blocks: [para("a", "What is there and what is new"), para("b", "Another")] };
     const author = { id: "a", firstName: "A", lastName: "" };
     const at = { start: { blockId: "a", offset: 13 }, end: { blockId: "a", offset: 29 } };
-    const review = { ...NO_REVIEW, suggestions: [{ id: "s", kind: "insert" as const, anchor: at, author, createdAt: 1 }], threads: [{ id: "t", status: "open" as const, anchor: at, comments: [] }] };
+    const all = { start: { blockId: "b", offset: 0 }, end: { blockId: "b", offset: 7 } };
+    const review = { ...NO_REVIEW, suggestions: [{ id: "s", kind: "insert" as const, anchor: at, author, createdAt: 1 }, { id: "d", kind: "delete" as const, anchor: all, author, createdAt: 1 }], threads: [{ id: "t", status: "open" as const, anchor: all, comments: [] }] };
     await expectAsInPdf(doc, {}, review);
+    // What is suggested to go is there, what is suggested to come isn't, and nothing marks either.
+    const original: Document = { section: SECTION, blocks: [para("a", "What is there"), para("b", "Another")] };
+    const seen = await Promise.all(([[doc, review], [original, NO_REVIEW]] as const).map(([d, r]) => picture({ doc: structuredClone(d), review: r, fonts: undefined, page: 1, width: 480 }, none)));
+    expect(seen[0]!.png).toEqual(seen[1]!.png);
     const [with_, without] = await Promise.all([review, NO_REVIEW].map((r) => picture({ doc: structuredClone(doc), review: r, fonts: undefined, page: 1, width: 480 }, none)));
     expect(difference(pixelsOf(with_!.png).rgb, pixelsOf(without!.png).rgb)).toBeGreaterThan(0.5);
+  });
+
+  it("has a first page for a document without anything in it, and says that nothing is to be seen", async () => {
+    const draw = (blocks: Block[], section: Document["section"] = SECTION) => picture({ doc: { section, blocks }, review: NO_REVIEW, fonts: undefined, page: 1, width: 100 }, none);
+    for (const blocks of [[], [para("a", "")], [para("a", "  "), para("b", "")]]) expect(await draw(blocks)).toMatchObject({ pages: 1, empty: true, width: 100, height: 129 });
+    expect((await draw([para("a", "x")]))!.empty).toBe(false);
+    expect((await draw([para("a", "")], { ...SECTION, header: [para("h", "Letterhead")] }))!.empty).toBe(false);
   });
 
   it("asks for the images of that page only", async () => {
