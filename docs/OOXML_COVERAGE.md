@@ -427,6 +427,7 @@ w:drawing → wp:inline / wp:anchor → a:graphicData @uri=…/wordprocessingSha
 ├─ a:custGeom / a:pathLst / a:path ...... ✅ freeform geometry → geometry.custom (moveTo/lnTo/cubicBezTo/close; normalized 0–1 path); arc/quadBez/extra sub-paths → custom-path-simplified warning (Part 7, #220)
 ├─ wp:extent (@cx/@cy) → widthPx/heightPx ✅
 ├─ a:solidFill / a:noFill (shape fill) .. ✅ hex color / explicit none (absent = default)
+├─ a:gradFill (shape fill) .............. 🔷 drawn in the color between its stops, written back as a gradient
 ├─ a:ln (@w + a:solidFill / a:noFill) ... ✅ solid outline (point width) / explicit none
 │   └─ a:prstDash (@val) ................ ✅ solid/dash/dot/dashDot/lgDash
 ├─ wp14:anchorId / wp14:editId .......... ✅ ShapeBlock.drawingId (preserved verbatim; export de-dups)

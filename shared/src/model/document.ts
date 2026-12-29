@@ -649,9 +649,10 @@ export interface ShapeTextBody {
   anchor?: "t" | "ctr" | "b" | "just" | "dist";
 }
 
-/** Shape fill (a:solidFill / a:noFill). `{ color }` is a solid CSS hex fill;
- *  `{ none }` is an explicit no-fill. Absent = the theme-neutral default fill. */
-export type ShapeFill = { color: string } | { none: true };
+/** Shape fill (a:solidFill / a:gradFill / a:noFill). `{ color }` is a solid CSS hex fill, with
+ *  `gradient` the one in the middle of that a:gradFill, which is written back; `{ none }` is an
+ *  explicit no-fill. Absent = the theme-neutral default fill. */
+export type ShapeFill = { color: string; gradient?: string } | { none: true };
 
 /** Shape outline (a:ln). `{ color, widthPt }` is a solid stroke of `widthPt` points
  *  in CSS hex `color`, optionally dashed (`dash`); `{ none }` is an explicit

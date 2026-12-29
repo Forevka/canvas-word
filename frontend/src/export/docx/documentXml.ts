@@ -47,7 +47,7 @@ import { hasRtlChars, paragraphLevels } from "../../layout/bidi";
 import { MediaManager } from "./mediaPack";
 import { REL, RelManager } from "./relationships";
 import { objectParagraphXml, objectSpacingXml, paraBordersXml, paraCoreXml, runPropsXml, shdClearXml, shdFillXml } from "./styleProps";
-import { CARRIED_OBJECT, carriedXml, embeddedXml, objectXml, type PartWriter } from "./carry";
+import { CARRIED_OBJECT, carriedXml, embeddedXml, gradientXml, objectXml, type PartWriter } from "./carry";
 import { formEdges, formOf, type Form, type FormEdge } from "./formFields";
 import { orderChildren, PPR_ORDER, SECTPR_ORDER, TBLPR_ORDER, TCPR_ORDER } from "./schemaOrder";
 import { getBlockType } from "../../blockRegistry";
@@ -1924,10 +1924,10 @@ function wspXml(
   extCx: number,
   extCy: number,
 ): string {
-  // Fill: solid → a:solidFill; explicit none → a:noFill; absent → omit (default).
+  // Fill: solid → a:solidFill, or the gradient it stands for; explicit none → a:noFill; absent → omit (default).
   let fillXml = "";
   if (shape.fill) {
-    fillXml = "none" in shape.fill ? el("a:noFill") : el("a:solidFill", undefined, el("a:srgbClr", { val: hex(shape.fill.color) }));
+    fillXml = "none" in shape.fill ? el("a:noFill") : (gradientXml(shape.fill.gradient) ?? el("a:solidFill", undefined, el("a:srgbClr", { val: hex(shape.fill.color) })));
   }
   // Outline: a:ln with a width + solidFill + an optional a:prstDash; explicit none →
   // a:noFill inside a:ln; absent → omit (default). w (EMU) rounds the point width.

@@ -6,7 +6,7 @@
 // decides what survives and emits an ImportWarning for every lossy decision.
 
 import type { Carried, SdtProps, ShapeTextBody } from "@cw/shared";
-import type { Document, FieldDef, MathRow, PageNumFmt, ShapePath, ReviewLayer } from "@cw/shared";
+import type { Document, FieldDef, MathRow, PageNumFmt, ShapeFill, ShapePath, ReviewLayer } from "@cw/shared";
 
 export type ImportPhase = "unzip" | "styles" | "parse" | "map";
 
@@ -351,7 +351,7 @@ export type IRInline =
       /** a:xfrm@rot in degrees (OOXML stores 60000ths of a degree). */
       rotationDeg?: number;
       /** spPr's direct a:solidFill (color) / a:noFill (none); absent = default. */
-      fill?: { color: string } | { none: true };
+      fill?: ShapeFill;
       /** a:ln: a solid stroke (color + point width, optional a:prstDash) or an
        *  explicit no-outline. */
       stroke?: { color: string; widthPt: number; dash?: string } | { none: true };
@@ -413,7 +413,7 @@ export interface IRShapeChild {
   widthEmu: number;
   heightEmu: number;
   rotationDeg?: number;
-  fill?: { color: string } | { none: true };
+  fill?: ShapeFill;
   stroke?: { color: string; widthPt: number; dash?: string } | { none: true };
   text?: IRBlock[];
   /** Margins and vertical place of the text box. */

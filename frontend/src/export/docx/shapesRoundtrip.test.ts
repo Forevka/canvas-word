@@ -6,7 +6,7 @@
 // through a model → writeDocx → re-import cycle.
 import { describe, expect, it } from "vitest";
 import type { Document, Paragraph, SectionProps, ShapeBlock, ShapeGroupChild, ShapePath } from "@cw/shared";
-import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, applyOp } from "@cw/shared";
+import { blankDocument, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, applyOp } from "@cw/shared";
 import { runImport } from "../../import/docx/pipeline";
 import { simpleDocx, styledDocx, THEME_XML } from "../../import/docx/fixture";
 import { writeDocx } from "./writeDocx";
@@ -159,6 +159,18 @@ describe("drawing shapes — DrawingML wps:wsp round-trip", () => {
       expect([s.fill, s.stroke]).toEqual([{ color: "#ed7d31" }, { color: "#4472c4", widthPt: 1 }]);
       const own = drawn('<a:noFill/><a:ln w="38100"><a:prstDash val="dash"/></a:ln>', styleOf(ref("ln", 2, accent), ref("fill", 1, accent)));
       expect([own.fill, own.stroke]).toEqual([{ none: true }, { color: "#4472c4", widthPt: 3, dash: "dash" }]);
+    });
+
+    it("is one of a gradient, which is there again in the file", () => {
+      const stop = (at: number, color: string): string => `<a:gs pos="${at}">${color}</a:gs>`;
+      const gradient = `<a:gradFill rotWithShape="1"><a:gsLst>${stop(0, '<a:schemeClr val="accent1"><a:alpha val="50000"/></a:schemeClr>')}${stop(100000, '<a:prstClr val="white"/>')}</a:gsLst><a:lin ang="5400000" scaled="0"/></a:gradFill>`;
+      const s = drawn(gradient);
+      expect(s.fill).toMatchObject({ color: "#a2b9e2" });
+      const written = (shape: ShapeBlock): string => strFromU8(unzipSync(writeDocx({ ...blankDocument(), blocks: [shape] }).bytes)["word/document.xml"]!);
+      expect(written(s)).toContain(`<a:gradFill rotWithShape="1"><a:gsLst>${stop(0, '<a:srgbClr val="4472c4"><a:alpha val="50000"/></a:srgbClr>')}${stop(100000, '<a:srgbClr val="ffffff"/>')}</a:gsLst><a:lin ang="5400000" scaled="0"/></a:gradFill>`);
+      // Another color here is instead of it, and a gradient that isn't one isn't written.
+      expect(written({ ...s, fill: { color: "#ff0000" } })).not.toContain("a:gradFill");
+      expect(written({ ...s, fill: { color: "#ff0000", gradient: "<a:gradFill><a:gsLst></a:gradFill><w:p/>" } })).toMatch(/<a:solidFill><a:srgbClr val="ff0000"\/>/i);
     });
 
     it("is none where the style has number 0", () => {
