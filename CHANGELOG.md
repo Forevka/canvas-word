@@ -5,6 +5,43 @@ All notable changes to **`@forevka/wordcanvas`** are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.16.0] — 2026-12-29
+
+A version history that people can read, and a clear message when tracked changes of a Word file couldn't be kept. It goes with
+`@forevka/wordcanvas-server` 0.4.0: update the server first, or both together.
+
+### Added
+
+- **The version history shows by day what people did in one go**: who, from when to when, and about how much. It also says what was restored
+  or replaced by a Word file. It used to have a line for every single edit; those are still there, behind an arrow. Opening a line shows the
+  document as it was, with the changes of that time marked. From there you can compare it with the document of today, name it or restore it.
+  With an older server the lines have no amounts, and an older version can't be named. Deletions that were only suggested, and suggestions
+  that somebody accepted or rejected, aren't in the history yet.
+- **Opening a Word file says which tracked changes couldn't be kept**, how many and where. Hosts get it as `changes-accepted` in the import's
+  `warnings`, with `count` and `places`, and with the new event `imported` ([IMPORT.md](docs/IMPORT.md)).
+- **Suggestions in tables within tables** can be accepted and rejected.
+- `showComment(threadId, { caret: true })` also puts the caret at the comment.
+
+### Changed
+
+- Restoring a version asks first, and says who else has the document open.
+- Readers and commenters are no longer offered the order of pages, styles and the editing of bookmarks, which did nothing for them.
+- Rounded corners, arrows and slanted shapes are drawn with the proportions of Word, so some documents look slightly different.
+
+### Fixed
+
+- **A comment that somebody answers while it is being resolved stays open.** Somebody whose page still has an older editor can go on hiding
+  such an answer until they load the page again.
+- You are always told when others take away what you had typed but hadn't saved yet, also in paragraphs you had joined.
+- With a selection, a right-click on a picture in it keeps the selection, so that it can be copied.
+- **Tracked changes in Word files:** "Accept all" no longer keeps deleted text in tables within tables. Changes that can't be read no longer
+  leave empty or divided paragraphs, deleted parts of an equation no longer come back as text, and tracked formatting in added rows stays.
+- Word files without styles keep their default font and spacing, and stay without styles when they are saved.
+- Word opens saved files in which a bookmark of the author has a name like one of ours.
+- A shape's gradient stays in the file. On screen and in a PDF it is one color.
+- A picture alone in a table cell of a Word file keeps its size. It was enlarged and cut off.
+- Upright brackets, small signs and squared units use the font for East Asian text, which now also loads with two editors on a page.
+
 ## [0.15.0] — 2026-12-29
 
 What you type isn't lost any more when somebody deletes the place you are typing at, footnotes and comments come along when you paste
