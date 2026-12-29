@@ -447,7 +447,7 @@ it("a picture has no empty line above it at the start of a paragraph, also of th
   const excerpt = { ...copied.copy(at("a", 0), at("b", 1)) };
   excerpt.doc = { ...excerpt.doc, blocks: excerpt.doc.blocks.filter((b) => b.kind === "image") };
   const into = (style: Partial<Paragraph["style"]>): string[] =>
-    new Bench([para("p", "text", style)]).run(at("p", 0), at("p", 0), insertExcerpt(excerpt, {})).doc.blocks.map((b) => (b.kind === "paragraph" ? textOfRuns(b.runs) : b.kind));
+    new Bench([para("p", "text", style)]).run(at("p", 0), at("p", 0), insertExcerpt(excerpt, { review: emptyReview("d") })).doc.blocks.map((b) => (b.kind === "paragraph" ? textOfRuns(b.runs) : b.kind));
   expect(into({})).toEqual(["image", "text"]);
   expect(into({ pageBreakBefore: true })).toEqual(["", "image", "text"]);
 });
