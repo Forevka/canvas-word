@@ -42,6 +42,7 @@ export function runImport(bytes: Uint8Array, onProgress?: Progress, opts: Review
     return reviewed(bytes, onProgress, opts);
   } catch (e) {
     if (e instanceof ImportError) throw e; // the file itself is damaged or too large
+    console.error("The tracked changes of this file can't be read, so it opens with them accepted.", e); // a fault of ours
     return unreviewed(bytes, onProgress, opts);
   }
 }
