@@ -4,7 +4,7 @@ import type { ImportWarning } from "../../import/docx/types";
 /** What they were in or about, as people read it. Their order is that of the message. */
 const PLACES = {
   "table-in-table": "in tables within tables",
-  "text-box": "in text boxes within tables or groups",
+  "text-box": "in text boxes",
   "earlier-header": "in headers or footers of earlier sections",
   "paragraph-break": "of paragraph breaks",
   "page-break": "of page breaks",
