@@ -94,6 +94,10 @@ const hasCjk = (text: string): boolean => {
   return false;
 };
 
+/** Whether the CJK fallback draws it. More than pretext takes for CJK, which is about where lines
+ *  may end: also upright brackets, small signs, squared units and the like (as in cjkMore.ts). */
+const isDrawnAsCjk = (ch: string): boolean => isCJK(ch) || /[\u2e80-\u33ff\ufe30-\ufe6f]/.test(ch);
+
 /** True when the code point is in any Arabic Unicode block.
  *  Covers Basic Arabic (0600–06FF), Arabic Supplement (0750–077F),
  *  Arabic Extended-B (0870–089F), Arabic Extended-A (08A0–08FF),
@@ -138,7 +142,7 @@ type ScriptTag = "arabic" | "hebrew" | "cjk" | "other";
 function scriptOf(ch: string, cjkFam: string | null, arabicFam: string | null, hebrewFam: string | null): ScriptTag {
   if (arabicFam && isArabic(ch)) return "arabic";
   if (hebrewFam && isHebrew(ch)) return "hebrew";
-  if (cjkFam && isCJK(ch)) return "cjk";
+  if (cjkFam && isDrawnAsCjk(ch)) return "cjk";
   return "other";
 }
 
@@ -164,7 +168,7 @@ export function scriptSplitRuns(runs: DisplayRun[]): DisplayRun[] {
   for (const run of runs) {
     const runFamily = firstFamilyToken(run.style.fontFamily);
     if (cjkFam === CJK_FONT_FAMILY) cjkText.seen?.(run.text);
-    const needsCjk = cjkFam && runFamily !== cjkFam && hasCjk(run.text);
+    const needsCjk = cjkFam && runFamily !== cjkFam && isDrawnAsCjk(run.text);
     const needsArabic = arabicFam && runFamily !== arabicFam && hasArabic(run.text);
     const needsHebrew = hebrewFam && runFamily !== hebrewFam && hasHebrew(run.text);
     if (run.text.length === 0 || (!needsCjk && !needsArabic && !needsHebrew)) {
