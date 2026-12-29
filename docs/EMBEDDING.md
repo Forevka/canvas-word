@@ -109,6 +109,8 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
   [`fonts/LICENSES.md`](../frontend/src/export/shared/fonts/LICENSES.md) before
   redistributing them.
 
+- **Focus.** The editor doesn't take it when it or a document opens, since the user may be typing elsewhere on your page.
+  To let them write at once, call `focus()` after `whenReady()`, `openDocx()` or `setDocument()`.
 - **Keyboard.** With the focus in the document, the editor uses the shortcuts that Ctrl+/ lists, some of which are
   the browser's (Ctrl+K, Ctrl+R, Ctrl+P). Bind one in `commands` to have it for yourself. Alt+F10 goes from the document to the toolbar, Escape goes back. Tab
   belongs to the text: it puts in a tab, indents at the start of a paragraph and goes from cell to cell. Escape and
