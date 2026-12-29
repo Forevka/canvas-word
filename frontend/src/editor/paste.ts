@@ -46,7 +46,7 @@ import {
 } from "@cw/shared";
 import { struckIn, unstruck } from "../review/struck";
 import { DEFAULT_CELL_MARGIN } from "../import/docx/tableWidth";
-import { formulaRun, readable, type Pasted, type PastedBlock, type PastedEquation, type PastedImage, type PastedLevel, type PastedTable, type PastedText } from "../input/pasteHtml";
+import { formulaRun, readable, type Pasted, type PastedBlock, type PastedEquation, type PastedImage, type PastedLevel, type PastedRun, type PastedTable, type PastedText } from "../input/pasteHtml";
 import { addSourceOps, citationDef } from "./citations";
 import { headingStyle, withSelectionDeleted } from "./commands";
 import type { Command, EditorState } from "./state";
@@ -164,18 +164,72 @@ function withOwnFields(pasted: Pasted, { doc, shared }: EditorState, citations =
     if (spec.type === "PAGE" || spec.type === "NUMPAGES") tokens.set(id, pageToken(spec));
     ops.push({ type: "setField", id, def });
   }
-  const own = <B extends PastedBlock>(b: B): B => {
-    if (b.kind === "table") return { ...b, rows: b.rows.map((r) => r.map((cell) => ({ ...cell, blocks: cell.blocks.map(own) }))) };
-    if (b.kind !== "text") return b;
-    const runs = b.runs.map(({ text, style: { fieldId, ...style } }) => {
-      const id = fieldId !== undefined ? ids.get(fieldId) : undefined;
-      const token = id !== undefined ? tokens.get(id) : undefined; // the number was that of the page it came from
-      return { text: token ?? text, style: id !== undefined ? { ...style, fieldId: id } : style };
-    });
-    return { ...b, runs };
+  const own = ({ text, style: { fieldId, ...style } }: PastedRun): PastedRun => {
+    const id = fieldId !== undefined ? ids.get(fieldId) : undefined;
+    const token = id !== undefined ? tokens.get(id) : undefined; // the number was that of the page it came from
+    return { text: token ?? text, style: id !== undefined ? { ...style, fieldId: id } : style };
   };
-  return { pasted: { ...pasted, blocks: pasted.blocks.map(own) }, ops };
+  return { pasted: withRuns(pasted, own), ops };
 }
+
+/** With `change` made to each piece of text, also in notes. */
+function withRuns(pasted: Pasted, change: (r: PastedRun) => PastedRun): Pasted {
+  const changed = <B extends PastedBlock>(b: B): B => {
+    if (b.kind === "table") return { ...b, rows: b.rows.map((r) => r.map((cell) => ({ ...cell, blocks: cell.blocks.map(changed) }))) };
+    return b.kind === "text" ? { ...b, runs: b.runs.map(change) } : b;
+  };
+  const { notes } = pasted;
+  return {
+    ...pasted,
+    blocks: pasted.blocks.map(changed),
+    ...(notes ? { notes: Object.fromEntries(Object.entries(notes).map(([key, n]) => [key, { ...n, blocks: n.blocks.map(changed) }])) } : {}),
+  };
+}
+
+/** The notes under ids of their own. Only the text and its tables have notes: elsewhere they are
+ *  text at the end, under a line, and what refers to them is a number. */
+function withOwnNotes(pasted: Pasted, { doc, selection }: EditorState): Pasted {
+  const { notes, ...rest } = pasted;
+  if (!notes) return pasted;
+  const loc = selection && locateParagraph(doc, selection.focus.blockId);
+  const refOf = ({ footnoteRef, endnoteRef }: PastedRun["style"]): string | undefined => footnoteRef ?? endnoteRef;
+  if (loc?.kind === "top" || (loc?.kind === "cell" && loc.where === "body")) {
+    const ids = new Map(Object.entries(notes).map(([key, { kind }]) => [key, `${kind === "footnote" ? "fn" : "en"}_${freshId()}`]));
+    const own = withRuns(pasted, (r) => {
+      const id = ids.get(refOf(r.style) ?? "");
+      return id === undefined ? r : { ...r, style: { ...r.style, [r.style.footnoteRef ? "footnoteRef" : "endnoteRef"]: id } };
+    });
+    return { ...own, notes: Object.fromEntries(Object.entries(own.notes!).map(([key, n]) => [ids.get(key)!, n])) };
+  }
+  const marks = new Map<string, string>();
+  const plain = withRuns(rest, (r) => {
+    const { footnoteRef: _f, endnoteRef: _e, noteMark: own, ...style } = r.style;
+    const key = refOf(r.style);
+    if (key === undefined) return r;
+    const text = own ? r.text : `[${r.text}]`;
+    marks.set(key, own ? "" : `${text} `); // a mark of its own is in the text of the note
+    return { text, style };
+  });
+  const atEnd = Object.entries(notes).flatMap(([key, { blocks }]) => {
+    const [first = { kind: "text", runs: [], para: {} } satisfies PastedText, ...more] = blocks;
+    return [{ ...first, runs: [{ text: marks.get(key) ?? "", style: {} }, ...first.runs] }, ...more];
+  });
+  const line: PastedText = { kind: "text", runs: [{ text: "", style: {} }], para: { borders: { bottom: { color: "#808080", widthPx: 1 } } } };
+  return { ...plain, blocks: [...plain.blocks, line, ...atEnd], inline: false };
+}
+
+/** Ops that make the notes, before the text that refers to them. */
+const noteOps = (pasted: Pasted, doc: Document, listOf?: (b: PastedText) => Pick<ParaStyle, "list">): Op[] => {
+  const { char } = resolveStyle(doc.stylesheet ?? defaultStylesheet(), (doc.stylesheet ?? defaultStylesheet()).defaultStyleId);
+  return Object.entries(pasted.notes ?? {}).map(([noteId, { kind, blocks }]) => {
+    const paras = (blocks.length > 0 ? blocks : [{ kind: "text", runs: [{ text: "", style: {} }], para: {} } satisfies PastedText]).map((b): Paragraph => ({
+      kind: "paragraph", id: freshId(), revision: 0,
+      runs: runsOf(b, { ...DEFAULT_CHAR_STYLE, ...char, fontSizePx: 12 }),
+      style: { align: "left", lineHeight: 1.4, spaceBeforePx: 0, spaceAfterPx: 2, indentFirstLinePx: 0, indentLeftPx: 0, ...b.para, ...listOf?.(b) },
+    }));
+    return { type: kind === "footnote" ? "setFootnote" : "setEndnote", noteId, paras };
+  });
+};
 
 /** Where a pasted paragraph went. */
 interface Placed {
@@ -214,10 +268,10 @@ export interface PasteOptions {
 
 export function insertPasted(source: Pasted, options: PasteOptions = {}): Command {
   return (state) => {
-    const { pasted, ops: fieldOps } = withOwnFields({ ...source, blocks: source.blocks.flatMap((b) => (b.kind === "table" && isSparse(b) ? asLines(b) : [b])) }, state, options.citations);
+    const { pasted, ops: fieldOps } = withOwnFields(withOwnNotes({ ...source, blocks: source.blocks.flatMap((b) => (b.kind === "table" && isSparse(b) ? asLines(b) : [b])) }, state), state, options.citations);
     const only = pasted.blocks.length === 1 ? pasted.blocks[0]! : null;
     if (only?.kind === "table") {
-      const filled = fillCells(state, only, fieldOps);
+      const filled = fillCells(state, only, [...fieldOps, ...noteOps(pasted, state.doc)]);
       if (filled) return filled;
     }
     const base = withSelectionDeleted(state);
@@ -244,6 +298,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
     if (pasted.inline && only?.kind === "text") {
       const runs = runsOf(only, hereStyle).filter((r) => r.text !== "");
       if (runs.length === 0) return null;
+      noteOps(pasted, doc).forEach(add);
       add({ type: "insertRuns", at, runs });
       placed.push({ from: only, at });
       return finish(at.blockId, at.offset + textOfRuns(runs).length);
@@ -385,6 +440,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
     const made = blocks.map((b): Block | null => (b.kind === "text" ? paragraph(b) : b.kind === "table" ? table(b) : b.kind === "image" ? pictureHere(b, width) : b.kind === "equation" ? equation(b) : bibliography(b.all)));
     if (sheet !== known) add({ type: "setStylesheet", stylesheet: sheet });
     for (const def of lists) if (!doc.lists?.[def.id]) add({ type: "setListDefinition", listId: def.id, def });
+    noteOps(pasted, doc, (b) => (b.list ? { list: { listId: lists[b.list.list]!.id, level: b.list.level } } : {})).forEach(add);
 
     const emptyHead = at.offset === 0;
     const emptyTail = at.offset === textOfRuns(here.runs).length;

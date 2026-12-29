@@ -94,6 +94,11 @@ export interface PastedLevel {
   start?: number;
 }
 
+export interface PastedNote {
+  kind: "footnote" | "endnote";
+  blocks: PastedText[];
+}
+
 export interface Pasted {
   blocks: PastedBlock[];
   lists: PastedLevel[][];
@@ -101,6 +106,8 @@ export interface Pasted {
   fields?: Record<string, string>;
   /** What the citations among them refer to. */
   sources?: Source[];
+  /** The notes that runs refer to, by their `footnoteRef` or `endnoteRef`. */
+  notes?: Record<string, PastedNote>;
   /** A piece of a line, which goes into the paragraph at the caret. */
   inline: boolean;
   /** Pictures that the clipboard only gives an address of. */
@@ -442,6 +449,46 @@ export const hasMath = (html: string): boolean => /<(?:\w+:)?math\b|\[if gte msE
 /** A formula in a line, which stands for one character. */
 export const formulaRun = (equation: MathEquation, style: Partial<CharStyle> = {}): PastedRun => ({ text: "\uFFFC", style: { ...style, equation: { ...equation, display: false } } });
 
+/** Where a link leads that is the number of a note in the text, and the one at the note itself: as Word and
+ *  this editor write them, and LibreOffice. */
+const TO_NOTE = /^#(?:_(ftn|edn)(\d+)|sd(foot|end)note(\d+)sym)$/;
+const TO_TEXT = /^#(?:_(?:ftn|edn)ref\d+|sd(?:foot|end)note\d+anc)$/;
+const NOTE_ID = /^(?:(ftn|edn)(\d+)|sd(foot|end)note(\d+))$/;
+const noteKey = (m: RegExpExecArray | null): string | null => m && `${(m[1] ?? m[3]!).startsWith("f") ? "f" : "e"}${m[2] ?? m[4]}`;
+const attribute = (node: HtmlNode, name: string): string => node.getAttribute?.(name)?.trim() ?? "";
+
+/** The elements that hold the text of a note which the text refers to, by its key. */
+function findNotes(root: HtmlNode): Map<string, HtmlNode> {
+  const found = new Map<string, HtmlNode>();
+  const referred = new Set<string>();
+  const visit = (node: HtmlNode): void => {
+    for (const child of Array.from(node.childNodes)) {
+      if (child.nodeType !== 1) continue;
+      const key = noteKey(NOTE_ID.exec(attribute(child, "id")));
+      if (key !== null && child.nodeName.toUpperCase() === "DIV") {
+        // A note holds text only. One with a picture stays at the end, with it.
+        if (!hasPicture(child) && !found.has(key)) found.set(key, child);
+        continue;
+      }
+      const to = child.nodeName.toUpperCase() === "A" ? noteKey(TO_NOTE.exec(attribute(child, "href"))) : null;
+      if (to !== null) referred.add(to);
+      visit(child);
+    }
+  };
+  visit(root);
+  for (const key of found.keys()) if (!referred.has(key)) found.delete(key);
+  return found;
+}
+
+/** Whether all the notes in this list are among `notes`. */
+const holdsOnly = (list: HtmlNode, notes: ReadonlyMap<string, HtmlNode>): boolean =>
+  Array.from(list.childNodes).every((n) => (n.nodeType === 3 ? !n.textContent?.trim() : n.nodeType !== 1 || /^[HB]R$/i.test(n.nodeName) || notes.has(noteKey(NOTE_ID.exec(attribute(n, "id"))) ?? "")));
+
+/** What a place that only holds text has of these. */
+const linesIn = (blocks: PastedBlock[]): PastedText[] =>
+  blocks.flatMap((b): PastedText[] =>
+    b.kind === "text" ? [b] : b.kind === "table" ? b.rows.flatMap((r) => r.flatMap((c) => linesIn(c.blocks))) : b.kind === "equation" ? [{ kind: "text", runs: [formulaRun(b.equation)], para: b.align ? { align: b.align } : {} }] : []);
+
 const isBlank = (runs: PastedRun[]): boolean => runs.every((r) => /^[ \u00a0\v]*$/.test(r.text));
 
 class Reader {
@@ -465,13 +512,51 @@ class Reader {
 
   constructor(private readonly sheet: Sheet, private readonly office: boolean, private readonly math: MathReader | null) {}
 
+  /** Those of `findNotes`, and what was read of them. */
+  private noteAt = new Map<string, HtmlNode>();
+  private readonly notes: Record<string, PastedNote> = {};
+  private inNote = false;
+
   read(root: HtmlNode): Pasted {
+    this.noteAt = findNotes(root);
     this.children(root, {}, false);
     this.end();
+    // What refers to these was left out, so they are text like the rest.
+    const left = [...this.noteAt].filter(([key]) => !this.notes[key]);
+    this.noteAt = new Map();
+    for (const [, node] of left) this.node(node, {}, false);
+    this.end();
+    for (const note of Object.values(this.notes)) note.blocks = readable(note.blocks);
     const only = this.out.length === 1 ? this.out[0]! : null;
     const inline = only?.kind === "text" && !only.named && !only.list && !only.para.borders;
-    return { blocks: readable(this.out), lists: this.lists, ...(Object.keys(this.fields).length > 0 ? { fields: this.fields } : {}), ...(this.sources.length > 0 ? { sources: this.sources } : {}), inline, missingImages: this.missingImages };
+    return { blocks: readable(this.out), lists: this.lists, ...(Object.keys(this.fields).length > 0 ? { fields: this.fields } : {}), ...(this.sources.length > 0 ? { sources: this.sources } : {}), ...(Object.keys(this.notes).length > 0 ? { notes: this.notes } : {}), inline, missingImages: this.missingImages };
   }
+
+  /** The number of a note, in the text. */
+  private noteRef(node: HtmlNode, key: string, style: Partial<CharStyle>): void {
+    const text = (node.textContent ?? "").replace(/\s+/g, "");
+    const number = /^\W*(\d+|[ivxlcdm]+)\W*$/i.exec(text)?.[1];
+    const kind = key.startsWith("f") ? "footnote" : "endnote";
+    const { link: _, ...rest } = style;
+    this.push(number ?? (text || "1"), { ...rest, verticalAlign: "super", [`${kind}Ref`]: key, ...(text && !number ? { noteMark: true } : {}) });
+    if (!this.notes[key]) this.notes[key] = { kind, blocks: this.noteText(this.noteAt.get(key)!, !!text && !number) };
+  }
+
+  /** The text of a note, without its number. */
+  private noteText(node: HtmlNode, ownMark: boolean): PastedText[] {
+    const outside = { out: this.out, runs: this.runs, afterBlank: this.afterBlank, next: this.next, open: this.open, lastList: this.lastList, breakBefore: this.breakBefore, around: this.around };
+    Object.assign(this, { out: [], runs: [], afterBlank: false, next: { para: {} }, open: null, lastList: null, breakBefore: false, around: "" });
+    this.inNote = true;
+    this.numberFollows = !ownMark;
+    this.children(node, {}, false);
+    this.end();
+    this.inNote = this.numberFollows = false;
+    const blocks = linesIn(this.out);
+    Object.assign(this, outside);
+    return blocks;
+  }
+  /** Whether the number of the note that is read is still to come. */
+  private numberFollows = false;
 
   private css(el: HtmlNode): Css {
     const tag = el.nodeName.toLowerCase();
@@ -556,6 +641,19 @@ class Reader {
     const css = this.css(node);
     if (SKIPPED.has(tag) || css.get("display") === "none" || css.get("mso-hide") === "all") return;
     if (css.get("mso-list")?.toLowerCase() === "ignore" || css.get("mso-element") === "comment-list" || /MsoCommentReference/.test(attr("class"))) return;
+    if (!this.inNote && tag === "DIV") {
+      if (this.noteAt.has(noteKey(NOTE_ID.exec(attr("id"))) ?? "")) return;
+      // The line above the notes, if none of them stays here.
+      if (/^(footnote|endnote)-list$/.test(css.get("mso-element") ?? "") && this.noteAt.size > 0 && holdsOnly(node, this.noteAt)) return;
+    }
+    if (tag === "A" && !this.inNote) {
+      const key = noteKey(TO_NOTE.exec(attr("href").trim()));
+      if (key !== null && this.noteAt.has(key)) return this.noteRef(node, key, charOf(tag, css, style, null));
+    }
+    if (tag === "A" && this.numberFollows && TO_TEXT.test(attr("href").trim())) {
+      this.numberFollows = false;
+      return;
+    }
     if (/page/.test(css.get("break-before") ?? "") || css.get("page-break-before") === "always") this.breakBefore = true;
 
     if (tag === "BR") {
@@ -846,7 +944,7 @@ const [MAX_SPAN, MAX_ROWS] = [1000, 65534];
 const spanOf = (value: string | null | undefined, max = MAX_SPAN): number => Math.min(max, Math.max(1, Math.floor(Number(value)) || 1));
 
 function headingStyle(style: Partial<CharStyle>): Partial<CharStyle> {
-  const { italic, underline, strikethrough, verticalAlign, link, fieldId, equation } = style;
+  const { italic, underline, strikethrough, verticalAlign, link, fieldId, equation, footnoteRef, endnoteRef, noteMark } = style;
   return {
     ...(italic ? { italic } : {}),
     ...(underline ? { underline } : {}),
@@ -855,6 +953,9 @@ function headingStyle(style: Partial<CharStyle>): Partial<CharStyle> {
     ...(link ? { link } : {}),
     ...(fieldId ? { fieldId } : {}),
     ...(equation ? { equation } : {}),
+    ...(footnoteRef ? { footnoteRef } : {}),
+    ...(endnoteRef ? { endnoteRef } : {}),
+    ...(noteMark ? { noteMark } : {}),
   };
 }
 

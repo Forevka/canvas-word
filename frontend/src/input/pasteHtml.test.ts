@@ -428,3 +428,53 @@ describe("our own", () => {
     expect(at(p, 1).targets).toBeUndefined();
   });
 });
+
+describe("notes", () => {
+  /** As Word puts them on the clipboard; `mark` is what stands for the note. */
+  const ref = (kind: "ftn" | "edn", n: number, mark = `[${n}]`): string =>
+    `<a style="mso-${kind === "ftn" ? "footnote" : "endnote"}-id:${kind}${n}" href="#_${kind}${n}" name="_${kind}ref${n}" title=""><span class="MsoFootnoteReference"><span style="mso-special-character:footnote"><![if !supportFootnotes]><span class="MsoFootnoteReference"><span style="font-size:11.0pt">${mark}</span></span><![endif]></span></span></a>`;
+  const list = (kind: "footnote" | "endnote", ...notes: string[]): string =>
+    `<div style="mso-element:${kind}-list"><![if !supportFootnotes]><br clear="all"><hr align="left" size="1" width="33%"><![endif]>${notes.join("")}</div>`;
+  const note = (kind: "ftn" | "edn", n: number, body: string, mark = `[${n}]`): string =>
+    `<div style="mso-element:${kind === "ftn" ? "footnote" : "endnote"}" id="${kind}${n}"><p class="MsoFootnoteText"><a style="mso-footnote-id:${kind}${n}" href="#_${kind}ref${n}" name="_${kind}${n}" title=""><span class="MsoFootnoteReference">${mark}</span></a> ${body}</p></div>`;
+  const said = (p: Pasted): Record<string, string[]> => Object.fromEntries(Object.entries(p.notes ?? {}).map(([key, n]) => [`${n.kind} ${key}`, texts({ ...p, blocks: n.blocks })]));
+  const refs = (p: Pasted): unknown[] => p.blocks.flatMap((b) => (b.kind === "text" ? b.runs.flatMap((r) => (r.style.footnoteRef || r.style.endnoteRef ? [[r.text, r.style.footnoteRef ?? r.style.endnoteRef]] : [])) : []));
+
+  it("of Word are notes, and not text at the end", () => {
+    const p = read(`<p class="MsoNormal">One${ref("ftn", 1)} two${ref("edn", 1, "[i]")}.</p>${list("footnote", note("ftn", 1, "See <i>there</i>."))}${list("endnote", note("edn", 1, "At the end.", "[i]"))}`);
+    expect(texts(p)).toEqual(["One1 twoi."]);
+    expect(refs(p)).toEqual([["1", "f1"], ["i", "e1"]]);
+    expect(said(p)).toEqual({ "footnote f1": ["See there."], "endnote e1": ["At the end."] });
+    expect(p.inline).toBe(true);
+    expect(at(p, 0).runs[1]!.style).toMatchObject({ verticalAlign: "super" });
+    expect(at(p, 0).runs[1]!.style.link).toBeUndefined();
+  });
+
+  it("of LibreOffice as well, and one with a mark of its own keeps that", () => {
+    const p = read(`<p>One<a class="sdfootnoteanc" name="sdfootnote1anc" href="#sdfootnote1sym"><sup>1</sup></a> two</p><div id="sdfootnote1"><p class="sdfootnote"><a class="sdfootnotesym" name="sdfootnote1sym" href="#sdfootnote1anc">1</a>A note</p></div>`);
+    expect([texts(p), said(p)]).toEqual([["One1 two"], { "footnote f1": ["A note"] }]);
+    const own = read(`<p>One${ref("ftn", 1, "*")}</p>${list("footnote", note("ftn", 1, "A note", "*"))}`);
+    expect(at(own, 0).runs[1]).toMatchObject({ text: "*", style: { footnoteRef: "f1", noteMark: true } });
+    expect(said(own)).toEqual({ "footnote f1": ["* A note"] });
+  });
+
+  it("in a heading and a table, and the same one twice", () => {
+    const p = read(`<h1>Top${ref("ftn", 1)}</h1><table><tr><td>a${ref("ftn", 2)}</td><td>b${ref("ftn", 1)}</td></tr></table>${list("footnote", note("ftn", 1, "First"), note("ftn", 2, "Second"))}`);
+    expect(refs(p)).toEqual([["1", "f1"]]);
+    const cells = (p.blocks[1] as PastedTable).rows[0]!.map((c) => (c.blocks[0] as PastedText).runs[1]!.style.footnoteRef);
+    expect(cells).toEqual(["f2", "f1"]);
+    expect(said(p)).toEqual({ "footnote f1": ["First"], "footnote f2": ["Second"] });
+  });
+
+  it("lose nothing: those without a number in the text, without a text, or with a picture stay as they come", () => {
+    expect(texts(read(`<p>One</p>${list("footnote", note("ftn", 1, "Alone"))}`)).join("|")).toContain("[1] Alone");
+    expect(texts(read(`<p>One${ref("ftn", 1)}</p>`))).toEqual(["One[1]"]);
+    const picture = read(`<p>One${ref("ftn", 1)}</p>${list("footnote", note("ftn", 1, 'See <img src="data:image/png;base64,AAAA" width="20" height="20">'))}`);
+    expect(picture.notes).toBeUndefined();
+    expect(picture.blocks.some((b) => b.kind === "image")).toBe(true);
+    const unseen = read(`<p>One</p><p style="display:none">x${ref("ftn", 1)}</p>${list("footnote", note("ftn", 1, "Hidden number"))}`);
+    expect(texts(unseen).join("|")).toContain("Hidden number");
+    const around = read(`<div id="ftn1"><p>All of it${ref("ftn", 1)}</p></div>`);
+    expect(texts(around).join("|")).toContain("All of it");
+  });
+});

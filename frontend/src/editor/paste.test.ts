@@ -253,3 +253,40 @@ describe("in the paragraph that ends a section", () => {
     expect(breaks(s)).toEqual([undefined, undefined]);
   });
 });
+
+describe("notes that are pasted", () => {
+  const html = '<p>One<a href="#_ftn1" name="_ftnref1">[1]</a> two<a href="#_edn1" name="_ednref1">[i]</a></p><p>End</p><div style="mso-element:footnote-list"><hr><div style="mso-element:footnote" id="ftn1"><p><a href="#_ftnref1" name="_ftn1">[1]</a> A <b>note</b></p><p>Its second line</p></div></div><div style="mso-element:endnote-list"><hr><div style="mso-element:endnote" id="edn1"><p><a href="#_ednref1" name="_edn1">[i]</a> At the end</p></div></div>';
+  const read = (from = html): Pasted => readPasted(dom(from), from)!;
+  const noted = (doc: Document): unknown => [doc.footnotes, doc.endnotes].map((all) => Object.values(all ?? {}).map((paras) => paras.map(text)));
+
+  it("are notes of the document, with ids of their own each time", () => {
+    const once = run(start("ab", 1), insertPasted(read()));
+    expect(outline(once.doc)).toEqual(["aOne1 twoi", "Endb"]);
+    expect(noted(once.doc)).toEqual([[["A note", "Its second line"]], [["At the end"]]]);
+    const twice = run(once, insertPasted(read()));
+    expect(noted(twice.doc)).toEqual([[["A note", "Its second line"], ["A note", "Its second line"]], [["At the end"], ["At the end"]]]);
+    const refs = paragraphsOf(twice.doc).flatMap((p) => p.runs.flatMap((r) => r.style.footnoteRef ?? []));
+    expect(new Set(refs)).toEqual(new Set(Object.keys(twice.doc.footnotes!)));
+    expect(refs).toHaveLength(2);
+  });
+
+  it("also in a table and in the cells of one", () => {
+    const grid = '<table><tr><td>x<a href="#_ftn1">[1]</a></td><td>y</td></tr></table><div id="ftn1"><p><a href="#_ftnref1">[1]</a> Of a cell</p></div>';
+    const s = run(start(""), insertPasted(read(grid)));
+    expect(noted(s.doc)).toEqual([[["Of a cell"]], []]);
+    const first = (s.doc.blocks.find((b) => b.kind === "table") as TableBlock).rows[0]!.cells[0]!.blocks[0] as Paragraph;
+    const again = run({ ...s, selection: caret(first.id, 0) }, insertPasted(read(grid)));
+    expect(Object.values(again.doc.footnotes!)).toHaveLength(2);
+    expect(((again.doc.blocks.find((b) => b.kind === "table") as TableBlock).rows[0]!.cells[0]!.blocks[0] as Paragraph).runs.some((r) => r.style.footnoteRef)).toBe(true);
+  });
+
+  it("are text at the end where there can be none", () => {
+    const s = start("");
+    const p = para(s, 0);
+    const doc: Document = { ...s.doc, section: { ...s.doc.section, header: [{ ...p, id: "h" }] } };
+    const after = run({ doc, selection: caret("h", 0) }, insertPasted(read())).doc;
+    expect(after.section.header!.map((b) => text(b as Paragraph))).toEqual(["One[1] two[i]", "End", "", "[1] A note", "Its second line", "[i] At the end"]);
+    expect(noted(after)).toEqual([[], []]);
+    expect(JSON.stringify(after)).not.toContain("noteRef");
+  });
+});
