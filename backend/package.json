@@ -40,7 +40,8 @@
   "types": "./dist/index.d.ts",
   "files": [
     "dist",
-    "sql/migrations"
+    "sql/migrations",
+    "THIRD_PARTY_NOTICES.txt"
   ],
   "publishConfig": {
     "access": "public"

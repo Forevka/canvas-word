@@ -46,6 +46,7 @@ COPY --from=build /app/frontend/dist-node ./frontend/dist-node
 COPY --from=build /app/backend/package.json ./backend/package.json
 COPY --from=build /app/backend/dist ./backend/dist
 COPY backend/sql ./backend/sql
+COPY backend/THIRD_PARTY_NOTICES.txt ./backend/
 USER node
 EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \

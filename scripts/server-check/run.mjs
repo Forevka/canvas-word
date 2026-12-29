@@ -44,7 +44,7 @@ try {
     const srv = pack("backend");
     const packed = [srv, ...(editorFromNpm ? [] : [pack("frontend")])].map((p) => `./${p.filename}`);
     const files = srv.files.map((f) => f.path);
-    assert(files.includes("dist/index.d.ts") && files.includes("dist/cli.js") && files.includes("README.md"));
+    assert(files.includes("dist/index.d.ts") && files.includes("dist/cli.js") && files.includes("README.md") && files.includes("THIRD_PARTY_NOTICES.txt"));
     const migrations = readdirSync(join(root, "backend/sql/migrations"));
     assert.deepEqual(files.filter((f) => f.startsWith("sql/")).sort(), migrations.map((f) => `sql/migrations/${f}`).sort());
     assert(!files.some((f) => f.startsWith("src/") || f.includes(".test.")), "sources in the package");
