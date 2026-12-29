@@ -40,11 +40,13 @@ import {
   isCollapsedAnchor,
   rangesOf,
   mapReviewOpAnchors,
+  overlooksAnswer,
   wireOps,
   PROTOCOL_VERSION,
   WS_CLOSE,
   WS_MSG,
   type Change,
+  type CommentThread,
   type DocPosition,
   type DocSelection,
   type Document,
@@ -188,8 +190,6 @@ interface OutboundReview {
   /** The number of that edit. */
   edit: number;
   sentOn?: WebSocket;
-  /** It resolves a thread again, since the reply that had opened it was undone. */
-  undoesReply?: boolean;
 }
 
 /** Changes kept for moving late review ops past them. */
@@ -997,21 +997,23 @@ export class SyncClient {
   localReviewOp(op: ReviewOp): void {
     const id = freshId();
     const env: ReviewOpEnvelope = { id, op, dependsOnSeq: this.version, ...(this.opts.user ? { author: this.opts.user } : {}) };
+    const resolved = op.type === "setThreadStatus" && op.status === "resolved" ? this.shownThread(op.threadId) : undefined;
+    if (resolved) env.seen = resolved.comments.map((c) => c.id);
     const o: OutboundReview = { env, edit: this.lastEdit, after: this.buffer.length > 0 ? "buffer" : this.inflight ? "inflight" : "confirmed" };
-    if (op.type === "setThreadStatus" && op.status === "resolved") {
-      const before = [...this.outboundReview.values()].at(-1)?.env.op;
-      if (before?.type === "removeComment" && before.threadId === op.threadId) o.undoesReply = true;
-    }
     this.outboundReview.set(id, o);
     this.transmitReview(o);
     this.notify();
   }
 
-  /** Somebody else replied before that was stored. Their reply had opened the thread, and resolved
-   *  again nobody would see it. */
+  private shownThread(id: string): CommentThread | undefined {
+    return this.opts.editor.getReview().threads.find((t) => t.id === id);
+  }
+
+  /** Somebody else replied while we were resolving the thread. Whichever the server has first, it is
+   *  open: resolved, nobody would see the reply. A server up to 0.3.1 has to be told. */
   private openIfAnswered(threadId: string): void {
     const last = [...this.storedWhileLoading, ...this.outboundReview.values()].filter(({ env: { op } }) => op.type === "setThreadStatus" && op.threadId === threadId).at(-1);
-    if (!last?.undoesReply) return;
+    if (!last || !overlooksAnswer(last.env, this.shownThread(threadId))) return;
     const op: ReviewOp = { type: "setThreadStatus", threadId, status: "open" };
     this.opts.editor.applyRemoteReviewOp(op);
     this.localReviewOp(op);
@@ -1079,6 +1081,8 @@ export class SyncClient {
     for (const env of ready) {
       const op = soundReviewOp(env.op);
       if (!op) continue;
+      // By way of another server, it can come after an answer that the server had later.
+      if (op.type === "setThreadStatus" && overlooksAnswer(env, this.shownThread(op.threadId))) continue;
       const { editor } = this.opts;
       editor.applyRemoteReviewOp(mapReviewOpAnchors(op, ...this.since(env.dependsOnSeq)));
       if (!("threadId" in op)) continue;

@@ -1083,7 +1083,7 @@ describe("comments", () => {
     expect(seeded).toEqual([["t1"]]);
   });
 
-  describe("undoing a reply, which resolves the comment again,", () => {
+  describe("resolving a comment, also by undoing a reply,", () => {
     const by = (id: string) => ({ id, author: { id }, createdAt: 0, body: [] }) as unknown as CommentThread["comments"][number];
     const thread = (...ids: string[]): ReviewLayer => ({ ...emptyReview("d"), threads: [{ id: "t", status: "open", anchor: { start: { blockId: "p", offset: 0 }, end: { blockId: "p", offset: 1 } }, comments: ids.map(by) }] as unknown as CommentThread[] });
     const undo: ReviewOp[] = [{ type: "removeComment", threadId: "t", commentId: "mine" }, { type: "setThreadStatus", threadId: "t", status: "resolved" }];
@@ -1133,21 +1133,40 @@ describe("comments", () => {
       expect(now()).toEqual(["open", ["first", "theirs"]]);
     });
 
-    it("resolves it where nobody else replied, and where somebody chose that", async () => {
+    it("resolves it where nobody else replied", async () => {
       const before = await begin();
       before.close(1006);
       local(undo);
       await vi.advanceTimersByTimeAsync(2000);
-      let ws = await admit();
+      const ws = await admit();
       await vi.advanceTimersByTimeAsync(0);
       expect(ops(ws)).toEqual(undo);
       expect(now()).toEqual(["resolved", ["first"]]);
-      client.destroy();
+    });
 
-      ws = await begin();
-      local([undo[1]!]);
+    it("opens again when somebody replies at the moment it is resolved, and is told what was seen", async () => {
+      const ws = await begin();
+      const resolve = undo[1]!;
+      local([resolve]);
+      expect(ws.of("review")[0]!.review).toMatchObject({ seen: ["first", "mine"] });
+      ws.deliver(reply("mine")); // again
+      expect(ops(ws)).toEqual([resolve]);
       ws.deliver(reply("theirs"));
-      expect(ops(ws)).toEqual([undo[1]]);
+      expect(ops(ws)).toEqual([resolve, open]);
+      expect(now()).toEqual(["open", ["first", "mine", "theirs"]]);
+    });
+
+    it("stays open when the word that it was resolved comes after a later reply", async () => {
+      const ws = await begin();
+      const resolved = (seen?: string[]): object => ({ type: "review", review: { op: undo[1], dependsOnSeq: 0, ...(seen ? { seen } : {}) } });
+      ws.deliver(reply("theirs"));
+      ws.deliver(resolved(["first", "mine"])); // by way of another server
+      expect(now()).toEqual(["open", ["first", "mine", "theirs"]]);
+      ws.deliver(resolved(["first", "mine", "theirs"]));
+      expect(now()).toEqual(["resolved", ["first", "mine", "theirs"]]);
+      ws.deliver(reply("more"));
+      ws.deliver(resolved()); // an older editor doesn't say
+      expect(now()).toEqual(["resolved", ["first", "mine", "theirs", "more"]]);
     });
   });
 

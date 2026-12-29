@@ -33,7 +33,15 @@ export interface ReviewOpEnvelope {
   op: ReviewOp;
   dependsOnSeq: number;
   author?: UserInfo;
+  /** With an op that resolves a thread: the ids of the comments that whoever resolves it had
+   *  before them. Editors up to 0.15 don't say it. */
+  seen?: string[];
 }
+
+/** Whether `env` resolves `thread` without knowing of an answer in it. Then it stays open, or
+ *  nobody would see that answer. */
+export const overlooksAnswer = ({ op, seen }: Pick<ReviewOpEnvelope, "op" | "seen">, thread: CommentThread | undefined): boolean =>
+  op.type === "setThreadStatus" && op.status === "resolved" && Array.isArray(seen) && !!thread?.comments.some((c) => !seen.includes(c.id));
 
 export interface ReviewApplyResult {
   layer: ReviewLayer;

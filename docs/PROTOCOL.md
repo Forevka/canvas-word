@@ -154,7 +154,7 @@ know.
 | `hello` | `protocol`, `siteId`, `token?`, `user?` | The first message. `siteId` identifies this tab. The server uses `user` only if it is open; otherwise the token says who you are. |
 | `auth` | `token` | A fresh token for the same user, before the current one expires. |
 | `submit` | `change` | One at a time: wait until it comes back before sending the next. |
-| `review` | `review` | `{ id, op, dependsOnSeq }` |
+| `review` | `review` | `{ id, op, dependsOnSeq, seen? }`. `seen` goes with a `setThreadStatus` that resolves a thread: the ids of the comments you show in it. If somebody has added another, the server stores `open` instead of `resolved`. |
 | `presence` | `selection` | Your caret, or null. Put `ahead: true` in it while it counts edits of yours that aren't confirmed. |
 
 ### Server to client
@@ -164,7 +164,7 @@ know.
 | `ready` | `protocol`, `role`, `head`, `maxMessage`, `history?`, `comments?`, `expiresAt?`, `expiresIn?` | You are in. `expiresIn` is how many ms your token still lasts: go by that and not by `expiresAt`, since the clock of a computer can be wrong. `@forevka/wordcanvas-server` up to 0.3.0 doesn't say it. `maxMessage` is how many bytes a message may have; servers before 0.14 don't say it, and take 16 MiB. Sent again after `auth`, and when your `role`, `history` or `comments` changes. The latter two are only there when `false`. |
 | `roster` | `entries` | Who else is here, in answer to `hello`. |
 | `change` | `change` | Accepted, with its `seq`. Your own come back too, which is the confirmation. |
-| `review` | `review` | Somebody else's. |
+| `review` | `review` | Somebody else's. Ignore one that resolves a thread and has a `seen` in which a comment is missing that you have: it was stored before that comment, which has opened the thread again. |
 | `reviewAck` | `reviewId` | Yours is stored. |
 | `presence` | `siteId`, `user`, `selection` | Move it along with the changes that come later, but one with `ahead` not with those of the same `siteId`: it counts them already. |
 | `leave` | `siteId` | |
