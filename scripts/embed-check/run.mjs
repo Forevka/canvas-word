@@ -1395,6 +1395,30 @@ try {
     await page.evaluate(() => b.destroy());
   });
 
+  await step("what is typed after somebody deleted the paragraph stays out of the next one, and can be copied", async () => {
+    await page.evaluate(async () => {
+      window.b = new WordCanvas({ container: document.getElementById("b") });
+      window.h = await b.whenReady();
+      const doc = h.getDocument();
+      const p = doc.blocks.find((x) => x.kind === "paragraph" && x.runs.length > 0);
+      await b.setDocument({ ...doc, blocks: ["Mine", "Next"].map((text) => ({ ...p, id: text, runs: [{ ...p.runs[0], text }] })) });
+      h.focus();
+    });
+    await page.waitForFunction(() => h.getSelection());
+    await page.keyboard.type("a");
+    await page.evaluate(() => {
+      const doc = h.getDocument();
+      __cw.editor.applyRemote({ ...doc, blocks: doc.blocks.slice(1) }, [{ type: "removeBlock", blockId: "Mine" }]);
+    });
+    for (const k of ["b", "Enter", "c", "Tab", "d", "x", "Backspace"]) await page.keyboard.press(k);
+    const said = () => page.evaluate(() => h.getDocument().blocks.map((x) => x.runs.map((r) => r.text).join("")));
+    assert.deepEqual(await said(), ["Next"]);
+    await page.waitForFunction(() => document.body.innerText.includes("where you were typing is gone") && document.body.innerText.includes("c\td"));
+    await page.keyboard.type("e");
+    assert.deepEqual(await said(), ["eNext"]);
+    await page.evaluate(() => b.destroy());
+  });
+
   await step("the box of a comment comes with a click, and is gone while somebody types", async () => {
     await page.evaluate(async () => {
       window.b = new WordCanvas({ container: document.getElementById("b") });
