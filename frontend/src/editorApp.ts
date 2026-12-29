@@ -1255,7 +1255,6 @@ const sayWhatIsMissing = (warnings: ExportWarning[], format: ExportFormat = "pdf
   if (format === "docx") {
     const among = (...codes: string[]): boolean => warnings.some((w) => codes.includes(w.code));
     const where = [
-      ...(among("review-outside-body") ? ["in headers, footers, notes or text boxes"] : []),
       ...(among("review-in-controls") ? ["in paragraphs with fields to fill in"] : []),
       ...(among("review-structure", "review-links") ? ["to tables, breaks or links"] : []),
     ];

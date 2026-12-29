@@ -647,8 +647,20 @@ export function textControlAt(runs: readonly Run[], offset: number, sdts: Record
   return id && from < offset && offset < at ? { from, to: at } : undefined;
 }
 
+/** The runs with each page number apart from the text around it, in which a bookmark can begin and end. */
+function tokensApart(runs: Run[], ctx: PartCtx): Run[] {
+  if (!ctx.fieldTokens) return runs;
+  return runs.flatMap((run) => {
+    if (EDGES.has(run) || run.style.fieldId || !PAGE_TOKEN_TEST.test(run.text)) return [run];
+    const tokens = [...run.text.matchAll(PAGE_TOKEN_RE)];
+    const cuts = [0, ...tokens.flatMap((m) => [m.index, m.index + m[0].length]), run.text.length];
+    return cuts.slice(1).flatMap((to, i) => (to > cuts[i]! ? [{ ...run, text: run.text.slice(cuts[i], to) }] : []));
+  });
+}
+
 /** The runs with the bookmark markers between them, inside the content controls that go on across them. */
-function withBookmarks(runs: Run[], marks: readonly ExportBookmarkMark[], ctx: PartCtx): Run[] {
+function withBookmarks(whole: Run[], marks: readonly ExportBookmarkMark[], ctx: PartCtx): Run[] {
+  const runs = tokensApart(whole, ctx);
   // At a shared offset what began earlier ends first, and a point bookmark ends last: Word
   // drops one that ends before it starts.
   const rank = (m: ExportBookmarkMark): number => (m.kind === "start" ? 1 : m.point ? 2 : 0);

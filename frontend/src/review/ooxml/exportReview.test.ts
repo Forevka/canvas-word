@@ -649,10 +649,10 @@ describe("tracked changes for Word", () => {
     doc.footnotes = { ...doc.footnotes, n: [inNote] };
     const review = emptyReview("d");
     for (const [i, blockId] of [entry.id, control.id, inNote.id].entries()) review.suggestions.push({ id: `s${i}`, kind: "insert", author: { id: "a", firstName: "A", lastName: "" }, createdAt: 1, anchor: { start: { blockId, offset: 0 }, end: { blockId, offset: 2 } } });
-    expect((await save({ doc, review })).warnings).toEqual(expect.arrayContaining(["review-generated", "review-in-controls", "review-outside-body"]));
+    expect((await save({ doc, review })).warnings).toEqual(expect.arrayContaining(["review-generated", "review-in-controls"]));
   });
 
-  it("are saved as accepted in headers, notes and paragraphs with content controls, as the warnings say", async () => {
+  it("are saved as accepted in paragraphs with content controls, as the warning says, and written in headers", async () => {
     const sdt = `<w:sdt><w:sdtPr><w:text/></w:sdtPr><w:sdtContent>${r("field")}</w:sdtContent></w:sdt>`;
     const NS = `xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"`;
     const { doc } = open(makeDocx({
@@ -676,11 +676,12 @@ describe("tracked changes for Word", () => {
       now = { doc: d, review: reviewOps.reduce((l, op) => applyReviewOp(l, op).layer, review) };
     }
     const { bytes, warnings } = await save(now);
-    expect(warnings.sort()).toEqual(["review-in-controls", "review-outside-body"]);
+    expect(warnings).toEqual(["review-in-controls"]);
     const again = open(bytes);
     const said = (blocks: Block[]): string[] => blocks.map((b) => textOfRuns((b as Paragraph).runs));
-    expect([said(again.doc.blocks), said(again.doc.section.header!)]).toEqual([["body", "words field"], ["old line"]]);
-    expect(again.review.suggestions).toEqual([]);
+    expect(said(again.doc.blocks)).toEqual(["body", "words field"]);
+    const header = (how: "accept" | "reject"): string[] => said(bakeReview(again.doc, again.review, how).section.header!);
+    expect([header("accept"), header("reject")]).toEqual([["old line"], ["old header", "second line"]]);
   });
 
   // Somebody deletes a word, and later the sentence around it: both suggestions stay.
@@ -699,7 +700,8 @@ describe("tracked changes for Word", () => {
     review.suggestions = [line, header].flatMap((b, i) => ranges.map(([from, to], j) => ({
       id: `${i}-${j}`, kind: "delete" as const, anchor: { start: { blockId: b.id, offset: from }, end: { blockId: b.id, offset: to } }, author: { id: "a", firstName: "Ann", lastName: "" }, createdAt: j * 100_000,
     })));
-    const again = open((await save({ doc, review })).bytes);
+    const saved = open((await save({ doc, review })).bytes);
+    const again = { doc: bakeReview(saved.doc, saved.review, "accept") };
     const left = [..."abcdefghij"].filter((_, i) => !ranges.some(([from, to]) => i >= from && i < to)).join("");
     expect([again.doc.blocks[0], again.doc.section.header![0]].map((b) => textOfRuns((b as Paragraph).runs))).toEqual([`${left} tail field`, `${left} tail`]);
   });

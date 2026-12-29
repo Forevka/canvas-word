@@ -73,8 +73,8 @@ export interface RunImportOpts {
   /** Collect raw image bytes (and skip blob: URL creation) for Node/backend
    *  callers that content-address media themselves. */
   collectMediaBytes?: boolean;
-  /** Change the main document part before it is read. For adapters that handle markup the
-   *  importer knows nothing about. */
+  /** Change the main document part, a header or footer, or the notes before they are read. For
+   *  adapters that handle markup the importer knows nothing about. */
   rewrite?: (part: string, xml: string) => string;
   /** Refuse files that need more than this, with the code TOO_LARGE. */
   limits?: ImportLimits;

@@ -122,7 +122,7 @@ export function runImport(
   const watermarks = new Map<string, Watermark>();
   const story = (relId: string | undefined): Block[] | undefined => {
     const found: Watermark[] = [];
-    const story = mapStory(archive, rels, relId, mapper, mediaFor, warnings, ir.sdts, fields, section, found);
+    const story = mapStory(archive, opts, rels, relId, mapper, mediaFor, warnings, ir.sdts, fields, section, found);
     if (!found[0]) return story;
     watermarks.set(relId!, found[0]);
     const [first, ...more] = story ?? [];
@@ -157,7 +157,7 @@ export function runImport(
   // Footnotes: map the bodies of the notes actually referenced (in document
   // order, so numbering matches). Each note's own rels resolve its media/links.
   const footnotePart = partNameByRelType(rels, "footnotes") ?? "word/footnotes.xml";
-  const footnoteXml = archive.text(footnotePart);
+  const footnoteXml = textOf(archive, footnotePart, opts);
   const footnoteIR = footnoteXml !== undefined ? parseFootnotesXml(footnoteXml, footnotePart, warnings, ir.sdts, fields) : new Map();
   const footnotes: Record<string, Paragraph[]> = {};
   if (footnoteIR.size > 0) {
@@ -182,7 +182,7 @@ export function runImport(
   // Endnotes: same shape as footnotes, but laid out at the document end. Map the
   // bodies of the notes actually referenced (document order, so numbering matches).
   const endnotePart = partNameByRelType(rels, "endnotes") ?? "word/endnotes.xml";
-  const endnoteXml = archive.text(endnotePart);
+  const endnoteXml = textOf(archive, endnotePart, opts);
   const endnoteIR = endnoteXml !== undefined ? parseEndnotesXml(endnoteXml, endnotePart, warnings, ir.sdts, fields) : new Map();
   // Walk the refs unconditionally so a document with w:endnoteReference markers
   // but no real note bodies (missing part, only pseudo-notes) still surfaces an
@@ -316,8 +316,15 @@ function settleReferences(doc: Document): void {
   }
 }
 
+/** A part as it is to be read. */
+const textOf = (archive: Archive, name: string, opts: RunImportOpts | undefined): string | undefined => {
+  const stored = archive.text(name);
+  return stored === undefined ? undefined : (opts?.rewrite?.(name, stored) ?? stored);
+};
+
 function mapStory(
   archive: Archive,
+  opts: RunImportOpts | undefined,
   documentRels: Relationships,
   relId: string | undefined,
   mapper: Mapper,
@@ -330,7 +337,7 @@ function mapStory(
 ): Block[] | undefined {
   if (!relId) return undefined;
   const rel = documentRels.get(relId);
-  const xml = rel && !rel.external ? archive.text(rel.target) : undefined;
+  const xml = rel && !rel.external ? textOf(archive, rel.target, opts) : undefined;
   if (rel === undefined || xml === undefined) {
     warnings.add("header-missing", "A referenced header/footer part was missing from the archive.");
     return undefined;

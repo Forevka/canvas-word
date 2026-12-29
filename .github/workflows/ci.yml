@@ -109,7 +109,8 @@ jobs:
         working-directory: frontend
         env:
           REVIEWED_OUT: ${{ runner.temp }}/reviewed.docx
-        run: npx vitest run src/review/ooxml/exportReview.test.ts
+          STORIES_OUT: ${{ runner.temp }}/reviewed-stories.docx
+        run: npx vitest run src/review/ooxml/exportReview.test.ts src/review/ooxml/stories.test.ts
 
       - name: Open and save files as Word writes them
         working-directory: frontend
@@ -123,6 +124,7 @@ jobs:
           dotnet run -c Release --project tools/OoxmlValidate -- "${{ runner.temp }}/every-place.docx"
           dotnet run -c Release --project tools/OoxmlValidate -- "${{ runner.temp }}/every-place-reviewed.docx"
           dotnet run -c Release --project tools/OoxmlValidate -- "${{ runner.temp }}/reviewed.docx"
+          dotnet run -c Release --project tools/OoxmlValidate -- "${{ runner.temp }}/reviewed-stories.docx"
           for f in "${{ runner.temp }}"/fidelity/*.docx; do dotnet run -c Release --no-build --project tools/OoxmlValidate -- "$f"; done
 
   # The embed contract (docs/EMBEDDING.md): install the packed npm tarball in an

@@ -1,8 +1,9 @@
 // Reads the comments and tracked changes of a Word document into the review layer. The
 // importer itself knows nothing of either (docs/REVIEW.md §7), and doesn't have to:
 //
-//  1. Rewrite document.xml so that it has no review markup left. Everything inserted and
-//     everything deleted becomes ordinary text, and a bookmark is put around each piece.
+//  1. Rewrite document.xml, and the headers, footers and notes, so that they have no review
+//     markup left. Everything inserted and everything deleted becomes ordinary text, and a
+//     bookmark is put around each piece.
 //  2. Import that. The importer resolves bookmarks to exact positions in the model.
 //  3. Turn those bookmarks into suggestions and comment threads.
 //
@@ -10,8 +11,8 @@
 // way with a bookmark at the spot. The suggestion for one holds the operation and its
 // inverse, taken from really applying it, as when somebody makes the change in the editor.
 import {
-  applyEdit, applyOp, besideRow, completeOp, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, freshId, isForeignField, layoutChanges, lineOpFor, rebaseReview, settleAll, soundDocument, soundReview, textOfRuns, wireOps,
-  type Block, type CharStyle, type Comment, type CommentThread, type DocPosition, type Document, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type Run, type Suggestion, type TableBlock, type UserInfo,
+  applyEdit, applyOp, BAND_CONTAINERS, besideRow, completeOp, containerOf, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, freshId, isForeignField, layoutChanges, lineOpFor, locateParagraph, rebaseReview, renumberedNotes, settleAll, soundDocument, soundReview, textOfRuns, wireOps,
+  type Block, type CharStyle, type Comment, type CommentThread, type DocPosition, type Document, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type Run, type SectionPatch, type ShapeBlock, type Suggestion, type TableBlock, type UserInfo,
 } from "@cw/shared";
 import { WENT } from "../../import/docx/documentParser";
 import { runImport as importPlain } from "../../import/docx/pipeline";
@@ -20,6 +21,7 @@ import { findMainDocumentPart } from "../../import/docx/contentTypes";
 import { heapFor } from "../../import/docx/xml";
 import { MAX_HEAP, openArchive, type Archive } from "../../import/docx/zip";
 import type { ImportPhase, ImportResult, RunImportOpts } from "../../import/docx/types";
+import { lists, storiesOf, withStories } from "./stories";
 import { attrOf, child, elsOf, find, freePrefix, has, isEl, make, parsePart, without, writePart, type XmlChild, type XmlEl } from "./xml";
 
 export interface ReviewedImportOpts extends RunImportOpts {
@@ -41,12 +43,12 @@ export function runImport(bytes: Uint8Array, onProgress?: (phase: ImportPhase, p
   const xml = archive.text(part);
   const warnings = new Map<string, string>();
   const warn = (code: string, message: string): void => void warnings.set(code, message);
-  for (const name of archive.names()) {
-    if (name !== part && /^word\/(header|footer|footnotes|endnotes)\w*\.xml$/.test(name) && REVIEWED.test(archive.text(name) ?? "")) {
-      warn(...OUTSIDE);
-    }
-  }
-  if (xml === undefined || !REVIEWED.test(xml)) {
+  // The headers, footers and notes with something in them.
+  const others = new Map(archive.names().filter((name) => name !== part && /^word\/(header|footer|footnotes|endnotes)\w*\.xml$/.test(name)).flatMap((name) => {
+    const text = archive.text(name) ?? "";
+    return REVIEWED.test(text) ? [[name, text] as const] : [];
+  }));
+  if (xml === undefined || (others.size === 0 && !REVIEWED.test(xml))) {
     const result = importPlain(bytes, onProgress, rest);
     return { ...result, warnings: [...result.warnings, ...listed(warnings)], ...(tracked ? { review: { docId: "local", baseVersion: 0, suggestions: [], threads: [] } } : {}) };
   }
@@ -55,14 +57,25 @@ export function runImport(bytes: Uint8Array, onProgress?: (phase: ImportPhase, p
   // Our bookmarks have names and ids that are nowhere in the file, headers and notes included.
   const parts = archive.names().filter((name) => /^word\/[^/]*\.xml$/.test(name)).map((name) => archive.text(name) ?? "");
   const prefix = freePrefix((p) => [xml, ...parts].some((text) => text.includes(p)));
-  const marks = new Rewriter(warn, prefix).document(root);
+  // How something looked is asked in the body, for all parts. So these are gone through before it, and
+  // once more when the importer reads one: it does that each time a section has it, and not at all if none does.
+  const probes: Probes = new Map();
+  const other = (text: string, name: string, rewriter: Rewriter): XmlEl => {
+    const story = parsePart(text, name);
+    rewriter.stories(story);
+    return story;
+  };
+  for (const [name, text] of others) other(text, name, new Rewriter(warn, prefix, probes));
+  const rewriter = new Rewriter(warn, prefix, probes);
+  const marks = rewriter.document(root);
   // What is read here stays in memory while the importer reads it once more.
-  const limits = { ...rest.limits, heap: (rest.limits?.heap ?? MAX_HEAP) - heapFor(xml) };
-  const result = importPlain(bytes, onProgress, { ...rest, limits, rewrite: (name, text) => (name === part ? writePart(root) : text) });
+  const limits = { ...rest.limits, heap: (rest.limits?.heap ?? MAX_HEAP) - [xml, ...others.values()].reduce((n, text) => n + heapFor(text), 0) };
+  const rewrite = (name: string, text: string): string => (name === part ? writePart(root) : others.has(name) ? writePart(other(text, name, rewriter)) : text);
+  const result = importPlain(bytes, onProgress, { ...rest, limits, rewrite });
   const { doc, review } = build(result.doc, marks, prefix, readComments(archive, part), warn, tracked);
   if (tracked) return { ...result, doc, review, warnings: [...result.warnings, ...listed(warnings)] };
 
-  if (review.suggestions.length > 0) warn("tracked-changes", "Tracked changes were accepted.");
+  if (review.suggestions.length > 0) warn(...ACCEPTED);
   if (review.threads.length > 0) warn("comments", "Comments were left out.");
   return { ...result, doc: settleAll(soundDocument(doc), soundReview(review), "accept").doc, warnings: [...result.warnings, ...listed(warnings)] };
 }
@@ -107,8 +120,8 @@ const DRAWINGS = ["w:drawing", "w:pict", "w:object", "mc:AlternateContent"];
 const isEmbedded = (n: XmlEl): boolean => n.tagName === "w:object" && has(n, "o:OLEObject");
 const isPicture = (n: XmlEl): boolean => DRAWINGS.includes(n.tagName) && !isEmbedded(n);
 const hasPicture = (n: XmlEl): boolean => elsOf(n).some((c) => isPicture(c) || (!isEmbedded(c) && hasPicture(c)));
-const CHANGES = ["w:ins", "w:del", "w:moveFrom", "w:moveTo", "w:rPrChange", "w:pPrChange"];
-const OUTSIDE = ["review-outside-body", "Tracked changes in headers, footers, notes and text boxes were accepted."] as const;
+const ACCEPTED = ["tracked-changes", "Tracked changes were accepted."] as const;
+const OUTSIDE = ["review-outside-body", "Tracked changes in headers and footers of earlier sections, in tables within tables, and in text boxes in tables or groups were accepted."] as const;
 
 /** What the importer makes a block of its own from, when a paragraph has nothing else. */
 const isObject = (n: XmlEl): boolean => {
@@ -162,22 +175,21 @@ const EQUATIONS = "Tracked changes within equations, and of some that are on a l
 const TEXT = ["w:t", "w:delText", "w:tab", "w:br", "w:sym", "w:noBreakHyphen", "w:softHyphen"];
 const ASIDE = ["w:pPr", "w:bookmarkStart", "w:bookmarkEnd", "w:proofErr", "w:commentRangeStart", "w:commentRangeEnd"];
 
+/** Paragraph and run properties, before and after they changed. */
+type Probes = Map<string, Record<"before" | "after", [pPr: XmlEl | undefined, rPr: XmlEl | undefined]>>;
+
 class Rewriter {
   readonly marks: Mark[] = [];
-  /** Paragraph and run properties. */
-  private readonly probes = new Map<string, Record<"before" | "after", [pPr: XmlEl | undefined, rPr: XmlEl | undefined]>>();
   private readonly ranged = new Set<string>();
   private readonly openComments = new Map<string, number>();
   /** Whether we are in a table row that came or went, and what happens in it is part of that. */
   private row: "came" | "went" | "both" | undefined;
-  constructor(private readonly warn: (code: string, message: string) => void, private readonly prefix: string) {}
+  constructor(private readonly warn: (code: string, message: string) => void, private readonly prefix: string, private readonly probes: Probes) {}
 
   document(root: XmlEl): Mark[] {
     const body = find(root, "w:body");
     if (!body) return this.marks;
-    wholeEquations(body, () => this.warn("review-equations", EQUATIONS));
-    this.findRanges(body);
-    body.children = this.blocks(body.children);
+    this.story(body);
     // What a run or paragraph looked like before that changed depends on styles and themes, so
     // the importer has to say: it gets a paragraph for each, which build() takes out again.
     const probes = [...this.probes].flatMap(([key, p]) => (["before", "after"] as const).map((which) => {
@@ -188,6 +200,32 @@ class Rewriter {
     const last = body.children.findIndex((c) => isEl(c) && c.tagName === "w:sectPr");
     body.children.splice(last < 0 ? body.children.length : last, 0, ...probes);
     return this.marks;
+  }
+
+  /** A header or footer, or the notes of the document. */
+  stories(root: XmlEl): void {
+    const top = elsOf(root).find((e) => !e.tagName.startsWith("?"));
+    if (!top) return;
+    for (const story of /notes$/.test(top.tagName) ? elsOf(top) : [top]) this.story(story);
+  }
+  private story(top: XmlEl): void {
+    wholeEquations(top, () => this.warn("review-equations", EQUATIONS));
+    this.findRanges(top);
+    top.children = this.blocks(top.children);
+  }
+  /** Whether we are in a text box, which here has no tables: of those the text is taken. */
+  private inBox = false;
+  /** The text boxes in a drawing. Word may have it twice, and the importer takes the first. */
+  private textBoxes(n: XmlEl): void {
+    for (const c of n.tagName === "mc:AlternateContent" ? [child(n, "mc:Choice") ?? child(n, "mc:Fallback") ?? make("")] : elsOf(n)) {
+      if (c.tagName !== "w:txbxContent") { this.textBoxes(c); continue; }
+      const { inBox, lone, restyled } = this;
+      const fields = this.fields.splice(0);
+      Object.assign(this, { inBox: true, restyled: undefined });
+      c.children = this.blocks(c.children);
+      Object.assign(this, { inBox, lone, restyled });
+      this.fields.splice(0, this.fields.length, ...fields);
+    }
   }
 
   private add(m: Mark): number {
@@ -419,7 +457,6 @@ class Rewriter {
   }
 
   private run(r: XmlEl, style: string | undefined, inside: XmlEl[]): XmlChild[] {
-    if (elsOf(r).some((c) => DRAWINGS.includes(c.tagName) && has(c, ...CHANGES))) this.warn(...OUTSIDE);
     const deleted = inside.some((n) => n.tagName === "w:del" || n.tagName === "w:moveFrom");
     if (deleted) {
       // In a row that went they go with it, and come back with it.
@@ -433,6 +470,7 @@ class Rewriter {
       }
       for (const c of elsOf(r)) c.tagName = { "w:delText": "w:t", "w:delInstrText": "w:instrText" }[c.tagName] ?? c.tagName;
     }
+    for (const c of elsOf(r)) if (isPicture(c)) this.textBoxes(c);
     if (!this.row) this.fieldsIn(r, inside);
     const out: XmlChild[] = [];
     const comment = child(r, "w:commentReference");
@@ -462,6 +500,10 @@ class Rewriter {
   // ---- tables ----
 
   private table(tbl: XmlEl): XmlEl {
+    if (this.inBox) {
+      tbl.children = tbl.children.filter((c) => !isEl(c) || !child(child(c, "w:trPr"), "w:del"));
+      for (const tr of elsOf(tbl)) without(child(tr, "w:trPr") ?? tr, "w:ins");
+    }
     const rows = partsOf(tbl, "w:tr");
     const state = rows.map((tr) => {
       const trPr = child(tr, "w:trPr");
@@ -576,13 +618,8 @@ function runsOf(p: XmlEl): Run[] {
 
 // ---- 3. from bookmarks to the review layer --------------------------------------------------
 
-/** Every list of blocks in the body, tables included, in document order. */
-function* lists(blocks: Block[]): Generator<Block[]> {
-  yield blocks;
-  for (const b of blocks) if (b.kind === "table") for (const r of b.rows) for (const c of r.cells) yield* lists(c.blocks);
-}
 function siblings(doc: Document, id: string): { list: Block[]; index: number } | undefined {
-  for (const list of lists(doc.blocks)) {
+  for (const list of lists(doc)) {
     const index = list.findIndex((b) => b.id === id);
     if (index >= 0) return { list, index };
   }
@@ -638,7 +675,7 @@ function onlyWholeFields(doc: Document, paragraphs: readonly Paragraph[], sugges
 function build(imported: Document, marks: Mark[], prefix: string, comments: Map<string, WordComment>, warn: (code: string, message: string) => void, tracked: boolean): { doc: Document; review: ReviewLayer } {
   // Take our bookmarks, and the paragraphs that only showed formatting, out again.
   let doc: Document = { ...imported };
-  const at = new Map<number, { start: DocPosition; end: DocPosition }>();
+  const at: Places = new Map();
   const others = Object.entries(doc.bookmarks ?? {}).filter(([name, range]) => !name.startsWith(prefix) || (at.set(Number(name.slice(prefix.length)), range), false));
   if (others.length) doc.bookmarks = Object.fromEntries(others);
   else delete doc.bookmarks;
@@ -655,9 +692,76 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
     at.delete(n);
   }
   if (probes.size) doc.blocks = doc.blocks.filter((b) => !probes.has(b.id));
+  doc = withoutUnreachable(doc, marks, at, looks, prefix, warn, tracked);
+  return suggested(doc, marks, at, looks, comments, warn, tracked);
+}
+
+type Places = Map<number, { start: DocPosition; end: DocPosition }>;
+
+/** Nobody could accept or reject what edits don't reach: what is in a table within a table, in a
+ *  header of an earlier section, and in a text box in a table or a group. So that is accepted. Only
+ *  text in tables within tables stays as it is with `tracked`, and is written for Word again. */
+function withoutUnreachable(doc: Document, marks: Mark[], at: Places, looks: ReadonlyMap<string, Paragraph>, prefix: string, warn: (code: string, message: string) => void, tracked: boolean): Document {
+  const isText = ({ kind }: Mark): boolean => kind === "ins" || kind === "del" || kind === "format";
+  const far = new Set([...at].filter(([, { start }]) => !locateParagraph(doc, start.blockId)).map(([n]) => n));
+  if (far.size === 0) return doc;
+  const settle = (list: Block[], inTable: boolean): Block[] => {
+    const own = new Set(inOrder(list).map((b) => b.id));
+    const ids = new Set([...own, ...boxesIn(list).flat().map((b) => b.id)]);
+    const here = [...far].filter((n) => at.has(n) && ids.has(at.get(n)!.start.blockId));
+    const settled = here.filter((n) => !inTable || !own.has(at.get(n)!.start.blockId) || (marks[n]!.kind !== "comment" && !(tracked && isText(marks[n]!))));
+    if (settled.length === 0) return list;
+    if (tracked) warn(...OUTSIDE);
+    else warn(...ACCEPTED);
+    // The places of all else go along as bookmarks, as the document's own do.
+    const stays = here.filter((n) => !settled.includes(n));
+    const named = Object.entries(doc.bookmarks ?? {}).filter(([, range]) => ids.has(range.start.blockId));
+    const bookmarks = Object.fromEntries([...named, ...stays.map((n) => [`${prefix}${n}`, at.get(n)!] as const)]);
+    const alone: Document = { section: { pageWidthPx: doc.section.pageWidthPx, pageHeightPx: doc.section.pageHeightPx, marginPx: doc.section.marginPx }, blocks: list, bookmarks };
+    const places: Places = new Map(settled.filter((n) => marks[n]!.kind !== "comment").map((n) => [n, at.get(n)!]));
+    for (const n of settled) at.delete(n);
+    const inner = withoutUnreachable(alone, marks, places, looks, prefix, warn, tracked);
+    let { doc: now, review } = suggested(inner, marks, places, looks, new Map(), warn, false);
+    for (const { id } of review.suggestions.filter((s) => s.kind === "delete")) {
+      const { start, end } = review.suggestions.find((s) => s.id === id)!.anchor;
+      const next = applyEdit(now, { type: "deleteRange", blockId: start.blockId, start: start.offset, end: end.offset });
+      [now, review] = [next.doc, rebaseReview(review, next.mapPosition)];
+    }
+    for (const [name, range] of Object.entries(now.bookmarks ?? {})) {
+      if (name.startsWith(prefix)) at.set(Number(name.slice(prefix.length)), range);
+      else doc.bookmarks![name] = range;
+    }
+    return now.blocks;
+  };
+  type Shape = Pick<ShapeBlock, "text" | "group">;
+  const group = <S extends Shape>(b: S): S => (b.group ? { ...b, group: { ...b.group, children: b.group.children.map((c) => ({ ...c, shape: inGroup(c.shape) })) } } : b);
+  const inGroup = <S extends Shape>(b: S): S => group(b.text ? { ...b, text: { ...b.text, blocks: settle(b.text.blocks, false) as Paragraph[] } } : b);
+  const page = (blocks: Block[]): Block[] => blocks.map((b) => {
+    if (b.kind === "shape") return group(b);
+    if (b.kind !== "table") return b;
+    return { ...b, rows: b.rows.map((r) => ({ ...r, cells: r.cells.map((c) => ({ ...c, blocks: settle(c.blocks, true) })) })) };
+  });
+  // Sections can have the same one, and go on doing so.
+  const known = new Map<Block[], Block[]>();
+  const shared = (blocks: Block[]): Block[] => {
+    if (!known.has(blocks)) known.set(blocks, settle(blocks, false));
+    return known.get(blocks)!;
+  };
+  const bandsOf = <S extends SectionPatch>(section: S, to: (blocks: Block[]) => Block[]): S => ({ ...section, ...Object.fromEntries(BAND_CONTAINERS.flatMap((band) => (section[band] ? [[band, to(section[band])]] : []))) });
+  const blocks = page(doc.blocks).map((b): Block => {
+    const ends = b.kind === "paragraph" ? b.style.sectionBreak : undefined;
+    return ends ? { ...(b as Paragraph), style: { ...(b as Paragraph).style, sectionBreak: { ...ends, props: bandsOf(ends.props, shared) } } } : b;
+  });
+  const next: Document = { ...doc, blocks, section: bandsOf(doc.section, page) };
+  return renumberedNotes(doc, next).reduce((d, op) => attempt(d, op)?.doc ?? d, next);
+}
+
+/** The document as the editor has it, with its suggestions and comments. */
+function suggested(imported: Document, marks: Mark[], at: Places, looks: ReadonlyMap<string, Paragraph>, comments: Map<string, WordComment>, warn: (code: string, message: string) => void, tracked: boolean): { doc: Document; review: ReviewLayer } {
+  let doc = imported;
   // What only said something about the next one goes too.
   const next = new Map<string, Block | undefined>();
-  for (const list of lists(doc.blocks)) list.forEach((b, i) => next.set(b.id, list[i + 1]));
+  for (const list of lists(doc)) list.forEach((b, i) => next.set(b.id, list[i + 1]));
   const holders = new Set<string>();
   for (const [n, m] of marks.entries()) {
     const holder = m.kind.startsWith("next") ? at.get(n)?.start.blockId : undefined;
@@ -670,16 +774,16 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
     const point = { blockId: about.id, offset: about.kind === "paragraph" ? lengthOf(about) : 0 };
     at.set(n, { start: point, end: point });
   }
-  if (holders.size) doc.blocks = withoutBlocks(doc.blocks, holders);
+  if (holders.size) doc = withStories(doc, (blocks) => withoutBlocks(blocks, holders));
   // Removing a table needs something else to remain, which Word always has after it.
-  for (const list of lists(doc.blocks)) {
+  for (const list of lists(doc)) {
     const gone = marks.some((m, n) => m.kind === "tableDel" && at.has(n) && list.some((b) => b.kind === "table" && inOrder([b]).some((x) => x.id === at.get(n)!.end.blockId)));
     if (gone && !list.some((b) => b.kind !== "table")) list.push({ kind: "paragraph", id: freshId(), revision: 0, runs: [], style: { ...DEFAULT_PARA_STYLE } });
   }
 
   /** The stretches of a range, one for each paragraph it touches. */
-  const order = [...lists(doc.blocks)].flatMap((list) => list).filter((b): b is Paragraph => b.kind === "paragraph");
-  const place = new Map(inOrder(doc.blocks).map((b, i) => [b.id, i]));
+  const order = [...lists(doc)].flatMap((list) => list).filter((b): b is Paragraph => b.kind === "paragraph");
+  const place = new Map(storiesOf(doc).flatMap(inOrder).map((b, i) => [b.id, i]));
   const byPlace = [...order].sort((a, b) => place.get(a.id)! - place.get(b.id)!);
   const stretches = ({ start, end }: { start: DocPosition; end: DocPosition }): { blockId: string; from: number; to: number }[] => {
     const [i, j] = [byPlace.findIndex((b) => b.id === start.blockId), byPlace.findIndex((b) => b.id === end.blockId)];
@@ -762,6 +866,7 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
     const covered = review.suggestions.filter((s) => s.kind === kind && s.anchor.start.blockId === id).reduce((n, s) => n + s.anchor.end.offset - s.anchor.start.offset, 0);
     return b !== undefined && covered >= lengthOf(b);
   };
+  const endsStory = (id: string): boolean => ["footnote", "endnote", "shape"].includes(locateParagraph(doc, id)?.kind ?? "");
   const lost = (): void => warn("review-paragraph-marks", "Some added or removed paragraph breaks could not be tracked, and were accepted as they are.");
 
   // How paragraphs look is undone before what came, which goes by that.
@@ -820,8 +925,11 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
           past = styled.doc;
         }
         came.push(records);
+      } else if (!next && endsStory(id)) {
+        continue; // its end is that of the note or text box, and stays with that
       } else if (wholly(id, "insert") && spot.list.length > 1) {
-        const back = applyOp(past, { type: "removeBlock", blockId: id });
+        const back = attempt(past, { type: "removeBlock", blockId: id });
+        if (!back) { lost(); continue; }
         came.push([structural(m, back.inverse, { type: "removeBlock", blockId: id }, id, group)]);
         past = back.doc;
       } else lost();
@@ -833,7 +941,7 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
       came.push([structural(m, back.inverse, op, id, group)]);
       past = back.doc;
     }
-    const row = /^(?:row|table)Ins$/.test(m.kind) ? rowOf(past.blocks, id) : undefined;
+    const row = /^(?:row|table)Ins$/.test(m.kind) ? rowOf(storiesOf(past).flat(), id) : undefined;
     if (row) {
       const op: Op = m.kind === "tableIns" || row.table.rows.length === 1 ? { type: "removeBlock", blockId: row.table.id } : lineOpFor(row.table, { type: "removeTableRow", tableId: row.table.id, rowIndex: row.row });
       const back = attempt(past, op);
@@ -863,7 +971,9 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
         const merge = completeOp(doc, { type: "mergeParagraphs", firstBlockId: id });
         together(next.id, group);
         went.push(structural(m, merge, step(merge), id, group, { blockId: id, offset: lengthOf(first) }));
-      } else if (next && wholly(id, "delete")) {
+      } else if (!next && endsStory(id)) {
+        continue;
+      } else if (next && wholly(id, "delete") && containerOf(doc, id)) {
         const op: Op = { type: "removeBlock", blockId: id };
         went.push(structural(m, op, step(op), next.id, group));
       } else lost();
@@ -880,7 +990,7 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
       if (!neighbour || !attempt(doc, op)) { lost(); continue; }
       went.push(structural(m, op, step(op), neighbour, group));
     }
-    const row = /^(?:row|table)Del$/.test(m.kind) ? rowOf(doc.blocks, id) : undefined;
+    const row = /^(?:row|table)Del$/.test(m.kind) ? rowOf(storiesOf(doc).flat(), id) : undefined;
     if (row) {
       const whole = m.kind === "tableDel" || row.table.rows.length === 1;
       const op: Op = whole ? { type: "removeBlock", blockId: row.table.id } : lineOpFor(row.table, { type: "removeTableRow", tableId: row.table.id, rowIndex: row.row });
@@ -896,6 +1006,12 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
   inOneOrder.forEach((s, i) => (s.structural!.order = i));
   review.suggestions.push(...inOneOrder);
   return { doc, review };
+}
+
+/** The texts of the text boxes among these, in tables and groups too. */
+function boxesIn(blocks: readonly Block[]): Block[][] {
+  const box = (b: Pick<ShapeBlock, "text" | "group">): Block[][] => [...(b.text ? [b.text.blocks] : []), ...(b.group?.children ?? []).flatMap((c) => box(c.shape))];
+  return blocks.flatMap((b) => (b.kind === "shape" ? box(b) : b.kind === "table" ? b.rows.flatMap((r) => r.cells.flatMap((c) => boxesIn(c.blocks))) : []));
 }
 
 const withoutBlocks = (blocks: readonly Block[], gone: ReadonlySet<string>): Block[] =>
