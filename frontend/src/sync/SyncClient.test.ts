@@ -248,7 +248,7 @@ describe("renewing the token of 5 minutes on a computer whose clock is wrong", (
     start({ getToken: async () => "t" });
     const ws = await admit(left);
     for (let n = 1; n <= 5; n++) {
-      await vi.advanceTimersByTimeAsync(2_900); // the way to the server takes some time too
+      await vi.advanceTimersByTimeAsync(2_100); // two thirds through: the way to the server takes some time too
       expect(ws.of("auth")).toHaveLength(n);
       ws.deliver({ type: "ready", role: "write", ...left });
     }
