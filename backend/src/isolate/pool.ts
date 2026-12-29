@@ -43,13 +43,13 @@ const PICTURE_MB = 512;
 /** Gets a worker the images that it asks for. */
 type ImagesOf = (ids: string[]) => Promise<Record<string, Uint8Array>>;
 
-/** What the workers wrote to stderr in their last job, or the end of it. */
+/** What the workers wrote to stderr in their last job, or the end of it. What comes late counts for
+ *  the next one: only the log is wrong then. */
 const lastWords = new WeakMap<ChildProcess, string>();
-/** Of that, what kind of error it was and where. Not its message, which can quote the document. */
-const reasonOf = (worker: ChildProcess): string => {
-  const [error, ...at] = (lastWords.get(worker) ?? "").match(/^\w*Error(?: \[\w+\])?(?=:|\s*$)|^\s+at .*:\d+:\d+\)?\s*$/gm) ?? [];
-  return error ? `: ${[error, ...at.slice(0, 3)].map((s) => s.trim()).join(" ")}` : "";
-};
+/** The kind of the last error in that, which is the one that ended it. Nothing else goes into the log: the
+ *  message can quote the document, also with lines that look like Node's. */
+export const errorIn = (stderr: string): string | undefined =>
+  stderr.match(/^(?:Aggregate|Eval|Range|Reference|Syntax|Type|URI)?Error(?: \[ERR_[A-Z_]+\])?(?=:|\r?$)/gm)?.at(-1);
 
 /** The file is the problem, not the server. (With 503 it is neither: too much is going on.) */
 export class FileRefusedError extends Error {
@@ -165,7 +165,7 @@ export class WorkerPool {
       const onError = (e: Error): void => done(() => reject(e));
       // Node aborts when its memory runs out, and the system kills whoever takes too much.
       const onExit = (code: number | null, signal: string | null): void => done(() => reject(signal === "SIGABRT" || signal === "SIGKILL" || code === 134
-        ? new FileRefusedError("this file needs too much memory to process") : new Error(`a file worker ended with ${signal ?? code}${reasonOf(worker)}`)));
+        ? new FileRefusedError("this file needs too much memory to process") : new Error([`a file worker ended with ${signal ?? code}`, errorIn(lastWords.get(worker) ?? "")].filter(Boolean).join(": "))));
       let settled = false; // the worker may be at another job by now
       const done = (settle: () => void): void => {
         settled = true;

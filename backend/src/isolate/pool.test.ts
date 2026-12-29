@@ -2,7 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import { blankDocument, type Document } from "@cw/shared";
 import { strToU8, zipSync } from "fflate";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { FileRefusedError, WorkerPool } from "./pool";
+import { errorIn, FileRefusedError, WorkerPool } from "./pool";
 
 vi.setConfig({ testTimeout: 300_000 }); // to start a worker takes a while on a busy computer
 const pools: WorkerPool[] = [];
@@ -122,10 +122,18 @@ describe("the file workers", () => {
     workers[0]!.send({ images: {} }); // nobody asked for them
     const e = await pool.export(job(doc(3))).then(() => undefined, (e: Error) => e);
     expect(e).not.toBeInstanceOf(FileRefusedError);
-    // Where, but not the message: such a one can quote the document.
-    expect(e!.message).toMatch(/^a file worker ended with 1: TypeError at .*worker\.mjs:\d+:\d+/);
-    expect(e!.message).not.toContain("not a function");
+    expect(e!.message).toBe("a file worker ended with 1: TypeError");
     expect(magic(await pool.export(job(doc())))).toBe("PK");
+  });
+
+  it("say of an error only its kind, not what it quotes from a document", () => {
+    const said = (message: string): string => `file:///app/worker.mjs:64\n  if (images) return supplied(images);\n              ^\n\n${message}\n    at process.<anonymous> (file:///app/worker.mjs:64:22)\n\nNode.js v22.16.0\n`;
+    const quoted = ["Anna", "", "at dinner with Anna 10:30:00", "    at file:///Anna's-secret:1:2", "    at Anna (/home/anna.js:1:2)", "AnnaError: Anna", "Error [Anna]: Anna", "TypeErrorAnna", " TypeError: Anna"].join("\n");
+    expect(errorIn(said(`RangeError: ${quoted}`))).toBe("RangeError");
+    expect(errorIn(said(`Error [ERR_WORKER_OUT_OF_MEMORY]: ${quoted}`).replaceAll("\n", "\r\n"))).toBe("Error [ERR_WORKER_OUT_OF_MEMORY]");
+    // One that was only told of comes before the one that ended it.
+    expect(errorIn(`Error: Anna\n    at x (file:///app/a.js:1:2)\n${said("TypeError: Anna")}`)).toBe("TypeError");
+    expect(errorIn(quoted)).toBeUndefined();
   });
 
   it("go on with exports while a picture hangs, and stop that one", async () => {
