@@ -559,7 +559,8 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
         description:
           "Every edit, newest first. With `sittings`, what people did in one go instead: `sittings` in place of `entries`, each with the edits " +
           "it goes `from` and `to`, who, from when to when, and about how many characters were written and deleted. With `entries`, a page of the " +
-          "single edits. `next` is the `before` of the page that follows, or null.",
+          "single edits. `next` is the `before` of the page that follows, or null. Deletions that somebody only suggested change no text yet, and " +
+          "are in none of these.",
         params: docIdParam,
         querystring: {
           type: "object",
