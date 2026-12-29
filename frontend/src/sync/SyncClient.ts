@@ -111,7 +111,7 @@ export interface SyncClientOptions {
   user?: UserInfo | undefined;
   /** The credential to present; `renew` asks for a fresh one. */
   getToken?: ((renew: boolean) => Promise<string | undefined>) | undefined;
-  /** How many ms that one still lasts, if it says so itself. */
+  /** How many ms that one still lasts, if it says so itself, and if it was new when it came. */
   tokenLeft?: (() => number | undefined) | undefined;
   /** Changes with seq >= since, in order. Without it a reconnect cannot catch up. */
   fetchChanges?: ((since: number) => Promise<Change[]>) | undefined;
@@ -217,9 +217,11 @@ const LONG_UNSAVED = 12;
 const OLD_SERVER_TRIES = 90;
 /** Renew a token this long before it expires. */
 const RENEW_MARGIN_MS = 30_000;
-/** Unless the server refused one, a new token isn't asked for sooner after the last, if they don't
- *  last less than that. */
+/** Unless the server refused one, a new token isn't asked for sooner after the last if nothing says how long
+ *  they last. */
 const RENEW_PAUSE_MS = 30_000;
+/** Nor sooner than this if something does. */
+const RENEW_FLOOR_MS = 3_000;
 
 /** An HTTP request that failed, as the socket would say it. No answer, a token that has run
  *  out and a limit say nothing about what was sent. */
@@ -264,8 +266,9 @@ export class SyncClient {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private renewTimer: ReturnType<typeof setTimeout> | null = null;
   private renewedAt = -Infinity;
-  /** The longest that a token lasted from when it came, in ms, as far as that is known. */
-  private tokenLife = 0;
+  private token: string | undefined;
+  /** It isn't the one before, and was asked for because that ran out. */
+  private isNew = false;
   private ackTimer: ReturnType<typeof setTimeout> | null = null;
   private readyTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly listeners = new AbortController();
@@ -587,24 +590,31 @@ export class SyncClient {
     if (this.failures.delete(id) && this.failures.size === 0) this.attempts = 0;
   }
 
-  private askToken(renew: boolean): Promise<string | undefined> {
+  private async askToken(renew: boolean): Promise<string | undefined> {
     if (renew) this.renewedAt = performance.now();
-    return this.opts.getToken!(renew);
+    const token = await this.opts.getToken!(renew);
+    this.isNew = renew && token !== this.token;
+    return (this.token = token);
   }
 
   /** The clock of this computer can be an hour off, or be set meanwhile. So what counts is how long
-   *  the token still lasts, and only where nobody says that, the time at which it ends. */
+   *  the token still lasts, and only where nobody says that, the time at which it ends. An older server
+   *  doesn't say it, and the token only says how long it lasts in all: the host can have kept it for a while,
+   *  which the clock shows. But if a new one seems to be as near its end, it is the clock that is wrong. */
   private scheduleRenewal({ expiresAt, expiresIn }: ServerMsg): void {
     if (this.renewTimer) clearTimeout(this.renewTimer);
     this.renewTimer = null;
     if (expiresAt === undefined || !this.opts.getToken) return;
-    const known = expiresIn ?? this.opts.tokenLeft?.();
-    const left = known ?? expiresAt - Date.now();
-    this.tokenLife = Math.max(this.tokenLife, known ?? 0);
+    const byClock = expiresAt - Date.now();
+    const inAll = this.opts.tokenLeft?.();
+    const isOff = byClock <= 0 || (this.isNew && (byClock * 2) / 3 < RENEW_PAUSE_MS);
+    const known = expiresIn ?? (inAll === undefined || isOff ? inAll : Math.min(inAll, byClock));
+    const left = known ?? byClock;
     // Short-lived tokens are renewed two thirds through rather than immediately. The server has just
     // taken this one, so if it seems to have ended, it is the clock that is wrong.
     const due = left > 0 ? Math.max(left - RENEW_MARGIN_MS, (left * 2) / 3) : RENEW_PAUSE_MS;
-    const pause = known === undefined ? RENEW_PAUSE_MS : Math.min(RENEW_PAUSE_MS, (this.tokenLife * 2) / 3);
+    // A host can give the same one until shortly before it ends, so it is asked again before that.
+    const pause = known === undefined ? RENEW_PAUSE_MS : RENEW_FLOOR_MS;
     const wait = Math.max(due, this.renewedAt + pause - performance.now());
     const ws = this.ws;
     this.renewTimer = setTimeout(() => {

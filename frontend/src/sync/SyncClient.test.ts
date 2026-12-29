@@ -211,10 +211,45 @@ describe("renewing the token of 5 minutes on a computer whose clock is wrong", (
     expect(times.length).toBeLessThanOrEqual(40);
   });
 
-  it("and when the host gives the same one again, that is about to run out", async () => {
+  it("doesn't storm a host that gives the same one again, which is about to run out", async () => {
     let left = LIFE;
     const times = await asked(0, () => ({ expiresIn: left }), {}, () => (left = Math.max(1, left - 1000)));
-    times.slice(1).forEach((x, i) => expect(x - times[i]!).toBeGreaterThanOrEqual(29));
+    times.slice(1).forEach((x, i) => expect(x - times[i]!).toBeGreaterThanOrEqual(3));
+  });
+
+  /** A host that keeps a token until it has only `spare` left. The first one is `age` old. */
+  const keeping = (spare: number, age = 0) => {
+    let [n, came, ends] = [0, 0, performance.now() + LIFE - age];
+    const left = (): number => ends - performance.now();
+    return {
+      left,
+      getToken: async () => {
+        if (left() < spare) [n, ends] = [n + 1, performance.now() + LIFE];
+        came = performance.now();
+        return `t${n}`;
+      },
+      /** What an editor makes of the token, which says how long it lasts in all. */
+      tokenLeft: () => came + LIFE - performance.now(),
+    };
+  };
+
+  it("gets the next one in time from a host that keeps its tokens until shortly before they end", async () => {
+    for (const spare of [5_000, 10_000, 20_000]) for (const age of [0, 200_000, 285_000]) for (const older of [false, true]) {
+      const { left, getToken, tokenLeft } = keeping(spare, age);
+      const least: number[] = [];
+      await asked(0, () => (older ? { expiresAt: Date.now() + left() } : { expiresIn: left() }), { getToken, tokenLeft }, () => void least.push(left()));
+      expect(Math.min(...least), JSON.stringify({ spare, age, older })).toBeGreaterThan(0);
+      client.destroy();
+    }
+  });
+
+  it("isn't misled for long by a clock that is ahead by nearly as much as a token lasts", async () => {
+    for (const ahead of [LIFE - 5_000, LIFE - 40_000]) {
+      let n = 0;
+      await asked(ahead, () => ({}), { getToken: async () => `t${n++}`, tokenLeft: () => LIFE });
+      expect(n).toBeLessThanOrEqual(7);
+      client.destroy();
+    }
   });
 
   it("renews one that lasts only some seconds before it runs out", async () => {
