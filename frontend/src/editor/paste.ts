@@ -85,14 +85,22 @@ const MIN_TEXT = 24;
 
 /** A table as lines with tabs, for a place that can't hold one. */
 const asLines = (t: PastedTable): PastedText[] =>
-  t.rows.map((r) => ({
-    kind: "text",
-    para: {},
-    runs: r.flatMap((c, i) => [
-      ...(i > 0 ? [{ text: "\t", style: {} }] : []),
-      ...readable(c.blocks).flatMap((b, k) => (b.kind === "text" ? [...(k > 0 ? [{ text: " ", style: {} }] : []), ...b.runs] : [])),
-    ]),
-  }));
+  t.rows.map((r) => {
+    const [runs, comments]: [PastedText["runs"], NonNullable<PastedText["comments"]>] = [[], []];
+    let length = 0;
+    const add = (more: PastedText["runs"]): void => more.forEach((run) => (runs.push(run), (length += run.text.length)));
+    r.forEach((c, i) => {
+      if (i > 0) add([{ text: "\t", style: {} }]);
+      readable(c.blocks).forEach((b, k) => {
+        if (b.kind !== "text") return;
+        if (k > 0) add([{ text: " ", style: {} }]);
+        const at = length;
+        add(b.runs);
+        for (const { key, start, end } of b.comments ?? []) comments.push({ key, start: Math.min(at + start, length), end: Math.min(at + end, length) });
+      });
+    });
+    return { kind: "text", para: {}, runs, ...(comments.length > 0 ? { comments } : {}) };
+  });
 
 /** How wide the columns are, from cells that may cover several; null if that leaves one open. */
 function columnWidths(grid: TableGrid, width: (s: GridSlot) => number | undefined): number[] | null {

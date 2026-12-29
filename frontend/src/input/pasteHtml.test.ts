@@ -486,16 +486,49 @@ describe("notes", () => {
   });
 });
 
-it("Word's comments are read with who wrote them, and what they are about", () => {
+describe("Word's comments", () => {
   const on = (n: number, text: string, more = ""): string => `<a style="mso-comment-reference:AL_${n};mso-comment-date:20240131T1405${more}">${text}</a>`;
   const mark = (n: number): string => `<span class="MsoCommentReference"><span style="font-size:8.0pt"><![if !supportAnnotations]><a class="msocomanchor" id="_anchor_${n}" href="#_msocom_${n}" name="_msoanchor_${n}">[AL${n}]</a><![endif]></span></span>`;
   const comment = (n: number, by: string, body: string): string =>
     `<div style="mso-element:comment"><![if !supportAnnotations]><div id="_com_${n}" class="msocomtxt"><![endif]><span style="mso-comment-author:'${by}'"><![if !supportAnnotations]><a name="_msocom_${n}"></a><![endif]></span><p class="MsoCommentText"><span class="MsoCommentReference"><a href="#_msoanchor_${n}" class="msocomoff">[AL${n}]</a></span>${body}</p></div></div>`;
-  const p = read(`<p class="MsoNormal">One ${on(1, "two <b>three</b>")}${mark(1)}${on(2, "", ";mso-comment-parent:1")}${mark(2)} four</p><div style="mso-element:comment-list"><hr class="msocomoff">${comment(1, "Ada King", "Is that <i>so</i>?")}${comment(2, "Bob", "Yes")}</div>`);
-  expect(texts(p)).toEqual(["One two three four"]);
-  expect(at(p, 0).comments).toEqual([{ key: "1", start: 4, end: 13 }, { key: "2", start: 13, end: 13 }]);
-  expect(p.comments).toEqual({
-    1: { author: "Ada King", createdAt: new Date(2024, 0, 31, 14, 5).getTime(), text: "Is that so?" },
-    2: { author: "Bob", createdAt: new Date(2024, 0, 31, 14, 5).getTime(), text: "Yes", parent: "1" },
+
+  it("are read with who wrote them, and what they are about", () => {
+    const p = read(`<p class="MsoNormal">One ${on(1, "two <b>three</b>")}${mark(1)}${on(2, "", ";mso-comment-parent:1")}${mark(2)} four</p><div style="mso-element:comment-list"><hr class="msocomoff">${comment(1, "Ada King", "Is that <i>so</i>?")}${comment(2, "Bob", "Yes")}</div>`);
+    expect(texts(p)).toEqual(["One two three four"]);
+    expect(at(p, 0).comments).toEqual([{ key: "1", start: 4, end: 13 }, { key: "2", start: 13, end: 13 }]);
+    expect(p.comments).toEqual({
+      1: { author: "Ada King", createdAt: new Date(2024, 0, 31, 14, 5).getTime(), text: "Is that so?" },
+      2: { author: "Bob", createdAt: new Date(2024, 0, 31, 14, 5).getTime(), text: "Yes", parent: "1" },
+    });
+  });
+
+  const picture = '<img src="data:image/png;base64,AAAA" width="20" height="20">';
+  /** What there is, and the pieces that comment 1 is about. */
+  const about = (html: string): string[] => {
+    const p = read(`${html}<div style="mso-element:comment-list">${comment(1, "Ada", "This")}</div>`);
+    expect(Object.keys(p.comments ?? {})).toEqual(["1"]);
+    return p.blocks.map((b) => (b.kind === "text" ? [b.runs.map((r) => r.text).join(""), ...(b.comments ?? []).map((c) => `${c.start}-${c.end}`)].join(" ") : b.kind));
+  };
+
+  it("before a picture aren't about what comes after it", () => {
+    expect(about(`<p>${on(1, "One")} two ${picture}three four</p>`)).toEqual(["One two 0-3", "image", "three four"]);
+  });
+
+  it("around a picture are about the text on both sides", () => {
+    expect(about(`<p>One ${on(1, `two ${picture} three`)} four</p>`)).toEqual(["One two 4-8", "image", "three four 0-5"]);
+  });
+
+  it("on nothing but a picture go to the text beside it, or else the nearest", () => {
+    expect(about(`<p>One ${on(1, picture)} two</p>`)).toEqual(["One 4-4", "image", "two 0-0"]);
+    expect(about(`<p>One</p><p>${on(1, picture)}</p><p>two</p>`)).toEqual(["One 3-3", "image", "two"]);
+    expect(about(`<p>${on(1, picture)}</p><p>two</p>`)).toEqual(["image", "two 0-0"]);
+    expect(about(`<p>One</p><p>${on(1, '<img src="file:///a.png" width="20" height="20">')}</p>`)).toEqual(["One 3-3"]);
+    expect(about(`<p>${on(1, picture)}</p>`)).toEqual(["image", " 0-0"]);
+  });
+
+  it("don't get mixed up with the note that is in them", () => {
+    const p = read(`<p>One ${on(1, 'two<a href="#_ftn1" name="_ftnref1">[1]</a> three')}</p><div id="ftn1"><p><a href="#_ftnref1">[1]</a> A note</p></div><div style="mso-element:comment-list">${comment(1, "Ada", "This")}</div>`);
+    expect(at(p, 0).comments).toEqual([{ key: "1", start: 4, end: 14 }]);
+    expect(Object.values(p.notes!)[0]!.blocks.map((b) => b.comments)).toEqual([undefined]);
   });
 });

@@ -565,6 +565,7 @@ class Reader {
     this.noteAt = new Map();
     for (const [, node] of left) this.node(node, {}, false);
     this.end();
+    if (this.homeless.size > 0 && this.out.length > 0) this.out.push({ kind: "text", runs: [{ text: "", style: {} }], para: {}, comments: [...this.homeless].map((key) => ({ key, start: 0, end: 0 })) });
     for (const note of Object.values(this.notes)) note.blocks = readable(note.blocks);
     const only = this.out.length === 1 ? this.out[0]! : null;
     const inline = only?.kind === "text" && !only.named && !only.list && !only.para.borders;
@@ -586,11 +587,11 @@ class Reader {
   private commented(node: HtmlNode, css: Css, style: Partial<CharStyle>, pre: boolean): void {
     const key = /_(\d+)$/.exec(css.get("mso-comment-reference") ?? "")?.[1];
     const comment = key === undefined ? undefined : this.commentAt.get(key);
-    const { next } = this;
-    const start = this.length();
+    if (key === undefined || !comment) return this.children(node, style, pre);
+    this.about.push({ key, start: this.length() });
     this.children(node, style, pre);
-    if (key === undefined || !comment || next !== this.next) return;
-    (next.comments ??= []).push({ key, start, end: this.length() });
+    this.pieces();
+    this.about.pop();
     const parent = css.get("mso-comment-parent");
     this.comments[key] ??= {
       author: comment.author, createdAt: commentTime(css.get("mso-comment-date")),
@@ -599,11 +600,33 @@ class Reader {
     };
   }
   private length = (): number => this.runs.reduce((n, r) => n + r.text.length, 0);
+  /** The comments that are about what is read now, and where that begins in the paragraph. */
+  private about: { key: string; start: number }[] = [];
+  /** Comments that no text was there for yet. */
+  private homeless = new Set<string>();
+  /** What the comments are about of the paragraph so far. A picture can end it in the middle. */
+  private pieces(): void {
+    const end = this.length();
+    for (const a of this.about) {
+      (this.next.comments ??= []).push({ ...a, end });
+      a.start = 0;
+    }
+  }
+  /** A comment can't be on a picture, nor on a line that isn't kept: it goes to the text above, or else to the next. */
+  private rehome(comments: PastedText["comments"] = []): void {
+    if (comments.length === 0) return;
+    const above = this.out.filter((b) => b.kind === "text").at(-1);
+    const end = above?.runs.reduce((n, r) => n + r.text.length, 0) ?? 0;
+    for (const { key } of comments) {
+      if (!above) this.homeless.add(key);
+      else if (!above.comments?.some((c) => c.key === key)) above.comments = [...(above.comments ?? []), { key, start: end, end }];
+    }
+  }
 
   /** The text of a note or a comment, the note without its number. */
   private textIn(node: HtmlNode, ownMark = true): PastedText[] {
-    const outside = { out: this.out, runs: this.runs, afterBlank: this.afterBlank, next: this.next, open: this.open, lastList: this.lastList, breakBefore: this.breakBefore, around: this.around };
-    Object.assign(this, { out: [], runs: [], afterBlank: false, next: { para: {} }, open: null, lastList: null, breakBefore: false, around: "" });
+    const outside = { out: this.out, runs: this.runs, afterBlank: this.afterBlank, next: this.next, open: this.open, lastList: this.lastList, breakBefore: this.breakBefore, around: this.around, about: this.about, homeless: this.homeless };
+    Object.assign(this, { out: [], runs: [], afterBlank: false, next: { para: {} }, open: null, lastList: null, breakBefore: false, around: "", about: [], homeless: new Set() });
     this.inNote = true;
     this.numberFollows = !ownMark;
     this.children(node, {}, false);
@@ -637,17 +660,19 @@ class Reader {
 
   /** End the paragraph; `keepEmpty` for one that the source has as an empty line. */
   private end(keepEmpty = false): void {
+    this.pieces();
     const runs = this.runs;
     this.runs = [];
     const { next } = this;
     this.next = { para: {} };
     const last = runs.at(-1);
-    if (!last) return;
+    if (!last) return this.rehome(next.comments);
     if (this.breakBefore) next.para.pageBreakBefore = true;
     this.breakBefore = false;
     if (isBlank(runs)) {
-      const breaks = runs.reduce((n, r) => n + r.text.split("\v").length - 1, 0);
-      for (let i = 0; i < Math.max(breaks, keepEmpty ? 1 : 0); i++) {
+      const lines = Math.max(runs.reduce((n, r) => n + r.text.split("\v").length - 1, 0), keepEmpty ? 1 : 0);
+      if (lines === 0) this.rehome(next.comments);
+      for (let i = 0; i < lines; i++) {
         this.out.push({ kind: "text", runs: [{ text: "", style: last.style }], ...next });
       }
       return;
@@ -656,6 +681,8 @@ class Reader {
     let length = last.text.length - (last.text.endsWith("\v") ? 1 : 0);
     while (last.text[length - 1] === " ") length--;
     last.text = last.text.slice(0, length);
+    if (this.homeless.size > 0) next.comments = [...[...this.homeless].map((key) => ({ key, start: 0, end: 0 })), ...(next.comments ?? [])];
+    this.homeless.clear();
     this.out.push({ kind: "text", runs: runs.filter((r) => r.text !== ""), ...next });
   }
 
@@ -892,7 +919,8 @@ class Reader {
     }
     const { next } = this;
     this.end();
-    this.next = { ...next, para: { ...next.para } };
+    const { comments: _, ...rest } = next;
+    this.next = { ...rest, para: { ...next.para } };
     const alt = attr("alt").trim();
     this.out.push({ kind: "image", src, ...(widthPx ? { widthPx } : {}), ...(heightPx ? { heightPx } : {}), ...(alt ? { alt } : {}) });
   }

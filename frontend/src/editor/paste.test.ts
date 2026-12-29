@@ -312,6 +312,14 @@ describe("comments that are pasted", () => {
     expect(thread!.comments.map((c) => [c.author, c.body[0]!.text])).toEqual([[me, "Ada King: Really?"], [me, "Bob: Yes"]]);
   });
 
+  it("also of a table that becomes lines, where there can't be one", () => {
+    const s = start("");
+    const table = run(s, insertTable(1, 1));
+    const cell = (table.doc.blocks.find((b) => b.kind === "table") as TableBlock).rows[0]!.cells[0]!.blocks[0] as Paragraph;
+    const [thread] = threads({ ...table, selection: caret(cell.id, 0) }, [{ kind: "table", rows: [[{ blocks: [t("ab "), t("cd")] }, { blocks: [blocks[0]! as PastedText] }]] }]);
+    expect([thread!.anchor.start.offset, thread!.anchor.end.offset]).toEqual([11, 14]);
+  });
+
   it("also in a cell", () => {
     const s = start("");
     const table = run(s, insertTable(1, 2));
