@@ -141,6 +141,7 @@ export function untangled(layer: ReviewLayer): ReviewLayer {
 /** Rebase every suggestion + thread anchor through one core op's mapPosition.
  *  Pure; returns a new layer (cheap — only anchors change). */
 export function mapReviewAnchors(layer: ReviewLayer, mapPosition: MapPosition): ReviewLayer {
+  if (mapPosition.steps) return mapPosition.steps.reduce(mapReviewAnchors, layer);
   return {
     ...layer,
     suggestions: mapPosition.still ? layer.suggestions : layer.suggestions.map((s) => mapSuggestion(s, mapPosition)),

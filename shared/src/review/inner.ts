@@ -2,7 +2,7 @@
 // it. No op names such a paragraph: older editors would not find it, and have another text from
 // then on. So the row of the outermost table is put in with that text changed, which all know.
 
-import { BAND_CONTAINERS, type Block, type Document, type Paragraph, type TableRow } from "../model/document";
+import { BAND_CONTAINERS, type Block, type Document, type Paragraph, type TableBlock, type TableRow } from "../model/document";
 import { withInner } from "../model/innerText";
 import { applyOp, containerBlocks, type Op, type TextEdit } from "../model/ops";
 import { locateParagraph } from "../model/text";
@@ -16,35 +16,40 @@ export interface InnerPlace {
   around: readonly Block[];
 }
 
-const known = new WeakMap<Document, Map<string, InnerPlace>>();
+const known = new WeakMap<TableBlock, Map<string, InnerPlace>>(); // most tables are the same after an edit
 
-/** The paragraphs that are in a table within a table, by their ids. */
-export function innerPlaces(doc: Document): ReadonlyMap<string, InnerPlace> {
-  let places = known.get(doc);
+function placesIn(table: TableBlock): Map<string, InnerPlace> {
+  let places = known.get(table);
   if (places) return places;
-  known.set(doc, (places = new Map()));
-  for (const where of ["body", ...BAND_CONTAINERS] as const) {
-    for (const table of containerBlocks(doc, where)) {
-      if (table.kind !== "table") continue;
-      for (const [rowIndex, row] of table.rows.entries()) {
-        const walk = (around: readonly Block[], within: boolean): void => {
-          for (const b of around) {
-            if (b.kind === "table") for (const r of b.rows) for (const c of r.cells) walk(c.blocks, true);
-            else if (within && b.kind === "paragraph" && !places!.has(b.id)) places!.set(b.id, { tableId: table.id, rowIndex, row, around });
-          }
-        };
-        for (const c of row.cells) walk(c.blocks, false);
+  known.set(table, (places = new Map()));
+  for (const [rowIndex, row] of table.rows.entries()) {
+    const walk = (around: readonly Block[], within: boolean): void => {
+      for (const b of around) {
+        if (b.kind === "table") for (const r of b.rows) for (const c of r.cells) walk(c.blocks, true);
+        else if (within && b.kind === "paragraph" && !places!.has(b.id)) places!.set(b.id, { tableId: table.id, rowIndex, row, around });
       }
-    }
+    };
+    for (const c of row.cells) walk(c.blocks, false);
   }
   return places;
+}
+
+/** Where a paragraph is, if that is in a table within a table. */
+export function innerPlace(doc: Document, blockId: string): InnerPlace | undefined {
+  for (const where of ["body", ...BAND_CONTAINERS] as const) {
+    for (const table of containerBlocks(doc, where)) {
+      const place = table.kind === "table" ? placesIn(table).get(blockId) : undefined;
+      if (place) return place;
+    }
+  }
+  return undefined;
 }
 
 /** What does `op` to a paragraph in a table within a table. Undefined for one that ops reach by
  *  themselves. */
 export function innerOps(doc: Document, op: Op): Op[] | undefined {
   if ((op.type !== "deleteRange" && op.type !== "setRuns") || locateParagraph(doc, op.blockId)) return undefined;
-  const place = innerPlaces(doc).get(op.blockId);
+  const place = innerPlace(doc, op.blockId);
   const p = place?.around.find((b) => b.id === op.blockId);
   if (!place || !p) return undefined;
   const { doc: alone, mapPosition } = applyOp({ ...doc, blocks: [p] }, op);

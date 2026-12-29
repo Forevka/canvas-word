@@ -18,7 +18,7 @@ import { linesOf } from "../model/tableLines";
 import { blockById, blockExists, blockIndexOf, collectBlockIds, containerListOf, locateParagraph, textOfRuns } from "../model/text";
 import { sameContent } from "../transform";
 import { lineOpFor, lineTakenBack } from "../transformTables";
-import { addInnerOps, innerOps, innerPlaces } from "./inner";
+import { addInnerOps, innerOps, innerPlace } from "./inner";
 import { rangesOf, type ReviewAnchor, type ReviewLayer, type StructuralChange, type Suggestion } from "./model";
 import { applyReviewOp, type ReviewOp } from "./ops";
 import { endOf, isPageLayout, isParagraphLook, pageLayoutRejectOps, pageLayoutStays, withoutRejected } from "./pageLayout";
@@ -75,13 +75,13 @@ function formatRejectOp(doc: Document, s: Suggestion): Op[] {
 }
 
 /** Whether a paragraph is there, also in a table within a table. */
-const isThere = (doc: Document, blockId: string): boolean => locateParagraph(doc, blockId) !== null || innerPlaces(doc).has(blockId);
+const isThere = (doc: Document, blockId: string): boolean => locateParagraph(doc, blockId) !== null || innerPlace(doc, blockId) !== undefined;
 
 /** The paragraphs next to one another that a paragraph is among: a container's, a cell's, a
  *  note's or a text box's. */
 function blocksAround(doc: Document, blockId: string): readonly Block[] {
   const loc = locateParagraph(doc, blockId);
-  if (!loc) return innerPlaces(doc).get(blockId)?.around ?? [];
+  if (!loc) return innerPlace(doc, blockId)?.around ?? [];
   switch (loc.kind) {
     case "top": return doc.blocks;
     case "band": return containerListOf(doc, loc.band);

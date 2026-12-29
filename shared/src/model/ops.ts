@@ -1355,15 +1355,11 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       const old = block.rows[op.rowIndex];
       if (!old) throw new Error("setTableRow: no such row");
       const removedIds = new Set(old.cells.flatMap((c) => c.blocks.map((p) => p.id)));
+      for (const c of op.row.cells) for (const b of c.blocks) removedIds.delete(b.id); // a position survives if its paragraph still exists
       const rows = block.rows.slice();
       rows[op.rowIndex] = op.row;
       const fallback = firstParagraphInRows([op.row]);
-      const inRow = (p: DocPosition): DocPosition => {
-        if (!removedIds.has(p.blockId)) return p;
-        // position survives if its paragraph still exists in the new row
-        const kept = op.row.cells.some((c) => c.blocks.some((b) => b.id === p.blockId));
-        return kept || !fallback ? p : { blockId: fallback.id, offset: 0 };
-      };
+      const inRow: MapPosition = removedIds.size === 0 || !fallback ? identity : (p) => (removedIds.has(p.blockId) ? { blockId: fallback.id, offset: 0 } : p);
       const texts = op.change?.texts && editTexts(innerParagraphs(old.cells.flatMap((c) => c.blocks)), op.change.texts);
       const back = rowChange(op.row, old);
       return {
