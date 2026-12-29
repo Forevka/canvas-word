@@ -8,6 +8,7 @@
 // a thread could read the server's secrets.
 import { fork, type ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
+import type { Socket } from "node:net";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { CustomFontPayload } from "@forevka/wordcanvas/export";
 import type { ImportLimits, runImport } from "@forevka/wordcanvas/import";
@@ -41,6 +42,14 @@ const PICTURE_MB = 512;
 
 /** Gets a worker the images that it asks for. */
 type ImagesOf = (ids: string[]) => Promise<Record<string, Uint8Array>>;
+
+/** What the workers wrote to stderr in their last job, or the end of it. */
+const lastWords = new WeakMap<ChildProcess, string>();
+/** Of that, what kind of error it was and where. Not its message, which can quote the document. */
+const reasonOf = (worker: ChildProcess): string => {
+  const [error, ...at] = (lastWords.get(worker) ?? "").match(/^\w*Error(?: \[\w+\])?(?=:|\s*$)|^\s+at .*:\d+:\d+\)?\s*$/gm) ?? [];
+  return error ? `: ${[error, ...at.slice(0, 3)].map((s) => s.trim()).join(" ")}` : "";
+};
 
 /** The file is the problem, not the server. (With 503 it is neither: too much is going on.) */
 export class FileRefusedError extends Error {
@@ -129,8 +138,9 @@ export class WorkerPool {
       execArgv: [`--max-old-space-size=${memoryMb}`, ...FROM_SOURCES],
       env: {}, // nothing here is any of its business
       serialization: "advanced", // like postMessage: byte arrays stay byte arrays
-      stdio: ["ignore", "inherit", "ignore", "ipc"], // Node's account of running out of memory is long
+      stdio: ["ignore", "inherit", "pipe", "ipc"],
     });
+    worker.stderr?.setEncoding("utf8").on("data", (s: string) => lastWords.set(worker, `${lastWords.get(worker) ?? ""}${s}`.slice(-4000)));
     rest(worker);
     worker.on("error", () => undefined); // told to whoever waits for it, below
     // If it dies between two jobs, forget it.
@@ -141,6 +151,8 @@ export class WorkerPool {
   private work<K extends keyof Jobs>(worker: ChildProcess, kind: K, input: Jobs[K]["input"], imagesOf?: ImagesOf): Promise<Jobs[K]["output"]> {
     worker.ref();
     worker.channel?.ref();
+    (worker.stderr as Socket | null)?.ref();
+    lastWords.delete(worker);
     return new Promise<Jobs[K]["output"]>((resolve, reject) => {
       const timer = setTimeout(() => done(() => reject(new FileRefusedError("this file takes too long to process"))), Math.min(this.opts.timeoutMs, SHORT_MS[kind] ?? Infinity));
       const onMessage = (m: { output?: Jobs[K]["output"]; error?: string; refused?: 400 | 422; wants?: string[] }): void => {
@@ -153,16 +165,16 @@ export class WorkerPool {
       const onError = (e: Error): void => done(() => reject(e));
       // Node aborts when its memory runs out, and the system kills whoever takes too much.
       const onExit = (code: number | null, signal: string | null): void => done(() => reject(signal === "SIGABRT" || signal === "SIGKILL" || code === 134
-        ? new FileRefusedError("this file needs too much memory to process") : new Error(`a file worker ended with ${signal ?? code}`)));
+        ? new FileRefusedError("this file needs too much memory to process") : new Error(`a file worker ended with ${signal ?? code}${reasonOf(worker)}`)));
       let settled = false; // the worker may be at another job by now
       const done = (settle: () => void): void => {
         settled = true;
         clearTimeout(timer);
-        worker.off("message", onMessage).off("error", onError).off("exit", onExit);
+        worker.off("message", onMessage).off("error", onError).off("close", onExit);
         rest(worker);
         settle();
       };
-      worker.on("message", onMessage).on("error", onError).on("exit", onExit);
+      worker.on("message", onMessage).on("error", onError).on("close", onExit); // when all it wrote is here
       worker.send({ kind, input }, (e) => e && onError(e));
     });
   }
@@ -176,6 +188,7 @@ export class WorkerPool {
 function rest(worker: ChildProcess): void {
   worker.unref();
   worker.channel?.unref();
+  (worker.stderr as Socket | null)?.unref();
 }
 
 /** The job failed, in an orderly way. That is a fault of ours, and it would fail again. */

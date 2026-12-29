@@ -109,8 +109,23 @@ describe("the file workers", () => {
     expect(ticks, "this thread kept running").toBeGreaterThan(0); // how often depends on what else is running
     expect(magic(await next)).toBe("PK");
 
-    const small = make({ memoryMb: 24 });
-    await expect(small.export(job(doc(60_000), "pdf"))).rejects.toMatchObject({ statusCode: 422, message: expect.stringContaining("memory") });
+    // Less, and it couldn't start here: from the sources a worker has tsx, whose thread has the same limit.
+    const small = make({ memoryMb: 256 });
+    await small.export(job(doc()));
+    await expect(small.export(job(doc(120_000), "pdf"))).rejects.toMatchObject({ statusCode: 422, message: expect.stringContaining("memory") });
+  });
+
+  it("say why one ended, if it wasn't for the document, and go on", async () => {
+    const pool = make();
+    const workers = started(pool);
+    await pool.export(job(doc()));
+    workers[0]!.send({ images: {} }); // nobody asked for them
+    const e = await pool.export(job(doc(3))).then(() => undefined, (e: Error) => e);
+    expect(e).not.toBeInstanceOf(FileRefusedError);
+    // Where, but not the message: such a one can quote the document.
+    expect(e!.message).toMatch(/^a file worker ended with 1: TypeError at .*worker\.mjs:\d+:\d+/);
+    expect(e!.message).not.toContain("not a function");
+    expect(magic(await pool.export(job(doc())))).toBe("PK");
   });
 
   it("go on with exports while a picture hangs, and stop that one", async () => {
