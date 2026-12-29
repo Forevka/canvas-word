@@ -48,7 +48,7 @@ import {
   type BandScope,
   type Rect,
 } from "./layout/geometry";
-import { tokensOn } from "./layout/tokens";
+import { tokensInBoxes, tokensOn } from "./layout/tokens";
 import type { LayoutTree, Page, PlacedBlock } from "./layout/layoutTree";
 import { getPages } from "./layout/pages";
 import { computeTocEdits } from "./recalc/recalcToc";
@@ -3485,7 +3485,7 @@ export function createEditor(
     let copied: (Flavors & { id?: string }) | null;
     const show = tokensOn(tree, scope());
     if (selectedObject) {
-      const { html, text } = copyObjects(doc, review, new Set(allSelectedObjectIds()));
+      const { html, text } = copyObjects(doc, review, new Set(allSelectedObjectIds()), tokensInBoxes(objects(), doc, allSelectedObjectIds()));
       const id = uuid();
       copied = { html: `<div data-cw-copy="${id}">${html}</div>`, text, id };
     } else if (cellSelection) {

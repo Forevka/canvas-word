@@ -8,11 +8,12 @@ import {
 import { describe as describeNodes } from "../a11y/mirror";
 import { describeCaretMove, type CaretPlace } from "../a11y/caret";
 import { exportText } from "../export/text";
-import { copyRange } from "../input/clipboard";
+import { copyObjects, copyRange } from "../input/clipboard";
 import { readPasted } from "../input/pasteHtml";
 import { dom } from "../input/test-dom";
 import { createLayoutEngine } from "../layout/engine";
-import { tokensOn } from "../layout/tokens";
+import { storyTree } from "../layout/geometry";
+import { tokensInBoxes, tokensOn } from "../layout/tokens";
 import { Suggesting } from "../review/test-suggesting";
 import { outsideCitations } from "./citations";
 import { changeCaseCmd, cycleCase, deleteBackward, deleteForward, insertFieldCmd, insertText } from "./commands";
@@ -155,6 +156,19 @@ describe("what is copied", () => {
     const pasted = run(doc, sel("first", 0), insertPasted(readPasted(dom(html), html)!));
     expect(textIn(pasted, "first")).toBe("Report {page} endFirst page");
     expect(tokensIn(pasted, paragraphsOf(pasted)[0]!)).toMatchObject([{ start: 7, end: 13, spec: { type: "PAGE" } }]);
+  });
+
+  it("also of a text box that is selected itself, in the text and in a header", () => {
+    const box = (id: string): Block => ({ kind: "shape", id, revision: 0, geometry: { preset: "rect" }, widthPx: 180, heightPx: 60, align: "left", text: { blocks: [p(`${id}-text`, "Report  end")] } });
+    let doc = twoPages();
+    doc = { ...doc, section: { ...doc.section, header: [box("top"), ...doc.section.header!] }, blocks: [...doc.blocks, box("box")] };
+    doc = run(doc, sel("box-text", 7), insertFieldCmd({ type: "PAGE" }));
+    doc = run(doc, sel("top-text", 7), insertFieldCmd({ type: "PAGE" }));
+    const tree = createLayoutEngine().layout(doc);
+    const copy = (id: string, on: typeof tree) => copyObjects(doc, { suggestions: [], comments: [] } as never, new Set([id]), tokensInBoxes(on, doc, [id]));
+    expect(copy("box", tree).text).toBe("Report 2 end");
+    expect(copy("box", tree).html).not.toContain("{page}");
+    expect([0, 1].map((pageIndex) => copy("top", storyTree(tree, { band: "header", pageIndex })).text)).toEqual(["Report 1 end", "Report 2 end"]);
   });
 
   it("also in a text file", async () => {
