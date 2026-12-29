@@ -32,6 +32,7 @@ A version history that people can read, and a clear message when tracked changes
 
 - **A comment that somebody answers while it is being resolved stays open.** Somebody whose page still has an older editor can go on hiding
   such an answer until they load the page again.
+- Webhooks report that a suggestion in a table within a table was settled also when somebody else settles another one at the same time.
 - You are always told when others take away what you had typed but hadn't saved yet, also in paragraphs you had joined.
 - With a selection, a right-click on a picture in it keeps the selection, so that it can be copied.
 - **Tracked changes in Word files:** "Accept all" no longer keeps deleted text in tables within tables. Changes that can't be read no longer
