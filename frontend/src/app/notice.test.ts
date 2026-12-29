@@ -8,7 +8,10 @@ class El {
   textContent = "";
   children: El[] = [];
   parent: El | undefined;
-  onClick: (() => void) | undefined;
+  heard: Record<string, (e?: object) => void> = {};
+  get onClick(): (() => void) | undefined {
+    return this.heard.click;
+  }
   get childElementCount(): number {
     return this.children.length;
   }
@@ -23,16 +26,20 @@ class El {
     if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this);
   }
   setAttribute(): void {}
-  contains(): boolean {
-    return false;
+  contains(el: El | null): boolean {
+    return all(this).includes(el!);
   }
-  addEventListener(_: string, run: () => void): void {
-    this.onClick = run;
+  addEventListener(type: string, run: () => void): void {
+    this.heard[type] = run;
+  }
+  focus(): void {
+    active = this;
   }
 }
 const all = (el: El): El[] => [el, ...el.children.flatMap(all)];
 
 let body: El;
+let active: El;
 let page: EventTarget;
 /** Whether the browser asks before it closes the tab. */
 const asks = (): boolean => !page.dispatchEvent(new Event("beforeunload", { cancelable: true }));
@@ -42,7 +49,8 @@ beforeEach(() => {
   body = new El();
   page = new EventTarget();
   vi.stubGlobal("window", page);
-  vi.stubGlobal("document", { body, createElement: () => new El() });
+  active = body;
+  vi.stubGlobal("document", { body, createElement: () => new El(), get activeElement() { return active; } });
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -85,4 +93,53 @@ it("asks before the tab closes, until what was written is copied or closed", asy
   press("Copy text");
   await Promise.resolve();
   expect(asks()).toBe(false);
+});
+
+it("gives the keyboard back to where it was, also after a look at another window", async () => {
+  vi.resetModules();
+  const { noticesOf } = await import("./notice");
+  const notice = noticesOf(new AbortController().signal);
+  const [text, title] = [new El(), new El()];
+  const find = (label: string): El => all(body).find((el) => el.textContent === label)!;
+  /** As a browser does it: while something loses the focus, the body has it. */
+  const go = (to: El): void => {
+    const [from, host] = [active, body.children[0]!];
+    const was = from === body ? null : from;
+    active = body;
+    if (host.contains(from)) host.heard.focusout?.({ target: from, relatedTarget: to === body ? null : to });
+    active = to;
+    if (host.contains(to)) host.heard.focusin!({ target: to, relatedTarget: was });
+  };
+  /** The element keeps the focus then, and gets it again with nothing said of where from. */
+  const otherWindow = (): void => {
+    const host = body.children[0]!;
+    host.heard.focusout?.({ target: active, relatedTarget: null });
+    host.heard.focusin!({ target: active, relatedTarget: null });
+  };
+  const close = (): El => {
+    find("Close").onClick!();
+    return active;
+  };
+
+  notice("Gone", "warning", 0, "one");
+  text.focus();
+  go(find("one"));
+  otherWindow();
+  expect(close()).toBe(text);
+
+  // Nothing had it before: neither what had it before the last message, nor before this one was looked at.
+  notice("Gone", "warning", 0, "two");
+  go(body);
+  go(find("two"));
+  const last = active;
+  expect(close()).toBe(last);
+  notice("Gone", "warning", 0, "three");
+  text.focus();
+  go(find("three"));
+  go(title);
+  go(body);
+  go(find("three"));
+  otherWindow();
+  const now = active;
+  expect(close()).toBe(now);
 });

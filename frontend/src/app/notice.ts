@@ -50,7 +50,11 @@ function ensureHost(): HTMLDivElement {
     pointerEvents: "none",
   } satisfies Partial<CSSStyleDeclaration>);
   host.addEventListener("focusin", (e) => {
-    if (!host?.contains(e.relatedTarget as Node | null)) before = e.relatedTarget;
+    if (e.relatedTarget && !host?.contains(e.relatedTarget as Node)) before = e.relatedTarget;
+  });
+  host.addEventListener("focusout", (e) => {
+    // Another window leaves the focus where it is, and coming back from there doesn't say where it was before.
+    if (document.activeElement !== e.target && !host?.contains(e.relatedTarget as Node | null)) before = null;
   });
   document.body.appendChild(host);
   return host;
@@ -112,9 +116,12 @@ function show(open: Set<() => void>, message: string, kind: NoticeKind = "warnin
     if (!open.delete(dismiss)) return;
     clearTimeout(timer);
     isSafe();
-    const hadFocus = card.contains(document.activeElement);
+    const back = card.contains(document.activeElement) ? (before as HTMLElement | null) : null;
     card.remove();
-    if (hadFocus) (before as HTMLElement | null)?.focus({ preventScroll: true });
+    if (back) {
+      before = null;
+      back.focus({ preventScroll: true });
+    }
     if (host && host.childElementCount === 0) {
       host.remove();
       host = undefined;
