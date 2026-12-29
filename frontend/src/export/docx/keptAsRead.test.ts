@@ -144,10 +144,21 @@ describe("a field in the text that isn't modelled", () => {
     same(p(char("begin"), instr('QUOTE "'), char("begin"), instr("TITLE"), char("end"), instr('"'), char("separate"), r("shown"), char("end")));
   });
 
+  it("is the control that goes away once its text is edited, also as version 0.13 stored it", () => {
+    const doc = opened(p(control(r("in"), "<w:temporary/>")));
+    const [[id, props]] = Object.entries(doc.sdts!) as [[string, NonNullable<typeof doc.sdts>[string]]];
+    const { temporary, ...rest } = props;
+    expect(temporary).toBe(true);
+    const saved = (xml: string): string => strFromU8(unzipSync(writeDocx({ ...doc, sdts: { [id]: { ...rest, carried: { "w:temporary": xml } } } }).bytes)["word/document.xml"]!);
+    expect(saved("<w:temporary/>")).toContain("<w:temporary/>");
+    expect(saved('<w:temporary w:val="0"/>')).not.toContain("w:temporary");
+  });
+
   it("is written once if only part of it is in a content control, and stays in the one that it is in", () => {
     const text = p(control(r("in")), r(" out"));
     expect(saves(p(field("DOCPROPERTY Title", control(r("in")) + r(" out"))))).toEqual([text, text]);
     same(p(control(r("a ") + char("begin") + instr('XE "Apple"') + char("end") + r(" b"), "")));
+    same(p(r("a "), control(char("begin") + instr('XE "Apple"') + char("end"), "")));
   });
 
   it("is written once with another field in its text", () => {

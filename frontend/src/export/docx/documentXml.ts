@@ -298,7 +298,7 @@ function nestRunSdt(runs: Run[], depth: number, ctx: PartCtx): string {
       const id = path[depth]!;
       const seg: Run[] = [];
       while (i < runs.length && runs[i]!.style.sdtPath?.[depth] === id) seg.push(runs[i++]!);
-      const empty = seg.length === 1 && path.length === depth + 1 && holdsEmptySdt(seg[0]!.text, seg[0]!.style);
+      const empty = seg.length === 1 && path.length === depth + 1 && holdsEmptySdt(seg[0]!.text, seg[0]!.style) && !ctx.fields?.[seg[0]!.style.fieldId ?? ""]; // an index entry says nothing here
       const inner = empty ? "" : nestRunSdt(seg, depth + 1, ctx);
       // The number of a note goes behind a control for text, if nothing in it comes after the number.
       const number = inner.includes(BEHIND_THIS);
@@ -450,7 +450,9 @@ function sdtPrXml(props: SdtProps | undefined, ctx: PartCtx): string {
       : "sdtLocked";
     c.push(el("w:lock", { "w:val": v }));
   }
-  if (props.temporary) c.push(el("w:temporary"));
+  // Version 0.13 didn't know it yet, and stored it with what it carries.
+  const { "w:temporary": stored } = props.carried ?? {};
+  if (props.temporary ?? (typeof stored === "string" && !/w:val="(?:0|false|off)"/.test(stored))) c.push(el("w:temporary"));
   if (props.placeholder) c.push(el("w:showingPlcHdr"));
   c.push(...kept.filter((x) => !x.startsWith("<w:id")));
   if (props.type === "plainText") c.push(el("w:text"));
