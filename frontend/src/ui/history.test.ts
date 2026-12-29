@@ -1,6 +1,6 @@
 import type { Sitting, SittingPerson } from "@cw/shared";
 import { describe, expect, it } from "vitest";
-import { amountOf, editText, headOf, namesOf, restoreText, shownTimes, spanOf, withFirst, type Page } from "./historyText";
+import { amountOf, editText, headOf, namesOf, restoreText, saneTime, shownTimes, spanOf, withFirst, type Page } from "./historyText";
 import { sameDay, timesIn } from "./when";
 
 const at = (day: number, hour = 12, minute = 0): number => new Date(2026, 11, day, hour, minute).getTime();
@@ -43,6 +43,13 @@ describe("clocks that are wrong", () => {
     expect(show(at(29, 10), at(400), at(28))).toEqual([at(29, 10), at(29, 10), at(28)]); // a clock a year ahead, further down
     expect(show(NaN, 1e300, at(28))).toEqual([NOW, NOW, at(28)]);
     expect(shownTimes([{ start: NaN, end: at(28) }], NOW)).toEqual([{ start: at(28), end: at(28) }]);
+  });
+
+  it("never give a time that can't be written", () => {
+    const { date, time } = timesIn("de-DE");
+    for (const t of [-9e15, 9e15, NaN]) expect(() => date(t)).toThrow(RangeError);
+    expect([-9e15, -1, at(28), at(30), 9e15, NaN].map((t) => saneTime(t, NOW))).toEqual([0, 0, at(28), NOW, NOW, NOW]);
+    expect(() => [-9e15, 9e15, NaN].map((t) => date(saneTime(t, NOW)) + time(saneTime(t, NOW), true))).not.toThrow();
   });
 
   it("move only their own row, to the day of its neighbours", () => {

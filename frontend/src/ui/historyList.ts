@@ -2,7 +2,7 @@
 // opens the document as it was at its end, and its arrow the single edits. Loaded with the panel.
 
 import { sittingsOf, type EditAmounts, type HistoryEdit, type Sitting } from "@cw/shared";
-import { amountOf, editText, headOf, namesOf, personName, shownTimes, spanOf, withFirst, type Page, type Shown } from "./historyText";
+import { amountOf, editText, headOf, namesOf, personName, saneTime, shownTimes, spanOf, withFirst, type Page, type Shown } from "./historyText";
 import { injectCssOnce } from "./styles";
 import { sameDay, timesIn } from "./when";
 
@@ -285,7 +285,7 @@ export function createHistoryList(d: HistoryListDeps): HistoryList {
     try {
       const { entries, next } = await editsOf(on || row.listed === undefined ? from : row.listed + 1, on ? row.next! : to + 1);
       const items = entries.map((e) => {
-        const at = Math.min(e.ts, now());
+        const at = saneTime(e.ts, now());
         const when = `${times.date(sameDay(at, row.shown.start) ? row.shown.start : row.shown.end)}, ${times.time(at, true)}`;
         const b = button("", `${times.time(at, true)} · ${personName(e)} · ${editText(e.amounts)}`, () =>
           d.open(e.seq + 1, `After ${personName(e)}'s edit, ${when}`, { the: `the version of ${when}` }));

@@ -53,12 +53,14 @@ export interface Shown {
   end: number;
 }
 
+/** A time by somebody else's clock, or what another program said it was: not later than now, and one that can be written. */
+export const saneTime = (t: number, now: number): number => (Number.isFinite(t) ? Math.min(Math.max(t, 0), now) : now);
+
 /** The times to show for these sittings, newest first. The log says in which order they were; the times
  *  are by the clocks of those who wrote, and a clock can be wrong. Nothing is later than now, and a day
  *  never comes back further down: what contradicts most of the others is put between its neighbours. */
 export function shownTimes(sittings: readonly Pick<Sitting, "start" | "end">[], now: number): Shown[] {
-  const sane = (t: number): number => (Number.isFinite(t) ? Math.min(Math.max(t, 0), now) : now);
-  const ends = sittings.map((s) => sane(s.end));
+  const ends = sittings.map((s) => saneTime(s.end, now));
   // The longest row of them that only goes back in time. Of two that contradict each other, the later:
   // rather somebody was offline than that a clock is fast. A time still to come is wrong in any case.
   const tails: number[] = [];
@@ -85,7 +87,7 @@ export function shownTimes(sittings: readonly Pick<Sitting, "start" | "end">[], 
     const fits = (newer = Math.max(Math.min(own, newer), older[i]!));
     // On the day it has to be, its own time is as good as any, unless that is still to come.
     if (own !== s.end || !sameDay(fits, own)) return { start: fits, end: fits };
-    return { start: Math.min(sane(s.start), own), end: own };
+    return { start: Math.min(saneTime(s.start, now), own), end: own };
   });
 }
 
