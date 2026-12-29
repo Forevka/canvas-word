@@ -3854,6 +3854,7 @@ function substituteBlock(b: Block, page: PageNumber, pages: number, sectionPages
     return {
       ...b,
       rows: b.rows.map((row) => ({
+        ...row,
         cells: row.cells.map((cell) => ({
           ...cell,
           blocks: cell.blocks.map(sub),
