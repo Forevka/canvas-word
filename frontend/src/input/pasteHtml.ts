@@ -739,8 +739,10 @@ class Reader {
     if (tag === "A" && !this.inNote) {
       const key = noteKey(TO_NOTE.exec(attr("href").trim()));
       if (key !== null && this.noteAt.has(key)) {
-        const [inside] = this.commentAt.size > 0 ? findAll(node, "SPAN", (n) => /mso-comment-/.test(attribute(n, "style"))) : [];
-        return this.commented(inside ? this.css(inside) : css, () => this.noteRef(node, key, charOf(tag, css, style, null)));
+        // Each comment that goes on here has a span of its own, one in the other.
+        const spans = (n: HtmlNode): HtmlNode[] => findAll(n, "SPAN").flatMap((s) => [s, ...spans(s)]);
+        const all = this.commentAt.size > 0 ? [css, ...spans(node).map((s) => this.css(s))] : [];
+        return all.reduce((read, own) => () => this.commented(own, read), () => this.noteRef(node, key, charOf(tag, css, style, null)))();
       }
     }
     if (tag === "A" && this.numberFollows && TO_TEXT.test(attr("href").trim())) {

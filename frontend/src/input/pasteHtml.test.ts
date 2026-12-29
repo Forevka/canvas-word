@@ -614,6 +614,15 @@ href="#_msoanchor_${i + 1}" class=msocomoff>[f${i + 1}]</a><![endif]></span></sp
       expect(at(p, 2).comments).toEqual([{ key: "2", start: 0, end: 4 }]);
     });
 
+    it("can end with the same note as another one", () => {
+      const inside = "<span\nstyle='mso-comment-continuation:2'><span class=MsoFootnoteReference>";
+      const p = read(body
+        .replace("mso-comment-date:20261229T1348'>Last\n</a>", "mso-comment-date:20261229T1348'>La</a><a style='mso-comment-reference:f_1'><span style='mso-comment-continuation:2'>st\n</span></a>")
+        .replace(inside, "<span\nstyle='mso-comment-continuation:2'><span style='mso-comment-continuation:1'><span class=MsoFootnoteReference>")
+        .replace("[b]</span></span><![endif]></span></span></span>", "[b]</span></span><![endif]></span></span></span></span>"));
+      expect([whole(p, 1, "1"), whole(p, 1, "2")]).toEqual(["st b", "Last bcline."]);
+    });
+
     it("aren't lost when only the later part of what they are about is copied", () => {
       const p = read(body.replace(/<a style='mso-comment-reference:f_2[^>]*>Last\n<\/a>/, ""));
       expect([whole(p, 1, "2"), p.comments!["2"]]).toEqual(["bcline.", { author: "Jane Sample", createdAt: 0, text: "And this?" }]);
