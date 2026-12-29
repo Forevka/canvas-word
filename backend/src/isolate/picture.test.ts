@@ -76,17 +76,15 @@ const SECTION = { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, rig
 const photo = (width: number, height: number): Uint8Array =>
   pngOf(Uint8Array.from({ length: width * height * 4 }, (_, i) => [(i / 4) % width, i / 4 / width, 128, 255][i % 4]! & 255), width, height);
 
-/** Compares every page. Gives those for which not all of the document was laid out; their footer isn't
- *  compared, from `footerFrom` of the height on: it says "3 of …". */
-async function expectAsInPdf(doc: Document, images: Record<string, Uint8Array> = {}, review = NO_REVIEW, footerFrom = 1): Promise<number[]> {
+/** Compares every page. Gives those for which not all of the document was laid out. */
+async function expectAsInPdf(doc: Document, images: Record<string, Uint8Array> = {}, review = NO_REVIEW): Promise<number[]> {
   const whole = await pagesOf((await runExport(bakeSuggestions(structuredClone(doc), review, "reject").doc, "pdf", images)).bytes, 480);
   const early: number[] = [];
   for (const [i, page] of whole.entries()) {
     const drawn = (await picture({ doc: structuredClone(doc), review, fonts: undefined, page: i + 1, width: 480 }, async () => images))!;
     const { width, height, rgb } = pixelsOf(drawn.png);
     expect([width, height, drawn.width, drawn.height], `page ${i + 1}`).toEqual([480, page.height, 480, page.height]);
-    const end = drawn.pages === undefined ? Math.floor(height * footerFrom) * width * 3 : rgb.length;
-    expect(difference(rgb.subarray(0, end), page.rgb.subarray(0, end)), `page ${i + 1} of ${whole.length}`).toBe(0);
+    expect(difference(rgb, page.rgb), `page ${i + 1} of ${whole.length}`).toBe(0);
     if (drawn.pages === undefined) early.push(i + 1);
     else expect(drawn.pages).toBe(whole.length);
   }
@@ -96,8 +94,8 @@ async function expectAsInPdf(doc: Document, images: Record<string, Uint8Array> =
 
 describe("a picture of a page", () => {
   it("is the page of the PDF, for a document with everything in it", async () => {
-    const early = await expectAsInPdf(sampleDoc(), {}, NO_REVIEW, 0.92);
-    expect(early.length).toBeGreaterThan(0);
+    // Its table of contents is on page 1, and its headers name the chapter: either takes all of it.
+    expect(await expectAsInPdf(sampleDoc())).toEqual([]);
   });
 
   it("is the page of the PDF also when only the beginning is laid out: other scripts, pictures, bands, sections", async () => {

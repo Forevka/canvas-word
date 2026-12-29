@@ -43,6 +43,26 @@ describe("the first pages only", () => {
     samePages(d, [1, 2, 7]);
   });
 
+  it("is what an ordinary document gets, but not one whose headers name the chapter", () => {
+    const chapter: FieldDef = { id: "ch", kind: "builtin", spec: { type: "STYLEREF", level: 1 } } as FieldDef;
+    const report = (header: Paragraph): Document => doc(
+      Array.from({ length: 30 }, (_, i) => [para(`c${i}`, `Chapter ${i}`, { namedStyle: "Heading1", keepWithNext: true, pageBreakBefore: i % 5 === 0 }), ...lines(35, i * 100), table(`t${i}`, 3)]).flat(),
+      { section: { ...SECTION, header: [header], footer: [para("f", "{page} of {pages}")] }, fields: { ch: chapter }, stylesheet: makeDefaultStylesheet() },
+    );
+    const plain = report(para("h", "Report, page {page}"));
+    const { pages } = whole(plain);
+    expect(pages.length).toBeGreaterThanOrEqual(30);
+    for (const n of [1, 2]) {
+      const tree = upTo(plain, n);
+      expect([tree.partial, tree.pages.length < pages.length / 2], `page ${n}`).toEqual([true, true]);
+      expect(tree.pages[n - 1]!.blocks, `page ${n}`).toEqual(pages[n - 1]!.blocks);
+    }
+    const named = report(para("h", "stored", {}, { fieldId: "ch" }));
+    const tree = upTo(named, 2);
+    expect([tree.partial, textOf(tree.pages[1]!.header)]).toEqual([undefined, "Chapter 2"]); // the first that begins there
+    expect(tree.pages[1]).toEqual(whole(named).pages[1]);
+  });
+
   it("keeps sections: size, columns, numbers and bands", () => {
     const band = (text: string): Block[] => [para(`h${text}`, `${text} {page}`)];
     const blocks = [
