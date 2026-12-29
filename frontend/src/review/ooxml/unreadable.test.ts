@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import { CONTENT_TYPES_XML, documentXml, makeDocx } from "../../import/docx/fixture";
 import { ImportError } from "../../import/docx/types";
 import { runImport } from "./importReview";
-import { by, del, ins, p, r, row, table } from "./word";
+import { box, by, CASES, del, ins, MARK_DEL, p, r, row, table, wordText } from "./word";
 
 vi.mock("./stories", async (original) => ({ ...(await original<typeof import("./stories")>()), storiesOf: () => { throw new Error("paragraph i0 not found"); } }));
 
@@ -22,6 +22,27 @@ it.each([true, false])("opens with the changes accepted, and says so (tracked: %
   expect(said.mock.calls.map(([, e]) => String(e))).toEqual(["Error: paragraph i0 not found"]);
   said.mockRestore();
   expect(o.review).toEqual(tracked ? { docId: "local", baseVersion: 0, suggestions: [], threads: [] } : undefined);
+});
+it.each(Object.entries({
+  ...CASES,
+  "in a cell and at its end": `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:tc>${p(r("a "), MARK_DEL)}${p(del("x") + r("b"))}${p(del("last"), MARK_DEL)}</w:tc></w:tr></w:tbl>${p(r("z"))}`,
+  "text left before a table": p(r("a") + del("b"), MARK_DEL) + table(row([r("c")])) + p(r("z")),
+}))("%s: it opens with the text that Word has once all is accepted", (_name, body) => {
+  const said = vi.spyOn(console, "error").mockImplementation(() => {});
+  const { doc } = runImport(file(body), undefined, { tracked: true });
+  said.mockRestore();
+  const word = wordText(documentXml(body), "accept");
+  if (_name === "in a cell and at its end") word.splice(1, 0, ""); // a cell ends with a paragraph
+  expect(texts(doc.blocks)).toEqual(word);
+});
+it("keeps the end of a section whose paragraph was removed, and joins those in a text box", () => {
+  const said = vi.spyOn(console, "error").mockImplementation(() => {});
+  const wide = `<w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/></w:sectPr>`;
+  const { doc } = runImport(file(p(r("a")) + p(del("b"), MARK_DEL, wide) + p(box(p(r("in "), MARK_DEL) + p(r("one")))) + p(r("z"))), undefined, { tracked: true });
+  said.mockRestore();
+  expect(doc.blocks.filter((b) => b.kind === "paragraph" && b.style.sectionBreak)).toHaveLength(1);
+  expect(JSON.stringify(doc.blocks)).toMatch(/"text":"in (?:one"|".*"text":"one")/);
+  expect(doc.blocks.flatMap((b) => (b.kind === "shape" ? [b.text!.blocks.length] : []))).toEqual([1]);
 });
 it("still says what is wrong with a file that can't be opened at all", () => {
   expect(() => runImport(file(`${p(ins("a"))}<w:p>`), undefined, { tracked: true })).toThrow(ImportError);

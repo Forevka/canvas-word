@@ -55,12 +55,13 @@ export function runImport(bytes: Uint8Array, onProgress?: Progress, opts: Review
 const noReview = (): ReviewLayer => ({ docId: "local", baseVersion: 0, suggestions: [], threads: [] });
 
 /** For when we fail at the tracked changes of a file: it opens all the same, as if they had been accepted.
- *  The importer leaves deleted text out by itself, and here deleted rows go too. */
+ *  The importer leaves deleted text out by itself, and here deleted rows and paragraph breaks go too. */
 function unreviewed(bytes: Uint8Array, onProgress: Progress | undefined, { tracked, ...rest }: ReviewedImportOpts): ImportResult {
   const withoutRows = (n: XmlEl): void => {
     n.children = n.children.filter((c) => !isEl(c) || c.tagName !== "w:tr" || !child(child(c, "w:trPr"), "w:del"));
     for (const c of elsOf(n)) withoutRows(c);
     n.children = n.children.filter((c) => !isEl(c) || c.tagName !== "w:tbl" || has(c, "w:tr"));
+    if (has(n, "w:p")) n.children = joined(n.children);
   };
   let comments = false;
   const changes = new Map<string, number>(); // by part: one that several sections have is read several times
@@ -76,6 +77,37 @@ function unreviewed(bytes: Uint8Array, onProgress: Progress | undefined, { track
   const said = [ACCEPTED, ...(comments ? [NO_COMMENTS] : [])].map(([code, message]) => ({ code, message }));
   const count = [...changes.values()].reduce((a, b) => a + b, 0);
   return { ...result, warnings: [...result.warnings, ...said, ...(tracked && count > 0 ? [allAcceptedWarning(count, comments)] : [])], ...(tracked ? { review: noReview() } : {}) };
+}
+
+/** Paragraphs without the breaks that were removed: what is in one goes on in the next. It stays one
+ *  where none follows, if it has something or ends a section, or a cell or text box with it. */
+function joined(nodes: XmlChild[]): XmlChild[] {
+  const isLeft = (c: XmlChild): boolean => isEl(c) && !ASIDE.includes(c.tagName) && !/^w:(?:del|moveFrom|moveFromRange\w+|moveToRange\w+)$/.test(c.tagName) && (!["w:ins", "w:moveTo"].includes(c.tagName) || c.children.some(isLeft));
+  const out: XmlChild[] = [];
+  let open: XmlEl[] = [];
+  const content = (): XmlChild[] => open.flatMap((p) => p.children.filter((c) => !isEl(c) || c.tagName !== "w:pPr"));
+  const flush = (ends: boolean): void => {
+    const last = open.at(-1);
+    if (last) out.push(...(ends || content().some(isLeft) ? [{ ...last, children: [...last.children.filter((c) => isEl(c) && c.tagName === "w:pPr"), ...content()] }] : content().filter((c) => isEl(c) && /^w:bookmark/.test(c.tagName))));
+    open = [];
+  };
+  for (const c of nodes) {
+    if (!isEl(c) || (open.length > 0 && ASIDE.includes(c.tagName))) { out.push(c); continue; }
+    if (c.tagName !== "w:p") {
+      if (c.tagName !== "w:sectPr") flush(false);
+      else flush(!out.some((x) => isEl(x) && x.tagName === "w:p"));
+      out.push(c);
+      continue;
+    }
+    const pPr = child(c, "w:pPr");
+    const mark = child(pPr, "w:rPr");
+    if ((child(mark, "w:del") ?? child(mark, "w:moveFrom")) && !child(pPr, "w:sectPr")) { open.push(c); continue; }
+    c.children = [...(pPr ? [pPr] : []), ...content(), ...c.children.filter((x) => x !== pPr)];
+    open = [];
+    out.push(c);
+  }
+  flush(true);
+  return out;
 }
 
 function reviewed(bytes: Uint8Array, onProgress: Progress | undefined, opts: ReviewedImportOpts): ImportResult {
