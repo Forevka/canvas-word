@@ -22,6 +22,7 @@ import type { Feature, FeatureOptions } from "./features";
 import type { BadgeDecoration, DecorationSpec, RangeDecoration } from "./decorations";
 import type { AuthTokenRequest, GetAuthToken } from "./sync/backend";
 import type { ConnectionState } from "./sync/SyncClient";
+import { isFileAuthor } from "@cw/shared";
 import { registerBlockType } from "./blockRegistry";
 import type { CustomBlockType, CustomBlockBox, CustomBlockMeasureCtx, CustomBlockSize } from "./blockRegistry";
 import { makeFloatingDialog } from "./ui/floatingDialog";
@@ -40,7 +41,7 @@ export type { CustomBlockType, CustomBlockBox, CustomBlockMeasureCtx, CustomBloc
 export type { SpellcheckOptions };
 export type { Feature, FeatureOptions };
 export type { AuthTokenRequest, GetAuthToken, ConnectionState };
-export { darkCanvasTheme, makeFloatingDialog, registerBlockType };
+export { darkCanvasTheme, isFileAuthor, makeFloatingDialog, registerBlockType };
 
 export interface WordCanvasOptions {
   /** Element to mount the editor into. */

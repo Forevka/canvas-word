@@ -1,4 +1,4 @@
-import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, isContentsEntry, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, resolveReferences, sliceRuns, soundDocument, toShownOffset, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
+import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, isContentsEntry, isFileAuthor, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, resolveReferences, sliceRuns, soundDocument, toShownOffset, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
 import { resolveConfig, type ChromePreset } from "./config";
 import { emptyParagraphFor } from "./builder/blockFactory";
 import { isHuge } from "./media/imageSize";
@@ -4862,6 +4862,16 @@ if (toolbar) {
     const reviewEl = shell.review;
     const authorName = (a: { firstName: string; lastName: string }): string => `${a.firstName} ${a.lastName}`.trim() || "Anonymous";
     const initials = (a: { firstName: string; lastName: string }): string => ((a.firstName[0] ?? "?") + (a.lastName[0] ?? "")).toUpperCase();
+    /** Anybody can write any name into a file, so nobody should take it for that of somebody who signed in. */
+    const fromFile = (a: { id: string }): HTMLElement[] => {
+      if (!isFileAuthor(a)) return [];
+      const mark = el("span", "cw-from-file");
+      mark.textContent = "from the file";
+      mark.title = "This name was in a Word file. Nobody has checked that it is right.";
+      mark.setAttribute("role", "img"); // or a screen reader says only what is in it
+      mark.setAttribute("aria-label", `from the file. ${mark.title}`);
+      return [mark];
+    };
     const timeAgo = (ms: number): string => {
       const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
       if (s < 60) return "just now";
@@ -4949,7 +4959,7 @@ if (toolbar) {
         const dot = el("span", "cw-dot");
         kind.append(dot, document.createTextNode(name));
         const meta = el("div", "cw-sug-meta");
-        meta.textContent = `${authorName(s.author)} · ${timeAgo(s.createdAt)}`;
+        meta.append(authorName(s.author), ...fromFile(s.author), ` · ${timeAgo(s.createdAt)}`);
         top.append(kind, meta);
         const actions = el("div", "cw-sug-actions");
         const settle = [
@@ -5014,7 +5024,7 @@ if (toolbar) {
           who.textContent = authorName(c.author);
           const when = el("span", "cw-comment-when");
           when.textContent = timeAgo(c.createdAt);
-          who.append(when);
+          who.append(...fromFile(c.author), when);
           const text = el("div", "cw-comment-body");
           renderCommentBody(text, c.body.map((r) => r.text).join(""), c.mentions);
           main.append(who, text);

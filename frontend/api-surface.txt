@@ -555,6 +555,7 @@
 . interface WordCanvasViewOptions.verticalRuler?
 . interface WordCanvasViewOptions.zoom?
 . const darkCanvasTheme
+. function isFileAuthor
 . function makeFloatingDialog
 . function registerBlockType
 ./builder interface BandOptions

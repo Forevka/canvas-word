@@ -15,6 +15,10 @@ export interface UserInfo {
   lastName: string;
 }
 
+/** Whether the author of a comment or suggestion is a name that came with a Word file, where
+ *  anybody can write any name, and not somebody who signed in. The id begins with "word:". */
+export declare function isFileAuthor(author: Pick<UserInfo, "id">): boolean;
+
 /** One other collaborator currently in the document (online mode). */
 export interface Participant {
   siteId: string;

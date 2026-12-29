@@ -1383,6 +1383,14 @@ try {
     await box.getByText("Resolve").click();
     await box.waitFor({ state: "hidden" });
     assert.equal(await page.evaluate(() => h.getReview().threads[0].status), "resolved");
+    // Whose name was only in a file, the pane says so.
+    await page.evaluate(() => {
+      const [{ anchor, comments: [c] }] = h.getReview().threads;
+      __cw.editor.applyRemoteReviewOp({ type: "addThread", t: { id: "f", anchor, status: "open", comments: [{ ...c, id: "f1", author: { id: "word:Ada King", firstName: "Ada", lastName: "King" } }] } });
+      document.querySelector("#b .cw-review-tab-comments").click();
+    });
+    const whose = await page.evaluate(() => [...document.querySelectorAll("#b .cw-comment-who")].map((x) => x.querySelector(".cw-from-file")?.getAttribute("aria-label") ?? ""));
+    assert.deepEqual(whose, ["", "from the file. This name was in a Word file. Nobody has checked that it is right."]);
     await page.evaluate(() => b.destroy());
   });
 

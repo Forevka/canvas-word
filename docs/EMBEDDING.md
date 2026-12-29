@@ -77,6 +77,9 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
   `pending` above 0. The document stays on the page. The editor offers a copy, and to undo that edit and
   save the rest, after which it says `online` again. If you offer a copy yourself, use
   `exportDocx({ tracked: "keep" })`; without `tracked`, comments and suggestions are left out.
+- **Names from a Word file** aren't checked: anybody can write any name into a file. Comments and
+  suggestions that came with one say "from the file" next to the name. Where you show or use
+  authors yourself, `isFileAuthor(comment.author)` tells them from people who signed in.
 - **A document that can't be opened** leaves an empty, view-only page and emits
   `loadError`, also when the server sends nothing for 60 seconds. A slow line is no
   problem as long as something arrives.
