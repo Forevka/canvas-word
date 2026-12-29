@@ -37,6 +37,9 @@ A version history that people can read, and a clear message when tracked changes
 - **Tracked changes in Word files:** "Accept all" no longer keeps deleted text in tables within tables. Changes that can't be read no longer
   leave empty or divided paragraphs, deleted parts of an equation no longer come back as text, and tracked formatting in added rows stays.
 - Word files without styles keep their default font and spacing, and stay without styles when they are saved.
+- **Word opens saved files again whose shapes came with only some of their handles**, such as the size of an arrowhead without its width, from
+  another program or a host. The missing ones get their usual value, and so does a handle that is given as a formula (`shape-handle` in
+  `warnings`).
 - Word opens saved files in which a bookmark of the author has a name like one of ours.
 - A shape's gradient stays in the file. On screen and in a PDF it is one color.
 - A picture alone in a table cell of a Word file keeps its size. It was enlarged and cut off.
