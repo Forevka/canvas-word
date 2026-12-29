@@ -141,6 +141,12 @@ describe.each(kinds)("a Word file in the place of a document, with %s", (_name, 
       expect((await s.replace(docx)).body.warnings).toEqual([accepted]);
       const res = await s.app.inject({ method: "POST", url: "/upload", headers: { authorization: `Bearer ${s.key}`, "content-type": DOCX }, payload: Buffer.from(docx) });
       expect(res.json().warnings).toEqual([accepted]);
+      const spec = (await s.app.inject({ method: "GET", url: "/openapi.json" })).json();
+      const named = [spec.paths["/upload"].post.responses["201"], spec.paths["/docs/{id}/replace"].post.responses["200"]].map((answer) => {
+        const { items } = answer.content["application/json"].schema.properties.warnings;
+        return Object.keys((items.$ref ? spec.components.schemas[items.$ref.split("/").at(-1)] : items).properties);
+      });
+      expect(named).toEqual([Object.keys(accepted), Object.keys(accepted)]);
     } finally {
       spy.mockRestore();
     }
