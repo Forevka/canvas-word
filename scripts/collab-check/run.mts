@@ -35,7 +35,10 @@ const { appendReviewOp, appendChange } = MemoryChangeStore.prototype;
 const refuse = (what: { by: string; why: string } | undefined, by: string | undefined): void => {
   if (what?.by === by && what) throw Object.assign(new Error(what.why), { statusCode: 429 });
 };
+/** How long the server takes to store a comment. */
+let reviewSlowness = 0;
 MemoryChangeStore.prototype.appendReviewOp = async function (docId, env) {
+  if (reviewSlowness) await new Promise((r) => setTimeout(r, reviewSlowness));
   refuse(refusals.review, env.author?.id);
   return appendReviewOp.call(this, docId, env);
 };
@@ -1286,6 +1289,32 @@ try {
     await until("typing to go on in the text", async () => (await cells(a)).includes("Q") && (await cells(a)) === (await cells(c)));
     slowness = 0;
     for (const p of [a, c]) await p.context().close();
+  });
+
+  await step("a reply that comes as somebody undoes theirs isn't hidden in a resolved comment", async () => {
+    const threads = (p: Page): Promise<string> => p.evaluate(async () =>
+      (await (window as any).editor.getReview()).threads.filter((t: any) => t.comments[0].body[0].text === "Is this so?").map((t: any) => `${t.status}: ${t.comments.map((c: any) => c.body[0].text).join(", ")}`).join());
+    const both = (want: string): Promise<void> => until(want, async () => (await threads(ada)) === want && (await threads(cy)) === want);
+    await clickText(ada);
+    await ada.keyboard.press("Control+Home");
+    await ada.keyboard.press("Shift+End");
+    const thread = (await ada.evaluate(() => (window as any).editor.addComment([{ text: "Is this so?" }]))) as string;
+    await ada.evaluate((t) => (window as any).editor.resolveThread(t), thread);
+    await both("resolved: Is this so?");
+    const reply = (p: Page, says: string): Promise<unknown> => p.evaluate(([t, says]) => (window as any).editor.replyToComment(t, [{ text: says }]), [thread, says]);
+    await clickText(cy);
+    await reply(cy, "Yes");
+    await both("open: Is this so?, Yes");
+    reviewSlowness = 400; // so that the reply is there first, and not known yet
+    await reply(ada, "No");
+    await cy.keyboard.press("Control+z");
+    assert.equal(await threads(cy), "resolved: Is this so?", "the undo came after the reply");
+    await both("open: Is this so?, No");
+    await until("Saved", async () => (await badge(cy)) === "Saved");
+    reviewSlowness = 0;
+    const later = await open("cy", docId);
+    await until("the same for who opens it now", async () => (await threads(later)) === "open: Is this so?, No");
+    await later.context().close();
   });
 
   assert.deepEqual(errors, []);

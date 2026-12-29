@@ -966,6 +966,7 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
       getDocument: () => editor.getDocument(),
       applyRemote: (...args) => editor.applyRemote(...args),
       applyRemoteReviewOp: (op) => editor.applyRemoteReviewOp(op),
+      getReview: () => editor.getReview(),
       seedReview: (layer) => editor.seedReview(layer),
       setPeerPresence: (siteId, user, selection) => editor.setPeerPresence(siteId, user, selection),
       removePeer: (siteId) => editor.removePeer(siteId),

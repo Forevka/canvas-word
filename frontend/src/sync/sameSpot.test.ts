@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Released from "../../../test-fixtures/released/editor-0.13.0.mjs";
 import {
-  applyOps, textOfRuns, transformBoth, transformOps, tryApplyEdit,
+  applyOps, emptyReview, textOfRuns, transformBoth, transformOps, tryApplyEdit,
   type Block, type Change, type DocPosition, type Document, type Op, type Paragraph,
 } from "@cw/shared";
 import { endPast, peersPast, selectionPast, type PeerSelection } from "./caret";
@@ -108,7 +108,7 @@ class Typist {
           this.doc = next;
           this.tellCaret();
         },
-        seedReview: () => {}, applyRemoteReviewOp: () => {}, setPeerPresence: (siteId: string, _user: unknown, selection: PeerSelection | null) => void this.peers.set(siteId, { selection }), removePeer: () => {},
+        getReview: () => emptyReview("d"), seedReview: () => {}, applyRemoteReviewOp: () => {}, setPeerPresence: (siteId: string, _user: unknown, selection: PeerSelection | null) => void this.peers.set(siteId, { selection }), removePeer: () => {},
       },
     } satisfies SyncClientOptions;
     this.client = new own.SyncClient(options);

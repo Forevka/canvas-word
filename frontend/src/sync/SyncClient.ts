@@ -69,6 +69,8 @@ export interface SyncEditor {
    *  terms of the current document, for moving carets and anchors along. `typedNow`: where in
    *  `next` ends what was typed and isn't saved yet. */
   applyRemote(next: Document, via: Op[], ownEnd?: DocPosition | null, by?: string, typedNow?: DocPosition | null): void;
+  /** The review overlay as shown. */
+  getReview(): ReviewLayer;
   /** Replace the review overlay with the server's. */
   seedReview(layer: ReviewLayer): void;
   /** Apply a review op (suggestion/comment) from a collaborator. */
@@ -186,6 +188,8 @@ interface OutboundReview {
   /** The number of that edit. */
   edit: number;
   sentOn?: WebSocket;
+  /** It resolves a thread again, since the reply that had opened it was undone. */
+  undoesReply?: boolean;
 }
 
 /** Changes kept for moving late review ops past them. */
@@ -983,9 +987,23 @@ export class SyncClient {
     const id = freshId();
     const env: ReviewOpEnvelope = { id, op, dependsOnSeq: this.version, ...(this.opts.user ? { author: this.opts.user } : {}) };
     const o: OutboundReview = { env, edit: this.lastEdit, after: this.buffer.length > 0 ? "buffer" : this.inflight ? "inflight" : "confirmed" };
+    if (op.type === "setThreadStatus" && op.status === "resolved") {
+      const before = [...this.outboundReview.values()].at(-1)?.env.op;
+      if (before?.type === "removeComment" && before.threadId === op.threadId) o.undoesReply = true;
+    }
     this.outboundReview.set(id, o);
     this.transmitReview(o);
     this.notify();
+  }
+
+  /** Somebody else replied before that was stored. Their reply had opened the thread, and resolved
+   *  again nobody would see it. */
+  private openIfAnswered(threadId: string): void {
+    const last = [...this.storedWhileLoading, ...this.outboundReview.values()].filter(({ env: { op } }) => op.type === "setThreadStatus" && op.threadId === threadId).at(-1);
+    if (!last?.undoesReply) return;
+    const op: ReviewOp = { type: "setThreadStatus", threadId, status: "open" };
+    this.opts.editor.applyRemoteReviewOp(op);
+    this.localReviewOp(op);
   }
 
   private transmitReview(o: OutboundReview): void {
@@ -1059,6 +1077,7 @@ export class SyncClient {
         if (own.type === "addComment") editor.applyRemoteReviewOp({ type: "removeComment", threadId: own.threadId, commentId: own.c.id });
         editor.applyRemoteReviewOp(own);
       }
+      if (op.type === "addComment") this.openIfAnswered(op.threadId);
     }
   }
 
@@ -1087,7 +1106,9 @@ export class SyncClient {
           : after === "inflight" ? mappersOn(applyOps(this.confirmed, opsOf(this.inflight?.edits)), opsOf(this.buffer)).mappers : [];
         layer = applyReviewOp(layer, mapReviewOpAnchors(env.op, ...since)).layer;
       }
+      const known = new Set(this.opts.editor.getReview().threads.flatMap((t) => t.comments.map((c) => c.id)));
       this.opts.editor.seedReview(layer);
+      for (const t of layer.threads) if (t.comments.some((c) => !known.has(c.id))) this.openIfAnswered(t.id);
       loaded = true;
     } catch (e) {
       console.error("[collab] comments could not be loaded", e);

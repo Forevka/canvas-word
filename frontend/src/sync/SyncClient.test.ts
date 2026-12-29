@@ -57,6 +57,7 @@ const start = (opts: Partial<SyncClientOptions> = {}, editor: Partial<SyncEditor
     editor: {
       getDocument: () => shown,
       applyRemote: (next) => (shown = next),
+      getReview: () => emptyReview("d"),
       seedReview: () => {},
       applyRemoteReviewOp: () => {},
       setPeerPresence: () => {},
@@ -1034,6 +1035,74 @@ describe("comments", () => {
     asked[1]!.comes();
     await tick();
     expect(seeded).toEqual([["t1"]]);
+  });
+
+  describe("undoing a reply, which resolves the comment again,", () => {
+    const by = (id: string) => ({ id, author: { id }, createdAt: 0, body: [] }) as unknown as CommentThread["comments"][number];
+    const thread = (...ids: string[]): ReviewLayer => ({ ...emptyReview("d"), threads: [{ id: "t", status: "open", anchor: { start: { blockId: "p", offset: 0 }, end: { blockId: "p", offset: 1 } }, comments: ids.map(by) }] as unknown as CommentThread[] });
+    const undo: ReviewOp[] = [{ type: "removeComment", threadId: "t", commentId: "mine" }, { type: "setThreadStatus", threadId: "t", status: "resolved" }];
+    let layer: ReviewLayer;
+    let stored: ReviewLayer;
+    const begin = async (): Promise<FakeWS> => {
+      stored = layer = thread("first", "mine");
+      start({ fetchReview: async () => ({ layer: stored, version: 0 }) }, { getReview: () => layer, seedReview: (l) => (layer = l), applyRemoteReviewOp: (op) => (layer = applyReviewOp(layer, op).layer) });
+      const ws = await admit();
+      await vi.advanceTimersByTimeAsync(0);
+      return ws;
+    };
+    const local = (ops: ReviewOp[]): void => ops.forEach((op) => {
+      layer = applyReviewOp(layer, op).layer;
+      client.localReviewOp(op);
+    });
+    const ops = (ws: FakeWS): ReviewOp[] => ws.of("review").map((m) => (m.review as { op: ReviewOp }).op);
+    const ack = (ws: FakeWS, i: number): void => ws.deliver({ type: "reviewAck", reviewId: (ws.of("review")[i]!.review as { id: string }).id });
+    const reply = (id: string): object => ({ type: "review", review: { op: { type: "addComment", threadId: "t", c: by(id) }, dependsOnSeq: 0 } });
+    const open: ReviewOp = { type: "setThreadStatus", threadId: "t", status: "open" };
+    const now = (): unknown => [layer.threads[0]!.status, layer.threads[0]!.comments.map((c) => c.id)];
+
+    it("leaves it open for a reply that the server had before", async () => {
+      for (const known of [0, 1]) { // of the two, when the reply comes
+        const ws = await begin();
+        local(undo);
+        for (let i = 0; i < known; i++) ack(ws, i);
+        ws.deliver(reply("theirs"));
+        ws.deliver(reply("more"));
+        expect(ops(ws)).toEqual([...undo, open]);
+        expect(now()).toEqual(["open", ["first", "theirs", "more"]]);
+        client.destroy();
+      }
+    });
+
+    it("also for one that came while the connection was down", async () => {
+      const before = await begin();
+      before.close(1006);
+      local(undo);
+      stored = thread("first", "mine", "theirs");
+      await vi.advanceTimersByTimeAsync(2000);
+      const ws = await admit();
+      ack(ws, 0);
+      ack(ws, 1); // while the comments are being loaded
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ops(ws)).toEqual([...undo, open]);
+      expect(now()).toEqual(["open", ["first", "theirs"]]);
+    });
+
+    it("resolves it where nobody else replied, and where somebody chose that", async () => {
+      const before = await begin();
+      before.close(1006);
+      local(undo);
+      await vi.advanceTimersByTimeAsync(2000);
+      let ws = await admit();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ops(ws)).toEqual(undo);
+      expect(now()).toEqual(["resolved", ["first"]]);
+      client.destroy();
+
+      ws = await begin();
+      local([undo[1]!]);
+      ws.deliver(reply("theirs"));
+      expect(ops(ws)).toEqual([undo[1]]);
+    });
   });
 
   it("can be waited for, until they are here or won't come", async () => {
