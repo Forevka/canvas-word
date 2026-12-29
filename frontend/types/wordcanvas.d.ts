@@ -3,6 +3,7 @@
 // regardless of internal refactors — no dependency on internal workspace types.
 
 import type { CitationStyleId, Source } from "./citations.js";
+import type { ImportWarning } from "./import.js";
 import type { Block, CharStyle, DocPosition, Document, ParaStyle, Run } from "./model.js";
 
 export type { CitationStyleId, Source } from "./citations.js";
@@ -1063,6 +1064,10 @@ export interface WordCanvasEventMap {
   /** The document named by `docId` could not be opened. The editor shows an empty,
    *  view-only page. */
   loadError: { docId: string; status?: number; message: string };
+  /** A .docx was opened, from the toolbar or with `openDocx`. The warnings say what in it is shown
+   *  or saved differently. With one that has the code "changes-accepted", tracked changes couldn't be
+   *  kept: ask before you write the document back over the file. */
+  imported: { warnings: ImportWarning[] };
   /** A custom ribbon button emitted an event via `ctx.emit(name, payload)`. */
   custom: { name: string; payload?: unknown };
 }

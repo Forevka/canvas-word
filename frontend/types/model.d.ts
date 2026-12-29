@@ -292,7 +292,8 @@ export type ShapePreset =
   | "upArrow"
   | "downArrow";
 export type ShapeDash = "solid" | "dash" | "dot" | "dashDot" | "lgDash";
-export type ShapeFill = { color: string } | { none: true };
+/** `gradient`: the a:gradFill of a Word file that `color` is the middle of. It is written back. */
+export type ShapeFill = { color: string; gradient?: string } | { none: true };
 export type ShapeStroke = { color: string; widthPt: number; dash?: ShapeDash } | { none: true };
 
 /** One segment of a freeform custom-geometry path (a:custGeom / a:path). Points are

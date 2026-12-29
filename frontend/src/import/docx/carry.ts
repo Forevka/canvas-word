@@ -106,6 +106,9 @@ export function xmlOf(node: XmlNode, known: ReadonlySet<string>): string | undef
 /** Prefixes that every part we write declares. The defaults of a newer Word say w14:ligatures. */
 export const PLAIN: ReadonlySet<string> = new Set(["w", "w14"]);
 
+/** Those a shape may have. */
+export const DRAWING: ReadonlySet<string> = new Set(["a"]);
+
 /** What of these a property element has. */
 export function carry(from: XmlNode | undefined, tags: readonly string[]): Carried | undefined {
   if (!from) return undefined;

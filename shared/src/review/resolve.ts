@@ -18,6 +18,7 @@ import { linesOf } from "../model/tableLines";
 import { blockById, blockExists, blockIndexOf, collectBlockIds, containerListOf, locateParagraph, textOfRuns } from "../model/text";
 import { sameContent } from "../transform";
 import { lineOpFor, lineTakenBack } from "../transformTables";
+import { addInnerOps, innerOps, innerPlaces } from "./inner";
 import { rangesOf, type ReviewAnchor, type ReviewLayer, type StructuralChange, type Suggestion } from "./model";
 import { applyReviewOp, type ReviewOp } from "./ops";
 import { endOf, isPageLayout, isParagraphLook, pageLayoutRejectOps, pageLayoutStays, withoutRejected } from "./pageLayout";
@@ -73,11 +74,14 @@ function formatRejectOp(doc: Document, s: Suggestion): Op[] {
   return [...now.values()].map((p) => ({ type: "setRuns", blockId: p.id, runs: p.runs }));
 }
 
+/** Whether a paragraph is there, also in a table within a table. */
+const isThere = (doc: Document, blockId: string): boolean => locateParagraph(doc, blockId) !== null || innerPlaces(doc).has(blockId);
+
 /** The paragraphs next to one another that a paragraph is among: a container's, a cell's, a
  *  note's or a text box's. */
 function blocksAround(doc: Document, blockId: string): readonly Block[] {
   const loc = locateParagraph(doc, blockId);
-  if (!loc) return [];
+  if (!loc) return innerPlaces(doc).get(blockId)?.around ?? [];
   switch (loc.kind) {
     case "top": return doc.blocks;
     case "band": return containerListOf(doc, loc.band);
@@ -262,7 +266,7 @@ export function shownSuggestions(doc: Document, review: ReviewLayer): Suggestion
       const { op, blockId } = s.structural;
       const stays = pageLayoutStays(doc, s) ?? (op.type === "removeBlock" || (op.type === "mergeParagraphs" && s.anchor.start.offset > 0) || blockExists(doc, blockId));
       if (!stays) return false;
-    } else if (!rangesOf(s).some((r) => locateParagraph(doc, r.start.blockId))) return false;
+    } else if (!rangesOf(s).some((r) => isThere(doc, r.start.blockId))) return false;
     const name = whole(s);
     return !seen.has(name) && !!seen.add(name);
   });
@@ -294,7 +298,7 @@ export function rejectSuggestion(doc: Document, review: ReviewLayer, id: string)
  *  so that part stays suggested. */
 function dropWithText(doc: Document, s: Suggestion): ReviewOp[] {
   const ranges = rangesOf(s);
-  const gone = ranges.filter((r) => !locateParagraph(doc, r.start.blockId));
+  const gone = ranges.filter((r) => !isThere(doc, r.start.blockId));
   if (gone.length === 0) return [drop(s.id)];
   return gone.length < ranges.length ? [{ type: "addSuggestion", s: withRanges(s, gone) }] : [];
 }
@@ -365,10 +369,11 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
   const others = movesIn(review.suggestions.filter((s) => !which.includes(s)));
   const onTheWay: OnTheWay = { blocks: new Map(), elsewhere: new Set([...others].flatMap((s) => (s.structural!.op.type === "insertBlock" ? [s.structural!.op.block.id] : []))) };
   // One that is gone comes back with the same text.
-  const texts = new Map(structural.length > 0 ? [...formats, ...text].filter((s) => rangesOf(s).every((r) => locateParagraph(doc, r.start.blockId))).map((s) => [s.id, anchoredText(doc, s)]) : []);
+  const texts = new Map(structural.length > 0 ? [...formats, ...text].filter((s) => rangesOf(s).every((r) => isThere(doc, r.start.blockId))).map((s) => [s.id, anchoredText(doc, s)]) : []);
   const ops: Op[] = [];
   const reviewOps: ReviewOp[] = [];
   const all = which.length === review.suggestions.length; // then nothing brings anything back
+  const inner = new Set<string>(); // the paragraphs changed in tables within tables
   for (const s of [...structural, ...formats, ...text]) {
     const { id, groupId } = s;
     const was = groupId !== undefined && groupId === last.groupId ? last.doc : runDoc;
@@ -381,6 +386,14 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
     const now = about !== undefined && runReview.suggestions.find((x) => x.id === id);
     if (r.ops.length > 0 && now && !isLeftOf(anchoredText(runDoc, now), about)) r.ops = [];
     for (const op of r.ops) {
+      const within = innerOps(runDoc, op);
+      if (within && "blockId" in op) {
+        for (const o of within.ops) runDoc = applyOp(runDoc, o).doc;
+        runReview = rebaseReview(runReview, within.mapPosition);
+        addInnerOps(ops, within.ops);
+        inner.add(op.blockId);
+        continue;
+      }
       const res = applyOp(runDoc, op);
       runDoc = res.doc;
       runReview = rebaseReview(runReview, res.mapPosition); // remaining anchors travel
@@ -389,6 +402,14 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
     for (const rop of r.reviewOps) runReview = applyReviewOp(runReview, rop).layer;
     reviewOps.push(...r.reviewOps);
     after?.(id, runDoc, runReview);
+  }
+  // Whoever gets these ops can't tell from them where the others in such a paragraph are now.
+  if (inner.size > 0) {
+    const were = new Map(review.suggestions.map((s) => [s.id, s]));
+    for (const s of runReview.suggestions) {
+      const was = were.get(s.id);
+      if (was && rangesOf(s).some((r) => inner.has(r.start.blockId)) && JSON.stringify(rangesOf(was)) !== JSON.stringify(rangesOf(s))) reviewOps.push({ type: "addSuggestion", s });
+    }
   }
   for (const op of toShow ? [] : renumberedNotes(doc, runDoc)) {
     const res = applyOp(runDoc, op);

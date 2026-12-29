@@ -4123,6 +4123,7 @@ function placedShapeOf(sb: ShapeBlock, width = sb.widthPx, height = sb.heightPx)
     return shape;
   }
   if (sb.geometry.custom) shape.custom = sb.geometry.custom;
+  if (sb.geometry.adjust) shape.adjust = sb.geometry.adjust;
   if (sb.fill) shape.fill = sb.fill;
   if (sb.stroke) shape.stroke = sb.stroke;
   if (sb.rotation) shape.rotation = sb.rotation;
@@ -5225,7 +5226,8 @@ function placeTable(
           // A lone photo in a cell taller than it fits (e.g. a rowSpan comp-photo
           // column) is filled object-fit:cover — scaled to cover the cell box,
           // centered, and clipped — instead of sitting at the top over blank space.
-          if (mc.items.length === 1 && !mc.part && innerH > over + it.line.height + under + 8) {
+          // Not in a cell of a Word file, which always has its margins: Word leaves it as it is.
+          if (mc.cell.margin === undefined && mc.items.length === 1 && !mc.part && innerH > over + it.line.height + under + 8) {
             const scale = Math.max(innerWidth / it.block.widthPx, innerH / it.block.heightPx);
             const w = it.block.widthPx * scale;
             const h = it.block.heightPx * scale;

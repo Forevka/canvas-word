@@ -1219,7 +1219,10 @@ const setDocumentFromApi = (next: Document): void => {
   });
 };
 
-const openDocxFile = async (file: File | ArrayBuffer): Promise<void> => {
+/** Closes the message about the changes that the file opened last couldn't keep. */
+let acceptedNotice = (): void => {};
+/** `chosen` by the user, on their computer: a host may write its own back by itself. */
+const openDocxFile = async (file: File | ArrayBuffer, chosen = false): Promise<void> => {
   const i0 = performance.now();
   const busy = showBusy("Opening document…");
   try {
@@ -1234,6 +1237,10 @@ const openDocxFile = async (file: File | ArrayBuffer): Promise<void> => {
     importWarnings = result.warnings; // drive the fidelity badge (Move 3)
     refreshFidelity();
     setDocTitleFromFile(file instanceof File ? file.name : null); // reflect the opened file's name
+    acceptedNotice();
+    const accepted = result.warnings.find((w) => w.code === "changes-accepted");
+    acceptedNotice = accepted ? showNotice(accepted.message + (chosen ? " The file itself is unchanged until it is saved over." : ""), "warning", 0) : () => {}; // until closed: saving over the file would lose them
+    runtime.onEvent?.({ type: "imported", warnings: result.warnings });
   } catch (e) {
     console.error("[docx-import]", e);
     const name = file instanceof File ? file.name : "document";
@@ -2491,7 +2498,7 @@ if (toolbar) {
     input.accept = `.docx,${DOCX_MIME}`;
     input.addEventListener("change", () => {
       const file = input.files?.[0];
-      if (file) void openDocxFile(file);
+      if (file) void openDocxFile(file, true);
     });
     input.click();
   });

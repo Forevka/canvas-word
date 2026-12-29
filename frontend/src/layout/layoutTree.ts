@@ -113,6 +113,8 @@ export interface PlacedCustom {
  *  and resizable like an image. */
 export interface PlacedShape {
   preset: ShapePreset;
+  /** The handles of the preset (ShapeBlock.geometry.adjust). */
+  adjust?: Record<string, number>;
   /** Freeform custom geometry (ShapeBlock.geometry.custom); when present the
    *  painters trace this path instead of the preset (PR 7, issue #220). */
   custom?: ShapePath;

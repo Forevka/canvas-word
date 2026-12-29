@@ -2,6 +2,7 @@
 // reference these indirectly (w:asciiTheme="minorHAnsi", w:themeColor="accent1");
 // the StyleResolver translates the references using this data.
 
+import { DRAWING, xmlOf } from "./carry";
 import { attr, children, el, els, numAttr, parseXml, rootEl, type XmlNode } from "./xml";
 
 export interface Theme {
@@ -104,6 +105,24 @@ export function drawingColor(parent: XmlNode | undefined, theme: Theme): string 
     else if (change.tagName === "a:tint") rgb = inLight(rgb, (c) => c * by + 1 - by);
   }
   return `#${rgb.map((c) => toHexByte(Math.round(c))).join("")}`;
+}
+
+/** A gradient: the color between those it goes through, and itself with its colors as numbers, as
+ *  every color of a shape is written. */
+export function gradientFill(node: XmlNode, theme: Theme): { color: string; gradient?: string } | undefined {
+  const stops = children(el(node, "a:gsLst") ?? node).filter((c) => c.tagName === "a:gs");
+  const colors = stops.map((s) => drawingColor(s, theme));
+  const known = colors.flatMap((c) => parseHex(c?.slice(1) ?? "") ?? []);
+  if (known.length === 0) return undefined;
+  const mean = [0, 1, 2].map((i) => known.filter((_, k) => k % 3 === i).reduce((sum, v) => sum + v, 0) / (known.length / 3));
+  const color = `#${mean.map((c) => toHexByte(Math.round(c))).join("")}`;
+  if (stops.length < 2 || colors.includes(undefined)) return { color };
+  const list = stops.map((s, i): XmlNode => {
+    const clear = children(s).flatMap((c) => children(c).filter((x) => x.tagName === "a:alpha"));
+    return { ...s, children: [{ tagName: "a:srgbClr", attributes: { val: colors[i]!.slice(1) }, children: clear }] };
+  });
+  const gradient = xmlOf({ ...node, children: node.children.map((c) => (typeof c !== "string" && (c as XmlNode).tagName === "a:gsLst" ? { ...(c as XmlNode), children: list } : c)) }, DRAWING);
+  return gradient === undefined ? { color } : { color, gradient };
 }
 
 type Rgb = [number, number, number];

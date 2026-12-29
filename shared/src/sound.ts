@@ -286,7 +286,7 @@ const image = shape<ImageBlock>(
   { ...newOwn, kind: always("image"), src: none, widthPx: always(1), heightPx: always(1), align: always("left") },
 );
 
-const fill: Rule<ShapeFill> = (v, found) => (isRecord(v) && v.none === true ? (v as ShapeFill) : shape<{ color: string }>({ color: text }, { color: always("#ffffff") })(v, found));
+const fill: Rule<ShapeFill> = (v, found) => (isRecord(v) && v.none === true ? (v as ShapeFill) : shape<Extract<ShapeFill, { color: string }>>({ color: text, gradient: text }, { color: always("#ffffff") })(v, found));
 const line = shape<Extract<ShapeStroke, { color: string }>>({ color: text, widthPt: size, dash: word }, { color: always("#000000"), widthPt: always(1) });
 const stroke: Rule<ShapeStroke> = (v, found) => (isRecord(v) && v.none === true ? (v as ShapeStroke) : line(v, found));
 type Segment<T extends ShapePathSegment["type"]> = Extract<ShapePathSegment, { type: T }>;

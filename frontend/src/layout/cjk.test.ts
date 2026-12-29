@@ -62,6 +62,15 @@ describe("scriptSplitRuns (CJK fallback)", () => {
     expect(split.map((r) => r.text).join("")).toBe("abc世界xyz");
   });
 
+  it("takes the signs that stand among CJK text, or alone, for CJK too", () => {
+    setActiveCjkFallback("NotoCJK");
+    for (const signs of ["\ufe35\ufe36", "\ufe50\ufe64", "\u33a1", "\u3105", "\u3220"]) {
+      const split = scriptSplitRuns([{ text: `5${signs}世`, style: CHAR }]);
+      expect(split.map((r) => [r.text, r.style.fontFamily])).toEqual([["5", "Arial, sans-serif"], [`${signs}世`, "NotoCJK"]]);
+      expect(scriptSplitRuns([{ text: signs, style: CHAR }])[0]!.style.fontFamily).toBe("NotoCJK");
+    }
+  });
+
   it("leaves a pure-Latin run untouched even with a fallback configured", () => {
     setActiveCjkFallback("NotoCJK");
     const runs: Run[] = [{ text: "hello", style: CHAR }];

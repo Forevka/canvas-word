@@ -52,7 +52,8 @@ import {
   bulletShapeFor,
   paraDecorBox,
   resolveShapePaint,
-  star5Points,
+  cornerRadius,
+  shapeCorners,
   justifiedWidth,
   fillInColors,
 } from "./paintStyle";
@@ -85,18 +86,19 @@ function paintBulletShape(ctx: CanvasRenderingContext2D, shape: BulletShape, col
   ctx.restore();
 }
 
-/** Trace a preset geometry into the current path of `ctx`, inside the box (x,y,w,h).
- *  The polygon presets share one helper; ellipse/roundRect/line are special-cased.
- *  Constant-for-constant mirror of the PDF painter's shapePathPdf so a shape looks
- *  identical on screen and in the export. */
-function traceShapePath(ctx: CanvasRenderingContext2D, preset: PlacedShape["preset"], x: number, y: number, w: number, h: number): void {
+/** Trace a preset geometry into the current path of `ctx`, with its top left at (x,y).
+ *  Mirror of the PDF painter's shapePathPdf so a shape looks identical on screen and
+ *  in the export. */
+function traceShapePath(ctx: CanvasRenderingContext2D, shape: PlacedShape, x: number, y: number): void {
+  const { width: w, height: h } = shape;
   ctx.beginPath();
-  const poly = (pts: [number, number][]): void => {
-    ctx.moveTo(pts[0]![0], pts[0]![1]);
-    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i]![0], pts[i]![1]);
+  const corners = shapeCorners(shape, x, y);
+  if (corners) {
+    corners.forEach(([cx, cy], i) => (i === 0 ? ctx.moveTo(cx, cy) : ctx.lineTo(cx, cy)));
     ctx.closePath();
-  };
-  switch (preset) {
+    return;
+  }
+  switch (shape.preset) {
     case "ellipse":
       ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
       return;
@@ -105,58 +107,13 @@ function traceShapePath(ctx: CanvasRenderingContext2D, preset: PlacedShape["pres
       ctx.lineTo(x + w, y + h);
       return;
     case "roundRect": {
-      const r = Math.min(w, h) * 0.18;
+      const r = cornerRadius(shape);
       ctx.moveTo(x + r, y);
       ctx.arcTo(x + w, y, x + w, y + h, r);
       ctx.arcTo(x + w, y + h, x, y + h, r);
       ctx.arcTo(x, y + h, x, y, r);
       ctx.arcTo(x, y, x + w, y, r);
       ctx.closePath();
-      return;
-    }
-    case "triangle":
-      poly([[x + w / 2, y], [x + w, y + h], [x, y + h]]);
-      return;
-    case "diamond":
-      poly([[x + w / 2, y], [x + w, y + h / 2], [x + w / 2, y + h], [x, y + h / 2]]);
-      return;
-    case "rightArrow": {
-      const head = Math.min(0.4 * w, w);
-      const t = y + h * 0.25, b = y + h * 0.75;
-      poly([[x, t], [x + w - head, t], [x + w - head, y], [x + w, y + h / 2], [x + w - head, y + h], [x + w - head, b], [x, b]]);
-      return;
-    }
-    case "leftArrow": {
-      const head = Math.min(0.4 * w, w);
-      const t = y + h * 0.25, b = y + h * 0.75;
-      poly([[x + w, t], [x + head, t], [x + head, y], [x, y + h / 2], [x + head, y + h], [x + head, b], [x + w, b]]);
-      return;
-    }
-    case "pentagon": // regular 5-gon, point up
-      poly([[x + w / 2, y], [x + w, y + h * 0.38], [x + w * 0.82, y + h], [x + w * 0.18, y + h], [x, y + h * 0.38]]);
-      return;
-    case "hexagon": // flat-top hexagon
-      poly([[x + w * 0.25, y], [x + w * 0.75, y], [x + w, y + h / 2], [x + w * 0.75, y + h], [x + w * 0.25, y + h], [x, y + h / 2]]);
-      return;
-    case "star5":
-      poly(star5Points(x, y, w, h));
-      return;
-    case "parallelogram": // 25% top-edge slant
-      poly([[x + w * 0.25, y], [x + w, y], [x + w * 0.75, y + h], [x, y + h]]);
-      return;
-    case "trapezoid": // 25% inset top edge
-      poly([[x + w * 0.25, y], [x + w * 0.75, y], [x + w, y + h], [x, y + h]]);
-      return;
-    case "upArrow": {
-      const head = Math.min(0.4 * h, h);
-      const l = x + w * 0.25, r = x + w * 0.75;
-      poly([[l, y + h], [l, y + head], [x, y + head], [x + w / 2, y], [x + w, y + head], [r, y + head], [r, y + h]]);
-      return;
-    }
-    case "downArrow": {
-      const head = Math.min(0.4 * h, h);
-      const l = x + w * 0.25, r = x + w * 0.75;
-      poly([[l, y], [l, y + h - head], [x, y + h - head], [x + w / 2, y + h], [x + w, y + h - head], [r, y + h - head], [r, y]]);
       return;
     }
     default: // rect
@@ -191,7 +148,7 @@ function paintShapeCanvas(ctx: CanvasRenderingContext2D, shape: PlacedShape, x: 
   const h = shape.height;
   const trace = (): void => {
     if (shape.custom) traceCustomPath(ctx, shape.custom, x, y, w, h);
-    else traceShapePath(ctx, shape.preset, x, y, w, h);
+    else traceShapePath(ctx, shape, x, y);
   };
   ctx.save();
   if (shape.rotation) {

@@ -753,7 +753,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
               tag: { type: "string", description: "`ifTag` for the next file, if that is made from this one and this one was sent with `ifTag`: otherwise what people wrote while it was read is in the document, but not in the file" },
               changed: { type: "boolean" },
               before: { type: "string", format: "uuid" },
-              warnings: { type: "array", items: { type: "object", properties: { code: { type: "string" }, message: { type: "string" } } } },
+              warnings: { type: "array", items: { $ref: "ImportWarning#" } },
             },
           },
           400: { $ref: "Error#" }, 401: { $ref: "Error#" }, 403: { $ref: "Error#" }, 404: { $ref: "Error#" },

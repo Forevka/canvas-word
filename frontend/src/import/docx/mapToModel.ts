@@ -47,7 +47,7 @@ import type { Carried, NamedStyle, Stylesheet } from "@cw/shared";
 import type { ListDefinition, ListLevel, ListNumberFormat } from "@cw/shared";
 import type { TableCond, TableCondProps, TableStyle } from "@cw/shared";
 import { namesEastAsianFont } from "../../fonts/naturalHeights";
-import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, holdsEmptySdt, isHiddenParagraph, normalizeRuns, objectSpacing, PLAIN_LINK, textOfRuns, fontNames } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, defaultStylesheet, HIGHLIGHT_HEX, holdsEmptySdt, isHiddenParagraph, normalizeRuns, objectSpacing, PLAIN_LINK, textOfRuns, fontNames } from "@cw/shared";
 import { cellBordersFromIR, mergeBorders, paraBordersFromIR, resolveCellBorders, runBorderFromIR, tableBordersFromIR, type BorderSources, type CellPosition } from "./borders";
 import { carriedAnchor, toItsSide } from "./anchor";
 import { HOLDS, indentXml, listPlace, LOOSE, NOT_DEFAULT, PIECE, SYMBOL_BULLETS, LINES_READ } from "./carry";
@@ -1740,12 +1740,16 @@ function numberByStyle(para: Partial<ParaStyle>, ref: NonNullable<ParaStyle["lis
  *  Word, which keeps style definitions regardless of use. Display names come from
  *  w:name; generated documents use opaque numeric styleIds. */
 export function buildStylesheet(data: StylesData, lists: Record<string, ListDefinition> = {}): Stylesheet | undefined {
-  if (data.styles.size === 0) return undefined;
   const include = new Set<string>();
   for (const def of data.styles.values()) {
     if (def.type === "paragraph" || def.type === "character") include.add(def.id);
   }
-  if (include.size === 0) return undefined;
+  if (include.size === 0) {
+    // The defaults alone say how text looks in Word. Ours for new documents would be in their way.
+    if (!data.carried?.["w:docDefaults"]) return undefined;
+    const ours = defaultStylesheet();
+    return { ...ours, styles: ours.styles.map((s) => (s.id === ours.defaultStyleId ? { ...s, char: mapCharPatch(data.docDefaultsRun), para: mapParaPatch(data.docDefaultsPara) } : s)), carried: data.carried };
+  }
 
   const styles: NamedStyle[] = [];
   for (const id of include) {

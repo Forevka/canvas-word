@@ -47,7 +47,7 @@ import { hasRtlChars, paragraphLevels } from "../../layout/bidi";
 import { MediaManager } from "./mediaPack";
 import { REL, RelManager } from "./relationships";
 import { objectParagraphXml, objectSpacingXml, paraBordersXml, paraCoreXml, runPropsXml, shdClearXml, shdFillXml } from "./styleProps";
-import { CARRIED_OBJECT, carriedXml, embeddedXml, objectXml, type PartWriter } from "./carry";
+import { CARRIED_OBJECT, carriedXml, embeddedXml, gradientXml, objectXml, type PartWriter } from "./carry";
 import { formEdges, formOf, type Form, type FormEdge } from "./formFields";
 import { orderChildren, PPR_ORDER, SECTPR_ORDER, TBLPR_ORDER, TCPR_ORDER } from "./schemaOrder";
 import { getBlockType } from "../../blockRegistry";
@@ -410,12 +410,12 @@ export const CONTROL_OPENED = ["control-as-rich-text", "Content controls that ho
 export const holdsOnlyText = (props: SdtProps | undefined): boolean => !!props && (props.type !== "richText" || !!props.carried?.["w:dataBinding"]) && !props.placeholder;
 
 /** Whether a bookmark ends behind some of the text of `content`, wherever it began. One that only
- *  starts there, or ends before all the text, is fine (measured in Word). Those of _cwrev are ours
+ *  starts there, or ends before all the text, is fine (measured in Word). Those of _cwrev: are ours
  *  alone: they stand for changes, and go again. */
 function endsBookmarkBehindText(content: string): boolean {
   const text = content.search(/<w:r[ >/]/);
   if (text < 0) return false;
-  const standIns = new Set([...content.matchAll(/<w:bookmarkStart w:id="(\d+)" w:name="_cwrev/g)].map((m) => m[1]));
+  const standIns = new Set([...content.matchAll(/<w:bookmarkStart w:id="(\d+)" w:name="_cwrev\d*:/g)].map((m) => m[1]));
   return [...content.slice(text).matchAll(/<w:bookmarkEnd w:id="(\d+)"/g)].some((m) => !standIns.has(m[1]));
 }
 
@@ -1924,10 +1924,10 @@ function wspXml(
   extCx: number,
   extCy: number,
 ): string {
-  // Fill: solid → a:solidFill; explicit none → a:noFill; absent → omit (default).
+  // Fill: solid → a:solidFill, or the gradient it stands for; explicit none → a:noFill; absent → omit (default).
   let fillXml = "";
   if (shape.fill) {
-    fillXml = "none" in shape.fill ? el("a:noFill") : el("a:solidFill", undefined, el("a:srgbClr", { val: hex(shape.fill.color) }));
+    fillXml = "none" in shape.fill ? el("a:noFill") : (gradientXml(shape.fill.gradient) ?? el("a:solidFill", undefined, el("a:srgbClr", { val: hex(shape.fill.color) })));
   }
   // Outline: a:ln with a width + solidFill + an optional a:prstDash; explicit none →
   // a:noFill inside a:ln; absent → omit (default). w (EMU) rounds the point width.

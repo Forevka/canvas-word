@@ -327,6 +327,30 @@ try {
     }
   });
 
+  await step("tracked changes that a file couldn't keep are told to the user and to the host", async () => {
+    const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+    const by = 'w:author="Ada Lovelace" w:date="2026-03-01T10:00:00Z"';
+    const file = (rPr) => zipSync(Object.fromEntries(Object.entries({
+      "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+      "word/document.xml": `<w:document ${W}><w:body><w:p><w:r><w:t>Text</w:t></w:r></w:p>${rPr}</w:body></w:document>`,
+    }).map(([k, v]) => [k, strToU8(v)])));
+    const seen = await page.evaluate(async ([changed, plain]) => {
+      const w = new WordCanvas({ container: document.getElementById("b") });
+      const told = [];
+      w.on("imported", ({ warnings }) => told.push(warnings.filter((x) => x.code === "changes-accepted").map((x) => [x.count, x.places])));
+      const shown = () => [...document.querySelectorAll('[role="status"]')].filter((n) => n.textContent.includes("couldn't be kept")).length;
+      const counts = [];
+      for (const bytes of [changed, changed, plain]) {
+        await w.openDocx(new Uint8Array(bytes).buffer);
+        counts.push(shown());
+      }
+      w.destroy();
+      return { told, counts };
+    }, [[...file(`<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:sectPrChange w:id="1" ${by}><w:sectPr/></w:sectPrChange></w:sectPr>`)], [...file("")]]);
+    const one = [[1, [{ place: "formatting", count: 1 }]]];
+    assert.deepEqual(seen, { told: [one, one, []], counts: [1, 1, 0] });
+  });
+
   await step("the contents say what a heading will say, in the document, in files and after a decision", async () => {
     const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
     const by = 'w:author="Ada Lovelace" w:date="2026-03-01T10:00:00Z"';

@@ -38,7 +38,7 @@ describe("tracked changes for Word", () => {
     const again = open(bytes);
     expect(summary(again)).toEqual(summary(first));
     expect(both(again)).toEqual(both(first));
-    expect(xml).not.toContain("_cwrev_");
+    expect(xml).not.toContain("_cwrev:");
   });
 
   // Those of one step used to be stored with the same time and nothing else to tell their order.
@@ -142,7 +142,7 @@ describe("tracked changes for Word", () => {
       expect(warnings).toEqual([]);
       // In front of a table, Word takes what follows the end of a range for a part of it.
       expect(xml).not.toMatch(/<w:move(?:From|To)RangeEnd [^>]*\/><w:(?:p|tbl)\b/);
-      expect(xml).not.toContain("_cwrev_copy");
+      expect(xml).not.toContain("_cwrev:copy");
     });
 
     it("with a note: each place has its own, or Word can't open the file", async () => {
