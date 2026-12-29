@@ -177,6 +177,7 @@ describe.each<[string, boolean, () => ChangeStore]>([
     const then = (await (await get(`/versions/1/document?named=${id}`)).json()) as { suggestions: { id: string }[] };
     expect(then.suggestions.map((s) => s.id)).toEqual(["early"]);
     expect(((await (await get("/versions", { name: "Now" })).json()) as { version: number }).version).toBe(2);
+    expect(((await (await get("/versions", { name: "Now too", version: null })).json()) as { version: number }).version).toBe(2);
     expect((await get("/versions", { name: "Not yet", version: 3 })).status).toBe(404);
   });
 

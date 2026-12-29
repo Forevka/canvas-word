@@ -635,7 +635,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
           type: "object",
           properties: {
             name: { type: "string", minLength: 1, maxLength: 200 },
-            version: { type: "integer", minimum: 0, description: "the one that is meant (default: the newest)" },
+            version: { type: ["integer", "null"], minimum: 0, description: "the one that is meant (default, or null: the newest)" },
           },
           required: ["name"],
         },
@@ -648,7 +648,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       if (!name) return reply.code(400).send({ error: "name required" });
       const store = rootStore.scoped(req.principal.namespace);
       const head = (await store.getHead(id))!;
-      const { version = head } = req.body as { version?: number };
+      const version = (req.body as { version?: number | null }).version ?? head;
       if (version > head) return reply.code(404).send({ error: "no such version" });
       const user = req.principal.user;
       if (user) await store.upsertUser(user);
