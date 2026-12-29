@@ -1206,6 +1206,15 @@ export function createMapper(
       ir.rows.some((r) => r.borders || r.cells.some((c) => c.borders || c.bordersSpecified));
     for (const row of placedRows) for (const p of row) if (!p.gap) styleCell(p, ir, styled, hasBorderInfo, width, ir.rows.length, conds);
 
+    // Rows whose height is only what vertical text needed when we saved the file. The text goes on making room.
+    const spanned = placedRows.flatMap((row, ri) => row.filter((p) => isVertical(p.cell)).map((p) => ({ p, rows: Array.from({ length: p.cell.rowSpan ?? 1 }, (_, i) => ri + i) })));
+    const madeByUs = (r: number): boolean => ir.rows[r]?.props?.heightRule === "atLeast" && verticalRoom.has(`h${ir.rows[r]!.props!.heightTwips}`);
+    const asInWord = new Set(spanned.flatMap(({ rows }) => (rows.every(madeByUs) ? [] : rows)));
+    const makingRoom = new Set(spanned.flatMap(({ rows }) => (rows.some((r) => asInWord.has(r)) ? [] : rows)));
+    for (const { p, rows } of spanned) {
+      const width = p.ir?.preferredWidth;
+      if (width && rows.every((r) => makingRoom.has(r)) && verticalRoom.has(width.type === "pct" ? `p${Math.round(width.frac * 5000)}` : `d${width.twips}`)) delete p.cell.preferredWidth;
+    }
     const rows: TableRow[] = placedRows.map((row, ri) => {
       const out: TableRow = { cells: row.map((p) => p.cell) };
       const irProps = ir.rows[ri]?.props;
@@ -1214,12 +1223,17 @@ export function createMapper(
         if (irProps.heightTwips !== undefined && irProps.heightRule) {
           props.height = { value: round2(twipsToPx(irProps.heightTwips)), rule: irProps.heightRule };
         }
+        if (makingRoom.has(ri)) {
+          const own = verticalRoom.get(`h${irProps.heightTwips}`);
+          if (own === undefined) delete props.height;
+          else props.height = { value: round2(twipsToPx(own)), rule: "atLeast" };
+        }
         if (irProps.cantSplit) props.cantSplit = true;
         if (irProps.tblHeader) props.repeatHeader = true;
         if (irProps.carried) props.carried = irProps.carried;
         if (Object.keys(props).length > 0) out.props = props;
       }
-      if (out.cells.some((c) => c.textDirection && c.textDirection !== "lrTbV")) out.props = { ...out.props, carried: { ...out.props?.carried, [CUT_AS_IN_WORD]: "" } };
+      if (!makingRoom.has(ri) && out.cells.some((c) => c.textDirection && c.textDirection !== "lrTbV")) out.props = { ...out.props, carried: { ...out.props?.carried, [CUT_AS_IN_WORD]: "" } };
       return out;
     });
     const table: TableBlock = { kind: "table", id: id(), revision: 0, rows };
@@ -1631,6 +1645,13 @@ let markBeforeBreak = true;
 export const setMarkBeforeBreak = (on: boolean): void => {
   markBeforeBreak = on;
 };
+
+/** The sizes that vertical text needs in Word, and what the author said instead, in twips. Set as autoSpacing. */
+let verticalRoom: ReadonlyMap<string, number | undefined> = new Map();
+export const setVerticalRoom = (said = ""): void => {
+  verticalRoom = new Map([...said.matchAll(/([hdp]\d+)(?:=(\d+))?(?= |$)/g)].map((m) => [m[1]!, m[2] === undefined ? undefined : Number(m[2])]));
+};
+const isVertical = (cell: TableCell): boolean => !!cell.textDirection && cell.textDirection !== "lrTb" && cell.textDirection !== "lrTbV";
 
 /** Shared paragraph-property mapping for full ParaStyle and partial style-gallery
  *  patches — mirrors applyRunProps for w:rPr. The full mapper layers defaults +

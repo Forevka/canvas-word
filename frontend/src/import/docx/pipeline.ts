@@ -7,10 +7,10 @@ import { BAND_CONTAINERS, effectiveSection, markImportedTocEntries, paragraphsOf
 import { amountBefore, READ_PAGE } from "../../export/docx/wordPages";
 import { watermarkSize } from "../../layout/watermark";
 import type { Carried } from "@cw/shared";
-import { carrySettings, PartReader, readParts, WORD_GOAL_VAR } from "./carry";
+import { carrySettings, PartReader, readParts, VERTICAL_ROOM_VAR, WORD_GOAL_VAR } from "./carry";
 import { findMainDocumentPart } from "./contentTypes";
 import { parseDocumentXml, parseEndnotesXml, parseFootnotesXml, parseHeaderFooterXml } from "./documentParser";
-import { buildStylesheet, buildTableStyles, createMapper, mapSdts, setAutoSpacing, setMarkBeforeBreak, setRunSetsLine, type LinkResolver, type Mapper } from "./mapToModel";
+import { buildStylesheet, buildTableStyles, createMapper, mapSdts, setAutoSpacing, setMarkBeforeBreak, setRunSetsLine, setVerticalRoom, type LinkResolver, type Mapper } from "./mapToModel";
 import { createMediaStore, type MediaStore } from "./media";
 import { parseNumberingXml, EMPTY_NUMBERING } from "./numbering";
 import { findByType, parseRelationships, relsPartFor, type Relationships } from "./relationships";
@@ -86,6 +86,7 @@ export function runImport(
   setAutoSpacing(!settings.sumParagraphSpacing);
   const mode = Number(settings.compatSettings?.find((c) => c.name === "compatibilityMode")?.val ?? 12);
   setRunSetsLine(mode >= 15);
+  setVerticalRoom(settings.verticalRoom);
   setMarkBeforeBreak(!settings.splitPageBreakAndMark || mode >= 15); // since 2013 Word doesn't heed it
   const resolver = createStyleResolver(styles, theme, mode < 15);
   const bands = inheritedBands(ir.blocks, ir.section, settings.evenAndOdd);
@@ -440,6 +441,8 @@ interface ParsedSettings {
   docId?: string;
   /** Our own document variable, for `Document.wordGoal`. */
   wordGoal?: number;
+  /** Another, see VERTICAL_ROOM_VAR. */
+  verticalRoom?: string;
 }
 
 /** Decode the document-level settings.xml bits the model cares about. */
@@ -448,11 +451,12 @@ function parseSettings(settingsXml: string): ParsedSettings {
   if (!root) return { evenAndOdd: false };
   const out: ParsedSettings = { evenAndOdd: !!onOff(el(root, "w:evenAndOddHeaders") ?? el(root, "w:evenAndOddHeadersAndFooters")) };
   const vars = el(root, "w:docVars");
-  const goal = vars && els(vars, "w:docVar").find((v) => attr(v, "w:name") === WORD_GOAL_VAR);
-  if (vars && goal) {
+  const [goal, room] = [WORD_GOAL_VAR, VERTICAL_ROOM_VAR].map((name) => vars && els(vars, "w:docVar").find((v) => attr(v, "w:name") === name));
+  if (vars && (goal || room)) {
     const words = numAttr(goal, "w:val");
     if (words !== undefined && words > 0) out.wordGoal = Math.round(words);
-    vars.children = vars.children.filter((c) => c !== goal); // the rest is carried
+    if (room) out.verticalRoom = attr(room, "w:val") ?? "";
+    vars.children = vars.children.filter((c) => c !== goal && c !== room); // the rest is carried
     if (vars.children.length === 0) root.children = root.children.filter((c) => c !== vars);
   }
   const twips = numAttr(el(root, "w:defaultTabStop"), "w:val");

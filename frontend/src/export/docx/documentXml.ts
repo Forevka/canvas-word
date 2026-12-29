@@ -158,7 +158,13 @@ export interface PartCtx {
   tableRoom?: ReadonlyMap<string, number>;
   /** By the id of a table, the room that its vertical text has. */
   verticalRoom?: ReadonlyMap<string, VerticalRoom>;
+  /** What is written of that, and what the author said instead: see VERTICAL_ROOM_VAR. Null if
+   *  the author says the same somewhere, or something else. */
+  roomSaid?: Map<string, string | null>;
 }
+
+const saySize = ({ roomSaid }: PartCtx, written: string, own: string | null): void =>
+  void roomSaid?.set(written, roomSaid.has(written) && roomSaid.get(written) !== own ? null : own);
 
 /** What Word is told of vertical text on our page. By itself it would give a row the height of one
  *  line, and a column that fits its contents the width of one, and cut off the rest. In px. */
@@ -1017,6 +1023,8 @@ function tableXml(source: TableBlock, ctx: PartCtx): string {
   const rowsXml: string[] = [];
   const room = ctx.verticalRoom?.get(table.id);
   const vertical = room?.heights ?? verticalRowHeights(table.rows);
+  const isTurned = ({ textDirection }: TableCell): boolean => !!textDirection && textDirection !== "lrTb" && textDirection !== "lrTbV";
+  const turned = new Set(table.rows.flatMap((row, r) => row.cells.filter(isTurned).flatMap(({ rowSpan = 1 }) => Array.from({ length: rowSpan }, (_, i) => r + i))));
   let continued: XmlNode[] | undefined;
   for (const [at, row] of table.rows.entries()) {
     continued = continuedAsRead(row.props, pending.filter((m) => m && m.remaining > 0).length);
@@ -1029,6 +1037,10 @@ function tableXml(source: TableBlock, ctx: PartCtx): string {
       const wide = mode === "fixed" || given.preferredWidth ? undefined : room?.widths.get(`${at},${col}`);
       const cell: TableCell = !wide ? given : { ...given, preferredWidth: mode === "autofitWindow" ? { type: "pct", px: wide.share } : { type: "abs", px: wide.px } };
       const span = cell.colSpan ?? 1;
+      if (isTurned(cell) && cell.preferredWidth) {
+        const { type, px } = cell.preferredWidth;
+        saySize(ctx, type === "pct" ? `p${Math.round(px * 5000)}` : `d${pxToTwips(px)}`, wide ? "" : null);
+      }
       if (col < gaps.before || col >= colCount - gaps.after) {
         col += span;
         continue;
@@ -1044,6 +1056,9 @@ function tableXml(source: TableBlock, ctx: PartCtx): string {
     }
     // Trailing columns still under a span.
     col = emitContinues(col, out);
+    const own = row.props?.height;
+    if (vertical[at] !== undefined) saySize(ctx, `h${pxToTwips(vertical[at])}`, !room ? null : own ? `${pxToTwips(own.value)}` : "");
+    else if (own && turned.has(at)) saySize(ctx, `h${pxToTwips(own.value)}`, null);
     rowsXml.push(el("w:tr", undefined, carriedXml(row.props?.carried, "exceptions").join("") + rowPrXml(vertical[at] === undefined ? row.props : { ...row.props, height: { value: vertical[at], rule: "atLeast" } }, gaps) + out.join("")));
   }
 

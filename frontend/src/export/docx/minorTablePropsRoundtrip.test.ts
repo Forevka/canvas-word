@@ -5,8 +5,8 @@
 // w:tcFitText, w:hideMark). The importer is the oracle: a model → writeDocx →
 // re-import that drops any of these would surface here.
 import { beforeAll, describe, expect, it } from "vitest";
-import { strFromU8, unzipSync } from "fflate";
-import type { CharStyle, Document, Paragraph, SectionProps, TableBlock, TableCell } from "@cw/shared";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+import type { Block, CharStyle, Document, Paragraph, SectionProps, TableBlock, TableCell } from "@cw/shared";
 import { CUT_AS_IN_WORD } from "@cw/shared";
 import { runImport } from "../../import/docx/pipeline";
 import { simpleDocx } from "../../import/docx/fixture";
@@ -152,6 +152,32 @@ describe("minor & advanced table properties — issue #61", () => {
       if (lines > 1) expect([said?.[2], Math.abs(Number(said?.[1]) - (widthMode === "autofitWindow" ? (widthOf(doc) / 624) * 5000 : widthOf(doc) * 15)) < 1]).toEqual([widthMode === "autofitWindow" ? "pct" : "dxa", true]);
       else expect(said).toBeNull();
     }
+  });
+
+  it.each(["fixed", "autofitContents", "autofitWindow"] as const)("goes on making room for vertical text after the file was saved and opened, as often as that may be (%s)", async (widthMode) => {
+    const shown = (doc: Document): { hidden: number; width: number }[] =>
+      createLayoutEngine().layout(doc).pages.flatMap((p) => p.blocks).flatMap((b) => b.table?.rows.flatMap((r) => r.cells) ?? []).filter((c) => c.rotation)
+        .map((c) => ({ width: Math.round(c.width), hidden: c.blocks.flatMap((b) => b.lines.map((l) => b.y + l.y + l.height)).filter((end) => end > c.contentClip!.width + 0.5).length }));
+    const label = (words: number): TableCell => cell("word ".repeat(words).trim(), { textDirection: "btLr" });
+    const low = { height: { value: 20, rule: "atLeast" as const } };
+    const first: Document = { section: SECTION, blocks: [{ kind: "table", id: "T1", revision: 0, widthMode, rows: [{ cells: [label(30), cell("a")] }, { props: low, cells: [label(5), cell("b")] }, { props: low, cells: [cell("c"), cell("d")] }] }] };
+    let doc = first;
+    for (let round = 0; round < 3; round++) doc = runImport((await runExport(doc, "docx")).bytes).doc;
+    const rows = (d: Document): TableBlock["rows"] => d.blocks.find((b): b is TableBlock => b.kind === "table")!.rows;
+    expect(rows(doc).map((r) => [r.props?.height, r.cells[0]!.preferredWidth])).toEqual(rows(first).map((r) => [r.props?.height, undefined]));
+    expect(doc.carried?.["w:docVars"]).toBeUndefined();
+    const typed = (d: Document): Document => ({ ...d, blocks: d.blocks.map((b) => (b.kind === "table" ? { ...b, rows: b.rows.map((r) => (r.cells[0]!.textDirection ? { ...r, cells: [{ ...r.cells[0]!, blocks: label(300).blocks.map((x) => ({ ...x, id: r.cells[0]!.id, runs: (x as Paragraph).runs.map((y) => ({ ...y, style: (r.cells[0]!.blocks[0] as Paragraph).runs[0]!.style })) }) as Block) }, r.cells[1]!] } : r)) } : b)) });
+    expect(shown(doc)).toEqual(shown(first));
+    const [now, then] = [shown(typed(doc)), shown(typed(first))];
+    expect(now).toEqual(then);
+  });
+
+  it("leaves a height and a width of vertical text to who has chosen them in Word since", async () => {
+    const doc: Document = { section: SECTION, blocks: [{ kind: "table", id: "T1", revision: 0, widthMode: "autofitContents", rows: [{ cells: [cell("word ".repeat(30).trim(), { textDirection: "btLr" }), cell("a")] }] }] };
+    const files = unzipSync((await runExport(doc, "docx")).bytes);
+    const changed = strFromU8(files["word/document.xml"]!).replace(/(<w:trHeight w:val=")\d+/, "$14000").replace(/(<w:tcW w:w=")\d+/, "$11500");
+    const [row] = (runImport(zipSync({ ...files, "word/document.xml": strToU8(changed) })).doc.blocks[0] as TableBlock).rows;
+    expect([row!.props?.height?.value, row!.cells[0]!.preferredWidth, row!.props?.carried?.[CUT_AS_IN_WORD]]).toEqual([266.67, { type: "abs", px: 100 }, ""]);
   });
 
   it("leaves a column of vertical text as Word has it where the author said how high or how wide it is", async () => {

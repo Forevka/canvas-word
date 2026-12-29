@@ -132,6 +132,7 @@ export function writeDocx(
   // Shared across body + all header/footer parts — paraIds/drawing ids are unique per document.
   const seenParaIds = new Set<string>();
   const seenDrawingIds = new Set<string>();
+  const roomSaid = new Map<string, string | null>();
   const citing = { doc, derived: deriveCitations(doc) };
   const evenAndOdd = sectionsHaveEvenBands(doc);
   const endnoteIds = Object.keys(doc.endnotes ?? {});
@@ -171,6 +172,7 @@ export function writeDocx(
     tableStyles: doc.tableStyles,
     tableRoom: tableRoom(doc.blocks, (i) => (columnOfTable?.get(doc.blocks[i]!.id) ?? 0) * 15 || room(i)),
     ...(verticalRoom ? { verticalRoom } : {}),
+    roomSaid,
     evenAndOdd,
     ownEndnotes: endnoteIds.length > 0 && !endnoteIds.some(noteFromFile),
     ...(doc.watermark ? { watermark: { even: evenAndOdd, notOnFirst: !!doc.watermark.notOnFirst } } : {}),
@@ -226,6 +228,7 @@ export function writeDocx(
       tableStyles: doc.tableStyles,
       tableRoom: tableRoom(blocks, () => textWidth(section)),
       ...(verticalRoom ? { verticalRoom } : {}),
+      roomSaid,
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
       citing,
     };
@@ -277,6 +280,7 @@ export function writeDocx(
     ...(doc.sumParagraphSpacing ? { sumParagraphSpacing: true } : {}),
     ...(doc.docId ? { docId: doc.docId } : {}),
     ...(doc.wordGoal !== undefined ? { wordGoal: doc.wordGoal } : {}),
+    verticalRoom: [...roomSaid].flatMap(([written, own]) => (own === null ? [] : own ? `${written}=${own}` : written)).join(" "),
     ...(doc.carried ? { carried: doc.carried } : {}),
   });
   overrides.push(["/word/settings.xml", CT.settings]);
