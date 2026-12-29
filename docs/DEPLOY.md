@@ -108,8 +108,11 @@ when it takes longer than `FILE_JOB_TIMEOUT_MS`
 (300). The answer is 422 then, with the reason. For a very long text the memory is what counts: 1024 MB are enough for about 66 MB
 of text and formatting (`word/document.xml` in the file, unpacked), and a higher `FILE_JOB_MEMORY_MB` allows more. It limits JavaScript's heap. Images and unpacked files are held outside of it, so a process can
 take that much more: count on `FILE_JOB_MEMORY_MB` plus twice `FILE_MAX_UNPACKED_MB` for each, next to the server. Where
-the machine can't have that, set a memory limit on the container too. Drawing a picture takes up to
-384 MB of that.
+the machine can't have that, set a memory limit on the container too.
+
+Pictures of pages have one more process, which counts for `EXPORT_CONCURRENCY` while it works and stays when it doesn't, like
+the others. Its heap is limited to 512 MB, or to `FILE_JOB_MEMORY_MB` if that is less. Outside of it are the images of the
+page, up to 64 MB, and what draws, up to 384 MB. A document that needs more has no pictures, but can still be exported.
 
 Embedded objects of a .docx (a MathType formula, a spreadsheet, any other file) are kept as they are, up to 2 MB for each
 document, and go back into the .docx that is saved. The server never runs, unpacks or serves them on their own, but a

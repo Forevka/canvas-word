@@ -35,6 +35,10 @@ const FROM_SOURCES = import.meta.url.endsWith(".ts") ? ["--import", pathToFileUR
 /** Far more than these need. The callers of an index ask often, and so does a page full of pictures. */
 const SHORT_MS: { [K in keyof Jobs]?: number } = { text: 20_000, picture: 15_000 };
 
+/** Pictures have a process of their own, with less memory: PDFium takes some besides, and nobody waits
+ *  for one as for a file. */
+const PICTURE_MB = 512;
+
 /** Gets a worker the images that it asks for. */
 type ImagesOf = (ids: string[]) => Promise<Record<string, Uint8Array>>;
 
@@ -52,7 +56,7 @@ const number = (name: string, fallback: number): number => {
 const MB = 1024 * 1024;
 
 export class WorkerPool {
-  private readonly idle: ChildProcess[] = [];
+  private readonly idle: Record<"files" | "pictures", ChildProcess[]> = { files: [], pictures: [] };
   private busy = 0;
   private readonly waiting: (() => void)[] = [];
 
@@ -99,7 +103,8 @@ export class WorkerPool {
       if (this.waiting.length >= this.opts.queue) throw new FileRefusedError("too many files are being worked on, try again in a minute", 503);
       await new Promise<void>((resolve) => this.waiting.push(resolve)); // keeps the place it is given
     } else this.busy++;
-    const worker = this.idle.pop() ?? this.start();
+    const idle = this.idle[kind === "picture" ? "pictures" : "files"];
+    const worker = idle.pop() ?? this.start(idle);
     let healthy = false;
     try {
       const output = await this.work(worker, kind, input, imagesOf);
@@ -110,7 +115,7 @@ export class WorkerPool {
       healthy = e instanceof JobError || e instanceof JobRefused;
       throw e;
     } finally {
-      if (healthy) this.idle.push(worker);
+      if (healthy) idle.push(worker);
       else worker.kill("SIGKILL");
       const next = this.waiting.shift();
       if (next) next();
@@ -118,9 +123,10 @@ export class WorkerPool {
     }
   }
 
-  private start(): ChildProcess {
+  private start(idle: ChildProcess[]): ChildProcess {
+    const memoryMb = idle === this.idle.pictures ? Math.min(PICTURE_MB, this.opts.memoryMb) : this.opts.memoryMb;
     const worker = fork(fileURLToPath(new URL("./worker.mjs", import.meta.url)), {
-      execArgv: [`--max-old-space-size=${this.opts.memoryMb}`, ...FROM_SOURCES],
+      execArgv: [`--max-old-space-size=${memoryMb}`, ...FROM_SOURCES],
       env: {}, // nothing here is any of its business
       serialization: "advanced", // like postMessage: byte arrays stay byte arrays
       stdio: ["ignore", "inherit", "ignore", "ipc"], // Node's account of running out of memory is long
@@ -128,7 +134,7 @@ export class WorkerPool {
     rest(worker);
     worker.on("error", () => undefined); // told to whoever waits for it, below
     // If it dies between two jobs, forget it.
-    worker.on("exit", () => { const i = this.idle.indexOf(worker); if (i >= 0) this.idle.splice(i, 1); });
+    worker.on("exit", () => { const i = idle.indexOf(worker); if (i >= 0) idle.splice(i, 1); });
     return worker;
   }
 
@@ -162,7 +168,7 @@ export class WorkerPool {
   }
 
   async close(): Promise<void> {
-    for (const w of this.idle.splice(0)) w.kill();
+    for (const idle of Object.values(this.idle)) for (const w of idle.splice(0)) w.kill();
   }
 }
 

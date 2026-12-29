@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process";
 import { blankDocument, type Document } from "@cw/shared";
 import { strToU8, zipSync } from "fflate";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -11,6 +12,18 @@ const make = (over: Partial<{ size: number; timeoutMs: number; memoryMb: number;
   return p;
 };
 afterAll(() => Promise.all(pools.map((p) => p.close())));
+
+/** The processes that a pool starts from now on. */
+const started = (pool: WorkerPool): ChildProcess[] => {
+  const inside = pool as unknown as { start(idle: ChildProcess[]): ChildProcess };
+  const start = inside.start.bind(pool);
+  const all: ChildProcess[] = [];
+  inside.start = (idle) => {
+    all.push(start(idle));
+    return all.at(-1)!;
+  };
+  return all;
+};
 
 const doc = (paragraphs = 1): Document => {
   const d = blankDocument();
@@ -102,14 +115,7 @@ describe("the file workers", () => {
 
   it("go on with exports while a picture hangs, and stop that one", async () => {
     const pool = make({ size: 2, timeoutMs: 6_000 });
-    const started = (pool as unknown as { start(): { killed: boolean; pid?: number } });
-    const workers: { killed: boolean }[] = [];
-    const start = started.start.bind(pool);
-    started.start = () => {
-      const w = start();
-      workers.push(w);
-      return w;
-    };
+    const workers = started(pool);
     await Promise.all([pool.export(job(doc())), pool.export(job(doc()))]); // both have started
     const d = doc();
     d.blocks.push({ kind: "image", id: "i", revision: 0, src: "x", widthPx: 10, heightPx: 10, align: "left" } as Document["blocks"][number]);
@@ -120,8 +126,24 @@ describe("the file workers", () => {
     for (let i = 0; i < 3; i++) expect(magic(await pool.export(job(doc(), "pdf")))).toBe("%P");
     expect(over).toBe(false);
     await refused;
-    expect(workers.map((w) => w.killed).sort()).toEqual([false, true]);
+    expect(workers.map((w) => w.killed)).toEqual([false, false, true]);
     expect((await pool.picture({ ...input, doc: doc() }, async () => ({})))!.width).toBe(100);
+  });
+
+  it("draw pictures in a process with less memory, one of those that may work at a time", async () => {
+    const pool = make({ size: 1, memoryMb: 700 });
+    const workers = started(pool);
+    const input = { doc: doc(), review: { docId: "", baseVersion: 0, suggestions: [], threads: [] }, fonts: undefined, page: 1, width: 100 };
+    const order: string[] = [];
+    const pictured = { ...input, doc: { ...doc(), blocks: [{ kind: "image", id: "i", revision: 0, src: "x", widthPx: 10, heightPx: 10, align: "left" }] } as Document };
+    const picture = pool.picture(pictured, async () => (order.push(`${workers.length} at work`), {})).then(() => order.push("picture"));
+    const file = pool.export(job(doc())).then(() => order.push("file"));
+    await Promise.all([picture, file]);
+    expect(order).toEqual(["1 at work", "picture", "file"]);
+    // Both are kept.
+    await pool.picture(input, async () => ({}));
+    await pool.export(job(doc()));
+    expect(workers.map((w) => w.spawnargs.find((a) => a.startsWith("--max-old-space-size")))).toEqual(["--max-old-space-size=512", "--max-old-space-size=700"]);
   });
 
   it("refuse work when too much is waiting", async () => {

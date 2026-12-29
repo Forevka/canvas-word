@@ -54,7 +54,14 @@ async function start(maxBytes: number): Promise<WrappedPdfiumModule> {
   const lib = await init({
     instantiateWasm: (imports: WebAssembly.Imports, ready: (instance: WebAssembly.Instance) => WebAssembly.Exports) => {
       const grow = imports["env"]!["emscripten_resize_heap"] as (size: number) => number;
-      const env = { ...imports["env"], emscripten_resize_heap: (size: number) => (size >>> 0 > maxBytes ? ((short = true), 0) : grow(size)) };
+      const env = {
+        ...imports["env"],
+        emscripten_resize_heap: (size: number): number => {
+          const grown = size >>> 0 > maxBytes ? 0 : grow(size);
+          short ||= !grown;
+          return grown;
+        },
+      };
       return ready(new WebAssembly.Instance(code, { ...imports, env }));
     },
   } as unknown as Parameters<typeof init>[0]);
