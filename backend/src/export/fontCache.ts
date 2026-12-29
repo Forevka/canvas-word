@@ -21,6 +21,8 @@ import { publicFetch } from "../http/publicFetch";
 
 type FontStyleName = CustomFontFaceBytes["style"];
 const STYLES: FontStyleName[] = ["Regular", "Bold", "Italic", "BoldItalic"];
+/** So many faces has each font of a payload in which nothing is missing. */
+export const FACES = STYLES.length;
 
 interface FaceUrls {
   regular: string;
@@ -63,8 +65,16 @@ export class FontFetchError extends Error {
 }
 
 const CACHE_DIR = process.env.FONT_CACHE_DIR ?? join(tmpdir(), "wordcanvas-fonts");
-// Dedupe concurrent fetches of the same URL within a process.
+// Dedupe concurrent fetches of the same URL within a process. Those that a signal can stop
+// are only for whoever has the signal.
 const inflight = new Map<string, Promise<Uint8Array>>();
+const stoppable = new WeakMap<AbortSignal, typeof inflight>();
+
+/** When a font couldn't be fetched, by its key. Whoever can't wait long doesn't try it again at once. */
+const failed = new Map<string, number>();
+const FAILED_FOR_MS = 60_000;
+const MAX_FAILED = 10_000;
+const FAILED_BEFORE = new Error("failed a moment ago");
 
 /** What was fetched one way is not served to another: an app that may reach a private
  *  address must not put its fonts within reach of one that may not. */
@@ -107,7 +117,7 @@ function validateFontUrl(url: string): void {
 
 /** Fetch a font URL through the disk cache. Reads the cached file if present, else
  *  downloads, writes atomically (temp + rename), and returns the bytes. */
-export async function fetchAndCache(url: string, fetcher: typeof fetch = fetch): Promise<Uint8Array> {
+export async function fetchAndCache(url: string, fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<Uint8Array> {
   // Enforce the URL policy up front — before the cache read — so a URL that was
   // cached while allowed can't keep serving after the policy is tightened.
   validateFontUrl(url);
@@ -118,9 +128,12 @@ export async function fetchAndCache(url: string, fetcher: typeof fetch = fetch):
   } catch {
     // not cached — fall through to fetch
   }
-  let p = inflight.get(key);
+  if (signal && Date.now() - (failed.get(key) ?? -Infinity) < FAILED_FOR_MS) throw FAILED_BEFORE;
+  if (signal && !stoppable.has(signal)) stoppable.set(signal, new Map());
+  const fetches = signal ? stoppable.get(signal)! : inflight;
+  let p = fetches.get(key);
   if (!p) {
-    p = (async () => {
+    p = oneOfFew(async () => {
       const MAX = posNum(process.env.FONT_FETCH_MAX_BYTES, 10 * 1024 * 1024);
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), posNum(process.env.FONT_FETCH_TIMEOUT_MS, 10000));
@@ -128,7 +141,7 @@ export async function fetchAndCache(url: string, fetcher: typeof fetch = fetch):
       try {
         // redirect:"error" — an allowlisted/validated URL must not be able to 30x-hop
         // to a disallowed or internal host after the up-front check.
-        res = await fetcher(url, { signal: controller.signal, redirect: "error" });
+        res = await fetcher(url, { signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal, redirect: "error" });
       } catch (e) {
         if (e instanceof Error && e.name === "AbortError") throw new FontFetchError(url, "timeout");
         throw new FontFetchError(url, e instanceof Error ? e.message : String(e));
@@ -145,22 +158,38 @@ export async function fetchAndCache(url: string, fetcher: typeof fetch = fetch):
       const tmp = `${path}.${process.pid}.${bytes.byteLength}.tmp`;
       await writeFile(tmp, bytes);
       await rename(tmp, path);
+      failed.delete(key);
       return bytes;
-    })().finally(() => inflight.delete(key));
-    inflight.set(key, p);
+    }, signal, () => {
+      failed.delete(key); // to the end of the line
+      failed.set(key, Date.now());
+      if (failed.size > MAX_FAILED) failed.delete(failed.keys().next().value!);
+    }).finally(() => fetches.delete(key));
+    fetches.set(key, p);
   }
   return p;
 }
 
-/** However many exports are waiting, only a few fonts are fetched at a time. */
+/** However many exports are waiting, only a few fonts are fetched at a time. `signal` also ends the wait. */
 const MOST_AT_ONCE = 8;
 let fetching = 0;
 const queue: (() => void)[] = [];
-async function oneOfFew<T>(job: () => Promise<T>): Promise<T> {
-  if (fetching >= MOST_AT_ONCE) await new Promise<void>((go) => queue.push(go)); // is given a place
-  else fetching++;
+async function oneOfFew<T>(job: () => Promise<T>, signal: AbortSignal | undefined, onFail: () => void): Promise<T> {
+  if (fetching >= MOST_AT_ONCE) {
+    await new Promise<void>((go, stop) => {
+      queue.push(go); // is given a place
+      signal?.addEventListener("abort", () => {
+        const at = queue.indexOf(go);
+        if (at >= 0) queue.splice(at, 1);
+        stop(signal.reason); // means nothing once it has a place
+      });
+    });
+  } else fetching++;
   try {
     return await job();
+  } catch (e) {
+    onFail();
+    throw e;
   } finally {
     const next = queue.shift();
     if (next) next();
@@ -170,21 +199,26 @@ async function oneOfFew<T>(job: () => Promise<T>): Promise<T> {
 
 /** Resolve a fonts config into a pipeline payload: fetch (cached) each face's bytes
  *  for every style, keyed by (family, style). A face that 404s is dropped (the
- *  pipeline's resolveFont then falls back), so one bad URL doesn't fail the export. */
+ *  pipeline's resolveFont then falls back), so one bad URL doesn't fail the export.
+ *  With a `signal`, so is each one that isn't there when it aborts. */
 export async function resolveCustomFontBytes(
   defs: ResolvedFontsConfig | undefined,
   fetcher?: typeof fetch,
+  signal?: AbortSignal,
 ): Promise<CustomFontPayload | undefined> {
   if (!defs || defs.fonts.length === 0) return undefined;
+  // A host's own fetch needn't heed the signal.
+  const over = new Promise<never>((_, stop) => signal?.addEventListener("abort", () => stop(signal.reason)));
+  over.catch(() => undefined);
   const faces: CustomFontFaceBytes[] = [];
   await Promise.all(
     defs.fonts.flatMap((f) =>
       STYLES.map(async (style) => {
         try {
-          const bytes = await oneOfFew(() => fetchAndCache(faceUrlForStyle(f.faces, style), fetcher));
+          const bytes = await Promise.race([over, fetchAndCache(faceUrlForStyle(f.faces, style), fetcher, signal)]);
           faces.push({ family: f.family, style, bytes });
         } catch (e) {
-          console.warn(`[wordcanvas] custom font "${f.family}" ${style}: ${e instanceof Error ? e.message : e}`);
+          if (e !== FAILED_BEFORE) console.warn(`[wordcanvas] custom font "${f.family}" ${style}: ${e instanceof Error ? e.message : e}`);
         }
       }),
     ),

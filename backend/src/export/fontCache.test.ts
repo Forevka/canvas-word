@@ -84,6 +84,44 @@ describe("fontCache", () => {
   });
 });
 
+describe("a font server that doesn't answer", () => {
+  const config = (urls: string[]) => ({ disableBuiltin: [], fonts: urls.map((regular, i) => ({ family: `F${i}`, faces: { regular }, sizing: { ascent: 0.9, descent: 0.2 } })) });
+
+  it("takes no longer than whoever asks can wait, and nobody else's turn after that", async () => {
+    const warned = vi.spyOn(console, "warn").mockReturnValue(undefined);
+    const asked: string[] = [];
+    const fetcher = vi.fn((url: string, { signal }: { signal: AbortSignal }) => {
+      asked.push(url);
+      return url.includes("good") ? Promise.resolve(okResponse(new Uint8Array([5]))) : new Promise((_, stop) => signal.addEventListener("abort", () => stop(signal.reason)));
+    }) as unknown as typeof fetch;
+    await mod.fetchAndCache("https://x/good-kept", fetcher);
+    const dead = Array.from({ length: 20 }, (_, i) => `https://x/dead${i}`);
+    const stop = new AbortController();
+    const slow = mod.resolveCustomFontBytes(config(dead), fetcher, stop.signal);
+    await vi.waitFor(() => expect(asked).toHaveLength(9));
+    // One that is on the disk needs no turn. One that isn't gets it when the others are over.
+    expect((await mod.resolveCustomFontBytes(config(["https://x/good-kept"]), fetcher))!.faces).toHaveLength(mod.FACES);
+    const next = mod.resolveCustomFontBytes(config(["https://x/good-new"]), fetcher);
+    stop.abort();
+    expect((await slow)!.faces).toEqual([]);
+    expect((await next)!.faces).toHaveLength(mod.FACES);
+    expect(asked).toHaveLength(10);
+
+    // For a minute, whoever can't wait does without those that failed.
+    warned.mockClear();
+    const again = await mod.resolveCustomFontBytes(config(dead.slice(0, 8)), fetcher, new AbortController().signal);
+    expect([again!.faces, asked.length, warned.mock.calls.length]).toEqual([[], 10, 0]);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
+    const later = new AbortController();
+    const tried = mod.resolveCustomFontBytes(config(dead.slice(0, 1)), fetcher, later.signal);
+    await vi.waitFor(() => expect(asked).toHaveLength(11));
+    later.abort();
+    await tried;
+    clock.mockRestore();
+    warned.mockRestore();
+  });
+});
+
 describe("two apps in one place", () => {
   it("don't get each other's fonts, unless both fetch in the same way", async () => {
     const url = "https://intranet/secret.ttf";

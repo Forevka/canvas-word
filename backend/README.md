@@ -175,7 +175,7 @@ For a list of documents in which people see what each one looks like:
 ```bash
 curl -D - -o page.png -H "Authorization: Bearer $TOKEN" "http://localhost:8787/docs/$ID/pages/1/image?width=480"
 # content-type: image/png
-# etag: "q0Yw7Hn1cT4mZbX2vK8sLdU3aEf"
+# etag: "q0Yw7Hn1cT4mZbX2vK8sLdU3aEf-1-480"
 # x-document-version: 41
 ```
 
@@ -184,20 +184,21 @@ curl -D - -o page.png -H "Authorization: Bearer $TOKEN" "http://localhost:8787/d
   wide gives a narrower picture.
 - **Keep it with its `ETag`** and send that as `If-None-Match`: the answer is 304 until somebody changes the document,
   comments included, and costs next to nothing. A date in a header is the one of the day the picture was drawn. There is no
-  `ETag` as long as an image of the page hasn't been uploaded.
+  `ETag` as long as an image of the page hasn't been uploaded, or one of the document's own fonts can't be had: all of them
+  together have 5 seconds, and one that failed is tried again after a minute.
 - **Only the beginning of a long document is laid out**, as far as the page takes it, so the first page of 300 is there about as
   soon as that of one. Where the page says "1 of 300", the picture says "1 of …". If that page or one before it
   has a table of contents or a reference to another page, or its header shows a chapter that begins far behind, all of it is
-  laid out, and the numbers are right. `x-page-count` is there if the number of pages came to light, and `x-page-empty: true` if nothing is to be seen on the page: you may want to show
-  something else than a white sheet then.
+  laid out, and the numbers are right. `x-page-count` is there if the number of pages came to light, and `x-page-empty: true`
+  if nothing is to be seen on the page: you may want to show something else than a white sheet then.
 - **Pictures are drawn one after another** and share the processes for files (`EXPORT_CONCURRENCY`), so that a page full of them
   doesn't slow down those who write. Load them as they come into view, and stop the requests that nobody needs any more:
   they aren't drawn.
 - **503** comes with `Retry-After`, in seconds: 40 are waiting already, it would take over half a minute, or this one failed and it
   isn't sure why. **422** means that this version of the document can't be drawn, because it took over 15 seconds twice, or takes too much
-  memory: leave it until the document changes. **404** has the `code` `no-such-page` if there is a document, but no such page.
+  memory: leave it until the document changes. That goes for every width, and mostly for the pages after this one too. **404** has the `code` `no-such-page` if there is a document, but no such page.
 - **The server keeps no pictures.** It remembers in memory which ones it couldn't draw, as a hash of the document's id and
-  revision, for up to 10,000 and until it is restarted. That says nothing about the document, and a new document with the
+  revision with the number of the page, for up to 10,000 and until it is restarted. That says nothing about the document, and a new document with the
   id of a deleted one has other hashes.
 - **Suggestions are left out for everybody**, whatever they may see: what somebody suggests to insert isn't there, and what
   somebody suggests to delete still is.

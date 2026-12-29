@@ -848,7 +848,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
         summary: "A page of the document as a picture",
         description:
           "A PNG that looks like the page in /export.pdf: without suggestions and comments. Ask with If-None-Match: 304 costs next to nothing, " +
-          "and the ETag is another one after every change to the document. There is none as long as an image of the page hasn't been uploaded. X-Page-Empty: true means that nothing is to be seen on the page. " +
+          "and the ETag is another one after every change to the document. There is none as long as an image of the page or a font of the document is missing. X-Page-Empty: true means that nothing is to be seen on the page. " +
           "Of a long document only the beginning is laid out, as far as the page takes it. The number of pages in \"1 of 12\" is then \"…\", unless the page or one before it has " +
           "a table of contents or a reference to another page. " +
           "Pictures are drawn one after another. With 503 there are too many waiting, or it failed this time: ask again after Retry-After seconds. With 422 this version of the document can't be drawn.",
@@ -876,20 +876,20 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       const { width } = req.query as { width: number };
       const store = rootStore.scoped(req.principal.namespace);
       const wanted = { docId, page, width };
-      const tag = await pictures.tag(store, wanted);
-      if (tag === null) return reply.code(404).send({ error: "document not found" });
-      const etag = `"${tag}"`;
+      const version = await pictures.version(store, docId);
+      if (version === null) return reply.code(404).send({ error: "document not found" });
+      const etag = `"${version}-${page}-${width}"`;
       // It may be kept, but not shown without asking: the document can have changed, and so can who may see it.
       const kept = { etag, "cache-control": "private, no-cache" };
       if (headerStr(req.headers["if-none-match"])?.split(",").some((t) => t.trim().replace(/^W\//, "") === etag)) return reply.code(304).headers(kept).send();
       try {
-        const drawn = await pictures.get(store, wanted, tag, lacks(req.principal), () => reply.raw.destroyed);
+        const drawn = await pictures.get(store, wanted, version, lacks(req.principal), () => reply.raw.destroyed);
         if (drawn === undefined) return reply.code(503).send({ error: "nobody waits for it any more" });
         if (drawn === null) return reply.code(404).send({ error: "document not found" });
-        const { picture, version, lacking } = drawn;
+        const { picture, lacking } = drawn;
         if (!picture) return reply.code(404).send({ error: "the document has fewer pages", code: "no-such-page" });
         return reply
-          .headers({ ...(lacking ? { "cache-control": "no-store" } : kept), "x-document-version": version, ...(picture.pages === undefined ? {} : { "x-page-count": picture.pages }), ...(picture.empty ? { "x-page-empty": "true" } : {}) })
+          .headers({ ...(lacking ? { "cache-control": "no-store" } : kept), "x-document-version": drawn.version, ...(picture.pages === undefined ? {} : { "x-page-count": picture.pages }), ...(picture.empty ? { "x-page-empty": "true" } : {}) })
           .type("image/png")
           .send(Buffer.from(picture.png.buffer, picture.png.byteOffset, picture.png.byteLength));
       } catch (e) {

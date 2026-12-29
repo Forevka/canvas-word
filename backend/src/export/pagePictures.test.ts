@@ -3,7 +3,9 @@
 import { blankDocument, mediaIdForBytes, serializeDocument, type Block, type Change, type Document, type Paragraph, type ReviewLayer } from "@cw/shared";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app";
+import { newApiToken } from "../auth/apiToken";
 import { signDocToken, tokenAuthorizer } from "../auth/docToken";
+import type { ServerEvent } from "../events";
 import { files, FileRefusedError, JobError, JobRefused, type WorkerPool } from "../isolate/pool";
 import { pngOf } from "../isolate/picture";
 import type { MediaRecord } from "../store/ChangeStore";
@@ -116,10 +118,11 @@ describe("GET /docs/:id/pages/:page/image", () => {
 });
 
 describe("what the picture of a page may show", () => {
-  it("is the same for everybody who may read: no comments, and the text without suggestions", async () => {
+  it("is the same for everybody who may read, with one ETag: no comments, and the text without suggestions", async () => {
     const KEY = { kid: "k", secret: "s".repeat(32) };
     const own = new MemoryChangeStore();
-    const other = await createApp(own, { authorize: tokenAuthorizer([KEY]), linkSecret: "l".repeat(32), admin: false });
+    const events: ServerEvent[] = [];
+    const other = await createApp(own, { authorize: tokenAuthorizer([KEY]), linkSecret: "l".repeat(32), admin: false, onEvent: (e) => void events.push(e) });
     try {
       const ada = { id: "ada", firstName: "Ada", lastName: "" };
       const at = (start: number, end: number) => ({ start: { blockId: "a", offset: start }, end: { blockId: "a", offset: end } });
@@ -132,14 +135,23 @@ describe("what the picture of a page may show", () => {
         threads: [{ id: "t", status: "open", anchor: at(0, 5), comments: [{ id: "c", author: ada, body: [{ text: "Secret", style }], createdAt: 1 }] }],
       } as ReviewLayer);
       const plain = await make("Hello world");
-      const draw = async (doc: string, more: object): Promise<Buffer> => {
-        const token = signDocToken(KEY, { sub: "ada", name: "Ada", ns: "ns", doc, exp: Math.floor(Date.now() / 1000) + 300, ...more });
-        const res = await other.app.inject({ url: `/docs/${doc}/pages/1/image`, headers: { authorization: `Bearer ${token}` } });
-        expect(res.statusCode).toBe(200);
-        return res.rawPayload;
+      const { token: apiKey, tokenHash, prefix } = newApiToken();
+      await ns.createApiToken({ name: "host", tokenHash, prefix });
+      const draw = async (doc: string, credential: string, seen = ""): Promise<{ png: Buffer; etag: string; status: number }> => {
+        const res = await other.app.inject({ url: `/docs/${doc}/pages/1/image`, headers: { "x-api-key": credential, ...(seen ? { "if-none-match": seen } : {}) } });
+        return { png: res.rawPayload, etag: res.headers.etag as string, status: res.statusCode };
       };
-      const expected = await draw(plain, { role: "read" });
-      for (const more of [{ role: "write" }, { role: "read" }, { role: "read", history: false, comments: false }]) expect((await draw(discussed, more)).equals(expected), JSON.stringify(more)).toBe(true);
+      const expected = (await draw(plain, apiKey)).png;
+      const { png, etag } = await draw(discussed, apiKey);
+      expect(png.equals(expected)).toBe(true);
+      for (const more of [{ role: "write" }, { role: "read" }, { role: "read", history: false, comments: false }]) {
+        const token = signDocToken(KEY, { sub: "ada", name: "Ada", ns: "ns", doc: discussed, exp: Math.floor(Date.now() / 1000) + 300, ...more });
+        const drawn = await draw(discussed, token);
+        expect([drawn.status, drawn.etag, drawn.png.equals(expected)], JSON.stringify(more)).toEqual([200, etag, true]);
+        expect((await draw(discussed, token, etag)).status).toBe(304);
+      }
+      // Nobody has opened the document by that.
+      expect(events).toEqual([]);
     } finally {
       await other.app.close();
     }
@@ -158,7 +170,7 @@ describe("what the picture of a page may show", () => {
 describe("the queue for pictures", () => {
   const picture = { png: new Uint8Array(1), width: 1, height: 1, empty: false, pages: 1 };
   /** A pool in which each picture waits to be let go, or fails. */
-  const make = (answer: () => Promise<typeof picture> = async () => picture) => {
+  const make = (answer: () => Promise<typeof picture> = async () => picture, fetcher?: typeof fetch) => {
     const asked: string[] = [];
     let let_ = (): void => undefined;
     let held = false;
@@ -170,13 +182,11 @@ describe("the queue for pictures", () => {
       },
     } as unknown as Pick<WorkerPool, "picture">;
     const report = vi.fn();
-    return { asked, report, pictures: new PagePictures(report, pool), hold: () => void (held = true), release: () => ((held = false), let_()) };
+    return { asked, report, pictures: new PagePictures(report, pool, fetcher), hold: () => void (held = true), release: () => ((held = false), let_()) };
   };
   const here = (): boolean => false;
-  const ask = async (p: PagePictures, docId: string, gone = here) => {
-    const wanted = { docId, page: 1, width: 480 };
-    return p.get(store, wanted, (await p.tag(store, wanted))!, {}, gone);
-  };
+  const ask = async (p: PagePictures, docId: string, gone = here, page = 1, width = 480) =>
+    p.get(store, { docId, page, width }, (await p.version(store, docId))!, {}, gone);
   const settled = (): Promise<void> => new Promise((r) => setTimeout(r, 20));
 
   it("draws one at a time in the order asked for, without those that nobody waits for", async () => {
@@ -234,6 +244,48 @@ describe("the queue for pictures", () => {
     expect(await ask(pictures, id)).toEqual({ picture, version: 0, lacking: false });
   });
 
+  it("lets nobody wait for the fonts of another document, and draws that one without them", async () => {
+    const real = AbortSignal.timeout.bind(AbortSignal);
+    const limits: number[] = [];
+    const limit = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => (limits.push(ms), real(300)));
+    const warned = vi.spyOn(console, "warn").mockReturnValue(undefined);
+    try {
+      let fetched = 0;
+      const { pictures, asked } = make(undefined, (async () => (fetched++, new Promise(() => undefined))) as unknown as typeof fetch); // nobody answers
+      const withFonts = async (name: string): Promise<string> => {
+        const face = (i: number, style: string): string => `https://fonts.invalid/${name}/${i}/${style}`;
+        const fontsConfig = { disableBuiltin: [], fonts: Array.from({ length: 20 }, (_, i) => ({ family: `F${i}`, faces: { regular: face(i, "r"), bold: face(i, "b"), italic: face(i, "i"), boldItalic: face(i, "bi") }, sizing: { ascent: 0.9, descent: 0.2 } })) };
+        return (await store.createDocument(serializeDocument({ section, blocks: [para(name, "x")] } as Document), { fontsConfig })).docId;
+      };
+      const slow = await Promise.all(["one", "two", "three"].map(withFonts));
+      const plain = await create([para("plain", "x")]);
+      const all = slow.map((id) => ask(pictures, id));
+      await settled();
+      expect(await ask(pictures, plain)).toEqual({ picture, version: 0, lacking: false });
+      expect(asked).toEqual(["plain"]);
+      const start = Date.now();
+      expect(await Promise.all(all)).toEqual(slow.map(() => ({ picture, version: 0, lacking: true })));
+      expect(Date.now() - start).toBeLessThan(2_000);
+      expect([limits[0], fetched]).toEqual([5_000, 8]); // the rest had no turn
+    } finally {
+      limit.mockRestore();
+      warned.mockRestore();
+    }
+  });
+
+  it("holds few documents at a time", async () => {
+    const { pictures, hold, release } = make();
+    const id = await create([para("a", "x")]);
+    const loading = vi.spyOn(store, "getFontsConfig");
+    hold();
+    const all = Array.from({ length: 10 }, () => ask(pictures, id));
+    await settled();
+    expect(loading).toHaveBeenCalledTimes(4);
+    release();
+    expect((await Promise.all(all)).every((a) => a?.picture === picture)).toBe(true);
+    loading.mockRestore();
+  });
+
   it("tries a page that took too long once more, and then not until the document changes", async () => {
     let fails = true;
     const { pictures, asked } = make(async () => {
@@ -250,11 +302,31 @@ describe("the queue for pictures", () => {
     expect(await ask(pictures, id)).toEqual({ picture, version: 1, lacking: false });
   });
 
+  it("knows of a document that can't be laid out in every width, and for the pages after that one", async () => {
+    const { pictures, asked, hold, release } = make(async () => { throw new FileRefusedError("this file takes too long to process"); });
+    const id = await create([para("a", "x")]);
+    await expect(ask(pictures, id, here, 3, 480)).rejects.toMatchObject({ statusCode: 503 });
+    hold();
+    // Asked for before it was known.
+    const both = [ask(pictures, id, here, 3, 240), ask(pictures, id, here, 4, 300)].map((p) => p.catch((e: Error) => e));
+    await settled();
+    release();
+    expect(await Promise.all(both)).toMatchObject([{ statusCode: 422 }, { statusCode: 422 }]);
+    for (const [page, width] of [[3, 64], [3, 1600], [9, 480]] as const) await expect(ask(pictures, id, here, page, width)).rejects.toMatchObject({ statusCode: 422 });
+    expect(asked).toHaveLength(2);
+    await expect(ask(pictures, id, here, 1)).rejects.toMatchObject({ statusCode: 503 }); // may be easier
+    expect(asked).toHaveLength(3);
+  });
+
   it("doesn't try again what the worker refused, and reports what is a fault of ours", async () => {
     const id = await create([para("a", "x")]);
     const refused = make(async () => { throw new JobRefused("this page needs too much memory to draw"); });
     for (let i = 0; i < 2; i++) await expect(ask(refused.pictures, id)).rejects.toMatchObject({ statusCode: 422, message: expect.stringContaining("too much memory") });
+    await expect(ask(refused.pictures, id, here, 1, 240)).rejects.toMatchObject({ statusCode: 422 });
     expect([refused.asked.length, refused.report.mock.calls.length]).toEqual([1, 0]);
+    // What is on that page says nothing about the others.
+    await expect(ask(refused.pictures, id, here, 2)).rejects.toMatchObject({ statusCode: 422 });
+    expect(refused.asked).toHaveLength(2);
     const broken = make(async () => { throw new JobError("x is not a function"); });
     for (let i = 0; i < 2; i++) await expect(ask(broken.pictures, id)).rejects.toMatchObject({ statusCode: 422, message: expect.not.stringContaining("not a function") });
     expect([broken.asked.length, broken.report.mock.calls.length]).toEqual([1, 1]);

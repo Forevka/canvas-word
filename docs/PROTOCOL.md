@@ -149,7 +149,7 @@ what version 1 knows.
 
 `GET /docs/:id/pages/:page/image?width=480` gives a page as a PNG, for a list of documents. Pages count from 1. It takes
 the right to read, and shows what `/export.pdf` does: no suggestions and no comments. It isn't live. The `ETag` is
-another one after every change, comment and suggestion, and `If-None-Match` is answered with 304 before anything is
+another one after every change, comment and suggestion, though the picture shows only the first of these, and `If-None-Match` is answered with 304 before anything is
 loaded. The server draws one picture at a time: ask again after `Retry-After` on 503, and not before the document has
 changed on 422 ([the server's README](../backend/README.md#show-a-page-as-a-picture)).
 
