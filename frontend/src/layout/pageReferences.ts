@@ -16,6 +16,9 @@ export interface PagedBands {
   tallest(band: Block[], sections: ResolvedSection[], props: SectionProps): Block[][];
   /** Tells where everything is. */
   place(pages: readonly Page[]): void;
+  /** Did each one that there is in the document turn up? Not if only the beginning is laid out, and
+   *  the first heading comes later: a page before it shows that one. */
+  found(): boolean;
   /** A header as it reads on a page. */
   on(page: Page, kind: BandKind, band: Block[]): Block[];
   /** Where that differs from the model. */
@@ -83,6 +86,8 @@ export function pagedBands(refs: PageReferences): PagedBands {
         }
       });
     },
+
+    found: () => refs.targets.every((places, target) => places.length === 0 || first[target]![0]! >= 0),
 
     on(page, kind, band) {
       const { blocks, ranges } = refs.read(band, (target, atEnd) => (atEnd ? last : first)[target]![page.index]!);

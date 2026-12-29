@@ -291,13 +291,13 @@ function beginningOf(doc: Document, count: number): Document {
   return { ...rest, blocks: [...doc.blocks.slice(0, count), ...(end ? [end] : [])] };
 }
 
-/** Is there something on the page that says which page something else is on? */
-function namesPages(doc: Document, page: Page): boolean {
+/** Is there something on these pages that says which page something else is on? */
+function namesPages(doc: Document, pages: readonly Page[]): boolean {
   const naming = new Set(paragraphsOf(doc).filter((p) => p.style.tocEntry || p.runs.some((r) => r.style.fieldId && doc.fields?.[r.style.fieldId]?.spec?.type === "PAGEREF")).map((p) => p.id));
   const inBlocks = (blocks: readonly PlacedBlock[]): boolean =>
     blocks.some((b) => naming.has(b.blockId) || b.table?.rows.some((r) => r.cells.some((c) => inBlocks(c.blocks))) || (b.shape && inShape(b.shape)));
   const inShape = (s: PlacedShape): boolean => inBlocks(s.text?.blocks ?? []) || !!s.children?.some((c) => inShape(c.shape));
-  return naming.size > 0 && inBlocks(page.blocks);
+  return naming.size > 0 && pages.some((page) => inBlocks(page.blocks));
 }
 
 /** Gives a document to lay out for the one that is shown. */
@@ -520,9 +520,13 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
           for (let again = 0; tocNumbers.moved && again < 2; again++) tree = pass();
           if (doc === whole) break;
           tree.partial = true;
+          tocNumbers.of.clear(); // of a contents entry whose heading wasn't there
           // What stays together with the next can take a page of its own, so one more has to follow.
           if (tree.pages.length < upTo! + 2) continue;
-          if (!namesPages(doc, tree.pages[upTo! - 1]!)) break;
+          // How many lines a number takes moves what comes after it, and the height of a header follows
+          // from all the names that it can show.
+          const namesMore = paged && (!paged.found() || continuesPage(resolveSections(whole), resolveSections(doc).length));
+          if (!namesMore && !namesPages(doc, tree.pages.slice(0, upTo))) break;
           count = Infinity;
         }
         arranged?.place(tree);

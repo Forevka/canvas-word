@@ -186,9 +186,9 @@ curl -D - -o page.png -H "Authorization: Bearer $TOKEN" "http://localhost:8787/d
   comments included, and costs next to nothing. A date in a header is the one of the day the picture was drawn. There is no
   `ETag` as long as an image of the page hasn't been uploaded.
 - **Only the beginning of a long document is laid out**, as far as the page takes it, so the first page of 300 is there about as
-  soon as that of one. Where the page says "1 of 300", the picture says "1 of …". If the page has a table of
-  contents or a reference to another page, all of it is laid out, and the numbers are right. `x-page-count` is there if the
-  number of pages came to light, and `x-page-empty: true` if nothing is to be seen on the page: you may want to show
+  soon as that of one. Where the page says "1 of 300", the picture says "1 of …". If that page or one before it
+  has a table of contents or a reference to another page, or its header shows a chapter that begins far behind, all of it is
+  laid out, and the numbers are right. `x-page-count` is there if the number of pages came to light, and `x-page-empty: true` if nothing is to be seen on the page: you may want to show
   something else than a white sheet then.
 - **Pictures are drawn one after another** and share the processes for files (`EXPORT_CONCURRENCY`), so that a page full of them
   doesn't slow down those who write. Load them as they come into view, and stop the requests that nobody needs any more:

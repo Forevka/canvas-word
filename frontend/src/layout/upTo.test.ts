@@ -3,7 +3,7 @@
 import "./test-canvas-setup";
 
 import { describe, expect, it } from "vitest";
-import type { Block, CharStyle, Document, FieldDef, Paragraph, ParaStyle, SectionProps, TableBlock } from "@cw/shared";
+import { makeDefaultStylesheet, type Block, type CharStyle, type Document, type FieldDef, type Paragraph, type ParaStyle, type SectionProps, type TableBlock } from "@cw/shared";
 import { createLayoutEngine } from "./engine";
 import type { Page, PlacedBlock } from "./layoutTree";
 
@@ -86,12 +86,47 @@ describe("the first pages only", () => {
     const pageOf = (p: Page) => p.blocks[0]!.toc?.numText;
     expect(pageOf(upTo(toc, 1).pages[0]!)).toBe("35");
     expect(upTo(toc, 1).partial).toBeUndefined();
-    expect(upTo(toc, 3).partial).toBe(true);
+    expect(upTo(doc([...lines(300, 5000), entry, ...lines(2000)]), 3).partial).toBe(true);
 
     const def = { id: "pr", kind: "builtin", spec: { type: "PAGEREF", bookmark: "b" } } as FieldDef;
     const cross = doc([table("t", 1), para("r", "9", {}, { fieldId: "pr" }), ...lines(2000)], { fields: { pr: def }, bookmarks: { b: { start: { blockId: "p1500", offset: 0 } } } as unknown as NonNullable<Document["bookmarks"]> });
     expect(textOf(upTo(cross, 1).pages[0]!.blocks.slice(1, 2))).toBe(textOf(whole(cross).pages[0]!.blocks.slice(1, 2)));
     expect(upTo(cross, 1).partial).toBeUndefined();
+  });
+
+  it("has the lines that the numbers of a table of contents take, on that page and on those after it", () => {
+    // Only where the text leaves no room for the number does that take a line.
+    const contents = (width: number): Document => doc([
+      ...Array.from({ length: 60 }, (_, i) => para(`e${i}`, "x".repeat(width), { tocEntry: { targetId: `p${2000 + i}`, level: 1 } as ParaStyle["tocEntry"] })),
+      ...lines(4000),
+    ]);
+    const full = Array.from({ length: 200 }, (_, i) => contents(i + 1)).find((d) => whole({ ...d, blocks: [d.blocks[0]!, ...lines(60, 1990)] }).pages[0]!.blocks[0]!.lines.at(-1)!.numberOnly)!;
+    const all = whole(full).pages;
+    expect(all[0]!.blocks[0]!.lines).toHaveLength(2);
+    for (const n of [1, 2, 3, 4]) expect(textOf(upTo(full, n).pages[n - 1]!.blocks), `page ${n}`).toBe(textOf(all[n - 1]!.blocks));
+  });
+
+  describe("whose header shows the chapter", () => {
+    const chapter: FieldDef = { id: "ch", kind: "builtin", spec: { type: "STYLEREF", level: 1 } } as FieldDef;
+    const header = [para("h", "stored", {}, { fieldId: "ch" })];
+    const book = (blocks: Block[]): Document => doc(blocks, { section: { ...SECTION, header }, fields: { ch: chapter }, stylesheet: makeDefaultStylesheet() });
+    const heading = (id: string, text: string): Paragraph => para(id, text, { namedStyle: "Heading1" });
+
+    it("know the first one also when it begins far behind", () => {
+      const late = book([...lines(2000), heading("one", "The first"), ...lines(500, 3000)]);
+      expect(textOf(upTo(late, 1).pages[0]!.header)).toBe("The first");
+      const early = book([heading("one", "The first"), ...lines(2000), heading("two", "The second"), ...lines(500, 3000)]);
+      samePages(early, [1, 2]);
+    });
+
+    // Sections that go on on the same page share its header.
+    it("leave the room that the longest name takes", () => {
+      const sectionBreak: ParaStyle["sectionBreak"] = { type: "continuous", props: { header } };
+      const long = "A name that takes more room than there is above the text ".repeat(9);
+      const parts = book([heading("one", "Short"), ...lines(1500, 0, { sectionBreak }), para("two", long, { namedStyle: "Heading1", sectionBreak }), ...lines(10, 1500)]);
+      expect(whole(parts).pages[0]!.blocks[0]!.y).toBeGreaterThan(SECTION.marginPx.top);
+      for (const n of [1, 2]) expect(textOf(upTo(parts, n).pages[n - 1]!.blocks), `page ${n}`).toBe(textOf(whole(parts).pages[n - 1]!.blocks));
+    });
   });
 
   it("knows after all of it that there is no such page", () => {
