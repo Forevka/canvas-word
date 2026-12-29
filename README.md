@@ -265,8 +265,9 @@ See [CODEGEN.md](./CODEGEN.md).
 **Collaboration** — operational-transform sync over a WebSocket backend.
 Opening a doc with `backendUrl` set auto-publishes it (gzipped snapshot +
 parallel media upload) and returns a share link; remote carets and selections
-render with attribution; an activity panel shows who edited when; identity is
-owned by the embedder.
+render with attribution; the version history says by day who did what, shows any
+earlier version with what was changed, and restores it; identity is owned by the
+embedder.
 
 **Spellcheck** — off by default, and the engine is yours: a function gets the
 words on screen and says which are wrong. One that works in the browser from

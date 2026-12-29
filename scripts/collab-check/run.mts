@@ -170,6 +170,11 @@ const comment = async (p: Page, s: string): Promise<void> => {
   await p.locator(".cw-comment-bubble textarea").fill(s);
   await p.locator(".cw-comment-bubble button", { hasText: "Comment" }).click();
 };
+/** Restore the version that is shown, and say yes to the question. */
+const restoreShown = async (p: Page): Promise<void> => {
+  await p.locator(".cw-ver-foot button", { hasText: "Restore this version" }).click();
+  await p.locator(".cw-ver-ask button", { hasText: "Restore" }).click();
+};
 const badge = (p: Page): Promise<string> => p.locator(".cw-save").innerText();
 
 try {
@@ -663,13 +668,47 @@ try {
     await row.click();
     await ada.locator(".cw-ver-modal canvas").first().waitFor();
     if (process.env.SHOTS) await ada.screenshot({ path: `${process.env.SHOTS}/version-preview.png` });
-    await ada.locator(".cw-ver-modal button", { hasText: "Restore" }).click();
+    await restoreShown(ada);
     await until("the old text everywhere", async () => (await text(ada)) === before && (await text(cy)) === before);
     await ada.locator(".cw-ver-modal").waitFor({ state: "detached" });
     await clickText(cy);
     await cy.keyboard.press("Control+z"); // Cy's last edit was made in another text
     await new Promise((r) => setTimeout(r, 500));
     assert.deepEqual([await text(cy), await text(ada)], [before, before]);
+  });
+
+  await step("the history says what was done in one go, opens by keyboard, and shows what was changed", async () => {
+    const rows = ada.locator(".cw-hist-row");
+    await rows.filter({ hasText: "Restored “Before the rewrite”" }).waitFor();
+    assert.equal(await ada.locator(".cw-hist h3").first().innerText(), "Today");
+    const row = rows.filter({ hasText: "written" }).first();
+    assert.match(await row.locator(".what").innerText(), /^\d{1,2}:\d\d(\s[AP]M)?( – \d{1,2}:\d\d(\s[AP]M)?)? · about [\d,]+ words? written/);
+    const more = row.locator(".more");
+    await more.focus();
+    await ada.keyboard.press("Enter");
+    await row.locator(".edits button").first().waitFor();
+    assert.equal(await more.getAttribute("aria-expanded"), "true");
+    if (process.env.SHOTS) await ada.screenshot({ path: `${process.env.SHOTS}/history.png` });
+    await ada.keyboard.press("Enter");
+    assert.equal(await more.getAttribute("aria-expanded"), "false");
+    assert.equal(await row.locator(".edits").isVisible(), false);
+
+    await row.locator(".open").focus();
+    await ada.keyboard.press("Enter");
+    await ada.locator(".cw-ver-marks", { hasText: /\d+ changes?/ }).waitFor();
+    if (process.env.SHOTS) await ada.screenshot({ path: `${process.env.SHOTS}/history-changes.png` });
+    await ada.locator(".cw-ver-marks input").uncheck();
+    await ada.locator(".cw-ver-modal canvas").first().waitFor();
+    const now = await text(ada);
+    await ada.locator(".cw-ver-foot button", { hasText: "Restore this version" }).click();
+    assert.match(await ada.locator(".cw-ver-ask").innerText(), /^Go back to the version of [^?]+\?\s+The document as it is now stays in the history[\s\S]* the document open\. It changes for them too\./);
+    if (process.env.SHOTS) await ada.screenshot({ path: `${process.env.SHOTS}/restore-question.png` });
+    await ada.locator(".cw-ver-ask button", { hasText: "Cancel" }).click();
+    await ada.locator(".cw-ver-foot button", { hasText: "Name this version" }).click();
+    await ada.locator(".cw-input-modal input").fill("An older one");
+    await ada.locator(".cw-input-modal button", { hasText: "Save" }).click();
+    await row.locator(".name", { hasText: "An older one" }).waitFor();
+    assert.equal(await text(ada), now);
   });
 
   await step("somebody whose unsaved text has no place in a restored version is shown it", async () => {
@@ -697,7 +736,7 @@ try {
     await until("the lost connection", async () => /Reconnecting|Offline/.test(await badge(page)));
     await type(page, " CYALONE");
     await row.click();
-    await ada.locator(".cw-ver-modal button", { hasText: "Restore" }).click();
+    await restoreShown(ada);
     await until("the old text", async () => (await text(ada)) === before);
     down = false;
     const notice = page.locator('[role="status"]', { hasText: "restored an earlier version" });
@@ -720,7 +759,7 @@ try {
     const before = await text(ada);
     const restore = async (): Promise<void> => {
       await row.click();
-      await ada.locator(".cw-ver-modal button", { hasText: "Restore" }).click();
+      await restoreShown(ada);
       await ada.locator(".cw-ver-modal").waitFor({ state: "detached" });
       await until("the old text", async () => (await text(ada)) === before && (await text(page)) === before);
     };
@@ -752,7 +791,7 @@ try {
       const typing = page.keyboard.type(typed, { delay: 40 });
       await until("the first words", async () => (await text(ada)).includes("w11"));
       await row.click();
-      await ada.locator(".cw-ver-modal button", { hasText: "Restore" }).click();
+      await restoreShown(ada);
       await typing;
       await until("everything saved", async () => (await badge(page)) === "Saved" && (await text(page)) === (await text(ada)));
       const now = await text(ada);
@@ -1000,7 +1039,7 @@ try {
     await ada.locator(".cw-ver-modal canvas").first().waitFor();
     assert.equal(await ada.locator(".cw-ver-note").count(), 0);
     if (process.env.SHOTS) await ada.screenshot({ path: `${process.env.SHOTS}/version-suggestions.png` });
-    await ada.locator(".cw-ver-modal button", { hasText: "Restore" }).click();
+    await restoreShown(ada);
     await all("the suggestions open again", undecided);
     await ada.locator(".cw-ver-modal").waitFor({ state: "detached" });
     await ada.locator(".cw-versions-row", { hasText: "Before restoring “To decide on”" }).waitFor();
@@ -1013,7 +1052,7 @@ try {
     await all("the accepted text again", accepted);
     await ada.keyboard.press("Control+z"); // what came before was made in another text
     await row.click();
-    await ada.locator(".cw-ver-modal button", { hasText: "Restore" }).click();
+    await restoreShown(ada);
     await all("the suggestions open once more", undecided);
     await type(cy, "Z");
     await until("somebody else's letter", async () => (await both()).every((s, _, [first]) => s === first && s !== undecided));

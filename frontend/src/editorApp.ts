@@ -1,9 +1,10 @@
-import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, isContentsEntry, isFileAuthor, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, resolveReferences, sliceRuns, soundDocument, toShownOffset, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
+import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, isContentsEntry, isFileAuthor, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, resolveReferences, sliceRuns, soundDocument, toShownOffset, userDisplayName, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
 import { resolveConfig, type ChromePreset } from "./config";
 import { emptyParagraphFor } from "./builder/blockFactory";
 import { isHuge } from "./media/imageSize";
 import { mediaIdsOf, mediaStore, mediaUrl, pruneOrphanMedia, registerMediaBytes, registerMediaRetention, rehydrateDocMedia } from "./media/store";
 import { AuthError, Backend, BackendError } from "./sync/backend";
+import type { Activity, HistoryList } from "./ui/historyList";
 import { createVersionHistory } from "./ui/versionHistory";
 import { createFeatures, type Feature } from "./features";
 import { lazyDialog, loadDialogsAhead } from "./ui/lazyDialog";
@@ -24,7 +25,7 @@ import { uuid } from "./app/uuid";
 import { firstFamilyToken, toolbarFonts } from "./fonts/clones";
 import { createFontRegistry, normalizeFamily } from "./fonts/customRegistry";
 import { forgetWidths } from "./layout/prepareCache";
-import type { CompareResult, EditorHandle, TextFormat, TrackedExport, WordCanvasRuntime } from "./app/runtime";
+import type { CompareResult, EditorHandle, Participant, TextFormat, TrackedExport, WordCanvasRuntime } from "./app/runtime";
 import { buildShell } from "./app/shell";
 import { ensureWordCanvasStyles } from "./ui/styles";
 import { pressedByKey, showContextMenu, type MenuEntry } from "./ui/contextMenu";
@@ -898,6 +899,8 @@ if (runtime.view?.zoom != null) editor.setZoom(runtime.view.zoom);
 // Listeners notified whenever a remote change is applied (the activity panel,
 // Part 3, registers here).
 const remoteChangeListeners: Array<(change: Change) => void> = [];
+/** Who else has the document open. */
+let othersHere: Participant[] = [];
 
 /** Rights can change while the document is open. The server enforces them either way;
  *  this makes the editor offer what the user can really do. What an editor allows is
@@ -1004,7 +1007,10 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
     },
     onUserEntered: (siteId, user) => runtime.onEvent?.({ type: "userEntered", siteId, user }),
     onUserLeave: (siteId, user) => runtime.onEvent?.({ type: "userLeave", siteId, user }),
-    onPresence: (participants) => runtime.onEvent?.({ type: "presence", participants }),
+    onPresence: (participants) => {
+      othersHere = participants;
+      runtime.onEvent?.({ type: "presence", participants });
+    },
     onRemote: (change: Change) => {
       for (const l of [...remoteChangeListeners]) l(change);
     },
@@ -1387,6 +1393,9 @@ const showComparison = async (before: Version, after: Version): Promise<CompareR
   features.used("compare");
   return result;
 };
+/** What was changed between two versions, for a preview. */
+const changesBetween = async (before: Document, after: Document, signal: AbortSignal): Promise<{ count: number; mount(host: HTMLElement): () => void }> =>
+  (await import("./compare/inPreview")).changesBetween(before, after, signal, mountReadonly);
 /** The document as it would be with every suggestion accepted, which is also how a file is read. */
 const documentNow = (): Version => ({ doc: bakeReview(editor.getDocument(), editor.getReview(), "accept"), name: "this document" });
 const compareWith = async (other: Document | ArrayBuffer | File): Promise<CompareResult> => {
@@ -4068,25 +4077,22 @@ if (toolbar) {
     aclose.textContent = "×";
     aclose.style.cssText = "border:none;background:transparent;font-size:18px;cursor:pointer;color:#605e5c;";
     ahead.append(atitle, aclose);
-    const ameta = el("div");
-    ameta.style.cssText = "flex:0 0 auto;padding:10px 12px;color:#605e5c;border-bottom:1px solid #f0eeee;";
-    const alist = el("div");
-    alist.style.cssText = "flex:1 1 auto;overflow-y:auto;padding:2px 0;";
-    const timeAgo = (ts: number): string => {
-      const s = Math.max(0, (Date.now() - ts) / 1000);
-      if (s < 60) return "just now";
-      if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-      if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-      return new Date(ts).toLocaleDateString();
-    };
     const versions = createVersionHistory({
       surfaces,
       backend: backend!,
       docId: () => collabId,
       canWrite: () => access === "write" && !readonly,
       canCompare: () => features.on("compare"),
+      canNameOlder: () => pagedHistory,
       signal: teardown.signal,
-      timeAgo,
+      changes: changesBetween,
+      hasNow: () => ({ suggestions: editor.getReview().suggestions.length > 0, comments: editor.getReview().threads.length > 0 }),
+      others: () => {
+        const people = new Map(othersHere.map(({ siteId, user }) => [user?.id ?? siteId, user ? userDisplayName(user) : "Somebody"]));
+        if (runtime.user) people.delete(runtime.user.id); // in another tab
+        return [...people.values()];
+      },
+      onNames: () => history?.redraw(),
       compareWithNow: (old, title) => void showComparison({ doc: old, name: title }, documentNow()).catch(reportCompare),
       restored: (version, takeBack) => {
         if (sync?.getVersion() === version) return editor.restored(takeBack);
@@ -4110,66 +4116,46 @@ if (toolbar) {
       onError: (message) => showNotice(message, "warning"),
     });
     closeVersionPreview = versions.closePreview;
-    panel.append(ahead, versions.el, ameta, alist);
+    let open = false;
+    /** The list of what people did, once it is there. */
+    let history: HistoryList | undefined;
+    /** Whether the server can page the history, and name older versions. */
+    let pagedHistory = false;
+    panel.append(ahead, versions.el);
     shell.workarea.appendChild(panel);
 
-    const nameOf = (f: string, l: string): string => `${f} ${l}`.trim() || "Unknown";
-    const kindLabel = (origin: string): string =>
-      origin === "typing" ? "typed"
-      : origin === "paste" ? "pasted"
-      : origin === "undo" ? "undo"
-      : origin === "redo" ? "redo"
-      : "edited";
-
-    interface ActivityResp {
-      createdBy: string | null;
-      creatorFirstName: string;
-      creatorLastName: string;
-      createdAt: number;
-      entries: Array<{ seq: number; firstName: string; lastName: string; ts: number; origin: string; opCount: number }>;
-    }
-    const render = (a: ActivityResp): void => {
-      ameta.textContent = a.createdBy
-        ? `Created by ${nameOf(a.creatorFirstName, a.creatorLastName)} · ${timeAgo(a.createdAt)}`
-        : "Created locally";
-      alist.textContent = "";
-      if (a.entries.length === 0) {
-        const e = el("div");
-        e.style.cssText = "padding:12px;color:#80868b;";
-        e.textContent = "No edits yet.";
-        alist.appendChild(e);
-        return;
-      }
-      for (const en of a.entries) {
-        const row = el("button");
-        row.style.cssText =
-          "width:100%;border:none;border-bottom:1px solid #f6f5f5;background:transparent;font:inherit;text-align:left;cursor:pointer;padding:7px 12px;display:flex;justify-content:space-between;gap:8px;";
-        row.title = "See the document right after this edit";
-        row.addEventListener("click", () => void versions.preview(en.seq + 1, `After ${nameOf(en.firstName, en.lastName)}'s edit, ${timeAgo(en.ts)}`));
-        const who = el("span");
-        who.style.color = "#323130";
-        who.textContent = `${nameOf(en.firstName, en.lastName)} · ${kindLabel(en.origin)}`;
-        const when = el("span");
-        when.style.cssText = "color:#80868b;white-space:nowrap;";
-        when.textContent = timeAgo(en.ts);
-        row.append(who, when);
-        alist.appendChild(row);
-      }
+    const newHistory = async (): Promise<HistoryList> => {
+      const { createHistoryList } = await import("./ui/historyList");
+      return createHistoryList({
+        load: async (query) => {
+          const answer = (await (await backend!.request(collabId!, `/docs/${encodeURIComponent(collabId!)}/activity${query}`)).json()) as Activity;
+          if (!query.startsWith("?entries")) pagedHistory = answer.sittings !== undefined;
+          return answer;
+        },
+        docId: () => (backend ? collabId : null),
+        version: () => sync?.getVersion() ?? 0,
+        perWord: () => {
+          const { words, chars } = countDocument(editor.getDocument());
+          return words < 50 ? 6 : chars / words; // what is written here, or English
+        },
+        named: versions.nameOf,
+        open: (version, title, o) => void versions.preview(version, title, o),
+        onError: (message) => showNotice(message, "warning"),
+      });
     };
-
+    let loadingHistory: Promise<void> | undefined;
     const fetchActivity = async (): Promise<void> => {
-      if (!rights.history) return;
-      if (!collabId || !backend) {
-        ameta.textContent = "Share the document (or open one online) to track activity.";
-        alist.textContent = "";
-        return;
-      }
-      try {
-        const r = await backend.request(collabId, `/docs/${encodeURIComponent(collabId)}/activity`);
-        render((await r.json()) as ActivityResp);
-      } catch {
-        /* ignore */
-      }
+      if (!open || !rights.history) return;
+      loadingHistory ??= newHistory().then((list) => {
+        if (teardown.signal.aborted) return;
+        history = list;
+        panel.append(list.el);
+      }, (e: unknown) => {
+        loadingHistory = undefined; // the next time it is asked for
+        console.warn("[wordcanvas] failed to load the history:", e);
+      });
+      await loadingHistory;
+      if (open) await history?.refresh();
     };
 
     // Live refresh: debounced on remote changes (the author's own edits surface
@@ -4184,7 +4170,6 @@ if (toolbar) {
     });
 
     let pollTimer: ReturnType<typeof setInterval> | null = null;
-    let open = false;
     toggleActivity = (): void => {
       if (!open && !rights.history) return;
       open = !open;

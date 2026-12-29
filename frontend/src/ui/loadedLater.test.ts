@@ -7,9 +7,11 @@ const src = fileURLToPath(new URL("..", import.meta.url));
 // These are kept out of what every page loads (see frontend/size-budget.json). One ordinary
 // import of one of them, anywhere, puts it back, and nothing else would say so.
 const LATER = [
+  "compare/inPreview",
   "model/sampleDoc",
   "ui/commandPalette",
   "ui/fontDialog",
+  "ui/historyList",
   "ui/paragraphDialog",
   "ui/sdtInspector",
   "ui/settingsDialog",
