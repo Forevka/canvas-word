@@ -1155,6 +1155,18 @@ describe("text that others take away before it is saved", () => {
     expect(await lost([], [restored({ p: "one" })])).toEqual([]);
   });
 
+  it("is told where the same change puts the paragraph back as it was", async () => {
+    const back: Op = { type: "insertBlock", index: 1, block: says({ q: "new one" }).blocks[0]! };
+    expect(await lost([typed("q", 3, " mine")], [gone, back])).toEqual([["mine", "r0", "Ann"]]);
+    expect(await lost([typed("p", 3, " mine")], [gone, back])).toEqual([]);
+    expect(await lost([typed("q", 3, " mine")], [{ ...gone, moved: true } as Op, { ...back, moved: true } as Op])).toEqual([]);
+  });
+
+  it("is nothing where it went into the paragraph that is there again", async () => {
+    expect(await lost([join, typed("p", 6, " mine")], [restored({ q: "new one" })])).toEqual([]);
+    expect(await lost([typed("p", 3, " mine")], [restored({ q: "new one" })])).toEqual([["mine", "r0", "Ann"]]);
+  });
+
   it("is told of paragraphs that were pasted, and only of what is left of it", async () => {
     const block = { ...says({ n: "Pasted" }).blocks[0]! };
     expect(await lost([{ type: "insertBlock", index: 2, block }], [restored({ p: "one" })])).toEqual([]);
