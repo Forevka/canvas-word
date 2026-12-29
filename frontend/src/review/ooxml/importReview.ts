@@ -530,8 +530,9 @@ class Rewriter {
       // One can have come by one person and gone by another. In a table in a row that came or went
       // that was said already.
       // What a cell of an earlier row covers isn't imported, and neither would the mark be.
+      // In a table in the cell it would be about a row of that one.
       const own = partsOf(tr, "w:tc").find((c) => !coveredFromAbove(c));
-      const p = find(own ?? tr, "w:p");
+      const p = (own && partsOf(own, "w:p")[0]) ?? find(own ?? tr, "w:p");
       if (came && !this.row && !(whole.came && i > 0)) p?.children.push(...this.point(whole.came ? "tableIns" : "rowIns", came));
       if (went && (!this.row || this.row === "came") && !(whole.went && i > 0)) p?.children.push(...this.point(whole.went ? "tableDel" : "rowDel", went));
     }
@@ -703,7 +704,9 @@ type Places = Map<number, { start: DocPosition; end: DocPosition }>;
  *  text in tables within tables stays as it is with `tracked`, and is written for Word again. */
 function withoutUnreachable(doc: Document, marks: Mark[], at: Places, looks: ReadonlyMap<string, Paragraph>, prefix: string, warn: (code: string, message: string) => void, tracked: boolean): Document {
   const isText = ({ kind }: Mark): boolean => kind === "ins" || kind === "del" || kind === "format";
-  const far = [...at].filter(([, { start }]) => !locateParagraph(doc, start.blockId));
+  // A picture or text box that a row begins with has the mark of the row, and is no paragraph.
+  const near = new Set(storiesOf(doc).flat().flatMap((b) => (b.kind === "table" ? b.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks)) : [b])).map((b) => b.id));
+  const far = [...at].filter(([, { start }]) => !near.has(start.blockId) && !locateParagraph(doc, start.blockId));
   if (far.length === 0) return doc;
   // By their paragraph, and in their order: there can be thousands of tables, and as many changes.
   const farIn = new Map<string, { n: number; nth: number }[]>();

@@ -129,7 +129,7 @@ export function prepareCompared(source: Document, compared: Compared, warn: Warn
 /** A paragraph that is in this row whatever comes and goes. A cell merged over several rows moves on
  *  to the next when its first is deleted, and one for columns that the row leaves out isn't written. */
 export const inRow = (row: TableRow | undefined): Paragraph | undefined =>
-  row && [...row.cells].sort((a, b) => Number(isGap(a)) - Number(isGap(b)) || (a.rowSpan ?? 1) - (b.rowSpan ?? 1)).flatMap((c) => c.blocks).map(firstParagraph).find((p) => p);
+  row && [...row.cells].sort((a, b) => Number(isGap(a)) - Number(isGap(b)) || (a.rowSpan ?? 1) - (b.rowSpan ?? 1)).flatMap((c) => c.blocks).find((b): b is Paragraph => b.kind === "paragraph");
 export const firstParagraph = (b: Block): Paragraph | undefined => (b.kind === "paragraph" ? b : b.kind === "table" ? b.rows.map(inRow).find((p) => p) : undefined);
 
 interface End { side?: "ins" | "del" | undefined; now: ParaStyle; was?: ParaStyle | undefined }

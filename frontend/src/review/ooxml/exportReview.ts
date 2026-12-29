@@ -1112,13 +1112,11 @@ class Marker {
   }
   /** The rows of a table, with what says that they, or the table, came or went. It can be both. */
   private rows(tbl: XmlEl): [tr: XmlEl, sides: Sides | undefined][] {
-    let whole: Sides | undefined;
-    return elsOf(tbl).filter((c) => c.tagName === "w:tr").map((tr) => {
-      const own = (of: "table" | "row"): Sides | undefined =>
-        this.marksOfRow(tr).filter((m) => m.kind.startsWith(of)).map((m): Sides => ({ ins: undefined, del: undefined, [sideOf(m)]: m })).reduce(either, undefined);
-      whole ??= own("table");
-      return [tr, either(whole, own("row"))];
-    });
+    const trs = elsOf(tbl).filter((c) => c.tagName === "w:tr");
+    const own = (tr: XmlEl, of: "table" | "row"): Sides | undefined =>
+      this.marksOfRow(tr).filter((m) => m.kind.startsWith(of)).map((m): Sides => ({ ins: undefined, del: undefined, [sideOf(m)]: m })).reduce(either, undefined);
+    const whole = trs.map((tr) => own(tr, "table")).find((sides) => sides);
+    return trs.map((tr) => [tr, either(whole, own(tr, "row"))]);
   }
   private everything(n: XmlEl, row: Sides): void {
     n.children = n.children.flatMap((c): XmlChild[] => {

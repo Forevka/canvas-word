@@ -119,6 +119,22 @@ describe("tracked changes that edits don't reach", () => {
     const o = open(file({ body: deep }));
     expect([said(o.doc), o.review!.suggestions.map((s) => s.kind), o.warnings]).toEqual([["a ", "came went", "newold", "z"], ["delete", "insert", "delete"], ["review-outside-body"]]);
   });
+  it("don't include a row that came or went and begins with a table, a text box or an equation", async () => {
+    const begins = { table: cell(p(r("in"))), box: p(box(p(r("in")))), equation: p(`<m:oMathPara xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></m:oMathPara>`) };
+    const rows = (bs: Block[]): number[] => bs.flatMap((b) => (b.kind === "table" ? [b.rows.length] : []));
+    for (const [what, begin] of Object.entries(begins)) for (const [tag, kept] of [["ins", [2, 1]], ["del", [1, 2]]] as const) for (const others of [true, false]) {
+      const one = (x: string, tr = ""): string => `<w:tr>${tr}<w:tc>${x}</w:tc></w:tr>`;
+      const body = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid>${others ? one(p(r("stays"))) : ""}${one(begin + p(r("mine")), `<w:trPr><w:${tag} ${by()}/></w:trPr>`)}</w:tbl>` + p(r("z"));
+      const o = open(file({ body }));
+      const left = kept.map((n) => (others ? [n] : n === 2 ? [1] : []));
+      expect([what, tag, HOW.map((how) => rows(bakeReview(o.doc, o.review!, how).blocks)), o.warnings]).toEqual([what, tag, left, []]);
+      const back = bakeReview(o.doc, o.review!, tag === "ins" ? "accept" : "reject");
+      expect(said(back)).toEqual([...(others ? ["stays"] : []), ...(what === "table" ? ["in"] : []), "mine", "z"]);
+      expect(rows(open(file({ body }), false).doc.blocks)).toEqual(left[0]);
+      const saved = await save(o);
+      expect([what, tag, saved.warnings, HOW.map((how) => rows(open(settle(saved.bytes, how)).doc.blocks))]).toEqual([what, tag, [], left]);
+    }
+  });
   it("in thousands of tables within tables are accepted in the time that so many tables take", () => {
     const long = file({ body: nested(p(r("a ") + del("old") + ins("new"))).repeat(4000) });
     const from = performance.now();
