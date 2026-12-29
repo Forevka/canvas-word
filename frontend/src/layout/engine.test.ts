@@ -515,6 +515,20 @@ describe("engine — image cover fill", () => {
     // covered: scaled at least to the cell width
     expect(imgBlock.image!.width).toBeGreaterThanOrEqual(60);
   });
+
+  it("leaves a picture of a Word file its size and its place", () => {
+    const tall = para("wwww ".repeat(60));
+    const margin = { top: 0, right: 7, bottom: 0, left: 7 };
+    const placedIn = (vAlign?: "bottom"): PlacedBlock => {
+      const t = table([[{ id: fresh(), blocks: [{ ...image(60, 40), align: "left" }], margin, ...(vAlign ? { vAlign } : {}) }, { id: fresh(), blocks: [tall], margin }]], [0.4, 0.6]);
+      return placedOf(layout(doc([t])), t.id)!.pb.table!.rows[0]!.cells[0]!.blocks[0]!;
+    };
+    const top = placedIn();
+    expect(top.image).toMatchObject({ width: 60, height: 40 });
+    expect(top.image!.clip).toBeUndefined();
+    expect(top).toMatchObject({ x: 103, y: 96 });
+    expect(placedIn("bottom").y).toBeGreaterThan(top.y);
+  });
 });
 
 // --- image rotation (ImageBlock.rotation → PlacedImage.rotation) -----------
