@@ -127,12 +127,12 @@ describe("drawing shapes — DrawingML wps:wsp round-trip", () => {
 
   describe("a color that isn't written as a number", () => {
     const theme = THEME_XML.replace("</a:themeElements>", '<a:fmtScheme name="Office"><a:lnStyleLst><a:ln w="6350"/><a:ln w="12700"/><a:ln w="19050"/></a:lnStyleLst></a:fmtScheme></a:themeElements>');
-    const drawn = (look: string, style = ""): ShapeBlock => {
-      const body = `<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1905000" cy="1143000"/><wp:docPr id="1" name="Shape"/>
+    const shapeOf = (look: string, style = ""): string => `<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1905000" cy="1143000"/><wp:docPr id="1" name="Shape"/>
         <a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
           <wps:wsp><wps:cNvSpPr/><wps:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${look}</wps:spPr>${style}<wps:bodyPr/></wps:wsp>
         </a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
-      const { doc } = runImport(styledDocx(body, undefined, theme));
+    const drawn = (look: string, style = ""): ShapeBlock => {
+      const { doc } = runImport(styledDocx(shapeOf(look, style), undefined, theme));
       const [read, saved] = [firstShape(doc), firstShape(roundTrip(doc))];
       expect([saved.fill, saved.stroke]).toEqual([read.fill, read.stroke]);
       return read;
@@ -171,6 +171,14 @@ describe("drawing shapes — DrawingML wps:wsp round-trip", () => {
       // Another color here is instead of it, and a gradient that isn't one isn't written.
       expect(written({ ...s, fill: { color: "#ff0000" } })).not.toContain("a:gradFill");
       expect(written({ ...s, fill: { color: "#ff0000", gradient: "<a:gradFill><a:gsLst></a:gradFill><w:p/>" } })).toMatch(/<a:solidFill><a:srgbClr val="ff0000"\/>/i);
+    });
+
+    it("is said to be only one, or none, where a gradient has colors that aren't known here", () => {
+      const said = (...colors: string[]): string[] => runImport(simpleDocx(shapeOf(`<a:gradFill><a:gsLst>${colors.map((c, i) => `<a:gs pos="${i * 100000}">${c}</a:gs>`).join("")}</a:gsLst></a:gradFill>`))).warnings.map((w) => w.code);
+      const [white, unknown] = ['<a:prstClr val="white"/>', '<a:hslClr hue="0" sat="100000" lum="50000"/>'];
+      expect(said(white, white)).toEqual([]);
+      expect(said(white, unknown)).toEqual(["shape-gradient"]);
+      expect(said(unknown, unknown)).toEqual(["shape-gradient"]);
     });
 
     it("is none where the style has number 0", () => {
