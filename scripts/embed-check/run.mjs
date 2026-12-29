@@ -197,6 +197,23 @@ try {
     await page.evaluate(() => a.focus());
     await page.keyboard.type("Now ");
     assert.equal(await text("a"), "Now Start.");
+    // By a program, or on a busy computer, the first of it comes before the caret does.
+    for (const how of ["key", "paste", "composition"]) {
+      await setText("a", "Start.");
+      await page.evaluate((how) => {
+        document.activeElement.blur();
+        a.focus();
+        const at = document.activeElement;
+        if (how === "key") at.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertText", data: "Now ", bubbles: true, cancelable: true }));
+        if (how === "composition") for (const type of ["start", "update", "end"]) at.dispatchEvent(new CompositionEvent(`composition${type}`, { data: "Now " }));
+        if (how !== "paste") return;
+        const clipboardData = new DataTransfer();
+        clipboardData.setData("text/plain", "Now ");
+        at.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+      }, how);
+      await page.waitForTimeout(100);
+      assert.equal(await text("a"), "Now Start.", how);
+    }
   });
 
   await step("typing edits the document", async () => {

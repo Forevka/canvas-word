@@ -3239,7 +3239,15 @@ export function createEditor(
     return !!sdt && (sdt.props.lockContent === true || sdt.props.type === "dropDown");
   };
 
+  /** At the start of the document, if there is none and nothing else is selected. */
+  const placeFirstCaret = (): void => {
+    if (selection || selectedObject || cellSelection || activeStory || clickedObject) return;
+    const edges = documentEdges(tree);
+    if (edges) setSelection({ anchor: edges.start, focus: edges.start });
+  };
+
   const proxy = createImeProxy(container, {
+    onInput: placeFirstCaret,
     readonly,
     hasToolbar: !!options.onFocusToolbar,
     onInsertText: (text) => {
@@ -3280,16 +3288,10 @@ export function createEditor(
   });
 
   const mirror = createA11yMirror(proxy.el);
+  proxy.el.addEventListener("focus", () => void loadOwnClip(), { once: true });
   // Somebody who comes here by keyboard needs a caret to move. After a moment, because a
   // click places its own.
-  proxy.el.addEventListener("focus", () => void loadOwnClip(), { once: true });
-  proxy.el.addEventListener("focus", () =>
-    setTimeout(() => {
-      if (selection || selectedObject || cellSelection || activeStory || clickedObject || !proxy.hasFocus()) return;
-      const edges = documentEdges(tree);
-      if (edges) setSelection({ anchor: edges.start, focus: edges.start });
-    }),
-  );
+  proxy.el.addEventListener("focus", () => setTimeout(() => proxy.hasFocus() && placeFirstCaret()));
 
   const controller = createSelectionController({
     container,

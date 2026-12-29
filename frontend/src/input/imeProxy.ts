@@ -36,6 +36,8 @@ export interface ImeProxyDeps {
   readonly?: boolean;
   /** Whether Alt+F10 has a toolbar to go to. */
   hasToolbar?: boolean;
+  /** Before anything that is typed, pasted or composed: it can come sooner after the focus than the first caret. */
+  onInput(): void;
   onInsertText(text: string): void;
   onDeleteBackward(by?: "word"): void;
   onDeleteForward(by?: "word"): void;
@@ -127,6 +129,7 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
     // All real edits are prevented below, so the sentinel never actually changes;
     // re-pin the caret after each handled key (skipped during composition).
     if (coarse) queueMicrotask(seed);
+    deps.onInput();
     switch (ev.inputType) {
       case "insertText":
         ev.preventDefault();
@@ -167,11 +170,13 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
   // The input event above has no files, so it only counts where there is no paste event.
   const onPaste = (ev: ClipboardEvent): void => {
     ev.preventDefault();
+    deps.onInput();
     deps.onPaste(clipOf(ev.clipboardData));
   };
 
   const onCompositionStart = (): void => {
     composing = true;
+    deps.onInput();
     deps.onCompositionStart();
   };
   const onCompositionUpdate = (ev: CompositionEvent): void => {
