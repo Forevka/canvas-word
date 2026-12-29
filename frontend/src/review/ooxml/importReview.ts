@@ -20,7 +20,7 @@ import { findByType, parseRelationships, relsPartFor } from "../../import/docx/r
 import { findMainDocumentPart } from "../../import/docx/contentTypes";
 import { heapFor } from "../../import/docx/xml";
 import { MAX_HEAP, openArchive, type Archive } from "../../import/docx/zip";
-import type { ImportPhase, ImportResult, RunImportOpts } from "../../import/docx/types";
+import { ImportError, type ImportPhase, type ImportResult, type RunImportOpts } from "../../import/docx/types";
 import { lists, storiesOf, withStories } from "./stories";
 import { attrOf, child, elsOf, find, freePrefix, has, isEl, make, parsePart, without, writePart, type XmlChild, type XmlEl } from "./xml";
 
@@ -34,8 +34,42 @@ export interface ReviewedImportOpts extends RunImportOpts {
 /** Without looking closer: does this part have anything for us? */
 const REVIEWED = /<w:(?:ins|del|moveFrom|moveTo|rPrChange|pPrChange|sectPrChange|tblPrChange|trPrChange|tcPrChange|tblGridChange|cellIns|cellDel|cellMerge|commentReference|commentRangeStart)\b/;
 
+type Progress = (phase: ImportPhase, pct: number) => void;
+
 /** The importer, for documents that may have been reviewed. */
-export function runImport(bytes: Uint8Array, onProgress?: (phase: ImportPhase, pct: number) => void, opts: ReviewedImportOpts = {}): ImportResult {
+export function runImport(bytes: Uint8Array, onProgress?: Progress, opts: ReviewedImportOpts = {}): ImportResult {
+  try {
+    return reviewed(bytes, onProgress, opts);
+  } catch (e) {
+    if (e instanceof ImportError) throw e; // the file itself is damaged or too large
+    return unreviewed(bytes, onProgress, opts);
+  }
+}
+
+const noReview = (): ReviewLayer => ({ docId: "local", baseVersion: 0, suggestions: [], threads: [] });
+
+/** For when we fail at the tracked changes of a file: it opens all the same, as if they had been accepted.
+ *  The importer leaves deleted text out by itself, and here deleted rows go too. */
+function unreviewed(bytes: Uint8Array, onProgress: Progress | undefined, { tracked, ...rest }: ReviewedImportOpts): ImportResult {
+  const withoutRows = (n: XmlEl): void => {
+    n.children = n.children.filter((c) => !isEl(c) || c.tagName !== "w:tr" || !child(child(c, "w:trPr"), "w:del"));
+    for (const c of elsOf(n)) withoutRows(c);
+    n.children = n.children.filter((c) => !isEl(c) || c.tagName !== "w:tbl" || has(c, "w:tr"));
+  };
+  let comments = false;
+  const rewrite = (name: string, text: string): string => {
+    if (!REVIEWED.test(text)) return text;
+    comments ||= /<w:comment(?:Reference|RangeStart)\b/.test(text);
+    const root = parsePart(text, name);
+    withoutRows(root);
+    return writePart(root);
+  };
+  const result = importPlain(bytes, onProgress, { ...rest, rewrite });
+  const said = [ACCEPTED, ...(comments ? [NO_COMMENTS] : [])].map(([code, message]) => ({ code, message }));
+  return { ...result, warnings: [...result.warnings, ...said], ...(tracked ? { review: noReview() } : {}) };
+}
+
+function reviewed(bytes: Uint8Array, onProgress: Progress | undefined, opts: ReviewedImportOpts): ImportResult {
   const { tracked = false, ...rest } = opts;
   const archive = openArchive(bytes, rest.limits);
   const types = archive.text("[Content_Types].xml");
@@ -50,7 +84,7 @@ export function runImport(bytes: Uint8Array, onProgress?: (phase: ImportPhase, p
   }));
   if (xml === undefined || (others.size === 0 && !REVIEWED.test(xml))) {
     const result = importPlain(bytes, onProgress, rest);
-    return { ...result, warnings: [...result.warnings, ...listed(warnings)], ...(tracked ? { review: { docId: "local", baseVersion: 0, suggestions: [], threads: [] } } : {}) };
+    return { ...result, warnings: [...result.warnings, ...listed(warnings)], ...(tracked ? { review: noReview() } : {}) };
   }
 
   const root = parsePart(xml, part);
@@ -76,7 +110,7 @@ export function runImport(bytes: Uint8Array, onProgress?: (phase: ImportPhase, p
   if (tracked) return { ...result, doc, review, warnings: [...result.warnings, ...listed(warnings)] };
 
   if (review.suggestions.length > 0) warn(...ACCEPTED);
-  if (review.threads.length > 0) warn("comments", "Comments were left out.");
+  if (review.threads.length > 0) warn(...NO_COMMENTS);
   return { ...result, doc: settleAll(soundDocument(doc), soundReview(review), "accept").doc, warnings: [...result.warnings, ...listed(warnings)] };
 }
 const listed = (w: Map<string, string>): ImportResult["warnings"] => [...w].map(([code, message]) => ({ code, message }));
@@ -121,6 +155,7 @@ const isEmbedded = (n: XmlEl): boolean => n.tagName === "w:object" && has(n, "o:
 const isPicture = (n: XmlEl): boolean => DRAWINGS.includes(n.tagName) && !isEmbedded(n);
 const hasPicture = (n: XmlEl): boolean => elsOf(n).some((c) => isPicture(c) || (!isEmbedded(c) && hasPicture(c)));
 const ACCEPTED = ["tracked-changes", "Tracked changes were accepted."] as const;
+const NO_COMMENTS = ["comments", "Comments were left out."] as const;
 const OUTSIDE = ["review-outside-body", "Tracked changes in headers and footers of earlier sections, in tables within tables, and in text boxes in tables or groups were accepted."] as const;
 
 /** What the importer makes a block of its own from, when a paragraph has nothing else. */
@@ -799,7 +834,7 @@ function suggested(imported: Document, marks: Mark[], at: Places, looks: Readonl
     return byPlace.slice(i, j + 1).map((b, k, all) => ({ blockId: b.id, from: k === 0 ? start.offset : 0, to: k === all.length - 1 ? end.offset : lengthOf(b) })).filter((s) => s.to > s.from);
   };
 
-  let review: ReviewLayer = { docId: "local", baseVersion: 0, suggestions: [], threads: [] };
+  let review = noReview();
   const unseen = (): void => warn("review-unseen-format", "Some tracked changes are about formatting that makes no difference here, and were accepted.");
 
   // Text. Word cuts one edit into many pieces; put them together again.
