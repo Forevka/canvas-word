@@ -145,6 +145,7 @@ describe("tracked changes that edits don't reach", () => {
   it("in a table within a table stay in the file when they are of its text, and a paragraph's end that came or went is accepted", async () => {
     const text = open(file({ body: nested(p(r("a ") + del("old") + ins("new"))) }));
     expect([text.review!.suggestions.map((s) => s.kind), text.warnings]).toEqual([["delete", "insert"], []]);
+    expect(HOW.map((how) => said(bakeReview(text.doc, text.review!, how)))).toEqual([["a new", "z"], ["a old", "z"]]);
     const xml = (await save(text)).parts.find(([name]) => name === "word/document.xml")![1];
     expect(HOW.map((how) => wordText(xml, how).filter((x) => x))).toEqual([["a new", "z"], ["a old", "z"]]);
     const ends = open(file({ body: nested(p(r("a"), MARK_INS) + p(r("b"), MARK_DEL) + p(r("c"))) }));
