@@ -341,4 +341,6 @@ export interface LayoutTree {
   marginPx: { top: number; right: number; bottom: number; left: number };
   /** The fields that are different for each recipient of a letter: shaded on screen. */
   mergeFields?: ReadonlySet<string>;
+  /** Only the beginning was laid out (LayoutOptions.upTo), so nobody knows how many pages there are. */
+  partial?: true;
 }

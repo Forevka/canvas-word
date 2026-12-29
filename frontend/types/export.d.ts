@@ -25,6 +25,14 @@ export interface ExportResult {
   warnings: ExportWarning[];
 }
 
+/** One page as a PDF of its own. */
+export interface PageResult extends ExportResult {
+  widthPx: number;
+  heightPx: number;
+  /** How many pages the document has, if that came to light. */
+  pages?: number;
+}
+
 /** src → bytes for embedded images, resolved by the caller (blob: URLs are invalid
  *  in the worker / on Node) and passed through to the pipeline. */
 export type ImageBytes = Record<string, Uint8Array>;
@@ -80,6 +88,21 @@ export declare function runExport(
   /** For a .docx: write these as Word's tracked changes and comments. */
   review?: ReviewLayer,
 ): Promise<ExportResult>;
+
+/** One page of the PDF by itself, as a PDF, or null if there is no such page. Pages count from 1. Of
+ *  a long document no more is laid out than that page takes: "of N" then says "…", unless the page
+ *  has a table of contents or another number that takes all of it. `images` gets the bytes of
+ *  the pictures on the page, by their `src`; one of more than 53 million pixels (a PNG: 20 million) is drawn as an empty box. */
+export declare function exportPage(
+  doc: Document,
+  page: number,
+  opts?: {
+    fonts?: CustomFontPayload;
+    images?: (srcs: string[]) => ImageBytes | Promise<ImageBytes>;
+    /** As for runExport. */
+    cjk?: { locale?: string; fallbackFont?: string; arabicFallbackFont?: string; hebrewFallbackFont?: string };
+  },
+): Promise<PageResult | null>;
 
 /** What a document says, for a search index: a line for each paragraph and row of a table,
  *  notes at the end, no headers, footers or hidden text. With `review`, `tracked` says what

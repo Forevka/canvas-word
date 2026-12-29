@@ -3,8 +3,8 @@
 // invalid here).
 
 import { partMarks, soundDocument, type Block, type Document, type StruckText, getTables, makesRoom } from "@cw/shared";
-import type { ExportFormat, ExportResult, ImageBytes } from "./types";
-import { renderPdf } from "./pdf/renderPdf";
+import type { ExportFormat, ExportResult, ImageBytes, PageResult } from "./types";
+import { renderPdf, renderPdfPage, type RenderPageOptions } from "./pdf/renderPdf";
 import { writeDocx } from "./docx/writeDocx";
 import type { VerticalRoom } from "./docx/documentXml";
 import { installMeasureHost, loadCjkFor } from "./shared/measureHost";
@@ -102,6 +102,10 @@ export async function runExport(
   // `fallbackFont: ""` opts out (the engine treats empty as "no fallback").
   return runExportInner(partMarks(soundDocument(doc)), format, images, layoutOptions(cjk), fonts, struck);
 }
+
+/** One page of the PDF by itself (renderPdfPage). */
+export const exportPage = (doc: Document, page: number, { cjk, ...opts }: Pick<RenderPageOptions, "fonts" | "images"> & { cjk?: CjkExportConfig } = {}): Promise<PageResult | null> =>
+  renderPdfPage(partMarks(soundDocument(doc)), page, { ...opts, cjk: layoutOptions(cjk) });
 
 export const layoutOptions = (cjk?: CjkExportConfig): LayoutEngineOptions => ({
   cjkFallback: cjk?.fallbackFont ?? CJK_FONT_FAMILY,

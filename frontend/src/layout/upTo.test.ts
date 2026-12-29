@@ -1,0 +1,111 @@
+// Only the first pages of a long document (LayoutOptions.upTo): each looks as it does when all of
+// it is laid out, except for the number of pages, which nobody knows then.
+import "./test-canvas-setup";
+
+import { describe, expect, it } from "vitest";
+import type { Block, CharStyle, Document, FieldDef, Paragraph, ParaStyle, SectionProps, TableBlock } from "@cw/shared";
+import { createLayoutEngine } from "./engine";
+import type { Page, PlacedBlock } from "./layoutTree";
+
+const CHAR: CharStyle = { fontFamily: "Georgia, serif", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000000" };
+const PARA: ParaStyle = { align: "left", lineHeight: 1, lineRule: "exact", lineHeightPx: 20, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 };
+const SECTION: SectionProps = { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } };
+
+const para = (id: string, text: string, style: Partial<ParaStyle> = {}, char: Partial<CharStyle> = {}): Paragraph => ({ kind: "paragraph", id, revision: 0, runs: [{ text, style: { ...CHAR, ...char } }], style: { ...PARA, ...style } });
+const lines = (count: number, from = 0, style: Partial<ParaStyle> = {}): Paragraph[] => Array.from({ length: count }, (_, i) => para(`p${from + i}`, `line ${from + i}`, style));
+const table = (id: string, rows: number): TableBlock => ({
+  kind: "table", id, revision: 0, defaultBorders: {}, colFractions: [0.5, 0.5],
+  rows: Array.from({ length: rows }, (_, r) => ({ cells: [0, 1].map((c) => ({ id: `${id}r${r}c${c}`, blocks: [para(`${id}p${r}-${c}`, `r${r}c${c}`)] })) })),
+});
+const doc = (blocks: Block[], more: Partial<Document> = {}): Document => ({ section: SECTION, blocks, ...more });
+const whole = (d: Document) => createLayoutEngine().layout(d);
+const upTo = (d: Document, n: number) => createLayoutEngine().layout(d, undefined, { upTo: n });
+
+const textOf = (blocks: readonly PlacedBlock[] = []): string => blocks.map((b) => b.lines.map((l) => l.fragments.map((f) => f.text).join("")).join("/")).join("|");
+const samePages = (d: Document, numbers: number[]): void => {
+  const all = whole(d).pages;
+  for (const n of numbers) {
+    const tree = upTo(d, n);
+    expect(tree.partial, `page ${n}`).toBe(true);
+    expect(tree.pages.length, `page ${n}`).toBeLessThan(all.length);
+    const known = ({ sectionPages: _, ...page }: Page): Omit<Page, "sectionPages"> => page;
+    expect(known(tree.pages[n - 1]!), `page ${n}`).toEqual(known(all[n - 1]!));
+  }
+};
+
+describe("the first pages only", () => {
+  it("lays out no more than they need", () => {
+    const d = doc(lines(4000));
+    expect(whole(d).pages).toHaveLength(94);
+    expect(upTo(d, 1).pages.length).toBeLessThan(12);
+    samePages(d, [1, 2, 7]);
+  });
+
+  it("keeps sections: size, columns, numbers and bands", () => {
+    const band = (text: string): Block[] => [para(`h${text}`, `${text} {page}`)];
+    const blocks = [
+      ...lines(60),
+      para("s1", "end one", { sectionBreak: { type: "nextPage", props: { pageWidthPx: 1056, pageHeightPx: 816, header: band("wide"), pageNumberStart: 5 } } }),
+      ...lines(700, 100),
+      para("s2", "end two", { sectionBreak: { type: "nextPage", props: { columns: { count: 2, gapPx: 24 }, header: band("columns") } } }),
+      ...lines(900, 1000),
+    ];
+    const d = doc(blocks, { section: { ...SECTION, header: band("last") } });
+    samePages(d, [1, 2, 3, 6]);
+    expect(textOf(upTo(d, 3).pages[2]!.header)).toBe("columns 7");
+  });
+
+  it("keeps lists, tables, notes and what stays together", () => {
+    const ref = para("ref", "see");
+    ref.runs.push({ text: "1", style: { ...CHAR, footnoteRef: "n1" } });
+    const blocks: Block[] = [...lines(20), table("t", 90), ref, ...lines(12, 20, { keepWithNext: true }), ...lines(1500, 40)];
+    samePages(doc(blocks, { footnotes: { n1: [para("n1p", "a note")] } }), [1, 2, 3, 4]);
+  });
+
+  it("goes on when all that is there stays with what follows", () => {
+    const d = doc([...lines(150, 0, { keepWithNext: true }), ...lines(1500, 200)]);
+    samePages(d, [1, 2, 4]);
+  });
+
+  it("says … for the number of pages, and the number if all of it is laid out", () => {
+    const footer = [para("f", "{page} of {pages}, {sectionpages}")];
+    const pages: FieldDef = { id: "np", kind: "builtin", spec: { type: "NUMPAGES" } } as FieldDef;
+    const start = para("np", "{pages}", {}, { fieldId: "np" });
+    const long = upTo(doc([start, ...lines(2000)], { section: { ...SECTION, footer }, fields: { np: pages } }), 1).pages[0]!;
+    expect(textOf(long.footer)).toBe("1 of …, …");
+    expect(textOf(long.blocks.slice(0, 1))).toBe("…");
+    const short = upTo(doc([start, ...lines(60)], { section: { ...SECTION, footer }, fields: { np: pages } }), 1);
+    expect(short.partial).toBeUndefined();
+    expect(textOf(short.pages[0]!.footer)).toBe("1 of 2, 2");
+    expect(textOf(short.pages[0]!.blocks.slice(0, 1))).toBe("2");
+  });
+
+  it("lays out all for a page with a table of contents or a reference to a page", () => {
+    const entry = para("e", "Far", { tocEntry: { targetId: "p1500", level: 1 } as ParaStyle["tocEntry"] });
+    const toc = doc([entry, ...lines(2000)]);
+    const pageOf = (p: Page) => p.blocks[0]!.toc?.numText;
+    expect(pageOf(upTo(toc, 1).pages[0]!)).toBe("35");
+    expect(upTo(toc, 1).partial).toBeUndefined();
+    expect(upTo(toc, 3).partial).toBe(true);
+
+    const def = { id: "pr", kind: "builtin", spec: { type: "PAGEREF", bookmark: "b" } } as FieldDef;
+    const cross = doc([table("t", 1), para("r", "9", {}, { fieldId: "pr" }), ...lines(2000)], { fields: { pr: def }, bookmarks: { b: { start: { blockId: "p1500", offset: 0 } } } as unknown as NonNullable<Document["bookmarks"]> });
+    expect(textOf(upTo(cross, 1).pages[0]!.blocks.slice(1, 2))).toBe(textOf(whole(cross).pages[0]!.blocks.slice(1, 2)));
+    expect(upTo(cross, 1).partial).toBeUndefined();
+  });
+
+  it("knows after all of it that there is no such page", () => {
+    const tree = upTo(doc(lines(100)), 50);
+    expect(tree.partial).toBeUndefined();
+    expect(tree.pages).toHaveLength(3);
+  });
+
+  it("puts endnotes after the text, not after the part laid out", () => {
+    const ref = para("ref", "see");
+    ref.runs.push({ text: "i", style: { ...CHAR, endnoteRef: "e1" } });
+    const d = doc([ref, ...lines(2000)], { endnotes: { e1: [para("e1p", "at the end")] } });
+    samePages(d, [1, 2]);
+    const last = whole(d).pages.length;
+    expect(upTo(d, last).pages[last - 1]).toEqual(whole(d).pages[last - 1]);
+  });
+});

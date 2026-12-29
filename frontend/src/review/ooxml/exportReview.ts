@@ -17,6 +17,7 @@ import type { CustomFontPayload } from "../../fonts/customRegistry";
 import { firstParagraph, inRow, prepareCompared, stand, type Compared } from "./compared";
 // For headless use, next to the export: what can take long on a large document.
 export { bakeSuggestions, documentText, generateTocIntoDoc } from "@cw/shared";
+export { exportPage } from "../../export/pipeline";
 import { lists, listsIn, withStories } from "./stories";
 import { attrOf, child, elsOf, find, freePrefix, has, isEl, make, markName, parsePart, without, writePart, type XmlChild, type XmlEl } from "./xml";
 
