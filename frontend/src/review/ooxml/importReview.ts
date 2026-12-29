@@ -206,8 +206,9 @@ const isObject = (n: XmlEl): boolean => {
   const inside = n.tagName === "w:r" ? elsOf(n).filter((c) => c.tagName !== "w:rPr") : [];
   return inside.length === 1 && isPicture(inside[0]!);
 };
-/** Word says in every piece of an equation that it came or went. One that did so as a whole gets
- *  that around it, like text. Of others only what they are now is left, and `partly` is called. */
+/** Word says in every piece of an equation that it came or went; a file can also have that around
+ *  some. One that did so as a whole gets that around it, like text. Of others only what they are now
+ *  is left, and `partly` is called. */
 function wholeEquations(n: XmlEl, partly: () => void): void {
   const [CAME, WENT] = [["w:ins", "w:moveTo"], ["w:del", "w:moveFrom"]];
   const isChange = (c: XmlChild): c is XmlEl => isEl(c) && (CAME!.includes(c.tagName) || WENT!.includes(c.tagName));
@@ -218,24 +219,25 @@ function wholeEquations(n: XmlEl, partly: () => void): void {
     }
     return undefined;
   };
-  const piecesOf = (e: XmlEl): XmlEl[] => elsOf(e).flatMap((c) => (c.tagName === "m:r" ? [c] : piecesOf(c)));
-  const settled = (e: XmlEl): void => {
-    e.children = e.children.filter((c) => !(isEl(c) && c.tagName === "m:r" && changeIn(c, WENT!)));
-    bare(e, settled);
+  type Piece = { r: XmlEl; around: XmlEl[] };
+  const piecesOf = (e: XmlEl, around: XmlEl[] = []): Piece[] =>
+    elsOf(e).flatMap((c) => (c.tagName === "m:r" ? [{ r: c, around }] : piecesOf(c, isChange(c) ? [...around, c] : around)));
+  const changeOf = ({ r, around }: Piece, tags: string[]): XmlEl | undefined => around.find((c) => tags.includes(c.tagName)) ?? changeIn(r, tags);
+  const went = (c: XmlEl): boolean => (c.tagName === "m:r" ? !!changeIn(c, WENT!) : WENT!.includes(c.tagName) && piecesOf(c).length > 0);
+  /** Without what says so, and without what is `gone`. */
+  const bare = (e: XmlEl, gone: (c: XmlEl) => boolean): void => {
+    const left = (nodes: XmlChild[]): XmlChild[] => nodes.flatMap((c) => (!isEl(c) ? [c] : gone(c) ? [] : isChange(c) ? left(c.children) : [c]));
+    e.children = left(e.children);
+    for (const c of elsOf(e)) bare(c, gone);
   };
-  const bare = (e: XmlEl, deeper: (c: XmlEl) => void): void => {
-    while (e.children.some(isChange)) e.children = e.children.flatMap((c) => (isChange(c) ? c.children : [c]));
-    elsOf(e).forEach(deeper);
-  };
-  const plain = (e: XmlEl): void => bare(e, plain);
   n.children = n.children.map((c) => {
     if (!isEl(c)) return c;
     if (c.tagName !== "m:oMath" && c.tagName !== "m:oMathPara") return wholeEquations(c, partly), c;
     const pieces = piecesOf(c);
-    const [came, went] = [CAME!, WENT!].map((tags) => pieces.map((r) => changeIn(r, tags)));
-    const whole = [came!, went!].map((all) => (all.length > 0 && all.every((x) => x) ? all[0] : undefined));
-    if ([came!, went!].some((all, i) => !whole[i] && all.some((x) => x))) (partly(), settled(c));
-    else plain(c);
+    const changes = [CAME!, WENT!].map((tags) => pieces.map((x) => changeOf(x, tags)));
+    const whole = changes.map((all) => (all.length > 0 && all.every((x) => x) ? all[0] : undefined));
+    if (changes.some((all, i) => !whole[i] && all.some((x) => x))) (partly(), bare(c, went));
+    else bare(c, () => false);
     return [whole[1], whole[0]].reduce<XmlEl>((inner, by) => (by ? { ...by, children: [inner] } : inner), c);
   });
 }

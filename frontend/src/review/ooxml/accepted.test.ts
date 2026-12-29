@@ -1,6 +1,6 @@
 // What a host and the reader are told when tracked changes of a file couldn't be kept.
 import { strFromU8, unzipSync } from "fflate";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { CONTENT_TYPES_XML, documentXml, headerPartXml, makeDocx, REL_TYPES, relsXml } from "../../import/docx/fixture";
 import { runImport } from "./importReview";
 import { box, by, del, ins, MARK_DEL, MARK_INS, p, r, row, table } from "./word";
@@ -61,4 +61,31 @@ it("says so of a number that a paragraph had", () => {
 it("counts what was removed at once as one, whatever is in it", () => {
   const pages = `<w:r><w:br w:type="page"/></w:r>`;
   expect(said(file(p(r("a") + `<w:del ${by()}>${pages}${r("b").replaceAll("w:t", "w:delText")}${pages}</w:del>` + r("c"))))[0]).toMatchObject({ count: 1, places: [{ place: "page-break", count: 1 }] });
+});
+
+describe("a change in an equation that stands around its pieces, and not in them", () => {
+  const MATH = `xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"`;
+  const piece = (text: string): string => `<m:r><m:t>${text}</m:t></m:r>`;
+  const line = (inside: string): string => p(r("a ") + `<m:oMath ${MATH}>${inside}</m:oMath>` + r(" b"));
+  const letters = (doc: unknown): string => [...JSON.stringify(doc).matchAll(/"type":"ident","text":"(.)"/g)].map((m) => m[1]).join("");
+  const change = (tag: "ins" | "del", inside: string): string => `<w:${tag} ${by()}>${inside}</w:${tag}>`;
+  const root = `<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/><m:e>${piece("q")}</m:e></m:rad>`;
+
+  it.each([true, false])("leaves nothing of what was removed (tracked: %s)", (tracked) => {
+    for (const gone of [piece("y"), piece("y") + piece("z"), root]) {
+      const { doc, warnings } = runImport(file(line(piece("x") + change("del", gone))), undefined, { tracked });
+      expect([letters(doc), JSON.stringify(doc).includes('"rad')]).toEqual(["x", false]);
+      if (tracked) expect(warnings.find((w) => w.code === "changes-accepted")).toMatchObject({ count: 1, places: [{ place: "equation", count: 1 }] });
+    }
+  });
+
+  it("says so of what was added", () => {
+    const bytes = file(line(piece("x") + change("ins", piece("y"))));
+    expect([letters(runImport(bytes).doc), said(bytes)[0]?.places]).toEqual(["xy", [{ place: "equation", count: 1 }]]);
+  });
+
+  it("is a suggestion if it is all of it", () => {
+    const { doc, review, warnings } = runImport(file(line(change("del", piece("x") + root))), undefined, { tracked: true });
+    expect([letters(doc), review!.suggestions.map((s) => s.kind), warnings.map((w) => w.code)]).toEqual(["xq", ["delete"], []]);
+  });
 });
