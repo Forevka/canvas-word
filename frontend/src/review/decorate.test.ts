@@ -28,6 +28,16 @@ describe("the marks of suggestions and comments", () => {
     expect(pages({ band: "header", pageIndex: 0 })).toEqual(pages());
   });
 
+  it("are at their letters in a header with a page number, once it is closed", () => {
+    const header = [{ ...p("header"), runs: [{ text: "Page {page} is new", style: DEFAULT_CHAR_STYLE }] }];
+    const numbered: Document = { ...doc, section: { ...doc.section, header } };
+    const marked = { ...review, threads: [], suggestions: [{ ...suggest("insert", "header"), anchor: { start: { blockId: "header", offset: 12 }, end: { blockId: "header", offset: 18 } } }] };
+    const [open, closed] = [createLayoutEngine().layout(numbered, undefined, { rawBand: "header" }), createLayoutEngine().layout(numbered)].map((t) => decorate(marked as never, t).inserts);
+    expect(closed!.map((r) => [r.pageIndex, Math.round(r.width)])).toEqual(open!.map((r) => [r.pageIndex, Math.round(r.width)]));
+    expect(closed!.map((r) => r.pageIndex)).toEqual([0, 1]);
+    expect(closed![0]!.x).toBeLessThan(open![0]!.x); // "1" is shorter than "{page}"
+  });
+
   it("have the pin of a comment where the header is being edited", () => {
     expect(pages({ band: "header", pageIndex: 1 })).toEqual([[0, 0, 1], [1], [0, 1], [1]]);
   });
