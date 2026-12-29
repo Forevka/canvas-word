@@ -1356,6 +1356,54 @@ try {
     for (const p of [a, c]) await p.context().close();
   });
 
+  await step("letters that are held back, or being composed, survive a restored version and a file that replaces the document", async () => {
+    const server = async (path: string, init: RequestInit, token?: string): Promise<any> => {
+      const res = await fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", ...init, headers: { ...init.headers, ...(token ? { authorization: `Bearer ${token}` } : {}) } });
+      assert(res.ok, `${path}: ${res.status} ${await res.clone().text()}`);
+      return res.json();
+    };
+    const json = (body: object): RequestInit => ({ body: JSON.stringify(body), headers: { "content-type": "application/json" } });
+    const { token } = await server("/admin/login", json({ username: "admin", password: "admin" }));
+    for (const how of ["restore", "replace"]) {
+      const { a, c, id, cells, button, offered } = await inRows();
+      const all = await cells(a);
+      const file = await a.evaluate(async () => [...new Uint8Array(await (await (window as any).editor.exportDocx()).arrayBuffer())]);
+      const version = await server(`/docs/${id}/versions`, json({ name: "All rows" }), token);
+      const comes = (): Promise<unknown> => how === "restore"
+        ? server(`/docs/${id}/versions/${version.version}/restore`, json({}), token)
+        : server(`/docs/${id}/replace`, { body: new Uint8Array(file), headers: { "content-type": "application/octet-stream" } }, token);
+      const same = (): Promise<void> => until(`${how}: the same for both`, async () => (await cells(a)) === (await cells(c)) && (await cells(a)).includes("Cell 11"));
+
+      const typing = c.keyboard.type(TYPED, { delay: 60 });
+      await until("the first letters at the other end", async () => (await cells(a)).includes("Cell 11abc"));
+      await button.click();
+      await until("the row gone", async () => !(await cells(c)).includes("Cell 11"));
+      const saved = await savedFirst(id);
+      await comes();
+      await typing;
+      await same();
+      await until(`${how}: the rest in the notice`, async () => saved + (await offered()) === TYPED).catch(async (e: Error) => {
+        throw new Error(`${e.message}; saved ${saved}, offered ${await offered()}, in the document ${JSON.stringify(await cells(c))}`);
+      });
+      assert.equal(await cells(c), all);
+
+      const ime = await c.context().newCDPSession(c);
+      const compose = (text: string): Promise<unknown> => ime.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+      await compose("KANJ");
+      await until("it to be seen", async () => (await cells(c)).includes("KANJ"));
+      await button.click();
+      await until("a row gone at Ada's", async () => (await cells(a)) !== all);
+      await comes();
+      await c.waitForTimeout(2_000);
+      await ime.send("Input.insertText", { text: "KANJI" });
+      await same();
+      await c.waitForTimeout(2_000);
+      const [text, notices] = [await cells(c), await offered()];
+      assert.equal((text + notices).split("KANJI").length, 2, `${how}: ${JSON.stringify(text)}, offered ${notices}`);
+      for (const p of [a, c]) await p.context().close();
+    }
+  });
+
   await step("a reply that comes as somebody undoes theirs isn't hidden in a resolved comment", async () => {
     const threads = (p: Page): Promise<string> => p.evaluate(async () =>
       (await (window as any).editor.getReview()).threads.filter((t: any) => t.comments[0].body[0].text === "Is this so?").map((t: any) => `${t.status}: ${t.comments.map((c: any) => c.body[0].text).join(", ")}`).join());
