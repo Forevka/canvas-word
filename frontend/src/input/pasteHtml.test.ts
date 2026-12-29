@@ -458,6 +458,13 @@ describe("notes", () => {
     expect(said(own)).toEqual({ "footnote f1": ["* A note"] });
   });
 
+  it("in brackets are the program's, whatever they are numbered with", () => {
+    const marks = ["a", "b", "c", "\u2020"];
+    const p = read(`<p>One${marks.map((m, i) => ref("ftn", i + 1, `[${m}]`)).join(" ")}</p>${list("footnote", ...marks.map((m, i) => note("ftn", i + 1, `Note ${m}`, `[${m}]`)))}`);
+    expect(at(p, 0).runs.filter((r) => r.style.footnoteRef).map((r) => [r.text, r.style.noteMark])).toEqual(marks.map((m) => [m, undefined]));
+    expect(Object.values(said(p)).flat()).toEqual(marks.map((m) => `Note ${m}`));
+  });
+
   it("in a heading and a table, and the same one twice", () => {
     const p = read(`<h1>Top${ref("ftn", 1)}</h1><table><tr><td>a${ref("ftn", 2)}</td><td>b${ref("ftn", 1)}</td></tr></table>${list("footnote", note("ftn", 1, "First"), note("ftn", 2, "Second"))}`);
     expect(refs(p)).toEqual([["1", "f1"]]);

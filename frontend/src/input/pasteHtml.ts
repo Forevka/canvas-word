@@ -574,7 +574,8 @@ class Reader {
   /** The number of a note, in the text. */
   private noteRef(node: HtmlNode, key: string, style: Partial<CharStyle>): void {
     const text = (node.textContent ?? "").replace(/\s+/g, "");
-    const number = /^\W*(\d+|[ivxlcdm]+)\W*$/i.exec(text)?.[1];
+    // Word puts the marks that it counts in brackets, also letters and signs.
+    const number = /^\[(.+)\]$/.exec(text)?.[1] ?? /^\W*(\d+|[ivxlcdm]+)\W*$/i.exec(text)?.[1];
     const kind = key.startsWith("f") ? "footnote" : "endnote";
     const { link: _, ...rest } = style;
     this.push(number ?? (text || "1"), { ...rest, verticalAlign: "super", [`${kind}Ref`]: key, ...(text && !number ? { noteMark: true } : {}) });
