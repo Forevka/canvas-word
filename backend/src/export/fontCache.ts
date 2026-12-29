@@ -154,6 +154,7 @@ export async function fetchAndCache(url: string, fetcher: typeof fetch = fetch, 
           if (size > MAX) throw new FontFetchError(url, "font too large");
           chunks.push(chunk);
         }
+        if (size === 0) throw new FontFetchError(url, "empty"); // or it would be the font from then on
         bytes = new Uint8Array(Buffer.concat(chunks));
       } catch (e) {
         if (e instanceof FontFetchError) throw e;

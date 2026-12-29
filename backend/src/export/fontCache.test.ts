@@ -63,6 +63,16 @@ describe("fontCache", () => {
     await expect(mod.fetchAndCache("https://x/missing.ttf")).rejects.toBeInstanceOf(mod.FontFetchError);
   });
 
+  it("doesn't keep an answer without anything in it", async () => {
+    const url = "https://x/empty.ttf";
+    for (const empty of [new Response(null), okResponse(new Uint8Array())]) {
+      mockFetch(() => empty);
+      await expect(mod.fetchAndCache(url)).rejects.toThrow("empty");
+    }
+    mockFetch(() => okResponse(new Uint8Array([6])));
+    expect([...(await mod.fetchAndCache(url))]).toEqual([6]);
+  });
+
   it("resolveCustomFontBytes fetches one face per style (regular fallback)", async () => {
     const fetchSpy = vi.fn(() => Promise.resolve(okResponse(new Uint8Array([7]))));
     vi.stubGlobal("fetch", fetchSpy);
