@@ -478,3 +478,17 @@ describe("notes", () => {
     expect(texts(around).join("|")).toContain("All of it");
   });
 });
+
+it("Word's comments are read with who wrote them, and what they are about", () => {
+  const on = (n: number, text: string, more = ""): string => `<a style="mso-comment-reference:AL_${n};mso-comment-date:20240131T1405${more}">${text}</a>`;
+  const mark = (n: number): string => `<span class="MsoCommentReference"><span style="font-size:8.0pt"><![if !supportAnnotations]><a class="msocomanchor" id="_anchor_${n}" href="#_msocom_${n}" name="_msoanchor_${n}">[AL${n}]</a><![endif]></span></span>`;
+  const comment = (n: number, by: string, body: string): string =>
+    `<div style="mso-element:comment"><![if !supportAnnotations]><div id="_com_${n}" class="msocomtxt"><![endif]><span style="mso-comment-author:'${by}'"><![if !supportAnnotations]><a name="_msocom_${n}"></a><![endif]></span><p class="MsoCommentText"><span class="MsoCommentReference"><a href="#_msoanchor_${n}" class="msocomoff">[AL${n}]</a></span>${body}</p></div></div>`;
+  const p = read(`<p class="MsoNormal">One ${on(1, "two <b>three</b>")}${mark(1)}${on(2, "", ";mso-comment-parent:1")}${mark(2)} four</p><div style="mso-element:comment-list"><hr class="msocomoff">${comment(1, "Ada King", "Is that <i>so</i>?")}${comment(2, "Bob", "Yes")}</div>`);
+  expect(texts(p)).toEqual(["One two three four"]);
+  expect(at(p, 0).comments).toEqual([{ key: "1", start: 4, end: 13 }, { key: "2", start: 13, end: 13 }]);
+  expect(p.comments).toEqual({
+    1: { author: "Ada King", createdAt: new Date(2024, 0, 31, 14, 5).getTime(), text: "Is that so?" },
+    2: { author: "Bob", createdAt: new Date(2024, 0, 31, 14, 5).getTime(), text: "Yes", parent: "1" },
+  });
+});

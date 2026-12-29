@@ -11,6 +11,7 @@ import {
   DEFAULT_PARA_STYLE,
   defaultListDefinition,
   defaultStylesheet,
+  fileAuthor,
   freshId,
   isAddinField,
   isCollapsed,
@@ -23,6 +24,7 @@ import {
   textOfRuns,
   type Block,
   type CharStyle,
+  type Comment,
   type Container,
   type CustomBlock,
   type DocPosition,
@@ -34,12 +36,16 @@ import {
   type Op,
   type ParaStyle,
   type Paragraph,
+  type ReviewAnchor,
+  type ReviewOp,
   type Run,
   type Stylesheet,
   type TableBlock,
   type TableCell,
   type TableGrid,
   type TableRow,
+  type UserInfo,
+  userDisplayName,
   insertedSpacing,
   withTableLines,
   pageToken,
@@ -264,6 +270,37 @@ export interface PasteOptions {
   maxImageWidthPx?: number;
   /** False: citations become mere text. */
   citations?: boolean;
+  /** Who pastes, in a document that others see: comments are under this name then, and say whose they were. */
+  author?: UserInfo | undefined;
+}
+
+/** The comments on what was pasted. */
+function commentOps({ comments = {} }: Pasted, placed: Placed[], author: UserInfo | undefined): { reviewOps?: ReviewOp[] } {
+  const anchors = new Map<string, ReviewAnchor>();
+  for (const { from, at } of placed) {
+    const { length } = textOf(from);
+    for (const { key, start, end } of from.comments ?? []) {
+      const [first, last] = [start, end].map((n) => ({ blockId: at.blockId, offset: at.offset + Math.min(n, length) })) as [DocPosition, DocPosition];
+      anchors.set(key, { start: anchors.get(key)?.start ?? first, end: last });
+    }
+  }
+  const style = DEFAULT_CHAR_STYLE;
+  const made = (key: string): Comment => {
+    const { author: name, createdAt, text } = comments[key]!;
+    const theirs = fileAuthor(name);
+    return { id: freshId(), author: author ?? theirs, body: [{ text: author ? `${userDisplayName(theirs)}: ${text}` : text, style }], createdAt };
+  };
+  const rootOf = (key: string, seen = new Set([key])): string => {
+    const { parent } = comments[key]!;
+    return parent === undefined || !anchors.has(parent) || seen.has(parent) ? key : rootOf(parent, seen.add(parent));
+  };
+  const threads = new Map<string, string[]>();
+  for (const key of anchors.keys()) if (comments[key]) threads.set(rootOf(key), [...(threads.get(rootOf(key)) ?? []), key]);
+  const reviewOps = [...threads].map(([root, keys]): ReviewOp => ({
+    type: "addThread",
+    t: { id: freshId(), anchor: anchors.get(root)!, status: "open", comments: [root, ...keys.filter((k) => k !== root)].map(made) },
+  }));
+  return reviewOps.length > 0 ? { reviewOps } : {};
 }
 
 export function insertPasted(source: Pasted, options: PasteOptions = {}): Command {
@@ -271,7 +308,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
     const { pasted, ops: fieldOps } = withOwnFields(withOwnNotes({ ...source, blocks: source.blocks.flatMap((b) => (b.kind === "table" && isSparse(b) ? asLines(b) : [b])) }, state), state, options.citations);
     const only = pasted.blocks.length === 1 ? pasted.blocks[0]! : null;
     if (only?.kind === "table") {
-      const filled = fillCells(state, only, [...fieldOps, ...noteOps(pasted, state.doc)]);
+      const filled = fillCells(state, only, [...fieldOps, ...noteOps(pasted, state.doc)], (placed) => commentOps(pasted, placed, options.author));
       if (filled) return filled;
     }
     const base = withSelectionDeleted(state);
@@ -291,6 +328,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
       ops: [...ops, ...targetOps(before, doc, placed)],
       selectionAfter: { anchor: { blockId, offset }, focus: { blockId, offset } },
       origin: "paste" as const,
+      ...commentOps(pasted, placed, options.author),
     });
 
     fieldOps.forEach(add);
@@ -499,7 +537,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
 
 /** Cells of a spreadsheet pasted into a table go into its cells, from the caret on, with
  *  rows added at the end as needed. Null if they don't fit. */
-function fillCells(state: EditorState, from: PastedTable, fieldOps: Op[]): ReturnType<Command> {
+function fillCells(state: EditorState, from: PastedTable, fieldOps: Op[], commented: (placed: Placed[]) => ReturnType<typeof commentOps>): ReturnType<Command> {
   // Over selected cells, from the first of them on.
   const first = state.cellSelection && withSelectionDeleted(state)?.at;
   if (first) state = { ...state, cellSelection: null, selection: { anchor: first, focus: first } };
@@ -511,7 +549,7 @@ function fillCells(state: EditorState, from: PastedTable, fieldOps: Op[]): Retur
   if (table.rows.some((r) => r.cells.some(merged)) || from.rows.some((r) => r.some(merged))) return null;
   if (from.rows.some((r) => loc.ci + r.length > table.rows[0]!.cells.length)) return null;
 
-  if (state.review) return suggestCells(state, table, loc, from, fieldOps);
+  if (state.review) return suggestCells(state, table, loc, from, fieldOps, commented);
   const rows = table.rows.slice();
   const placed: Placed[] = [];
   let last = sel.focus;
@@ -538,7 +576,7 @@ function fillCells(state: EditorState, from: PastedTable, fieldOps: Op[]): Retur
   const op: Op = { type: "setTableStructure", tableId: table.id, rows, ...(table.colFractions ? { colFractions: table.colFractions } : {}) };
   const ops = [...fieldOps, op];
   const after = ops.reduce((d, o) => applyOp(d, o).doc, state.doc);
-  return { ops: [...ops, ...targetOps(state.doc, after, placed)], selectionAfter: { anchor: last, focus: last }, origin: "paste" };
+  return { ops: [...ops, ...targetOps(state.doc, after, placed)], selectionAfter: { anchor: last, focus: last }, origin: "paste", ...commented(placed) };
 }
 
 /** The paragraphs that a pasted cell becomes, in the look of the one it goes into. */
@@ -554,7 +592,7 @@ function cellParagraphs(pasted: PastedTable["rows"][number][number], like: Parag
 }
 
 /** The same while suggesting: what the cells hold is deleted, and what is pasted stands before it. */
-function suggestCells(state: EditorState, table: TableBlock, at: { ri: number; ci: number }, from: PastedTable, fieldOps: Op[]): ReturnType<Command> {
+function suggestCells(state: EditorState, table: TableBlock, at: { ri: number; ci: number }, from: PastedTable, fieldOps: Op[], commented: Parameters<typeof fillCells>[3]): ReturnType<Command> {
   const ops = [...fieldOps];
   const placed: Placed[] = [];
   let last = state.selection!.focus;
@@ -594,7 +632,7 @@ function suggestCells(state: EditorState, table: TableBlock, at: { ri: number; c
     if (!row) ops.push({ type: "insertTableRow", tableId: table.id, rowIndex: ri, row: { ...above, cells } });
   });
   const after = ops.reduce((d, o) => applyOp(d, o).doc, state.doc);
-  return { ops: [...ops, ...targetOps(state.doc, after, placed)], selectionAfter: { anchor: last, focus: last }, origin: "paste" };
+  return { ops: [...ops, ...targetOps(state.doc, after, placed)], selectionAfter: { anchor: last, focus: last }, origin: "paste", ...commented(placed) };
 }
 
 /** An empty paragraph that looks like the first of the cell. */

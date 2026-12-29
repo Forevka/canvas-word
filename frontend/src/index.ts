@@ -3590,7 +3590,7 @@ export function createEditor(
   const deleteSelected = (): void => (selectedObject ? deleteSelectedObjectInternal() : dispatch(keepingFormField(deleteBackward(), mode === "suggest")));
 
   const paste = (pasted: Pasted, plain = false): void => {
-    dispatch(insertPasted(pasted, { citations: takesCitations(), plain, maxImageWidthPx: (selection && cellRoomPx(doc, selection.focus.blockId)) ?? contentWidth() }));
+    dispatch(insertPasted(pasted, { citations: takesCitations(), plain, author: options.shared?.() ? reviewAuthor() : undefined, maxImageWidthPx: (selection && cellRoomPx(doc, selection.focus.blockId)) ?? contentWidth() }));
   };
 
   const pastePlain = (text: string): void => {

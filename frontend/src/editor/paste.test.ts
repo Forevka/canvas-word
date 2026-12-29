@@ -290,3 +290,33 @@ describe("notes that are pasted", () => {
     expect(JSON.stringify(after)).not.toContain("noteRef");
   });
 });
+
+describe("comments that are pasted", () => {
+  const comments = { 1: { author: "Ada King", createdAt: 5, text: "Really?" }, 2: { author: "Bob", createdAt: 6, text: "Yes", parent: "1" }, 3: { author: "", createdAt: 0, text: "Nowhere" } };
+  const blocks: PastedBlock[] = [t("One two", { comments: [{ key: "1", start: 4, end: 7 }] }), t("three", { comments: [{ key: "1", start: 0, end: 3 }, { key: "2", start: 5, end: 99 }] })];
+  const threads = (s: State, b: PastedBlock[], options: PasteOptions = {}) =>
+    (insertPasted(pasted(b, { comments }), options)(s)?.reviewOps ?? []).map((op) => (op.type === "addThread" ? op.t : null)!);
+
+  it("are about the same words, with their answers", () => {
+    const s = start("ab", 1);
+    const all = threads(s, blocks);
+    expect(all).toHaveLength(1);
+    expect(all[0]!.anchor.start).toEqual({ blockId: para(s, 0).id, offset: 5 });
+    expect(all[0]!.anchor.end).toMatchObject({ offset: 3 });
+    expect(all[0]!.comments.map((c) => [c.author.id, c.body[0]!.text, c.createdAt])).toEqual([["word:Ada King", "Really?", 5], ["word:Bob", "Yes", 6]]);
+  });
+
+  it("are under the name of whoever pastes them where others see them, and say whose they were", () => {
+    const me = { id: "me", firstName: "Me", lastName: "" };
+    const [thread] = threads(start(""), blocks, { author: me });
+    expect(thread!.comments.map((c) => [c.author, c.body[0]!.text])).toEqual([[me, "Ada King: Really?"], [me, "Bob: Yes"]]);
+  });
+
+  it("also in a cell", () => {
+    const s = start("");
+    const table = run(s, insertTable(1, 2));
+    const cell = (table.doc.blocks.find((b) => b.kind === "table") as TableBlock).rows[0]!.cells[0]!.blocks[0] as Paragraph;
+    const [thread] = threads({ ...table, selection: caret(cell.id, 0) }, [{ kind: "table", rows: [[{ blocks: [blocks[0]! as PastedText] }, { blocks: [t("x")] }]] }]);
+    expect([thread!.anchor.start.offset, thread!.anchor.end.offset]).toEqual([4, 7]);
+  });
+});

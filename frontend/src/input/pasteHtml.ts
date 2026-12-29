@@ -25,6 +25,8 @@ export interface PastedText {
   runs: PastedRun[];
   /** From a document of ours, as are `Pasted.fields`. */
   targets?: PasteTarget[];
+  /** The pieces that comments are about, by the keys of `Pasted.comments`. */
+  comments?: { key: string; start: number; end: number }[];
   /** "heading 1" to "heading 6", "title" or "subtitle". */
   named?: string;
   /** `list` is an index into `Pasted.lists`. */
@@ -99,6 +101,15 @@ export interface PastedNote {
   blocks: PastedText[];
 }
 
+export interface PastedComment {
+  author: string;
+  /** 0 if nothing says it. */
+  createdAt: number;
+  text: string;
+  /** The one that this answers. */
+  parent?: string;
+}
+
 export interface Pasted {
   blocks: PastedBlock[];
   lists: PastedLevel[][];
@@ -108,6 +119,7 @@ export interface Pasted {
   sources?: Source[];
   /** The notes that runs refer to, by their `footnoteRef` or `endnoteRef`. */
   notes?: Record<string, PastedNote>;
+  comments?: Record<string, PastedComment>;
   /** A piece of a line, which goes into the paragraph at the caret. */
   inline: boolean;
   /** Pictures that the clipboard only gives an address of. */
@@ -480,6 +492,29 @@ function findNotes(root: HtmlNode): Map<string, HtmlNode> {
   return found;
 }
 
+/** Word's comments, each with its text, by the number that the text refers to. */
+function findComments(root: HtmlNode): Map<string, { author: string; node: HtmlNode }> {
+  const found = new Map<string, { author: string; node: HtmlNode }>();
+  const styleOf = (n: HtmlNode, name: string): string | undefined => declarations(attribute(n, "style")).get(name);
+  const within = (n: HtmlNode, test: (c: HtmlNode) => string | undefined): string | undefined => {
+    for (const child of Array.from(n.childNodes)) {
+      const said = child.nodeType === 1 ? test(child) ?? within(child, test) : undefined;
+      if (said !== undefined) return said;
+    }
+    return undefined;
+  };
+  for (const node of findAll(root, "DIV", (n) => styleOf(n, "mso-element") === "comment")) {
+    const key = within(node, (n) => /^_msocom_(\d+)$/.exec(attribute(n, "name"))?.[1]);
+    if (key !== undefined) found.set(key, { node, author: (within(node, (n) => styleOf(n, "mso-comment-author")) ?? "").replace(/^["']|["']$/g, "") });
+  }
+  return found;
+}
+/** "20240131T1405", on the author's clock. */
+function commentTime(said = ""): number {
+  const m = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)$/.exec(said)?.slice(1).map(Number) as [number, number, number, number, number] | undefined;
+  return m ? Math.max(0, new Date(m[0], m[1] - 1, m[2], m[3], m[4]).getTime()) : 0;
+}
+
 /** Whether all the notes in this list are among `notes`. */
 const holdsOnly = (list: HtmlNode, notes: ReadonlyMap<string, HtmlNode>): boolean =>
   Array.from(list.childNodes).every((n) => (n.nodeType === 3 ? !n.textContent?.trim() : n.nodeType !== 1 || /^[HB]R$/i.test(n.nodeName) || notes.has(noteKey(NOTE_ID.exec(attribute(n, "id"))) ?? "")));
@@ -517,8 +552,12 @@ class Reader {
   private readonly notes: Record<string, PastedNote> = {};
   private inNote = false;
 
+  private commentAt: ReturnType<typeof findComments> = new Map();
+  private readonly comments: Record<string, PastedComment> = {};
+
   read(root: HtmlNode): Pasted {
     this.noteAt = findNotes(root);
+    if (this.office) this.commentAt = findComments(root);
     this.children(root, {}, false);
     this.end();
     // What refers to these was left out, so they are text like the rest.
@@ -529,7 +568,7 @@ class Reader {
     for (const note of Object.values(this.notes)) note.blocks = readable(note.blocks);
     const only = this.out.length === 1 ? this.out[0]! : null;
     const inline = only?.kind === "text" && !only.named && !only.list && !only.para.borders;
-    return { blocks: readable(this.out), lists: this.lists, ...(Object.keys(this.fields).length > 0 ? { fields: this.fields } : {}), ...(this.sources.length > 0 ? { sources: this.sources } : {}), ...(Object.keys(this.notes).length > 0 ? { notes: this.notes } : {}), inline, missingImages: this.missingImages };
+    return { blocks: readable(this.out), lists: this.lists, ...(Object.keys(this.fields).length > 0 ? { fields: this.fields } : {}), ...(this.sources.length > 0 ? { sources: this.sources } : {}), ...(Object.keys(this.notes).length > 0 ? { notes: this.notes } : {}), ...(Object.keys(this.comments).length > 0 ? { comments: this.comments } : {}), inline, missingImages: this.missingImages };
   }
 
   /** The number of a note, in the text. */
@@ -539,11 +578,29 @@ class Reader {
     const kind = key.startsWith("f") ? "footnote" : "endnote";
     const { link: _, ...rest } = style;
     this.push(number ?? (text || "1"), { ...rest, verticalAlign: "super", [`${kind}Ref`]: key, ...(text && !number ? { noteMark: true } : {}) });
-    if (!this.notes[key]) this.notes[key] = { kind, blocks: this.noteText(this.noteAt.get(key)!, !!text && !number) };
+    if (!this.notes[key]) this.notes[key] = { kind, blocks: this.textIn(this.noteAt.get(key)!, !!text && !number) };
   }
 
-  /** The text of a note, without its number. */
-  private noteText(node: HtmlNode, ownMark: boolean): PastedText[] {
+  /** What a comment is about: all in `node`. */
+  private commented(node: HtmlNode, css: Css, style: Partial<CharStyle>, pre: boolean): void {
+    const key = /_(\d+)$/.exec(css.get("mso-comment-reference") ?? "")?.[1];
+    const comment = key === undefined ? undefined : this.commentAt.get(key);
+    const { next } = this;
+    const start = this.length();
+    this.children(node, style, pre);
+    if (key === undefined || !comment || next !== this.next) return;
+    (next.comments ??= []).push({ key, start, end: this.length() });
+    const parent = css.get("mso-comment-parent");
+    this.comments[key] ??= {
+      author: comment.author, createdAt: commentTime(css.get("mso-comment-date")),
+      text: this.textIn(comment.node).map((b) => b.runs.map((r) => r.text).join("")).join("\n").trim(),
+      ...(parent && parent !== key && this.commentAt.has(parent) ? { parent } : {}),
+    };
+  }
+  private length = (): number => this.runs.reduce((n, r) => n + r.text.length, 0);
+
+  /** The text of a note or a comment, the note without its number. */
+  private textIn(node: HtmlNode, ownMark = true): PastedText[] {
     const outside = { out: this.out, runs: this.runs, afterBlank: this.afterBlank, next: this.next, open: this.open, lastList: this.lastList, breakBefore: this.breakBefore, around: this.around };
     Object.assign(this, { out: [], runs: [], afterBlank: false, next: { para: {} }, open: null, lastList: null, breakBefore: false, around: "" });
     this.inNote = true;
@@ -697,6 +754,7 @@ class Reader {
     }
     const keep = css.has("white-space") ? /^pre|break-spaces/.test(css.get("white-space")!) : pre || tag === "PRE";
 
+    if (tag === "A" && !this.inNote && css.has("mso-comment-reference")) return this.commented(node, css, inner, keep);
     if (tag === "UL" || tag === "OL") return this.list(node, tag, inner, attr, css);
     if (!BLOCKS.has(tag)) return this.children(node, inner, keep);
 
@@ -979,10 +1037,10 @@ function parseTargets(json: string): PasteTarget[] | undefined {
   }
 }
 
-function findAll(node: HtmlNode, tag: string, out: HtmlNode[] = []): HtmlNode[] {
+function findAll(node: HtmlNode, tag: string, test: (n: HtmlNode) => boolean = () => true, out: HtmlNode[] = []): HtmlNode[] {
   for (const child of Array.from(node.childNodes)) {
-    if (child.nodeName.toUpperCase() === tag) out.push(child);
-    else findAll(child, tag, out);
+    if (child.nodeName.toUpperCase() === tag && test(child)) out.push(child);
+    else findAll(child, tag, test, out);
   }
   return out;
 }

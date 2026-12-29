@@ -10,7 +10,7 @@
 // way with a bookmark at the spot. The suggestion for one holds the operation and its
 // inverse, taken from really applying it, as when somebody makes the change in the editor.
 import {
-  applyEdit, applyOp, besideRow, completeOp, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, freshId, isForeignField, layoutChanges, lineOpFor, rebaseReview, settleAll, soundDocument, soundReview, textOfRuns, wireOps,
+  applyEdit, applyOp, besideRow, completeOp, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, fileAuthor, freshId, isForeignField, layoutChanges, lineOpFor, rebaseReview, settleAll, soundDocument, soundReview, textOfRuns, wireOps,
   type Block, type CharStyle, type Comment, type CommentThread, type DocPosition, type Document, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type Run, type Suggestion, type TableBlock, type UserInfo,
 } from "@cw/shared";
 import { WENT } from "../../import/docx/documentParser";
@@ -85,12 +85,6 @@ interface Mark {
   said?: boolean;
 }
 
-/** "Ada King Lovelace" → a user. Word knows no more about a person than this. */
-export function userOf(author: string | undefined): UserInfo {
-  const name = author?.trim() || "Unknown author";
-  const [firstName, ...others] = name.split(/\s+/);
-  return { id: `word:${name}`, firstName: firstName!, lastName: others.join(" ") };
-}
 const YEAR_10000 = Date.UTC(10_000, 0);
 /** Word writes the time of day where somebody was as `w:date`, and only newer ones say besides what that was in UTC.
  *  Programs that don't know put the day there from which they count, in 1970 or long before that. */
@@ -181,7 +175,7 @@ class Rewriter {
     // What a run or paragraph looked like before that changed depends on styles and themes, so
     // the importer has to say: it gets a paragraph for each, which build() takes out again.
     const probes = [...this.probes].flatMap(([key, p]) => (["before", "after"] as const).map((which) => {
-      const n = this.add({ kind: "format", author: userOf(undefined), at: 0, ref: `${which} ${key}` });
+      const n = this.add({ kind: "format", author: fileAuthor(undefined), at: 0, ref: `${which} ${key}` });
       const [pPr, rPr] = p[which];
       return make("w:p", {}, [...(pPr ? [pPr] : []), this.start(n), make("w:r", {}, [...(rPr ? [rPr] : []), make("w:t", {}, ["x"])]), this.end(n)]);
     }));
@@ -196,11 +190,11 @@ class Rewriter {
   private start = (n: number): XmlEl => make("w:bookmarkStart", { "w:id": this.prefix + n, "w:name": this.prefix + n });
   private end = (n: number): XmlEl => make("w:bookmarkEnd", { "w:id": this.prefix + n });
   private point(kind: Kind, by: XmlEl | undefined): XmlEl[] {
-    const n = this.add({ kind, author: userOf(attrOf(by, "w:author")), at: timeOfChange(by) });
+    const n = this.add({ kind, author: fileAuthor(attrOf(by, "w:author")), at: timeOfChange(by) });
     return [this.start(n), this.end(n)];
   }
   private around(kind: Kind, by: XmlEl, content: XmlChild[], ref?: string, group?: string): XmlChild[] {
-    const n = this.add({ kind, author: userOf(attrOf(by, "w:author")), at: timeOfChange(by), ...(ref !== undefined ? { ref } : {}), ...(group ? { group } : {}) });
+    const n = this.add({ kind, author: fileAuthor(attrOf(by, "w:author")), at: timeOfChange(by), ...(ref !== undefined ? { ref } : {}), ...(group ? { group } : {}) });
     return [this.start(n), ...content, this.end(n)];
   }
 
@@ -214,7 +208,7 @@ class Rewriter {
 
   private commentStart(node: XmlEl): XmlEl[] {
     const id = attrOf(node, "w:id") ?? "";
-    const n = this.add({ kind: "comment", author: userOf(undefined), at: 0, ref: id });
+    const n = this.add({ kind: "comment", author: fileAuthor(undefined), at: 0, ref: id });
     this.openComments.set(id, n);
     return [this.start(n)];
   }
@@ -537,7 +531,7 @@ function readComments(archive: Archive, part: string): Map<string, WordComment> 
     sameId.set(id, n + 1);
     out.set(commentKey(id, n), {
       paraId: attrOf(paragraphs.at(-1), "w14:paraId")?.toUpperCase(),
-      comment: { id: freshId(), author: userOf(attrOf(c, "w:author")), body: body.length ? body : [plainRun("")], createdAt: timeOf(attrOf(c, "w:date")) },
+      comment: { id: freshId(), author: fileAuthor(attrOf(c, "w:author")), body: body.length ? body : [plainRun("")], createdAt: timeOf(attrOf(c, "w:date")) },
     });
   }
   const more = file("commentsExtended");
