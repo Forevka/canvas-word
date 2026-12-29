@@ -470,6 +470,14 @@ describe("OMML -> AST -> OMML round-trip (import then re-export)", () => {
     expect(root.children[0]).toMatchObject({ type: "number", text: "1", variant: "double-struck" });
   });
 
+  it.each(["b", "bi"])("keeps the signs of a bold run bold, in MathML too (%s)", (sty) => {
+    const run = (t: string): string => `<m:r><m:rPr><m:sty m:val="${sty}"/></m:rPr><m:t>${t}</m:t></m:r>`;
+    const eq = { root: ommlToMathml(firstEl(`<m:oMath>${run("2a+b=")}</m:oMath>`)), display: false };
+    const parts = ["2", "a", "+", "b", "="].map(run).join("");
+    expect(mathmlToOmml(eq)).toBe(`<m:oMath>${parts}</m:oMath>`);
+    expect(mathmlToOmml(parseMathml(serializeMathml(eq)))).toBe(`<m:oMath>${parts}</m:oMath>`);
+  });
+
   it("italic number survives OMML (explicit m:sty=\"i\", not dropped as default)", () => {
     const omml = mathmlToOmml(parseMathml('<math><mn mathvariant="italic">1</mn></math>'));
     expect(omml).toContain('<m:sty m:val="i"/>');

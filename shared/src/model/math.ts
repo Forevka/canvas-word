@@ -66,6 +66,8 @@ export interface MathOperator {
   text: string;
   stretchy?: boolean;
   form?: "prefix" | "infix" | "postfix";
+  /** The sign stands in a bold run of a Word file. It is kept for that, and drawn as others. */
+  variant?: MathVariant;
 }
 
 /** Literal text run inside math (MathML `mtext`) — upright, normal spacing. */

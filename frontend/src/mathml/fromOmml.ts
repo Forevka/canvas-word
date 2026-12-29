@@ -142,7 +142,10 @@ function tokenNode(t: string, sty: string | undefined, scr: string | undefined):
     const variant = variantFrom(sty, scr) ?? (sty === "i" ? "italic" : undefined);
     return { type: "number", text: t, ...(variant && variant !== "normal" ? { variant } : {}) };
   }
-  if (t.length > 0 && OP_RE.test(t)) return { type: "op", text: t };
+  if (t.length > 0 && OP_RE.test(t)) {
+    const variant = variantFromSty(sty);
+    return { type: "op", text: t, ...(variant === "bold" || variant === "bold-italic" ? { variant } : {}) };
+  }
   if (/\p{L}/u.test(t)) {
     const variant = variantFrom(sty, scr);
     return { type: "ident", text: t, ...(variant ? { variant } : {}) };

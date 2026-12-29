@@ -11,7 +11,7 @@ const own = (id: string) => ({ id, revision: 0, fieldId: "custom", sdtPath: ["co
 const say = (text: string): MathNode => ({ type: "ident", text, variant: "bold" });
 const math: { [T in MathNode["type"]]: Required<Extract<MathNode, { type: T }>> } = {
   row: { type: "row", children: [say("a")] }, ident: { type: "ident", text: "x", variant: "italic" }, number: { type: "number", text: "2", variant: "bold" },
-  op: { type: "op", text: "+", stretchy: false, form: "infix" }, text: { type: "text", text: "if" }, space: { type: "space", widthEm: 1 },
+  op: { type: "op", text: "+", stretchy: false, form: "infix", variant: "bold" }, text: { type: "text", text: "if" }, space: { type: "space", widthEm: 1 },
   frac: { type: "frac", num: say("n"), den: say("d"), bevelled: false, thickness: "normal" }, script: { type: "script", base: say("x"), sub: say("i"), sup: say("j") },
   radical: { type: "radical", radicand: say("r"), index: say("3") }, fenced: { type: "fenced", open: "(", close: ")", separators: ",", child: say("f") },
   limit: { type: "limit", base: say("lim"), under: say("0"), over: say("1"), accent: false, accentUnder: false },

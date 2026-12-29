@@ -43,6 +43,7 @@ function nodeXml(n: MathNode): string {
       const attrs: Record<string, string> = {};
       if (n.stretchy !== undefined) attrs.stretchy = String(n.stretchy);
       if (n.form) attrs.form = n.form;
+      if (n.variant) attrs.mathvariant = n.variant;
       return el("mo", Object.keys(attrs).length ? attrs : undefined, escapeText(n.text));
     }
     case "text":
