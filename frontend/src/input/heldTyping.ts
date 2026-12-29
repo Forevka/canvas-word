@@ -9,6 +9,8 @@ export interface HeldTyping {
   takes(text: string): boolean;
   /** Backspace, in the same way. */
   takesBack(): boolean;
+  /** A word is being composed, which can take longer than a pause does, or that is over. */
+  composing(now: boolean): void;
   /** The place of the caret is gone. */
   placeGone(): void;
   /** The user has chosen another place. */
@@ -20,6 +22,7 @@ export function createHeldTyping(told: (text: string) => void): HeldTyping {
   let typedAt = -Infinity;
   let held: string | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let composing = false;
   const end = (): void => {
     clearTimeout(timer);
     const text = held?.trim();
@@ -28,7 +31,7 @@ export function createHeldTyping(told: (text: string) => void): HeldTyping {
   };
   const wait = (): void => {
     clearTimeout(timer);
-    timer = setTimeout(end, PAUSE);
+    if (!composing) timer = setTimeout(end, PAUSE);
   };
   const key = (change: (text: string) => string): boolean => {
     typedAt = Date.now();
@@ -40,8 +43,12 @@ export function createHeldTyping(told: (text: string) => void): HeldTyping {
   return {
     takes: (text) => key((before) => before + text),
     takesBack: () => key((before) => [...before].slice(0, -1).join("")),
+    composing: (now) => {
+      composing = now;
+      if (held !== null) wait();
+    },
     placeGone: () => {
-      if (Date.now() - typedAt >= PAUSE) return;
+      if (!composing && Date.now() - typedAt >= PAUSE) return;
       held ??= "";
       wait();
     },

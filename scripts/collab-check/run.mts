@@ -1245,7 +1245,8 @@ try {
     slowness = 0;
   });
 
-  await step("what is typed in a table row that somebody deletes stays out of the next one, and none of it is lost", async () => {
+  /** Ada and Cy, both in the first cell of a table with three rows. */
+  const inRows = async () => {
     const a = await open("ada");
     await a.evaluate(async () => {
       const { editor } = window as any;
@@ -1269,25 +1270,73 @@ try {
     await a.locator("#editor [data-ribbon-tab=table]").click();
     const button = a.locator("#editor .rib-panel.active").getByTitle("Delete row", { exact: true });
     await button.waitFor();
+    return {
+      a, c, id, cells, button,
+      both: (want: string) => until(`${JSON.stringify(want)} for both`, async () => (await cells(a)) === want && (await cells(c)) === want).catch(async (e: Error) => {
+        throw new Error(`${e.message}; Ada has ${JSON.stringify(await cells(a))}, Cy ${JSON.stringify(await cells(c))}`);
+      }),
+      /** What the notices give Cy back. */
+      offered: (): Promise<string> => c.evaluate(() => [...document.querySelectorAll("[role=status]")].filter((x) => /where you were typing/.test(x.textContent!)).map((x) => /:([^:]+?)Copy text/.exec(x.textContent!)?.[1] ?? x.textContent).join(" + ")),
+    };
+  };
+  const TYPED = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  /** What was stored of it before the first change by somebody else. */
+  const savedFirst = async (id: string): Promise<string> => {
+    const changes = await store.getChanges(id, 0);
+    const { siteId } = changes.find((x) => x.ops.some((op) => op.type === "insertText"))!;
+    return changes.slice(0, changes.findIndex((x) => x.siteId !== siteId)).flatMap((x) => x.ops).map((op) => (op.type === "insertText" ? op.text : "")).join("");
+  };
+
+  await step("what is typed in a table row that somebody deletes stays out of the next one, and none of it is lost", async () => {
+    const { a, c, id, cells, button, both, offered } = await inRows();
     slowness = 250; // so that some of it isn't saved yet
-    const typed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    const typing = c.keyboard.type(typed, { delay: 60 });
+    const typing = c.keyboard.type(TYPED, { delay: 60 });
     await until("the first letters at the other end", async () => (await cells(a)).includes("Cell 11abc"));
     await button.click();
     await typing;
-    const rest = "Above.\nCell 21,Cell 22|Cell 31,Cell 32\nBelow.";
-    await until("the row gone for both, and nothing else changed", async () => (await cells(a)) === rest && (await cells(c)) === rest);
-    const changes = await store.getChanges(id, 0);
-    const deleted = changes.findIndex((x) => x.siteId !== changes.find((y) => y.ops.some((op) => op.type === "insertText"))!.siteId);
-    const saved = changes.slice(0, deleted).flatMap((x) => x.ops).map((op) => (op.type === "insertText" ? op.text : "")).join("");
-    const offered = (): Promise<string> => c.evaluate(() => [...document.querySelectorAll("[role=status]")].filter((x) => /where you were typing/.test(x.textContent!)).map((x) => /:([A-Za-z0-9]+?)(Copy|Dismiss|Discard)/.exec(x.textContent!)?.[1] ?? x.textContent).join(" + "));
-    await until("the rest in the notice", async () => (saved + (await offered())).replaceAll(" + ", "") === typed).catch(async (e: Error) => {
+    await both("Above.\nCell 21,Cell 22|Cell 31,Cell 32\nBelow.");
+    const saved = await savedFirst(id);
+    await until("the rest in the notice", async () => (saved + (await offered())).replaceAll(" + ", "") === TYPED).catch(async (e: Error) => {
       throw new Error(`${e.message}; saved ${saved}, offered ${await offered()}`);
     });
-    assert(saved.length > 2 && saved.length < typed.length - 10, saved);
+    assert(saved.length > 2 && saved.length < TYPED.length - 10, saved);
     await c.keyboard.type("Q");
     await until("typing to go on in the text", async () => (await cells(a)).includes("Q") && (await cells(a)) === (await cells(c)));
     slowness = 0;
+    for (const p of [a, c]) await p.context().close();
+  });
+
+  await step("a word that is composed in a table row as somebody deletes it isn't lost either, and not in the next one", async () => {
+    const { a, c, cells, button, both, offered } = await inRows();
+    const ime = await c.context().newCDPSession(c);
+    const compose = (text: string): Promise<unknown> => ime.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+    // Begun when the row is gone, and it takes longer than a pause does.
+    await c.keyboard.type("x");
+    await until("it at the other end", async () => (await cells(a)).includes("Cell 11x"));
+    await c.keyboard.type("y");
+    await button.click();
+    await until("the row gone", async () => !(await cells(c)).includes("Cell 11"));
+    await compose("か");
+    await c.waitForTimeout(2_000);
+    await compose("かんじ");
+    await ime.send("Input.insertText", { text: "漢字" });
+    await both("Above.\nCell 21,Cell 22|Cell 31,Cell 32\nBelow.");
+    await until("the word in the notice", async () => (await offered()).includes("漢字"));
+
+    await c.waitForTimeout(1_600); // Cy has seen it
+    await compose("OK");
+    await ime.send("Input.insertText", { text: "OK" });
+    await until("the next word in the text", async () => (await cells(a)).includes("OK") && (await cells(a)) === (await cells(c)));
+
+    // Nobody can write any more as it is done.
+    const mode = (to: string): Promise<unknown> => c.evaluate(async (m) => void (await (window as any).editor.whenReady()).setMode(m), to);
+    const before = await cells(c);
+    await compose("LATE");
+    await until("it to be seen", async () => (await cells(c)).includes("LATE"));
+    await mode("view");
+    await ime.send("Input.insertText", { text: "LATER" });
+    await both(before);
+    await until("the last word in a notice", async () => (await offered()).includes("LATER"));
     for (const p of [a, c]) await p.context().close();
   });
 

@@ -53,3 +53,24 @@ it("nothing is told if nothing was typed", () => {
   vi.advanceTimersByTime(PAUSE);
   expect(told).toEqual([]);
 });
+
+it("a word that is composed can take as long as it does", () => {
+  const { told, typing } = start();
+  typing.takes("a");
+  typing.placeGone();
+  expect(typing.takes("")).toBe(true);
+  typing.composing(true);
+  vi.advanceTimersByTime(10 * PAUSE);
+  expect(told).toEqual([]);
+  typing.composing(false);
+  expect(typing.takes("word")).toBe(true);
+  vi.advanceTimersByTime(PAUSE);
+  expect(told).toEqual(["word"]);
+
+  typing.takes("");
+  typing.composing(true);
+  vi.advanceTimersByTime(10 * PAUSE);
+  typing.placeGone();
+  typing.composing(false);
+  expect(typing.takes("more")).toBe(true);
+});

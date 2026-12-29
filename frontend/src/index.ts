@@ -2583,7 +2583,8 @@ export function createEditor(
   /** Said once each time suggesting is switched on. */
   let toldUntracked = false;
   const commit = (trn: Transaction): void => {
-    if (mode === "view") return; // view-only: drop every local mutation
+    // view-only: drop every local mutation, but a preview that is still shown has to go
+    if (mode === "view" && !(previewBase && trn.origin === "transient")) return;
     if (bare && blank && trn.origin !== "transient") {
       const use = useOfBlank(trn.ops, blank);
       if (use === "look") {
@@ -3189,15 +3190,34 @@ export function createEditor(
     return inherited ? { ...inherited, underline: true } : undefined;
   };
 
+  /** The word that is composed has lost its place, or began without one: it isn't shown in the text. */
+  let homeless = false;
+  /** What there is of it. */
+  let composed = "";
+
+  /** Also when a click has ended the hold meanwhile. */
+  const keepUnplaced = (text: string): void => {
+    if (!heldTyping?.takes(text) && text.trim() !== "") options.onUnplaced?.(text);
+  };
+
   const onCompositionStart = (): void => {
-    if (heldTyping?.takes("")) return;
+    homeless = heldTyping?.takes("") ?? false;
+    heldTyping?.composing(true);
+    if (homeless) return;
     // A range selection is consumed by the composition (undoable, like typing over it).
     if (cellSelection || (selection && !isCollapsed(selection))) dispatch(deleteToType());
     transient = selection ? { at: selection.focus, len: 0 } : null;
   };
 
   const onCompositionUpdate = (data: string): void => {
+    composed = data;
     if (!transient) return;
+    if (transient.len === 0) {
+      // Nothing was shown yet, so others' edits haven't waited.
+      homeless = heldTyping?.takes("") ?? false;
+      transient = homeless || !selection ? null : { at: selection.focus, len: 0 };
+      if (!transient) return;
+    }
     const ops: Op[] = [];
     if (transient.len > 0) {
       ops.push({
@@ -3222,7 +3242,15 @@ export function createEditor(
   };
 
   const onCompositionEnd = (data: string): void => {
-    if (!transient) return void heldTyping?.takes(data);
+    if (destroyed) return;
+    composed = "";
+    heldTyping?.composing(false);
+    if (!transient) {
+      if (homeless) keepUnplaced(data);
+      else if (data !== "" && !heldTyping?.takes(data)) insertWithAutoCorrect(data);
+      return;
+    }
+    const shown = transient.len > 0;
     heldTyping?.takes(""); // others' edits have waited for this, and can take the place now
     // Remove the transient preview, then commit the final text as ONE undoable insert.
     if (transient.len > 0) {
@@ -3240,7 +3268,10 @@ export function createEditor(
       });
     }
     transient = null;
-    if (data.length > 0) dispatch(insertText(data));
+    if (data === "") return;
+    const before = doc;
+    dispatch(insertText(data));
+    if (shown && doc === before) keepUnplaced(data); // nobody may write here any more
   };
 
   // ---- input layer wiring ---------------------------------------------------
@@ -5750,6 +5781,8 @@ export function createEditor(
     canRedo: (): boolean => mayReplay(undoMgr.nextRedo) && undoMgr.canRedo,
     destroy(): void {
       destroyed = true;
+      keepUnplaced(composed);
+      heldTyping?.end();
       for (const child of children) child.destroy();
       remoteReview.stop();
       cancelFormatPainter();
