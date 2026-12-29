@@ -81,12 +81,6 @@ export const LINES_READ = "w:tcBorders";
 /** The document variable that holds `Document.wordGoal`. */
 export const WORD_GOAL_VAR = "WordCanvas.WordGoal";
 
-/** The document variable that says which row heights and cell widths of vertical text are no choice of
- *  the author: Word needs them, and here they follow the text. By their value, since anything
- *  else may be another after Word has saved the file: "h1134" is the height of a row that
- *  had none, "h2100=300" of one that had 300, and "d2250" and "p533" are widths in twips and percent. */
-export const VERTICAL_ROOM_VAR = "WordCanvas.VerticalRoom";
-
 const escapeText = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 export const escapeAttr = (s: string): string => escapeText(s).replace(/"/g, "&quot;").replace(/\n/g, "&#10;").replace(/\t/g, "&#9;");
 

@@ -29,6 +29,7 @@ import type {
 import { decodeBorders, decodeCellMargin, decodeShdFill } from "./borders";
 import { bandRefs, decodeLineNumbering, decodeParaProps, decodeRunProps, pageNumberFormat, pageNumberStart } from "./props";
 import { decodeTableIndent } from "./styles";
+import { BODY, tablePlace } from "./verticalRoom";
 import { drawingColor, EMPTY_THEME, type Theme } from "./theme";
 import { DRAWING_NS, keepAnchor, parseAnchorProps } from "./anchor";
 import { formField, formKind } from "./formFields";
@@ -82,6 +83,8 @@ interface ParseCtx {
   openForm?: OpenForm | undefined;
   /** The document has sources, so that a list of them can be made from them. */
   sources?: boolean;
+  /** The part, and how many tables were read in it. Not in notes. */
+  tables?: { part: string; count: number };
   /** Header mode: watermarks go here instead of among the header's content. */
   watermarks?: IRWatermark[];
 }
@@ -159,7 +162,7 @@ export function parseDocumentXml(xmlText: string, partName: string, warnings: Wa
     throw new ImportError("MALFORMED_XML", `${partName} has no w:document/w:body root.`);
   }
   const sdts: Record<string, IRSdtProps> = {};
-  const ctx: ParseCtx = { warnings, namespaces: namespacesOf(doc), fieldTokens: false, sdts, nextSdt: { n: 0 }, blockSdtStack: [], inlineSdtStack: [], pendingBookmarks: [], currentBookmarks: null, pendingMarkers: [], currentMarkers: null, trackFields: true, fieldTrack: newFieldTrack(), sources };
+  const ctx: ParseCtx = { warnings, namespaces: namespacesOf(doc), fieldTokens: false, sdts, nextSdt: { n: 0 }, blockSdtStack: [], inlineSdtStack: [], pendingBookmarks: [], currentBookmarks: null, pendingMarkers: [], currentMarkers: null, trackFields: true, fieldTrack: newFieldTrack(), sources, tables: { part: BODY, count: 0 } };
 
   const blocks = walkStory(children(body), ctx);
   for (const b of blocks) if (b.kind === "paragraph") ownParagraph(b, ctx);
@@ -194,7 +197,7 @@ export function parseHeaderFooterXml(
   if (!root) {
     throw new ImportError("MALFORMED_XML", `${partName} has no w:hdr/w:ftr root.`);
   }
-  const ctx: ParseCtx = { warnings, watermarks, namespaces: namespacesOf(root), fieldTokens: true, sdts, nextSdt: { n: Object.keys(sdts).length }, blockSdtStack: [], inlineSdtStack: [], pendingBookmarks: [], currentBookmarks: null, pendingMarkers: [], currentMarkers: null, trackFields: false, fieldTrack: newFieldTrack(fields) };
+  const ctx: ParseCtx = { warnings, watermarks, namespaces: namespacesOf(root), fieldTokens: true, sdts, nextSdt: { n: Object.keys(sdts).length }, blockSdtStack: [], inlineSdtStack: [], pendingBookmarks: [], currentBookmarks: null, pendingMarkers: [], currentMarkers: null, trackFields: false, fieldTrack: newFieldTrack(fields), tables: { part: /[^/]*(?=\.xml$)/.exec(partName)?.[0] ?? partName, count: 0 } };
   return walkStory(children(root), ctx);
 }
 
@@ -2049,6 +2052,7 @@ function partsOf(node: XmlNode, tag: "w:tr" | "w:tc", controls: XmlNode[] = []):
 }
 
 function parseTable(tbl: XmlNode, ctx: ParseCtx): IRTable {
+  const place = ctx.tables && tablePlace(ctx.tables.part, ctx.tables.count++);
   const rows: IRTableRow[] = [];
   for (const { part: tr, controls } of partsOf(tbl, "w:tr")) {
     if (controls.length > 0) ctx.warnings.add("sdt-rows", "Content controls around whole table rows were removed. The rows stay.");
@@ -2082,7 +2086,7 @@ function parseTable(tbl: XmlNode, ctx: ParseCtx): IRTable {
     if (after) row.gapAfter = after;
     rows.push(row);
   }
-  const table: IRTable = { kind: "table", rows };
+  const table: IRTable = { kind: "table", rows, ...(place !== undefined ? { place } : {}) };
   const carried = carry(el(tbl, "w:tblPr"), CARRY.tblPr);
   if (carried) table.carried = carried;
   const tblGrid = el(tbl, "w:tblGrid");

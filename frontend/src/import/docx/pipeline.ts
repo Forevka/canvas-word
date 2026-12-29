@@ -7,7 +7,8 @@ import { BAND_CONTAINERS, effectiveSection, markImportedTocEntries, paragraphsOf
 import { amountBefore, READ_PAGE } from "../../export/docx/wordPages";
 import { watermarkSize } from "../../layout/watermark";
 import type { Carried } from "@cw/shared";
-import { carrySettings, PartReader, readParts, VERTICAL_ROOM_VAR, WORD_GOAL_VAR } from "./carry";
+import { carrySettings, PartReader, readParts, WORD_GOAL_VAR } from "./carry";
+import { VERTICAL_ROOM_VAR } from "./verticalRoom";
 import { findMainDocumentPart } from "./contentTypes";
 import { parseDocumentXml, parseEndnotesXml, parseFootnotesXml, parseHeaderFooterXml, setDrawingTheme } from "./documentParser";
 import { buildStylesheet, buildTableStyles, createMapper, mapSdts, setAutoSpacing, setMarkBeforeBreak, setRunSetsLine, setVerticalRoom, type LinkResolver, type Mapper } from "./mapToModel";

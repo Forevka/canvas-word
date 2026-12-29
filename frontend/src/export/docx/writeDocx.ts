@@ -3,6 +3,7 @@
 // caller (blob: URLs resolve only on the main thread).
 
 import { fontSchemeId } from "../../import/docx/theme";
+import { BODY } from "../../import/docx/verticalRoom";
 import { strToU8, zipSync, type Zippable } from "fflate";
 import { deriveCitations, fullPageToken, isCaptionStyle, partMarks, resolveReferences, soundDocument, textOfRuns, withPageNumbers, type Block, type Document, type StruckText, noteFromFile, actsOnOpening, parseFieldInstruction, bodyParagraphs, isCounted, noteRefsIn, withOneReference } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
@@ -132,7 +133,7 @@ export function writeDocx(
   // Shared across body + all header/footer parts — paraIds/drawing ids are unique per document.
   const seenParaIds = new Set<string>();
   const seenDrawingIds = new Set<string>();
-  const roomSaid = new Map<string, string | null>();
+  const rooms: string[] = [];
   const citing = { doc, derived: deriveCitations(doc) };
   const evenAndOdd = sectionsHaveEvenBands(doc);
   const endnoteIds = Object.keys(doc.endnotes ?? {});
@@ -172,7 +173,7 @@ export function writeDocx(
     tableStyles: doc.tableStyles,
     tableRoom: tableRoom(doc.blocks, (i) => (columnOfTable?.get(doc.blocks[i]!.id) ?? 0) * 15 || room(i)),
     ...(verticalRoom ? { verticalRoom } : {}),
-    roomSaid,
+    tables: { part: BODY, count: 0, rooms },
     evenAndOdd,
     ownEndnotes: endnoteIds.length > 0 && !endnoteIds.some(noteFromFile),
     ...(doc.watermark ? { watermark: { even: evenAndOdd, notOnFirst: !!doc.watermark.notOnFirst } } : {}),
@@ -228,7 +229,7 @@ export function writeDocx(
       tableStyles: doc.tableStyles,
       tableRoom: tableRoom(blocks, () => textWidth(section)),
       ...(verticalRoom ? { verticalRoom } : {}),
-      roomSaid,
+      tables: { part: file.replace(".xml", ""), count: 0, rooms },
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
       citing,
     };
@@ -280,7 +281,7 @@ export function writeDocx(
     ...(doc.sumParagraphSpacing ? { sumParagraphSpacing: true } : {}),
     ...(doc.docId ? { docId: doc.docId } : {}),
     ...(doc.wordGoal !== undefined ? { wordGoal: doc.wordGoal } : {}),
-    verticalRoom: [...roomSaid].flatMap(([written, own]) => (own === null ? [] : own ? `${written}=${own}` : written)).join(" "),
+    verticalRoom: rooms,
     ...(doc.carried ? { carried: doc.carried } : {}),
   });
   overrides.push(["/word/settings.xml", CT.settings]);

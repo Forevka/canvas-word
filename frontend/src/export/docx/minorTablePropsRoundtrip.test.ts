@@ -180,6 +180,77 @@ describe("minor & advanced table properties — issue #61", () => {
     expect([row!.props?.height?.value, row!.cells[0]!.preferredWidth, row!.props?.carried?.[CUT_AS_IN_WORD]]).toEqual([266.67, { type: "abs", px: 100 }, ""]);
   });
 
+  describe("a row that only has room for its vertical text", () => {
+    const low = { height: { value: 20, rule: "atLeast" as const } };
+    const label = (text: string): TableBlock["rows"][number] => ({ cells: [cell(`${text} label of several words`, { textDirection: "btLr" }), cell(`${text}, beside it`)] });
+    const three: Document = { section: SECTION, blocks: [{ kind: "table", id: "T1", revision: 0, colFractions: [0.2, 0.8], rows: [label("a"), { ...label("b"), props: low }, label("c")] }, cellPara("")] };
+    /** The rows of all tables, once `edit` changed the file: "ours", "ours 20" where the author said 20, or "chosen". */
+    const after = async (edit: (rows: string[], table: string) => string, doc = three, settings = (xml: string): string => xml): Promise<string[]> => {
+      const files = unzipSync((await runExport(doc, "docx")).bytes);
+      const xml = strFromU8(files["word/document.xml"]!);
+      const table = /<w:tbl>.*<\/w:tbl>/s.exec(xml)![0];
+      const changed = xml.replace(table, () => edit(table.match(/<w:tr>.*?<\/w:tr>/gs)!, table));
+      const again = runImport(zipSync({ ...files, "word/document.xml": strToU8(changed), "word/settings.xml": strToU8(settings(strFromU8(files["word/settings.xml"]!))) })).doc;
+      const written = [...changed.matchAll(/<w:trHeight w:val="(\d+)"/g)].map((m) => Number(m[1]));
+      return again.blocks.flatMap((b) => (b.kind === "table" ? b.rows : [])).map(({ props }, i) => {
+        if (props?.carried?.[CUT_AS_IN_WORD] === undefined) return `ours ${props?.height?.value ?? ""}`.trim();
+        expect(props.height!.value * 15).toBeCloseTo(written[i]!, 0);
+        return "chosen";
+      });
+    };
+    const withRows = (order: (rows: string[]) => string[]) => (rows: string[], table: string): string => table.replace(rows.join(""), () => order(rows).join(""));
+    const chosen = "chosen";
+
+    it("is known again in a file that nobody changed", async () => {
+      const same = (_: string[], table: string): string => {
+        expect(table.match(/<w:trHeight w:val="1134"/g)).toHaveLength(2); // 2 cm, which somebody may choose too
+        return table;
+      };
+      expect(await after(same)).toEqual(["ours", "ours 20", "ours"]);
+    });
+    it("is not one in which somebody chose the same height in Word", async () => {
+      const own = (table: string): string => table.replace(/<w:t( [^>]*)?>[abc]/g, (all) => `${all} own`);
+      expect(await after((_, table) => `${table}<w:p/>${own(table)}`)).toEqual(["ours", "ours 20", "ours", chosen, chosen, chosen]);
+      expect(await after((_, table) => `${own(table)}<w:p/>${table}`)).toEqual(Array(6).fill(chosen));
+      expect(await after(withRows(([a, b, c]) => [a!, own(b!), c!]))).toEqual(["ours", chosen, "ours"]);
+    });
+    it("is not taken for one after rows were moved, added or deleted in Word", async () => {
+      expect(await after(withRows(([a, b, c]) => [c!, b!, a!]))).toEqual([chosen, "ours 20", chosen]);
+      expect(await after(withRows(([a, b, c]) => [a!, b!, b!, c!]))).toEqual(Array(4).fill(chosen));
+      expect(await after(withRows(([a, , c]) => [a!, c!]))).toEqual([chosen, chosen]);
+    });
+    it("is known again in a table in a table, and in a header", async () => {
+      const inner: TableBlock = { ...(three.blocks[0] as TableBlock), id: "T2" };
+      const outer: TableBlock = { kind: "table", id: "T1", revision: 0, rows: [{ cells: [{ ...cell("x"), blocks: [inner, cellPara("")] }, cell("y")] }, label("z")] };
+      const doc: Document = { section: { ...SECTION, header: [{ ...inner, id: "T3" }, cellPara("")] }, blocks: [outer, cellPara(""), { ...inner, id: "T4" }, cellPara("")] };
+      const again = runImport((await runExport(doc, "docx")).bytes).doc;
+      const heights = (blocks: Block[]): unknown[] => blocks.flatMap((b) => (b.kind === "table" ? b.rows.map((r) => [r.props?.height?.value, r.props?.carried, r.cells.flatMap((c) => heights(c.blocks))]) : []));
+      expect([heights(again.blocks), heights(again.section.header!)]).toEqual([heights(doc.blocks), heights(doc.section.header!)]);
+    });
+    it("is the author's where our note says what can't be", async () => {
+      const said = (from: RegExp, to: string) => (xml: string): string => {
+        expect(xml).toMatch(from);
+        return xml.replace(from, to);
+      };
+      const same = (_: string[], table: string): string => table;
+      for (const own of ["31681", "1e3", "-300", "0x10", "", "300=300"]) expect(await after(same, three, said(/=300/, `=${own}`))).toEqual(["ours", chosen, "ours"]);
+      expect(await after(same, three, said(/=300/, "=31680"))).toEqual(["ours", "ours 2112", "ours"]);
+      const high = (_: string[], table: string): string => table.replace(/<w:trHeight w:val="1134"/, '<w:trHeight w:val="40000"');
+      expect(await after(high, three, said(/1134/, "40000"))).toEqual([chosen, "ours 20", "ours"]);
+    });
+    it("has a cell whose width is only ours, beside one that somebody made as wide", async () => {
+      const doc: Document = { section: SECTION, blocks: [{ kind: "table", id: "T1", revision: 0, widthMode: "autofitContents", rows: [{ cells: [cell("word ".repeat(30).trim(), { textDirection: "btLr" }), cell("short", { textDirection: "btLr" }), cell("a")] }] }] };
+      const files = unzipSync((await runExport(doc, "docx")).bytes);
+      const xml = strFromU8(files["word/document.xml"]!);
+      const [width, ...more] = xml.match(/<w:tcW [^>]*>/g)!;
+      expect(more).toEqual([]);
+      let nth = 0;
+      const changed = xml.replace(/<w:textDirection /g, (all) => (++nth === 2 ? width + all : all));
+      const [row] = (runImport(zipSync({ ...files, "word/document.xml": strToU8(changed) })).doc.blocks[0] as TableBlock).rows;
+      expect(row!.cells.map((c) => c.preferredWidth !== undefined)).toEqual([false, true, false]);
+    });
+  });
+
   it("leaves a column of vertical text as Word has it where the author said how high or how wide it is", async () => {
     const table = (props: object, own: Partial<TableCell>): Document => ({ section: SECTION, blocks: [{ kind: "table", id: "T1", revision: 0, widthMode: "autofitContents", rows: [{ ...props, cells: [cell("word ".repeat(40).trim(), { textDirection: "btLr", ...own }), cell("alpha")] }] }] });
     const widths = async (doc: Document): Promise<string[]> => strFromU8(unzipSync((await runExport(doc, "docx")).bytes)["word/document.xml"]!).match(/<w:tcW [^>]*>/g) ?? [];

@@ -143,9 +143,12 @@ const toHexByte = (c: number): string => Math.max(0, Math.min(255, c)).toString(
 /** Which fonts a theme names, as one word: a reference to a theme font means the same font only in a
  *  document whose theme says the same. All of the scheme counts: Japanese ones name theirs by script. */
 export function fontSchemeId(xmlText: string): string {
-  const scheme = /<a:fontScheme[^]*?<\/a:fontScheme>/.exec(xmlText)?.[0] ?? "";
+  return hashOf(/<a:fontScheme[^]*?<\/a:fontScheme>/.exec(xmlText)?.[0] ?? "");
+}
+/** A short word that is another for another text. */
+export function hashOf(text: string): string {
   let hash = 2166136261;
-  for (let i = 0; i < scheme.length; i++) hash = Math.imul(hash ^ scheme.charCodeAt(i), 16777619);
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
   return (hash >>> 0).toString(36);
 }
 

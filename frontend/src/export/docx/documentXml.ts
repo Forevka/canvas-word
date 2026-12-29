@@ -37,6 +37,7 @@ import { BEHIND_THIS, withoutPlaces } from "./noteNumber";
 import { HOLDS, indentXml, listPlace, LOOSE, PIECE, PLAIN, xmlOf, LINES_READ } from "../../import/docx/carry";
 import { CITED_ONLY } from "../../import/docx/sources";
 import { round2, twipsToPx } from "../../import/docx/units";
+import { rowPlace, sayRoom, tablePlace } from "../../import/docx/verticalRoom";
 import { children, el as childOf, els, numAttr, parseXml, rootEl, type XmlNode } from "../../import/docx/xml";
 import { pxToEighthPoints, pxToEmu, pxToHalfPoints, pxToTwips } from "../units";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
@@ -158,13 +159,9 @@ export interface PartCtx {
   tableRoom?: ReadonlyMap<string, number>;
   /** By the id of a table, the room that its vertical text has. */
   verticalRoom?: ReadonlyMap<string, VerticalRoom>;
-  /** What is written of that, and what the author said instead: see VERTICAL_ROOM_VAR. Null if
-   *  the author says the same somewhere, or something else. */
-  roomSaid?: Map<string, string | null>;
+  /** The part, how many tables are written in it, and what is said of the rows that have such room: see sayRoom. */
+  tables?: { part: string; count: number; rooms: string[] };
 }
-
-const saySize = ({ roomSaid }: PartCtx, written: string, own: string | null): void =>
-  void roomSaid?.set(written, roomSaid.has(written) && roomSaid.get(written) !== own ? null : own);
 
 /** What Word is told of vertical text on our page. By itself it would give a row the height of one
  *  line, and a column that fits its contents the width of one, and cut off the rest. In px. */
@@ -971,6 +968,7 @@ function linesOfStyle(styles: Record<string, TableStyle> | undefined, id: string
 }
 
 function tableXml(source: TableBlock, ctx: PartCtx): string {
+  const place = ctx.tables && tablePlace(ctx.tables.part, ctx.tables.count++);
   const table = withTableLines(source);
   const colCount = gridColumnCount(table);
   const mode = table.widthMode ?? "fixed";
@@ -1023,24 +1021,20 @@ function tableXml(source: TableBlock, ctx: PartCtx): string {
   const rowsXml: string[] = [];
   const room = ctx.verticalRoom?.get(table.id);
   const vertical = room?.heights ?? verticalRowHeights(table.rows);
-  const isTurned = ({ textDirection }: TableCell): boolean => !!textDirection && textDirection !== "lrTb" && textDirection !== "lrTbV";
-  const turned = new Set(table.rows.flatMap((row, r) => row.cells.filter(isTurned).flatMap(({ rowSpan = 1 }) => Array.from({ length: rowSpan }, (_, i) => r + i))));
   let continued: XmlNode[] | undefined;
   for (const [at, row] of table.rows.entries()) {
     continued = continuedAsRead(row.props, pending.filter((m) => m && m.remaining > 0).length);
     let col = 0;
     const out: string[] = [];
     const gaps = gapsOf(row, pending);
+    const wider = new Map<number, string>();
     for (const given of row.cells) {
       // Continue cells for merges still spanning down from a row above.
       col = emitContinues(col, out);
       const wide = mode === "fixed" || given.preferredWidth ? undefined : room?.widths.get(`${at},${col}`);
       const cell: TableCell = !wide ? given : { ...given, preferredWidth: mode === "autofitWindow" ? { type: "pct", px: wide.share } : { type: "abs", px: wide.px } };
+      if (wide) wider.set(col, mode === "autofitWindow" ? `p${Math.round(wide.share * 5000)}` : `d${pxToTwips(wide.px)}`);
       const span = cell.colSpan ?? 1;
-      if (isTurned(cell) && cell.preferredWidth) {
-        const { type, px } = cell.preferredWidth;
-        saySize(ctx, type === "pct" ? `p${Math.round(px * 5000)}` : `d${pxToTwips(px)}`, wide ? "" : null);
-      }
       if (col < gaps.before || col >= colCount - gaps.after) {
         col += span;
         continue;
@@ -1057,8 +1051,7 @@ function tableXml(source: TableBlock, ctx: PartCtx): string {
     // Trailing columns still under a span.
     col = emitContinues(col, out);
     const own = row.props?.height;
-    if (vertical[at] !== undefined) saySize(ctx, `h${pxToTwips(vertical[at])}`, !room ? null : own ? `${pxToTwips(own.value)}` : "");
-    else if (own && turned.has(at)) saySize(ctx, `h${pxToTwips(own.value)}`, null);
+    if (room && place && vertical[at] !== undefined) ctx.tables!.rooms.push(sayRoom(rowPlace(place, at, table.rows.length, row.cells), { height: pxToTwips(vertical[at]), own: own && pxToTwips(own.value), widths: wider }));
     rowsXml.push(el("w:tr", undefined, carriedXml(row.props?.carried, "exceptions").join("") + rowPrXml(vertical[at] === undefined ? row.props : { ...row.props, height: { value: vertical[at], rule: "atLeast" } }, gaps) + out.join("")));
   }
 

@@ -681,6 +681,8 @@ export interface IRTableRow {
 }
 
 export interface IRTable {
+  /** See tablePlace. */
+  place?: string;
   /** What the model doesn't know (see carry.ts). */
   carried?: Carried;
   kind: "table";
