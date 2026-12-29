@@ -1323,6 +1323,15 @@ try {
     await both("Above.\nCell 21,Cell 22|Cell 31,Cell 32\nBelow.");
     await until("the word in the notice", async () => (await offered()).includes("漢字"));
 
+    // Begun in the row, which goes meanwhile.
+    await compose("KANJ");
+    await until("it to be seen", async () => (await cells(c)).includes("KANJ"));
+    await button.click();
+    await until("the row gone at Ada's", async () => !(await cells(a)).includes("Cell 21"));
+    await c.waitForTimeout(2_000);
+    await ime.send("Input.insertText", { text: "KANJI" });
+    await both("Above.\nCell 31,Cell 32\nBelow.");
+    await until("that word in a notice", async () => (await offered()).includes("KANJI"));
     await c.waitForTimeout(1_600); // Cy has seen it
     await compose("OK");
     await ime.send("Input.insertText", { text: "OK" });

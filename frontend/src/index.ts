@@ -3268,7 +3268,7 @@ export function createEditor(
       });
     }
     transient = null;
-    if (data === "") return;
+    if (data === "" || heldTyping?.takes(data)) return;
     const before = doc;
     dispatch(insertText(data));
     if (shown && doc === before) keepUnplaced(data); // nobody may write here any more
