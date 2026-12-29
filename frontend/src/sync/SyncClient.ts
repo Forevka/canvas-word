@@ -213,7 +213,8 @@ const LONG_UNSAVED = 12;
 const OLD_SERVER_TRIES = 90;
 /** Renew a token this long before it expires. */
 const RENEW_MARGIN_MS = 30_000;
-/** Unless the server refused one, a new token isn't asked for sooner after the last. */
+/** Unless the server refused one, a new token isn't asked for sooner after the last, if they don't
+ *  last less than that. */
 const RENEW_PAUSE_MS = 30_000;
 
 /** An HTTP request that failed, as the socket would say it. No answer, a token that has run
@@ -259,6 +260,8 @@ export class SyncClient {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private renewTimer: ReturnType<typeof setTimeout> | null = null;
   private renewedAt = -Infinity;
+  /** The longest that a token lasted from when it came, in ms, as far as that is known. */
+  private tokenLife = 0;
   private ackTimer: ReturnType<typeof setTimeout> | null = null;
   private readyTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly listeners = new AbortController();
@@ -591,11 +594,14 @@ export class SyncClient {
     if (this.renewTimer) clearTimeout(this.renewTimer);
     this.renewTimer = null;
     if (expiresAt === undefined || !this.opts.getToken) return;
-    const left = expiresIn ?? this.opts.tokenLeft?.() ?? expiresAt - Date.now();
+    const known = expiresIn ?? this.opts.tokenLeft?.();
+    const left = known ?? expiresAt - Date.now();
+    this.tokenLife = Math.max(this.tokenLife, known ?? 0);
     // Short-lived tokens are renewed two thirds through rather than immediately. The server has just
     // taken this one, so if it seems to have ended, it is the clock that is wrong.
     const due = left > 0 ? Math.max(left - RENEW_MARGIN_MS, (left * 2) / 3) : RENEW_PAUSE_MS;
-    const wait = Math.max(due, this.renewedAt + RENEW_PAUSE_MS - performance.now());
+    const pause = known === undefined ? RENEW_PAUSE_MS : Math.min(RENEW_PAUSE_MS, (this.tokenLife * 2) / 3);
+    const wait = Math.max(due, this.renewedAt + pause - performance.now());
     const ws = this.ws;
     this.renewTimer = setTimeout(() => {
       this.askToken(true).then(

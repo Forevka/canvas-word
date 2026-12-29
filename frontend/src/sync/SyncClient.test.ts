@@ -216,6 +216,16 @@ describe("renewing the token of 5 minutes on a computer whose clock is wrong", (
     times.slice(1).forEach((x, i) => expect(x - times[i]!).toBeGreaterThanOrEqual(29));
   });
 
+  it("renews one that lasts only some seconds before it runs out", async () => {
+    for (const [says, opts] of [[{ expiresIn: 9000 }, {}], [{}, { tokenLeft: () => 9000 }]] as const) {
+      const times = await asked(HOUR, () => says, opts);
+      times.forEach((x, i) => expect(x - (times[i - 1] ?? 0)).toBeLessThan(9));
+      expect(times.length).toBeGreaterThan(130);
+      expect(times.length).toBeLessThan(210);
+      client.destroy();
+    }
+  });
+
   it("isn't changed by a clock that is set while the document is open", async () => {
     const set = (s: number): void => void ((s === 100 && vi.setSystemTime(Date.now() + HOUR)) || (s === 400 && vi.setSystemTime(Date.now() - 2 * HOUR)));
     expect(await asked(0, () => ({ expiresIn: LIFE }), {}, set)).toHaveLength(4);
