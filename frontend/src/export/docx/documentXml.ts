@@ -29,7 +29,7 @@ import type {
   TableCondOverrides,
   TableRow,
 } from "@cw/shared";
-import type { TableStyle, BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec, ShapeTextBody } from "@cw/shared";
+import type { TableStyle, BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec, ShapePreset, ShapeTextBody } from "@cw/shared";
 import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, gridColumnCount, holdsEmptySdt, inRange, isAddinField, isBibliography, isForeignField, isFormField, isHiddenParagraph, isHostField, isPageBreakOnly, isPageStart, itemsOf, normSdtPath, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, PLAIN_LINK, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox, mathToPlainText, resolveTableStyle, withTableLines, verticalRowHeights } from "@cw/shared";
 import { EXTERNAL_LINK_COLOR, PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
@@ -1912,6 +1912,31 @@ function bodyPrAttrs(text: ShapeTextBody | undefined): Record<string, string | n
   return attrs;
 }
 
+/** The handles of each preset and their usual values, in the order of the standard's
+ *  presetShapeDefinitions.xml. */
+const HANDLES: Record<ShapePreset, [name: string, usual: number][]> = {
+  rect: [], ellipse: [], diamond: [], line: [],
+  roundRect: [["adj", 16667]],
+  triangle: [["adj", 50000]],
+  parallelogram: [["adj", 25000]],
+  trapezoid: [["adj", 25000]],
+  hexagon: [["adj", 25000], ["vf", 115470]],
+  pentagon: [["hf", 105146], ["vf", 110557]],
+  star5: [["adj", 19098], ["hf", 105146], ["vf", 110557]],
+  rightArrow: [["adj1", 50000], ["adj2", 50000]],
+  leftArrow: [["adj1", 50000], ["adj2", 50000]],
+  upArrow: [["adj1", 50000], ["adj2", 50000]],
+  downArrow: [["adj1", 50000], ["adj2", 50000]],
+};
+
+/** a:avLst: every handle of the preset in order, or none. Word can't open a file with any other
+ *  list, so what isn't a handle of the preset, or of a preset we don't know, stays out. */
+function handlesXml({ preset, adjust }: ShapeBlock["geometry"]): string {
+  const handles = Object.hasOwn(HANDLES, preset) ? HANDLES[preset] : [];
+  const said = ([name]: [string, number]): boolean => Number.isFinite(adjust?.[name]);
+  return el("a:avLst", undefined, handles.some(said) ? handles.map((h) => el("a:gd", { name: h[0], fmla: `val ${Math.round(said(h) ? adjust![h[0]]! : h[1])}` })).join("") : "");
+}
+
 /** One DrawingML preset shape as a `wps:wsp` with an explicit a:xfrm (a:off/a:ext in
  *  EMU): the shape geometry (a:prstGeom + a:avLst), fill (a:solidFill/a:noFill),
  *  outline (a:ln + a:prstDash) and an optional wps:txbx text body. Used for a
@@ -1946,21 +1971,13 @@ function wspXml(
     }
   }
 
-  // a:avLst — the parametric adjust guides (name → `val N` formula); empty when none.
-  const avLstXml = el(
-    "a:avLst",
-    undefined,
-    Object.entries(shape.geometry.adjust ?? {})
-      .map(([name, v]) => el("a:gd", { name, fmla: `val ${Math.round(v)}` }))
-      .join(""),
-  );
   // a:xfrm@rot — clockwise rotation in 60000ths of a degree (normalized to 0..360).
   const xfrmAttrs = shape.rotation ? { rot: Math.round(((((shape.rotation % 360) + 360) % 360)) * 60000) } : undefined;
   // Geometry: a freeform a:custGeom when a custom path is present (PR 7, issue #220),
   // else the preset a:prstGeom + its a:avLst adjust guides.
   const geomXml = shape.geometry.custom
     ? custGeomXml(shape.geometry.custom)
-    : el("a:prstGeom", { prst: shape.geometry.preset }, avLstXml);
+    : el("a:prstGeom", { prst: shape.geometry.preset }, handlesXml(shape.geometry));
   const spPr = el(
     "wps:spPr",
     undefined,

@@ -70,6 +70,52 @@ describe("drawing shapes — DrawingML wps:wsp round-trip", () => {
     expect(exportedDocXml(docOf(s))).toContain('<a:gd name="adj" fmla="val 18000"/>');
   });
 
+  // Word opens no file with a list that lacks a handle of the preset, has another one, or has them in another order.
+  describe("the handles of a preset", () => {
+    const listed = (xml: string): string[] => [...xml.matchAll(/<a:prstGeom prst="(\w+)">(?:<a:avLst\/>|<a:avLst>(.*?)<\/a:avLst>)/g)]
+      .map(([, preset, list = ""]) => [preset, ...[...list.matchAll(/name="(\w+)" fmla="val (-?\d+)"/g)].map(([, name, value]) => `${name}=${value}`)].join(" "));
+    const cases: [ShapeBlock["geometry"]["preset"], Record<string, number>, string][] = [
+      ["rightArrow", { adj1: 20000 }, "rightArrow adj1=20000 adj2=50000"],
+      ["leftArrow", { adj2: 80000 }, "leftArrow adj1=50000 adj2=80000"],
+      ["upArrow", { adj2: 80000, adj1: 20000 }, "upArrow adj1=20000 adj2=80000"],
+      ["downArrow", { adj1: 20000, adj2: 80000, adj3: 1 }, "downArrow adj1=20000 adj2=80000"],
+      ["rightArrow", { adj: 20000 }, "rightArrow"],
+      ["rightArrow", { adj1: NaN, adj2: 80000 }, "rightArrow adj1=50000 adj2=80000"],
+      ["roundRect", { adj: 20000, adj2: 20000 }, "roundRect adj=20000"],
+      ["roundRect", { adj1: 20000 }, "roundRect"],
+      ["triangle", { adj: 0 }, "triangle adj=0"],
+      ["parallelogram", { adj: 40000 }, "parallelogram adj=40000"],
+      ["trapezoid", { adj: 40000 }, "trapezoid adj=40000"],
+      ["hexagon", { adj: 40000 }, "hexagon adj=40000 vf=115470"],
+      ["hexagon", { vf: 100000 }, "hexagon adj=25000 vf=100000"],
+      ["pentagon", { vf: 100000 }, "pentagon hf=105146 vf=100000"],
+      ["star5", { adj: 30000 }, "star5 adj=30000 hf=105146 vf=110557"],
+      ["star5", { hf: 100000 }, "star5 adj=19098 hf=100000 vf=110557"],
+      ["rect", { adj: 20000 }, "rect"],
+      ["cloud" as "rect", { adj: 20000 }, "cloud"], // not one of ours, so nobody knows what is missing
+      ["constructor" as "rect", { adj: 20000 }, "constructor"],
+    ];
+
+    it("are written all and in order, or not at all", () => {
+      for (const [preset, adjust, expected] of cases) {
+        const one = shape({ geometry: { preset, adjust } });
+        expect(listed(exportedDocXml(docOf(one)))).toEqual([expected]);
+        expect(listed(exportedDocXml(docOf({ ...one, text: { blocks: [txtPara("In it")] } })))).toEqual([expected]);
+        const group = (inner: ShapeBlock): ShapeBlock => shape({ group: { childOffsetXPx: 0, childOffsetYPx: 0, childExtentXPx: 220, childExtentYPx: 90, children: [{ xPx: 0, yPx: 0, shape: inner }] } });
+        expect(listed(exportedDocXml(docOf(group(group(one)))))).toEqual([expected]);
+      }
+    });
+
+    it("are named when one is a formula, which gives way to the usual value", () => {
+      const read = (first: string): ReturnType<typeof runImport> => runImport(simpleDocx(`<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1905000" cy="1143000"/><wp:docPr id="1" name="Shape"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+        <wps:wsp><wps:cNvSpPr/><wps:spPr><a:prstGeom prst="rightArrow"><a:avLst><a:gd name="adj1" fmla="${first}"/><a:gd name="adj2" fmla="val 80000"/></a:avLst></a:prstGeom></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`));
+      const { doc, warnings } = read("*/ 50000 1 2");
+      expect(warnings.map((w) => w.code)).toEqual(["shape-handle"]);
+      expect(listed(exportedDocXml(doc))).toEqual(["rightArrow adj1=50000 adj2=80000"]);
+      expect(read("val 20000").warnings).toEqual([]);
+    });
+  });
+
   it("round-trips explicit no-fill and no-outline", () => {
     const s = shape({ fill: { none: true }, stroke: { none: true } });
     const out = firstShape(roundTrip(docOf(s)));
