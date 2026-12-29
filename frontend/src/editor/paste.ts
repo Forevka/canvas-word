@@ -56,7 +56,7 @@ import { formulaRun, readable, type Pasted, type PastedBlock, type PastedEquatio
 import { addSourceOps, citationDef } from "./citations";
 import { headingStyle, withSelectionDeleted } from "./commands";
 import type { Command, EditorState } from "./state";
-import { secondHalf, splitBreakOps } from "./sectionOps";
+import { canGo, secondHalf, splitBreakOps } from "./sectionOps";
 
 /** Text without formatting: every line a paragraph that looks like the one at the caret. */
 export function plainLines(text: string): PastedText[] {
@@ -519,7 +519,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
       if (i === lastIndex) end = { blockId: tail!, offset: 0 };
     });
     // The empty line that a table or picture was pasted into.
-    if (top && emptyHead && blocks[0]!.kind !== "text" && containerBlocks(doc, top)[0]?.id !== at.blockId) {
+    if (top && emptyHead && blocks[0]!.kind !== "text" && canGo(here, containerBlocks(doc, top)[0], blocks[0]!.kind)) {
       add({ type: "removeBlock", blockId: at.blockId });
     }
 

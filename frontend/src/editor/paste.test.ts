@@ -320,3 +320,22 @@ describe("comments that are pasted", () => {
     expect([thread!.anchor.start.offset, thread!.anchor.end.offset]).toEqual([4, 7]);
   });
 });
+
+describe("a picture that is pasted at the start of a paragraph", () => {
+  const picture: PastedBlock = { kind: "image", src: "blob:1", mediaId: "m", widthPx: 100, heightPx: 50 };
+
+  it("has no empty line above it, also at the very start", () => {
+    expect(outline(paste(start(""), [picture]).doc)).toEqual(["[image]", ""]);
+    expect(outline(paste(start("text", 0), [picture]).doc)).toEqual(["[image]", "text"]);
+    expect(outline(paste(start("text", 2), [picture]).doc)).toEqual(["te", "[image]", "xt"]);
+    expect(outline(paste(start(""), [{ kind: "table", rows: [[{ blocks: [t("a")] }]] }]).doc)).toEqual(["", "[table]", ""]);
+  });
+
+  it("stays behind a page break before the paragraph", () => {
+    const s = start("text", 0);
+    const broken = { ...s, doc: { ...s.doc, blocks: [para(paste(start("above"), [t("x")]), 0), { ...para(s, 0), style: { ...para(s, 0).style, pageBreakBefore: true } }] } };
+    const { doc } = paste(broken, [picture]);
+    expect(doc.blocks.findIndex((b) => b.kind === "paragraph" && b.style.pageBreakBefore)).toBe(1);
+    expect(doc.blocks[2]!.kind).toBe("image");
+  });
+});

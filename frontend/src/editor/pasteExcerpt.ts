@@ -9,7 +9,7 @@ import {
 } from "@cw/shared";
 import { addSourceOps } from "./citations";
 import { withSelectionDeleted } from "./commands";
-import { secondHalf, splitBreakOps } from "./sectionOps";
+import { canGo, secondHalf, splitBreakOps } from "./sectionOps";
 import type { Command } from "./state";
 
 export interface ExcerptOptions {
@@ -124,7 +124,7 @@ export function insertExcerpt(source: Excerpt, options: ExcerptOptions): Command
         }
       });
       // The empty line that a table or picture was pasted into.
-      if (top && emptyHead && blocks[0]!.kind !== "paragraph" && containerBlocks(doc, top)[0]?.id !== at.blockId) add({ type: "removeBlock", blockId: at.blockId });
+      if (top && emptyHead && blocks[0]!.kind !== "paragraph" && canGo(here, containerBlocks(doc, top)[0], blocks[0]!.kind)) add({ type: "removeBlock", blockId: at.blockId });
     }
 
     const place = ({ blockId, offset }: DocPosition): DocPosition => {
