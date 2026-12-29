@@ -45,6 +45,8 @@ const memoryOf = (lib: WrappedPdfiumModule): Uint8Array => (lib.pdfium as unknow
 
 let compiled: Promise<WebAssembly.Module> | undefined;
 let running: Promise<WrappedPdfiumModule> | undefined;
+/** It has asked for more memory than it may have. An image that it has none for it just leaves out. */
+let short = false;
 
 async function start(maxBytes: number): Promise<WrappedPdfiumModule> {
   compiled ??= readFile(createRequire(import.meta.url).resolve("@embedpdf/pdfium/pdfium.wasm")).then((b) => WebAssembly.compile(b));
@@ -52,7 +54,7 @@ async function start(maxBytes: number): Promise<WrappedPdfiumModule> {
   const lib = await init({
     instantiateWasm: (imports: WebAssembly.Imports, ready: (instance: WebAssembly.Instance) => WebAssembly.Exports) => {
       const grow = imports["env"]!["emscripten_resize_heap"] as (size: number) => number;
-      const env = { ...imports["env"], emscripten_resize_heap: (size: number) => (size >>> 0 > maxBytes ? 0 : grow(size)) };
+      const env = { ...imports["env"], emscripten_resize_heap: (size: number) => (size >>> 0 > maxBytes ? ((short = true), 0) : grow(size)) };
       return ready(new WebAssembly.Instance(code, { ...imports, env }));
     },
   } as unknown as Parameters<typeof init>[0]);
@@ -67,19 +69,26 @@ export async function picture({ doc, review, fonts, page, width }: PictureInput,
   const ratio = made.heightPx / made.widthPx;
   const w = Math.max(1, Math.round(ratio > MAX_RATIO ? (width * MAX_RATIO) / ratio : width));
   const h = Math.max(1, Math.round(ratio > MAX_RATIO ? width * MAX_RATIO : width * ratio));
-  const lib = await (running ??= start(maxWasm));
+  let failed: unknown;
+  let seen: Pick<Picture, "png" | "empty"> | undefined;
+  short = false;
   try {
-    const seen = drawn(lib, made.bytes, w, h);
+    const lib = await (running ??= start(maxWasm));
+    seen = drawn(lib, made.bytes, w, h);
     if (memoryOf(lib).length > KEEP_WASM) running = undefined;
-    return { ...seen, width: w, height: h, ...(made.pages === undefined ? {} : { pages: made.pages }) };
   } catch (e) {
-    running = undefined; // it stopped halfway
-    // It stops when it doesn't get the memory it asks for.
-    throw Object.assign(new Error("this page needs too much memory to draw", { cause: e }), { statusCode: 422 });
+    failed = e;
   }
+  if (seen && !short) return { ...seen, width: w, height: h, ...(made.pages === undefined ? {} : { pages: made.pages }) };
+  running = compiled = undefined; // it didn't start, or stopped halfway
+  if (short) throw Object.assign(new Error("this page needs too much memory to draw"), { statusCode: 422 });
+  // One of ours, for the log: PDFium knows nothing of the text, only of the PDF.
+  throw new Error(`PDFium: ${failed instanceof Error ? failed.message : String(failed)}`, { cause: failed });
 }
 
-const RGBA = 0x10; // FPDF_REVERSE_BYTE_ORDER: red first
+/** FPDF_REVERSE_BYTE_ORDER: red first. FPDF_RENDER_LIMITEDIMAGECACHE: it otherwise holds all the
+ *  images of a page unpacked at once, 36 MB for each photograph. */
+const FLAGS = 0x10 | 0x200;
 const FORMAT_BGRX = 3;
 
 /** The first page of `pdf` on white. */
@@ -91,9 +100,9 @@ function drawn(lib: WrappedPdfiumModule, pdf: Uint8Array, width: number, height:
   const doc = lib.FPDF_LoadMemDocument(file, pdf.length, "");
   const page = lib.FPDF_LoadPage(doc, 0);
   const bitmap = lib.FPDFBitmap_CreateEx(width, height, FORMAT_BGRX, 0, 0);
-  if (!doc || !page || !bitmap) throw new Error("PDFium can't open the page");
+  if (!doc || !page || !bitmap) throw new Error("it can't open the page");
   lib.FPDFBitmap_FillRect(bitmap, 0, 0, width, height, 0xffffffff);
-  lib.FPDF_RenderPageBitmap(bitmap, page, 0, 0, width, height, 0, RGBA);
+  lib.FPDF_RenderPageBitmap(bitmap, page, 0, 0, width, height, 0, FLAGS);
   const at = lib.FPDFBitmap_GetBuffer(bitmap);
   const pixels = memoryOf(lib).subarray(at, at + width * height * 4);
   const png = pngOf(pixels, width, height);

@@ -165,6 +165,57 @@ describe("a picture of a page", () => {
     expect((await picture({ doc: structuredClone(doc), review: NO_REVIEW, fonts: undefined, page: 1, width: 100 }, async () => ({ big: huge })))!.png).toEqual(box!.png);
   });
 
+  it("shows every photograph of a page that is full of them, or none of the page", async () => {
+    vi.resetModules();
+    const fresh = await import("./picture");
+    const cell = (i: number) => ({ id: `c${i}`, blocks: [{ kind: "image", id: `i${i}`, revision: 0, src: `s${i}`, widthPx: 140, heightPx: 105, align: "left" }] });
+    const rows = Array.from({ length: 6 }, (_, r) => ({ cells: [0, 1, 2, 3].map((c) => cell(r * 4 + c)) }));
+    const input = () => ({ doc: { section: SECTION, blocks: [{ kind: "table", id: "t", revision: 0, defaultBorders: {}, colFractions: [0.25, 0.25, 0.25, 0.25], rows } as Block] }, review: NO_REVIEW, fonts: undefined, page: 1, width: 480 });
+    const image = photo(2400, 2400);
+    // Each with another byte behind it, since the same image is only once in the PDF.
+    const imagesOf = async (ids: string[]) => Object.fromEntries(ids.map((id, i) => [id, Uint8Array.from([...image, i])]));
+    // Unpacked they take 400 MB.
+    const drawn = (await fresh.picture(input(), imagesOf, 200 * 1024 * 1024))!;
+    const all = pixelsOf(drawn.png);
+    // In the middle of each: cells of 92 by 65 pixels, from the corner of the text on.
+    const blueAt = (x: number, y: number): number => all.rgb[(Math.round(y) * all.width + Math.round(x)) * 3 + 2]!;
+    const seen = rows.flatMap((row, r) => row.cells.map((_, c) => Math.abs(blueAt(56 + 92 * (c + 0.45), 56 + 65 * (r + 0.45)) - 128) < 20));
+    expect(seen.filter(Boolean)).toHaveLength(24);
+    // Not even one fits.
+    vi.resetModules();
+    await expect((await import("./picture")).picture(input(), imagesOf, 18 * 1024 * 1024)).rejects.toMatchObject({ statusCode: 422, message: expect.stringContaining("too much memory") });
+  });
+
+  it("says what is wrong when PDFium fails for another reason, and starts it again for the next page", async () => {
+    vi.resetModules();
+    let starts = 0;
+    vi.doMock("@embedpdf/pdfium", async (original) => {
+      const real = await original<typeof import("@embedpdf/pdfium")>();
+      return {
+        ...real,
+        init: async (options: Parameters<typeof init>[0]) => {
+          starts++;
+          if (starts === 1) throw new Error("no such file");
+          const lib = await real.init(options);
+          return starts > 2 ? lib : { ...lib, FPDF_RenderPageBitmap: () => { throw new WebAssembly.RuntimeError("unreachable"); } };
+        },
+      };
+    });
+    try {
+      const fresh = await import("./picture");
+      const draw = () => fresh.picture({ doc: { section: SECTION, blocks: [para("a", "x")] }, review: NO_REVIEW, fonts: undefined, page: 1, width: 100 }, none);
+      for (const message of ["PDFium: no such file", "PDFium: unreachable"]) {
+        const e = await draw().then(() => undefined, (e: Error & { statusCode?: number }) => e);
+        expect([e?.message, e?.statusCode]).toEqual([message, undefined]);
+      }
+      expect((await draw())!.empty).toBe(false);
+      expect((await draw())!.empty).toBe(false);
+      expect(starts).toBe(3);
+    } finally {
+      vi.doUnmock("@embedpdf/pdfium");
+    }
+  });
+
   it("gives up on a page that takes more memory than it may, and draws the next one", async () => {
     vi.resetModules();
     const fresh = await import("./picture"); // with a PDFium of its own
