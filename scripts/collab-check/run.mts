@@ -1428,6 +1428,18 @@ try {
     const later = await open("cy", docId);
     await until("the same for who opens it now", async () => (await threads(later)) === "open: Is this so?, No");
     await later.context().close();
+    // Their next undo is of what they have done again, below the other answer.
+    await cy.keyboard.press("Control+y");
+    await both("open: Is this so?, No, Yes");
+    await cy.keyboard.press("Control+z");
+    await both("open: Is this so?, No");
+    // And one that somebody has resolved meanwhile was resolved before it.
+    await ada.evaluate((t) => (window as any).editor.resolveThread(t), thread);
+    await both("resolved: Is this so?, No");
+    await cy.keyboard.press("Control+y");
+    await both("open: Is this so?, No, Yes");
+    await cy.keyboard.press("Control+z");
+    await both("resolved: Is this so?, No");
   });
 
   assert.deepEqual(errors, []);

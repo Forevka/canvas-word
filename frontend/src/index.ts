@@ -2676,11 +2676,18 @@ export function createEditor(
   /** Suggestions that somebody else has accepted or rejected. */
   const decided = new Set<string>();
   /** Review ops of an undo or redo. One of the suggestions that the edit cut comes back only
-   *  as long as nobody decided on it; what the action itself made or settled always does. */
-  const replayReview = (ops: ReviewOp[] = [], opposite: ReviewOp[] = []): void => {
+   *  as long as nobody decided on it; what the action itself made or settled always does.
+   *  Gives what undoes them. */
+  const replayReview = (ops: ReviewOp[] = [], opposite: ReviewOp[] = []): ReviewOp[] => {
     const own = new Set(opposite.flatMap((op) => (op.type === "removeSuggestion" ? [op.id] : [])));
-    for (const op of ops) if (op.type !== "addSuggestion" || own.has(op.s.id) || !decided.has(op.s.id)) applyLocalReviewOp(op);
+    const inverses: ReviewOp[] = [];
+    for (const op of ops) {
+      if (op.type === "addSuggestion" && !own.has(op.s.id) && decided.has(op.s.id)) continue;
+      inverses.unshift(...undoingReview(review, op));
+      applyLocalReviewOp(op);
+    }
     if (ops.length > 0) notifyReviewChanged();
+    return inverses;
   };
 
   const undo = (): void => {
@@ -2733,7 +2740,8 @@ export function createEditor(
     const { applied, inverses } = runOps(keepingCited(before, entry.ops, entry.citing), true);
     entry.inverseOps = inverses;
     recorder.record([...definitionOps(before, [applied, entry.reviewOps]), ...applied], "redo", entry.selectionAfter, Date.now());
-    replayReview(entry.reviewOps, entry.reviewInverses);
+    const undoing = replayReview(entry.reviewOps, entry.reviewInverses);
+    if (entry.ops.length === 0) entry.reviewInverses = undoing; // others can have answered or resolved it meanwhile
     putBlank(); // it can be where the caret goes
     afterMutation(fitSelection(entry.selectionAfter) ?? endOfStory());
     followCaret();
