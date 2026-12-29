@@ -1242,6 +1242,52 @@ try {
     slowness = 0;
   });
 
+  await step("what is typed in a table row that somebody deletes stays out of the next one, and none of it is lost", async () => {
+    const a = await open("ada");
+    await a.evaluate(async () => {
+      const { editor } = window as any;
+      const doc = (await editor.whenReady()).getDocument();
+      const p = doc.blocks.find((b: any) => b.kind === "paragraph" && b.runs.length === 1);
+      const para = (id: string, t: string) => ({ ...p, id, style: { ...p.style, list: undefined, namedStyle: undefined }, runs: [{ text: t, style: { ...p.runs[0].style, fontSizePx: 16 } }] });
+      const rows = [1, 2, 3].map((n) => ({ id: `r${n}`, cells: [1, 2].map((m) => ({ id: `c${n}${m}`, blocks: [para(`p${n}${m}`, `Cell ${n}${m}`)] })) }));
+      const table = { kind: "table", id: "t", revision: 0, columnWidthsPx: [200, 200], rows };
+      await editor.setDocument({ section: { ...doc.section, header: undefined, footer: undefined }, stylesheet: doc.stylesheet, blocks: [para("above", "Above."), table, para("below", "Below.")] });
+      await editor.share();
+    });
+    const id = (await a.evaluate(() => (window as any).editor.getDocId())) as string;
+    const c = await open("cy", id);
+    const cells = (p: Page): Promise<string> => p.evaluate(async () =>
+      (await (window as any).editor.whenReady()).getDocument().blocks.map((b: any) => (b.kind === "table" ? b.rows : [{ cells: [{ blocks: [b] }] }])
+        .map((r: any) => r.cells.map((x: any) => x.blocks.map((y: any) => y.runs.map((z: any) => z.text).join("")).join("/")).join(",")).join("|")).join("\n"));
+    for (const p of [a, c]) {
+      await clickText(p);
+      for (const key of ["Control+Home", "ArrowDown", "End"]) await p.keyboard.press(key);
+    }
+    await a.locator("#editor [data-ribbon-tab=table]").click();
+    const button = a.locator("#editor .rib-panel.active").getByTitle("Delete row", { exact: true });
+    await button.waitFor();
+    slowness = 250; // so that some of it isn't saved yet
+    const typed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    const typing = c.keyboard.type(typed, { delay: 60 });
+    await until("the first letters at the other end", async () => (await cells(a)).includes("Cell 11abc"));
+    await button.click();
+    await typing;
+    const rest = "Above.\nCell 21,Cell 22|Cell 31,Cell 32\nBelow.";
+    await until("the row gone for both, and nothing else changed", async () => (await cells(a)) === rest && (await cells(c)) === rest);
+    const changes = await store.getChanges(id, 0);
+    const deleted = changes.findIndex((x) => x.siteId !== changes.find((y) => y.ops.some((op) => op.type === "insertText"))!.siteId);
+    const saved = changes.slice(0, deleted).flatMap((x) => x.ops).map((op) => (op.type === "insertText" ? op.text : "")).join("");
+    const offered = (): Promise<string> => c.evaluate(() => [...document.querySelectorAll("[role=status]")].filter((x) => /where you were typing/.test(x.textContent!)).map((x) => /:([A-Za-z0-9]+?)(Copy|Dismiss|Discard)/.exec(x.textContent!)?.[1] ?? x.textContent).join(" + "));
+    await until("the rest in the notice", async () => (saved + (await offered())).replaceAll(" + ", "") === typed).catch(async (e: Error) => {
+      throw new Error(`${e.message}; saved ${saved}, offered ${await offered()}`);
+    });
+    assert(saved.length > 2 && saved.length < typed.length - 10, saved);
+    await c.keyboard.type("Q");
+    await until("typing to go on in the text", async () => (await cells(a)).includes("Q") && (await cells(a)) === (await cells(c)));
+    slowness = 0;
+    for (const p of [a, c]) await p.context().close();
+  });
+
   assert.deepEqual(errors, []);
   console.log("Collaboration: OK");
 } catch (e) {
