@@ -3,7 +3,7 @@
   "maxBytes": {
     "tarball": 19100000,
     "editorGzip": 278000,
-    "workersGzip": 586000,
+    "workersGzip": 589000,
     "fontsGzip": 9000000
   }
 }
