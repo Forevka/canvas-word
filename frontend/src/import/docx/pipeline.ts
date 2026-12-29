@@ -9,7 +9,7 @@ import { watermarkSize } from "../../layout/watermark";
 import type { Carried } from "@cw/shared";
 import { carrySettings, PartReader, readParts, VERTICAL_ROOM_VAR, WORD_GOAL_VAR } from "./carry";
 import { findMainDocumentPart } from "./contentTypes";
-import { parseDocumentXml, parseEndnotesXml, parseFootnotesXml, parseHeaderFooterXml } from "./documentParser";
+import { parseDocumentXml, parseEndnotesXml, parseFootnotesXml, parseHeaderFooterXml, setDrawingTheme } from "./documentParser";
 import { buildStylesheet, buildTableStyles, createMapper, mapSdts, setAutoSpacing, setMarkBeforeBreak, setRunSetsLine, setVerticalRoom, type LinkResolver, type Mapper } from "./mapToModel";
 import { createMediaStore, type MediaStore } from "./media";
 import { parseNumberingXml, EMPTY_NUMBERING } from "./numbering";
@@ -75,6 +75,7 @@ export function runImport(
 
   progress("parse", 0);
   const sources = readSources(archive, rels);
+  setDrawingTheme(theme);
   const ir = parseDocumentXml(documentXml, mainPart, warnings, Object.keys(sources.sources).length > 0);
   // Notes and bands have citations too, and one registry is for all.
   const fields = ir.fields ?? {};

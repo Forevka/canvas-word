@@ -1040,8 +1040,8 @@ function resolveTabStop(curX: number, stops: TabStop[], contentWidth: number, in
   return { posPx: Math.min(pos, Math.max(curX + 1, contentWidth)), align: "left", leader: "none" };
 }
 
-/** Width of a piece's text up to (and including) its decimal separator — for
- *  decimal-aligned tab stops. Measured with the piece's leading run font. */
+/** Width of a piece's text up to its decimal separator, whose left edge Word puts at a decimal
+ *  tab stop. Measured with the piece's leading run font. */
 function decimalPrefixWidth(runs: Run[]): number {
   const text = runs.map((r) => r.text).join("");
   const font = charStyleToFont(runs[0]?.style ?? DEFAULT_DECIMAL_STYLE);
@@ -1049,7 +1049,7 @@ function decimalPrefixWidth(runs: Run[]): number {
   // period, so a thousands comma in "$1,234.50" doesn't hijack the alignment.
   let m = text.indexOf(".");
   if (m < 0) m = text.indexOf(",");
-  return measureTextWidth(m < 0 ? text : text.slice(0, m + 1), font) * widthScale(runs[0]?.style ?? DEFAULT_DECIMAL_STYLE);
+  return measureTextWidth(m < 0 ? text : text.slice(0, m), font) * widthScale(runs[0]?.style ?? DEFAULT_DECIMAL_STYLE);
 }
 const DEFAULT_DECIMAL_STYLE = { fontFamily: "Georgia, serif", fontSizePx: 16 } as CharStyle;
 

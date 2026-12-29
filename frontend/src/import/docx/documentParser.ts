@@ -29,6 +29,7 @@ import type {
 import { decodeBorders, decodeCellMargin, decodeShdFill } from "./borders";
 import { bandRefs, decodeLineNumbering, decodeParaProps, decodeRunProps, pageNumberFormat, pageNumberStart } from "./props";
 import { decodeTableIndent } from "./styles";
+import { drawingColor, EMPTY_THEME, type Theme } from "./theme";
 import { DRAWING_NS, keepAnchor, parseAnchorProps } from "./anchor";
 import { formField, formKind } from "./formFields";
 import { attr, children, el, els, findDeep, isOff, numAttr, onOff, parseXml, rootEl, textOf, val, type XmlNode } from "./xml";
@@ -1472,6 +1473,12 @@ function textBodyProps(emu: (number | undefined)[], anchor: ShapeTextBody["ancho
   return { ...(Object.keys(insetsPx).length > 0 ? { insetsPx } : {}), ...(anchor ? { anchor } : {}) };
 }
 
+/** The theme that the colors of shapes refer to. Set for each document. */
+let drawingTheme = EMPTY_THEME;
+export const setDrawingTheme = (theme: Theme): void => {
+  drawingTheme = theme;
+};
+
 function parseWspCore(wsp: XmlNode, ctx: ParseCtx): WspCore | undefined {
   const spPr = el(wsp, "wps:spPr");
   const prstGeom = spPr && el(spPr, "a:prstGeom");
@@ -1501,32 +1508,36 @@ function parseWspCore(wsp: XmlNode, ctx: ParseCtx): WspCore | undefined {
   // a:xfrm@rot — clockwise rotation in 60000ths of a degree → degrees.
   const rot = numAttr(spPr && el(spPr, "a:xfrm"), "rot");
   if (rot !== undefined && rot !== 0) core.rotationDeg = rot / 60000;
-  const srgbVal = (parent: XmlNode | undefined): string | undefined => {
-    const solid = parent && el(parent, "a:solidFill");
-    const clr = solid && el(solid, "a:srgbClr");
-    return clr ? attr(clr, "val") : undefined;
-  };
+  const solid = (parent: XmlNode): string | undefined => drawingColor(el(parent, "a:solidFill"), drawingTheme);
+  // What the shape doesn't say itself, its style does: a line or fill of the theme, by number, and its color.
+  const style = el(wsp, "wps:style");
+  const [lnRef, fillRef] = [style && el(style, "a:lnRef"), style && el(style, "a:fillRef")];
+  const refersToNone = (ref: XmlNode): boolean => attr(ref, "idx") === "0";
   if (spPr) {
     // Fill: spPr's DIRECT solidFill/noFill (never descend into a:ln's fill).
-    const fillVal = srgbVal(spPr);
-    if (fillVal) core.fill = { color: `#${fillVal}` };
+    const fillVal = solid(spPr);
+    if (fillVal) core.fill = { color: fillVal };
     else if (el(spPr, "a:noFill")) core.fill = { none: true };
+    else if (fillRef && !children(spPr).some((c) => /^a:\w+Fill$/.test(c.tagName))) {
+      const color = drawingColor(fillRef, drawingTheme);
+      if (refersToNone(fillRef)) core.fill = { none: true };
+      else if (color) core.fill = { color };
+    }
     // Outline: a:ln → noFill (no outline) or solidFill (color) with @w (EMU) width
     // and an optional a:prstDash@val dash preset.
     const ln = el(spPr, "a:ln");
-    if (ln) {
-      if (el(ln, "a:noFill")) {
+    if (ln || lnRef) {
+      const own = ln && solid(ln);
+      const color = own ?? (lnRef && drawingColor(lnRef, drawingTheme));
+      if ((ln && el(ln, "a:noFill")) || (!own && lnRef && refersToNone(lnRef))) {
         core.stroke = { none: true };
-      } else {
-        const lnVal = srgbVal(ln);
-        if (lnVal) {
-          const w = numAttr(ln, "w");
-          const stroke: { color: string; widthPt: number; dash?: string } = { color: `#${lnVal}`, widthPt: w !== undefined ? w / 12700 : 1 };
-          const prstDash = el(ln, "a:prstDash");
-          const dash = prstDash && attr(prstDash, "val");
-          if (dash) stroke.dash = dash;
-          core.stroke = stroke;
-        }
+      } else if (color) {
+        const w = numAttr(ln, "w") ?? (lnRef && drawingTheme.lineWidths?.[(numAttr(lnRef, "idx") ?? 0) - 1]);
+        const stroke: { color: string; widthPt: number; dash?: string } = { color, widthPt: w !== undefined ? w / 12700 : 1 };
+        const prstDash = ln && el(ln, "a:prstDash");
+        const dash = prstDash && attr(prstDash, "val");
+        if (dash) stroke.dash = dash;
+        core.stroke = stroke;
       }
     }
   }

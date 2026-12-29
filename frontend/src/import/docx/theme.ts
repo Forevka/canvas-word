@@ -2,7 +2,7 @@
 // reference these indirectly (w:asciiTheme="minorHAnsi", w:themeColor="accent1");
 // the StyleResolver translates the references using this data.
 
-import { attr, children, el, parseXml, rootEl, type XmlNode } from "./xml";
+import { attr, children, el, els, numAttr, parseXml, rootEl, type XmlNode } from "./xml";
 
 export interface Theme {
   /** a:majorFont a:latin typeface — headings ("majorHAnsi" etc.). */
@@ -21,6 +21,8 @@ export interface Theme {
   minorComplexScript?: string;
   /** Scheme color slot → hex (no '#'), e.g. "accent1" → "4472C4". */
   colors: Map<string, string>;
+  /** How wide the lines are that a shape can refer to (a:lnRef), in EMU. */
+  lineWidths?: number[];
 }
 
 export const EMPTY_THEME: Theme = { colors: new Map() };
@@ -74,6 +76,57 @@ export function applyTintShade(hex: string, tint?: string, shade?: string): stri
   return toHexByte(r) + toHexByte(g) + toHexByte(b);
 }
 
+/** The names of DrawingML that are common in a:prstClr. */
+const PRESET_COLORS: Record<string, string> = {
+  black: "000000", white: "FFFFFF", red: "FF0000", green: "008000", blue: "0000FF", yellow: "FFFF00", cyan: "00FFFF", aqua: "00FFFF", magenta: "FF00FF", fuchsia: "FF00FF", lime: "00FF00",
+  gray: "808080", grey: "808080", dkGray: "A9A9A9", dkGrey: "A9A9A9", darkGray: "A9A9A9", darkGrey: "A9A9A9", ltGray: "D3D3D3", ltGrey: "D3D3D3", lightGray: "D3D3D3", lightGrey: "D3D3D3", dimGray: "696969",
+  silver: "C0C0C0", navy: "000080", maroon: "800000", olive: "808000", purple: "800080", teal: "008080", orange: "FFA500", gold: "FFD700", brown: "A52A2A", pink: "FFC0CB",
+  dkRed: "8B0000", darkRed: "8B0000", dkGreen: "006400", darkGreen: "006400", dkBlue: "00008B", darkBlue: "00008B", ltBlue: "ADD8E6", lightBlue: "ADD8E6", ltGreen: "90EE90", lightGreen: "90EE90",
+};
+/** What a color of a shape is mapped to where the document says nothing else (w:clrSchemeMapping). */
+const MAPPED: Record<string, string> = { tx1: "dk1", bg1: "lt1", tx2: "dk2", bg2: "lt2" };
+
+/** A DrawingML color (the child of `parent`: a:srgbClr, a:schemeClr, …) as "#rrggbb", with what makes
+ *  it lighter or darker. Undefined for one that isn't known here. */
+export function drawingColor(parent: XmlNode | undefined, theme: Theme): string | undefined {
+  const node = parent && children(parent).find((c) => /^a:(?:srgb|scheme|prst|sys)Clr$/.test(c.tagName));
+  if (!node) return undefined;
+  const said = attr(node, "val") ?? "";
+  const own = (from: Record<string, string>): string | undefined => (Object.hasOwn(from, said) ? from[said] : undefined);
+  const base = node.tagName === "a:srgbClr" ? said : node.tagName === "a:schemeClr" ? theme.colors.get(own(MAPPED) ?? said) : node.tagName === "a:prstClr" ? own(PRESET_COLORS) : attr(node, "lastClr");
+  let rgb = parseHex(base ?? "");
+  if (!rgb) return undefined;
+  for (const change of children(node)) {
+    const by = (numAttr(change, "val") ?? 100_000) / 100_000;
+    if (change.tagName === "a:lumMod") rgb = withLightness(rgb, (l) => l * by);
+    else if (change.tagName === "a:lumOff") rgb = withLightness(rgb, (l) => l + by);
+    else if (change.tagName === "a:shade") rgb = inLight(rgb, (c) => c * by);
+    else if (change.tagName === "a:tint") rgb = inLight(rgb, (c) => c * by + 1 - by);
+  }
+  return `#${rgb.map((c) => toHexByte(Math.round(c))).join("")}`;
+}
+
+type Rgb = [number, number, number];
+
+/** The same hue, as light as `change` says. */
+function withLightness([r, g, b]: Rgb, change: (lightness: number) => number): Rgb {
+  const [max, min] = [Math.max(r, g, b) / 255, Math.min(r, g, b) / 255];
+  const was = (max + min) / 2;
+  const now = Math.max(0, Math.min(1, change(was)));
+  // How far the channels are from the middle goes with how far that is from black and white.
+  const room = (l: number): number => 1 - Math.abs(2 * l - 1);
+  const by = room(was) > 0 ? room(now) / room(was) : 0;
+  return [r, g, b].map((c) => (now + (c / 255 - was) * by) * 255) as Rgb;
+}
+
+/** Shades and tints are of the light itself, not of the numbers that stand for it. */
+const inLight = (rgb: Rgb, change: (light: number) => number): Rgb =>
+  rgb.map((c) => {
+    const v = c / 255;
+    const light = Math.max(0, Math.min(1, change(v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)));
+    return (light <= 0.0031308 ? light * 12.92 : 1.055 * light ** (1 / 2.4) - 0.055) * 255;
+  }) as Rgb;
+
 function parseHex(hex: string): [number, number, number] | undefined {
   if (!/^[0-9a-fA-F]{6}$/.test(hex)) return undefined;
   return [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
@@ -119,6 +172,9 @@ export function parseThemeXml(xmlText: string): Theme {
     assign(major, "majorLatin", "majorEastAsia", "majorComplexScript");
     assign(minor, "minorLatin", "minorEastAsia", "minorComplexScript");
   }
+
+  const lines = el(elements, "a:fmtScheme") && el(el(elements, "a:fmtScheme")!, "a:lnStyleLst");
+  if (lines) theme.lineWidths = els(lines, "a:ln").map((ln) => numAttr(ln, "w") ?? 9525);
 
   const clrScheme = el(elements, "a:clrScheme");
   if (clrScheme) {
