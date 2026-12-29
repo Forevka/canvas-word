@@ -74,9 +74,9 @@ function unreviewed(bytes: Uint8Array, onProgress: Progress | undefined, { track
     return writePart(root);
   };
   const result = importPlain(bytes, onProgress, { ...rest, rewrite });
-  const said = [ACCEPTED, ...(comments ? [NO_COMMENTS] : [])].map(([code, message]) => ({ code, message }));
   const count = [...changes.values()].reduce((a, b) => a + b, 0);
-  return { ...result, warnings: [...result.warnings, ...said, ...(tracked && count > 0 ? [allAcceptedWarning(count, comments)] : [])], ...(tracked ? { review: noReview() } : {}) };
+  const said = tracked && count > 0 ? [allAcceptedWarning(count, comments)] : [ACCEPTED, ...(comments ? [NO_COMMENTS] : [])].map(([code, message]) => ({ code, message }));
+  return { ...result, warnings: [...result.warnings, ...said], ...(tracked ? { review: noReview() } : {}) };
 }
 
 /** Paragraphs without the breaks that were removed: what is in one goes on in the next. It stays one

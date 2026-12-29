@@ -91,8 +91,8 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
   suggestions that came with one say "from the file" next to the name. Where you show or use
   authors yourself, `isFileAuthor(comment.author)` tells them from people who signed in.
 - **A .docx was opened** with the toolbar or `openDocx`: `imported` has the warnings. One with the code
-  `changes-accepted` says that tracked changes in the file couldn't be kept. The file still has them, so ask before you
-  write the document back over it:
+  `changes-accepted` says that tracked changes in the file couldn't be kept. The file still has them, which the
+  message leaves to you to say, so ask before you write the document back over it:
 
   ```js
   editor.on("imported", ({ warnings }) => {

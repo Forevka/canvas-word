@@ -45,8 +45,11 @@ XML — testable headless, same philosophy as the command layer.
 ## Tracked changes that couldn't be kept
 
 With `tracked`, a warning `changes-accepted` says how many were accepted instead, and where: `count`, `places`
-(`[{ place: "text-box", count: 3 }]`) and a `message` for people. The file itself still has them until somebody saves
-over it. The editor shows the message until it is closed, and hosts get all warnings with the event `imported`.
+(`[{ place: "text-box", count: 3 }]`) and a `message` for people, which says only what happened. The file itself still
+has them until somebody saves over it: the editor adds that for a file that was chosen in its toolbar, and a host says
+what is true for it. The editor shows the message until it is closed, and the host of whoever opened the file gets all
+warnings with the event `imported`. When none could be read (`whole-file`), this warning stands for `tracked-changes`
+and `comments` too.
 
 ## Main-thread API
 
