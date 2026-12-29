@@ -680,6 +680,7 @@ const editorOpts = {
   autoformat: isAutoformatOn,
   isHostShortcut: (ev: KeyboardEvent) => hostShortcuts.bindings.some((b) => chordMatches(b.chord, ev, isMac)),
   ...(!readonly && (runtime.view?.toolbar ?? true) ? { onFocusToolbar: () => focusToolbar() } : {}),
+  onUnplaced: (text: string) => showNotice("The part of the document where you were typing is gone. What you typed after that isn't in the document:", "warning", 0, text),
   // Right-click "Size & Position…" on a selected shape routes here (B2).
   onEditShapeSizePosition: () => openShapeSizePosition(),
   ...(runtime.mode ? { mode: runtime.mode } : {}),

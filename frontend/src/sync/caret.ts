@@ -6,6 +6,7 @@ import {
 } from "@cw/shared";
 import { findTableById } from "../editor/commands";
 import type { CellSelection } from "../editor/state";
+import { takesParagraphs } from "./lostText";
 
 const same = (a: DocPosition, b: DocPosition): boolean => a.blockId === b.blockId && a.offset === b.offset;
 
@@ -42,6 +43,10 @@ export function selectionPast({ all: _, ...sel }: DocSelection, op: Op, mapPosit
   const [first, last] = [mapPosition(backwards ? focus : anchor), endPast(backwards ? anchor : focus, op, mapPosition)];
   return { ...sel, anchor: backwards ? last : first, focus: backwards ? first : last };
 }
+
+/** Whether somebody else's `op` takes away the paragraph of a caret, and doesn't join it to another. */
+export const takesPlace = (before: Document, op: Op, after: Document, { blockId }: DocPosition): boolean =>
+  takesParagraphs([op]) && blockById(before, blockId) !== undefined && blockById(after, blockId) === undefined;
 
 /** A position of `before` in `after`, which has replaced it as a whole: between the same words. If its
  *  paragraph isn't there, at the end of the nearest one above it that is, or before the one below. */

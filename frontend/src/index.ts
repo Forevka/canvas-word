@@ -64,6 +64,7 @@ import { nextReviewStop, reviewStops, wordAt, type ReviewKind, type ReviewStop }
 import { createObjectFrame } from "./input/objectController";
 import { bandRegionRect, createBandHoverController } from "./input/bandHoverController";
 import { clipOf, createImeProxy, type Clip } from "./input/imeProxy";
+import { createHeldTyping } from "./input/heldTyping";
 import { createKeymapHandler, inField, type StyleKey } from "./input/keymap";
 import { copyCells, copyObjects, copyRange, type DocFragment, type Flavors } from "./input/clipboard";
 import { copyIn, isLast, putOn, recall, recallCopy, remember, type Copied } from "./input/ownClipboard";
@@ -214,7 +215,7 @@ import { mathToPlainText } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import { type CellSelection, type Command, type EditMode, type EditorState, type Transaction } from "./editor/state";
 import { UndoManager, type UndoEntry } from "./editor/undo";
-import { cellsIn, endPast, peersPast, selectionIn, selectionPast, type PeerSelection } from "./sync/caret";
+import { cellsIn, endPast, peersPast, selectionIn, selectionPast, takesPlace, type PeerSelection } from "./sync/caret";
 import { ChangeRecorder, type ChangeSink } from "./sync/changeRecorder";
 import type { Change, ChangeOrigin } from "@cw/shared";
 import {
@@ -712,6 +713,8 @@ export interface EditorOptions {
   isHostShortcut?: (ev: KeyboardEvent) => boolean;
   /** Alt+F10: put the keyboard focus on the toolbar. */
   onFocusToolbar?: () => void;
+  /** What the user went on typing after somebody else had deleted the place. Without this it goes where the caret is then. */
+  onUnplaced?: (text: string) => void;
   /** Fires when the mode changes (picker / setMode). */
   onModeChanged?: (mode: EditMode) => void;
   /** Whether the editor may do this by itself while somebody types; asked every time. */
@@ -1397,7 +1400,9 @@ export function createEditor(
     paint.setRemoteCarets(list);
   };
 
+  const heldTyping = options.onUnplaced && createHeldTyping(options.onUnplaced);
   const setSelection = (next: DocSelection | null): void => {
+    heldTyping?.end();
     // Word: entering a placeholder control selects its whole content, so the
     // first keystroke replaces the prompt text.
     if (next && isCollapsed(next)) {
@@ -2271,6 +2276,7 @@ export function createEditor(
 
   const onTab = (backward: boolean, character: boolean): boolean => {
     if (!selection) return false;
+    if (heldTyping?.takes(backward ? "" : "\t")) return true;
     if (!character && tabInTable(backward)) return true;
     if (mode === "view") return false;
     const { anchor, focus } = selection;
@@ -2726,6 +2732,7 @@ export function createEditor(
     const before = doc;
     let sel = selection && allSoFar(doc, selection);
     const backwards = sel !== null && comparePositions(tree, sel.anchor, sel.focus, scope()) > 0;
+    let placeGone = false;
     const typing = sel !== null && ownEnd !== null && isCollapsed(sel) && sel.focus.blockId === ownEnd.blockId && sel.focus.offset === ownEnd.offset;
     let inBody = activeStory && savedBodySelection; // where one goes back to from a header
     const bodyBackwards = inBody !== null && comparePositions(tree, inBody.anchor, inBody.focus) > 0;
@@ -2733,6 +2740,7 @@ export function createEditor(
     for (const op of via) {
       const res = tryApplyEdit(at, op);
       if (!res) continue;
+      if (sel && takesPlace(at, op, res.doc, sel.focus)) placeGone = true;
       at = res.doc;
       peersPast(remotePeers, res.mapPosition, by); // peers' carets travel with the remote edit too
       rebaseReviewLayer(res.mapPosition); // remote insert shifts everyone's pins
@@ -2765,6 +2773,7 @@ export function createEditor(
     const cells = restoredNow ? null : cellSelection && cellsIn(doc, before, cellSelection);
     if (cellSelection && !cells && sel) sel = { ...sel, anchor: sel.focus }; // only where the drag began
     const changed = doc !== before || via.length > 0;
+    if (placeGone && !(typedNow && sel?.focus === typedNow)) heldTyping?.placeGone();
     putBlank();
     if (via.length > 0) notifyReviewChanged();
     if (changed) afterMutation(fitSelection(sel) ?? (sel && endOfStory()), false, true, cells);
@@ -3169,6 +3178,7 @@ export function createEditor(
   };
 
   const onCompositionStart = (): void => {
+    if (heldTyping?.takes("")) return;
     // A range selection is consumed by the composition (undoable, like typing over it).
     if (cellSelection || (selection && !isCollapsed(selection))) dispatch(deleteToType());
     transient = selection ? { at: selection.focus, len: 0 } : null;
@@ -3200,7 +3210,8 @@ export function createEditor(
   };
 
   const onCompositionEnd = (data: string): void => {
-    if (!transient) return;
+    if (!transient) return void heldTyping?.takes(data);
+    heldTyping?.takes(""); // others' edits have waited for this, and can take the place now
     // Remove the transient preview, then commit the final text as ONE undoable insert.
     if (transient.len > 0) {
       commit({
@@ -3231,18 +3242,23 @@ export function createEditor(
   const proxy = createImeProxy(container, {
     readonly,
     hasToolbar: !!options.onFocusToolbar,
-    onInsertText: (text) => insertWithAutoCorrect(text),
+    onInsertText: (text) => {
+      if (!heldTyping?.takes(text)) insertWithAutoCorrect(text);
+    },
     onDeleteBackward: (by) => {
+      if (heldTyping?.takesBack()) return;
       if (sdtBlocksEdit()) return;
       dispatch(keepingFormField(deleteBackward(by), mode === "suggest"));
       followCaret(); // it may stay where it is, as after Delete
     },
     onDeleteForward: (by) => {
+      if (heldTyping?.takes("")) return;
       if (sdtBlocksEdit()) return;
       dispatch(keepingFormField(deleteForward(by), mode === "suggest"));
       followCaret();
     },
     onSplitParagraph: () => {
+      if (heldTyping?.takes("\n")) return;
       // Only INLINE controls block Enter (they can't span a paragraph break).
       // Block-level controls wrap whole paragraphs/tables and may hold several
       // paragraphs (Word's behaviour), so Enter splits and the new paragraph
@@ -3257,7 +3273,7 @@ export function createEditor(
       dispatch(splitParagraph());
       if (at) dispatch(autoformat("\n", at, isAutoformatOn));
     },
-    onPaste: (clip) => (lateCopy && !clip.own ? void lateCopy.then(() => pasteClip({ ...clip, own: recall(clip.text) })) : pasteClip(clip)),
+    onPaste: (clip) => (clip.text && heldTyping?.takes(clip.text)) || (lateCopy && !clip.own ? void lateCopy.then(() => pasteClip({ ...clip, own: recall(clip.text) })) : pasteClip(clip)),
     onCompositionStart,
     onCompositionUpdate,
     onCompositionEnd,
