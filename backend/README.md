@@ -128,6 +128,10 @@ curl -X POST -H "X-API-Key: cwk_…" --data-binary @report.docx \
   of what was stored, so it also tells what people wrote right after that. This holds for `changed: false` too. If you
   sent the file without `ifTag`, export again instead: what people wrote while it was read is in the document, but not
   in your file.
+- **Tracked changes that couldn't be kept** as suggestions were accepted. Then `warnings` has one with the code
+  `changes-accepted`, here and in the answer of `/upload`: `message` is a sentence for people, `count` says how many,
+  and `places` where, such as `[{"place":"text-box","count":3}]`. The file still has them until you save over it, so
+  ask before you do.
 - **What people write while the file is being read** is kept, also in a paragraph that the file doesn't have any more.
 - **Undo**: `before` is the id of a named version of what there was. Restore it with
   `POST /docs/:id/versions/<version - 1>/restore?named=<before>`.

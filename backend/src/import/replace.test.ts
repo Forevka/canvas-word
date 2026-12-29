@@ -131,6 +131,21 @@ describe.each(kinds)("a Word file in the place of a document, with %s", (_name, 
 
   const three = () => document([para("a", "The first paragraph stays as it is"), para("b", "The second one was changed in Word"), para("c", "And here is the end of it")]);
 
+  it.runIf(enabled)("says how many tracked changes couldn't be kept, and where", async () => {
+    const s = await setup(three());
+    const docx = await s.save();
+    const accepted = { code: "changes-accepted", message: "3 tracked changes", count: 3, places: [{ place: "text-box", count: 3 }] };
+    const read = await files.import(docx, true);
+    const spy = vi.spyOn(files, "import").mockResolvedValue({ ...read, warnings: [accepted] });
+    try {
+      expect((await s.replace(docx)).body.warnings).toEqual([accepted]);
+      const res = await s.app.inject({ method: "POST", url: "/upload", headers: { authorization: `Bearer ${s.key}`, "content-type": DOCX }, payload: Buffer.from(docx) });
+      expect(res.json().warnings).toEqual([accepted]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it.runIf(enabled)("keeps the ids of what is the same or a later form of it, and says who did it", async () => {
     const { replace, save, now, events, store, docId } = await setup(three());
     const docx = edit(edit(await save(), swap("was changed in Word", "was really changed in Word")), (xml) => {
