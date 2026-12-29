@@ -33,7 +33,7 @@ export interface ReviewedImportOpts extends RunImportOpts {
 }
 
 /** Without looking closer: does this part have anything for us? */
-const REVIEWED = /<w:(?:ins|del|moveFrom|moveTo|rPrChange|pPrChange|sectPrChange|tblPrChange|trPrChange|tcPrChange|tblGridChange|cellIns|cellDel|cellMerge|commentReference|commentRangeStart)\b/;
+const REVIEWED = /<w:(?:ins|del|moveFrom|moveTo|rPrChange|pPrChange|sectPrChange|tblPrChange|trPrChange|tcPrChange|tblGridChange|numberingChange|cellIns|cellDel|cellMerge|commentReference|commentRangeStart)\b/;
 
 /** Each tracked change in a part, to count them. */
 const CHANGES = /<w:(?:ins|del|moveFrom|moveTo|\w+Change|cellIns|cellDel|cellMerge)\b/g;
@@ -198,7 +198,7 @@ const isPicture = (n: XmlEl): boolean => DRAWINGS.includes(n.tagName) && !isEmbe
 const hasPicture = (n: XmlEl): boolean => elsOf(n).some((c) => isPicture(c) || (!isEmbedded(c) && hasPicture(c)));
 const ACCEPTED = ["tracked-changes", "Tracked changes were accepted."] as const;
 const NO_COMMENTS = ["comments", "Comments were left out."] as const;
-const OUTSIDE = ["review-outside-body", "Tracked changes in headers and footers of earlier sections, in tables within tables, and in text boxes in tables or groups were accepted."] as const;
+const OUTSIDE = ["review-outside-body", "Tracked changes in headers and footers of earlier sections, in tables within tables, in tables within text boxes, and in text boxes in tables or groups were accepted."] as const;
 
 /** What the importer makes a block of its own from, when a paragraph has nothing else. */
 const isObject = (n: XmlEl): boolean => {
@@ -206,8 +206,9 @@ const isObject = (n: XmlEl): boolean => {
   const inside = n.tagName === "w:r" ? elsOf(n).filter((c) => c.tagName !== "w:rPr") : [];
   return inside.length === 1 && isPicture(inside[0]!);
 };
-/** Word says in every piece of an equation that it came or went. One that did so as a whole gets
- *  that around it, like text. Of others only what they are now is left, and `partly` is called. */
+/** Word says in every piece of an equation that it came or went; a file can also have that around
+ *  some. One that did so as a whole gets that around it, like text. Of others only what they are now
+ *  is left, and `partly` is called. */
 function wholeEquations(n: XmlEl, partly: () => void): void {
   const [CAME, WENT] = [["w:ins", "w:moveTo"], ["w:del", "w:moveFrom"]];
   const isChange = (c: XmlChild): c is XmlEl => isEl(c) && (CAME!.includes(c.tagName) || WENT!.includes(c.tagName));
@@ -218,24 +219,25 @@ function wholeEquations(n: XmlEl, partly: () => void): void {
     }
     return undefined;
   };
-  const piecesOf = (e: XmlEl): XmlEl[] => elsOf(e).flatMap((c) => (c.tagName === "m:r" ? [c] : piecesOf(c)));
-  const settled = (e: XmlEl): void => {
-    e.children = e.children.filter((c) => !(isEl(c) && c.tagName === "m:r" && changeIn(c, WENT!)));
-    bare(e, settled);
+  type Piece = { r: XmlEl; around: XmlEl[] };
+  const piecesOf = (e: XmlEl, around: XmlEl[] = []): Piece[] =>
+    elsOf(e).flatMap((c) => (c.tagName === "m:r" ? [{ r: c, around }] : piecesOf(c, isChange(c) ? [...around, c] : around)));
+  const changeOf = ({ r, around }: Piece, tags: string[]): XmlEl | undefined => around.find((c) => tags.includes(c.tagName)) ?? changeIn(r, tags);
+  const went = (c: XmlEl): boolean => (c.tagName === "m:r" ? !!changeIn(c, WENT!) : WENT!.includes(c.tagName) && piecesOf(c).length > 0);
+  /** Without what says so, and without what is `gone`. */
+  const bare = (e: XmlEl, gone: (c: XmlEl) => boolean): void => {
+    const left = (nodes: XmlChild[]): XmlChild[] => nodes.flatMap((c) => (!isEl(c) ? [c] : gone(c) ? [] : isChange(c) ? left(c.children) : [c]));
+    e.children = left(e.children);
+    for (const c of elsOf(e)) bare(c, gone);
   };
-  const bare = (e: XmlEl, deeper: (c: XmlEl) => void): void => {
-    while (e.children.some(isChange)) e.children = e.children.flatMap((c) => (isChange(c) ? c.children : [c]));
-    elsOf(e).forEach(deeper);
-  };
-  const plain = (e: XmlEl): void => bare(e, plain);
   n.children = n.children.map((c) => {
     if (!isEl(c)) return c;
     if (c.tagName !== "m:oMath" && c.tagName !== "m:oMathPara") return wholeEquations(c, partly), c;
     const pieces = piecesOf(c);
-    const [came, went] = [CAME!, WENT!].map((tags) => pieces.map((r) => changeIn(r, tags)));
-    const whole = [came!, went!].map((all) => (all.length > 0 && all.every((x) => x) ? all[0] : undefined));
-    if ([came!, went!].some((all, i) => !whole[i] && all.some((x) => x))) (partly(), settled(c));
-    else plain(c);
+    const changes = [CAME!, WENT!].map((tags) => pieces.map((x) => changeOf(x, tags)));
+    const whole = changes.map((all) => (all.length > 0 && all.every((x) => x) ? all[0] : undefined));
+    if (changes.some((all, i) => !whole[i] && all.some((x) => x))) (partly(), bare(c, went));
+    else bare(c, () => false);
     return [whole[1], whole[0]].reduce<XmlEl>((inner, by) => (by ? { ...by, children: [inner] } : inner), c);
   });
 }
@@ -248,6 +250,7 @@ const isBreak = (n: XmlEl): boolean => n.tagName === "w:br" && ["page", "column"
 const hasBreak = (n: XmlEl): boolean => elsOf(n).some((c) => isBreak(c) || (!DRAWINGS.includes(c.tagName) && hasBreak(c)));
 const IMAGES = ["review-images", "Images that were added or removed in tracked changes were accepted as they are."] as const;
 const BREAKS = ["review-breaks", "Page breaks that were added or removed in tracked changes were accepted as they are."] as const;
+const PARAGRAPHS = ["review-paragraph-marks", "Some added or removed paragraph breaks could not be tracked, and were accepted as they are."] as const;
 const EQUATIONS = "Tracked changes within equations, and of some that are on a line of their own, were accepted.";
 /** What a run can have twice, once deleted and once added, and nothing else changed. */
 const TEXT = ["w:t", "w:delText", "w:tab", "w:br", "w:sym", "w:noBreakHyphen", "w:softHyphen"];
@@ -266,6 +269,13 @@ class Rewriter {
   private part = "";
   private nth = 0;
   private readonly key = (): string => `${this.part} ${this.nth++}`;
+  /** The same for all that is in one change. */
+  private readonly keys = new WeakMap<XmlEl, string>();
+  private keyOf(change: XmlEl): string {
+    const key = this.keys.get(change) ?? this.key();
+    this.keys.set(change, key);
+    return key;
+  }
   constructor(private readonly warn: Warn, private readonly prefix: string, private readonly probes: Probes) {}
 
   document(root: XmlEl, part: string): Mark[] {
@@ -418,6 +428,8 @@ class Rewriter {
       this.restyled = undefined;
     }
     this.properties(pPr, "paragraph");
+    const numPr = child(pPr, "w:numPr");
+    if (numPr) this.properties(numPr, "paragraph");
     const sectPr = child(pPr, "w:sectPr");
     if (sectPr) this.properties(sectPr, "section");
     const mark = child(pPr, "w:rPr");
@@ -426,6 +438,7 @@ class Rewriter {
     // last of the pieces that line breaks may make of this paragraph.
     const [came, went] = [child(mark, "w:ins") ?? child(mark, "w:moveTo"), child(mark, "w:del") ?? child(mark, "w:moveFrom")];
     if (came && !this.row) p.children.push(...this.point("joinIns", came));
+    if (came && this.row === "went") this.warn(...PARAGRAPHS, ["paragraph-break", this.key()]); // it is there if the row comes back
     if (went && this.row !== "went" && this.row !== "both") p.children.push(...this.point("joinDel", went));
     without(mark, "w:ins", "w:del", "w:moveFrom", "w:moveTo", "w:rPrChange");
     return p;
@@ -472,9 +485,9 @@ class Rewriter {
           // that. All text of a row that was added came with it.
           if (this.row === "went") return [];
           if (this.row) return this.inlines(node.children, style, inside);
-          if (hasPicture(node)) this.warn(...IMAGES, ["picture", this.key()]);
+          if (hasPicture(node)) this.warn(...IMAGES, ["picture", this.keyOf(node)]);
           if (isColumnBreak(node)) return [...node.children, ...this.point("columnIns", node)];
-          if (hasBreak(node)) this.warn(...BREAKS, ["page-break", this.key()]);
+          if (hasBreak(node)) this.warn(...BREAKS, ["page-break", this.keyOf(node)]);
           // A formula that is all of its line stays there, and can't be tracked.
           if (this.lone && child(node, "m:oMathPara")) {
             this.warn("review-equations", EQUATIONS, ["equation", this.key()]);
@@ -545,11 +558,11 @@ class Rewriter {
     if (deleted) {
       // In a row that went they go with it, and come back with it.
       if (this.row !== "went" && this.row !== "both") {
-        if (hasPicture(r)) this.warn(...IMAGES, ["picture", this.key()]);
+        if (hasPicture(r)) this.warn(...IMAGES, ["picture", this.keyOf(inside.at(-1)!)]);
         r.children = r.children.filter((c) => !isEl(c) || !isPicture(c));
         // If it can't be kept, its picture doesn't come back in its place.
         for (const c of elsOf(r)) if (isEmbedded(c)) c.attributes[WENT] = "1";
-        if (hasBreak(r)) this.warn(...BREAKS, ["page-break", this.key()]);
+        if (hasBreak(r)) this.warn(...BREAKS, ["page-break", this.keyOf(inside.at(-1)!)]);
         r.children = r.children.filter((c) => !isEl(c) || !isBreak(c));
       }
       for (const c of elsOf(r)) c.tagName = { "w:delText": "w:t", "w:delInstrText": "w:instrText" }[c.tagName] ?? c.tagName;
@@ -585,6 +598,9 @@ class Rewriter {
 
   private table(tbl: XmlEl): XmlEl {
     if (this.inBox) {
+      const marks = partsOf(tbl, "w:tr").map((tr) => ["w:ins", "w:del"].filter((tag) => child(child(tr, "w:trPr"), tag)));
+      const whole = ["w:ins", "w:del"].some((tag) => marks.every((m) => m.includes(tag)));
+      for (const m of this.row ? [] : marks.filter((x) => x.length > 0).slice(0, whole ? 1 : undefined)) for (const _ of m) this.warn(...OUTSIDE, ["text-box", this.key()]);
       tbl.children = tbl.children.filter((c) => !isEl(c) || !child(child(c, "w:trPr"), "w:del"));
       for (const tr of elsOf(tbl)) without(child(tr, "w:trPr") ?? tr, "w:ins");
     }
@@ -972,7 +988,7 @@ function suggested(imported: Document, marks: Mark[], at: Places, looks: Readonl
     return b !== undefined && covered >= lengthOf(b);
   };
   const endsStory = (id: string): boolean => ["footnote", "endnote", "shape"].includes(locateParagraph(doc, id)?.kind ?? "");
-  const lost = (m: Mark): void => warn("review-paragraph-marks", "Some added or removed paragraph breaks could not be tracked, and were accepted as they are.", ["paragraph-break", m.key!]);
+  const lost = (m: Mark): void => warn(...PARAGRAPHS, ["paragraph-break", m.key!]);
 
   // How paragraphs look is undone before what came, which goes by that.
   const looked: Suggestion[] = [];

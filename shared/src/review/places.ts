@@ -162,6 +162,7 @@ export function mapPlace(t: Placed, mapPosition: MapPosition, mapped = mapReview
 }
 
 export function mapThread(t: CommentThread, mapPosition: MapPosition): CommentThread {
+  if (mapPosition.steps) return mapPosition.steps.reduce(mapThread, t);
   const placed = mapPlace(t, mapPosition);
   if (placed === t) return t;
   const { lost: _, ...rest } = t;

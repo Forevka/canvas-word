@@ -480,7 +480,13 @@ const sectionGeometry: Rules<SectionGeometry> = {
   footerDistancePx: orNull(size), pageColorHex: orNull(text), pageBorders: orNull(pageBorders), breakType: orNull(word), lineNumbering: orNull(lineNumbering),
 };
 /** Looked at where it is read (transformTables.ts), and left out there if it is of no use. Which row it is about is read in more places. */
-const tableChange: Rule<TableChange> = (v) => (isRecord(v) && (v.row === undefined || (isRecord(v.row) && typeof v.row.index === "number")) ? v : undefined);
+const TEXTS: readonly unknown[] = ["insertRuns", "deleteRange", "setRuns"];
+const tableChange: Rule<TableChange> = (v, found) => {
+  if (!isRecord(v) || (v.row !== undefined && !(isRecord(v.row) && typeof v.row.index === "number"))) return undefined;
+  // These are carried out, and lead positions through.
+  if (v.texts !== undefined && !(Array.isArray(v.texts) && v.texts.every((op) => isRecord(op) && TEXTS.includes(op.type) && isPossibleOp(op as unknown as Op)))) found.lost = true;
+  return v;
+};
 const stretch = shape<Stretch>({ was: number, is: number, length: number }, { was: missing, is: missing, length: missing });
 const kept = shape<Kept>({ id: text, length: number, stretches: list(stretch) }, { id: missing, length: missing, stretches: () => [] });
 const ops: { [T in Op["type"]]: Rule<O<T>> } = {
@@ -593,7 +599,7 @@ const review = shape<ReviewLayer>(
 
 type R<T extends ReviewOp["type"]> = Extract<ReviewOp, { type: T }>;
 const reviewOps: { [T in ReviewOp["type"]]: Rule<R<T>> } = {
-  addSuggestion: shape<R<"addSuggestion">>({ type: word, s: suggestion }, { type: missing, s: missing }),
+  addSuggestion: shape<R<"addSuggestion">>({ type: word, s: suggestion, moved: yes }, { type: missing, s: missing }),
   removeSuggestion: shape<R<"removeSuggestion">>({ type: word, id: text }, { type: missing, id: missing }),
   growSuggestion: shape<R<"growSuggestion">>({ type: word, id: text, end: position }, { type: missing, id: missing, end: missing }),
   addThread: shape<R<"addThread">>({ type: word, t: thread }, { type: missing, t: missing }),

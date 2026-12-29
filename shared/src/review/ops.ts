@@ -13,7 +13,8 @@ import type { UserInfo } from "../change";
 import type { Comment, CommentThread, Fragment, ReviewLayer, Suggestion, ThreadStatus } from "./model";
 
 export type ReviewOp =
-  | { type: "addSuggestion"; s: Suggestion }
+  /** `moved`: only its places are others, so if somebody has settled it meanwhile, it stays that. */
+  | { type: "addSuggestion"; s: Suggestion; moved?: true }
   | { type: "removeSuggestion"; id: string }
   | { type: "growSuggestion"; id: string; end: DocPosition }
   | { type: "addThread"; t: CommentThread }
@@ -84,6 +85,7 @@ export function applyReviewOp(layer: ReviewLayer, op: ReviewOp): ReviewApplyResu
   switch (op.type) {
     case "addSuggestion": {
       const prev = findSuggestion(layer, op.s.id);
+      if (op.moved) return prev ? { layer: putSuggestion(layer, op.s), inverse: { ...op, s: prev } } : { layer, inverse: op };
       return {
         layer: putSuggestion(layer, op.s),
         // Re-adding over an existing record: inverse restores the prior one.
@@ -238,7 +240,7 @@ export function applyReviewOps(layer: ReviewLayer, ops: readonly ReviewOp[]): Re
   for (const op of ops) {
     switch (op.type) {
       case "addSuggestion":
-        suggestions.put(op.s);
+        if (!op.moved || suggestions.get(op.s.id)) suggestions.put(op.s);
         break;
       case "removeSuggestion":
         suggestions.delete(op.id);

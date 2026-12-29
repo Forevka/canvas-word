@@ -1521,6 +1521,7 @@ function parseWspCore(wsp: XmlNode, ctx: ParseCtx): WspCore | undefined {
     const fillVal = solid(spPr);
     const gradFill = el(spPr, "a:gradFill");
     const gradient = gradFill && gradientFill(gradFill, drawingTheme);
+    if (gradFill && !gradient?.gradient) ctx.warnings.add("shape-gradient", "Gradients that this editor can't read became one color, or none.");
     if (fillVal) core.fill = { color: fillVal };
     else if (gradient) core.fill = gradient;
     else if (el(spPr, "a:noFill")) core.fill = { none: true };

@@ -18,7 +18,7 @@ import { linesOf } from "../model/tableLines";
 import { blockById, blockExists, blockIndexOf, collectBlockIds, containerListOf, locateParagraph, textOfRuns } from "../model/text";
 import { sameContent } from "../transform";
 import { lineOpFor, lineTakenBack } from "../transformTables";
-import { addInnerOps, innerOps, innerPlaces } from "./inner";
+import { addInnerOps, innerOps, innerPlace } from "./inner";
 import { rangesOf, type ReviewAnchor, type ReviewLayer, type StructuralChange, type Suggestion } from "./model";
 import { applyReviewOp, type ReviewOp } from "./ops";
 import { endOf, isPageLayout, isParagraphLook, pageLayoutRejectOps, pageLayoutStays, withoutRejected } from "./pageLayout";
@@ -75,13 +75,13 @@ function formatRejectOp(doc: Document, s: Suggestion): Op[] {
 }
 
 /** Whether a paragraph is there, also in a table within a table. */
-const isThere = (doc: Document, blockId: string): boolean => locateParagraph(doc, blockId) !== null || innerPlaces(doc).has(blockId);
+const isThere = (doc: Document, blockId: string): boolean => locateParagraph(doc, blockId) !== null || innerPlace(doc, blockId) !== undefined;
 
 /** The paragraphs next to one another that a paragraph is among: a container's, a cell's, a
  *  note's or a text box's. */
 function blocksAround(doc: Document, blockId: string): readonly Block[] {
   const loc = locateParagraph(doc, blockId);
-  if (!loc) return innerPlaces(doc).get(blockId)?.around ?? [];
+  if (!loc) return innerPlace(doc, blockId)?.around ?? [];
   switch (loc.kind) {
     case "top": return doc.blocks;
     case "band": return containerListOf(doc, loc.band);
@@ -387,28 +387,27 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
     if (r.ops.length > 0 && now && !isLeftOf(anchoredText(runDoc, now), about)) r.ops = [];
     for (const op of r.ops) {
       const within = innerOps(runDoc, op);
-      if (within && "blockId" in op) {
-        for (const o of within.ops) runDoc = applyOp(runDoc, o).doc;
-        runReview = rebaseReview(runReview, within.mapPosition);
-        addInnerOps(ops, within.ops);
-        inner.add(op.blockId);
-        continue;
+      for (const o of within ?? [op]) {
+        const res = applyOp(runDoc, o);
+        runDoc = res.doc;
+        runReview = rebaseReview(runReview, res.mapPosition); // remaining anchors travel
       }
-      const res = applyOp(runDoc, op);
-      runDoc = res.doc;
-      runReview = rebaseReview(runReview, res.mapPosition); // remaining anchors travel
-      ops.push(op);
+      if (!within) ops.push(op);
+      else {
+        addInnerOps(ops, within);
+        if ("blockId" in op) inner.add(op.blockId);
+      }
     }
     for (const rop of r.reviewOps) runReview = applyReviewOp(runReview, rop).layer;
     reviewOps.push(...r.reviewOps);
     after?.(id, runDoc, runReview);
   }
-  // Whoever gets these ops can't tell from them where the others in such a paragraph are now.
+  // Older editors can't tell from these ops where the others in such a paragraph are now.
   if (inner.size > 0) {
     const were = new Map(review.suggestions.map((s) => [s.id, s]));
     for (const s of runReview.suggestions) {
       const was = were.get(s.id);
-      if (was && rangesOf(s).some((r) => inner.has(r.start.blockId)) && JSON.stringify(rangesOf(was)) !== JSON.stringify(rangesOf(s))) reviewOps.push({ type: "addSuggestion", s });
+      if (was && rangesOf(s).some((r) => inner.has(r.start.blockId)) && JSON.stringify(rangesOf(was)) !== JSON.stringify(rangesOf(s))) reviewOps.push({ type: "addSuggestion", s, moved: true });
     }
   }
   for (const op of toShow ? [] : renumberedNotes(doc, runDoc)) {

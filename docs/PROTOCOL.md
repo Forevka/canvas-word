@@ -49,7 +49,10 @@ settings of the row, which cells were merged, or a row or column that goes out o
 The server and the editors use it to combine two such operations. Applying one doesn't look at
 it, so a version that doesn't know the field gets the same document. Without it, all of the
 rows count as new, and the later of two replaces the earlier. When two people merge or divide
-cells at the same time, the later one's cells stay, with the text of both.
+cells at the same time, the later one's cells stay, with the text of both. No operation names a
+paragraph in a table within a table: `blocks` names that table, and `texts` holds, in order, the
+`deleteRange`, `insertRuns` and `setRuns` that make its new text of the old. With `texts` in both,
+both are carried out, and comments and suggestions there move along.
 
 Known limits: when two people merge the same cells and both undo it at once, a word can be there
 twice, or stay though it was undone. When somebody joins two paragraphs while another person moves

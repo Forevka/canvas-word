@@ -65,6 +65,8 @@ function shiftPos(p: DocPosition, b: Op, side: Side): DocPosition | null {
       return { blockId: b.firstBlockId, offset: b.second.offset + offset };
     case "removeBlock":
       return b.blockId === blockId && !b.moved ? null : p;
+    case "setTableRow":
+      return (b.change?.texts ?? []).reduce<DocPosition | null>((at, text) => at && shiftPos(at, text, side), p);
     case "setRuns": // the number of a note can become longer
       return b.range && b.blockId === blockId ? { blockId, offset: pastRange(offset, b.range, lengthOf(b.runs)) } : p;
     default:
@@ -600,7 +602,8 @@ export function mapPositionThrough(p: DocPosition, ops: readonly Op[]): DocPosit
 /** The same, one op at a time, for what has to look at each step (mapReviewAnchor). */
 export const mappersOf = (ops: readonly Op[]): MapPosition[] => ops.map((op) => {
   const inserted = insertedBy(op);
-  return Object.assign((p: DocPosition) => mapPositionThrough(p, [op]), { ...(inserted ? { inserted } : {}), edit: { op } });
+  const texts = op.type === "setTableRow" ? op.change?.texts : undefined;
+  return Object.assign((p: DocPosition) => mapPositionThrough(p, [op]), { ...(inserted ? { inserted } : {}), ...(texts ? { steps: mappersOf(texts) } : {}), edit: { op } });
 });
 
 /** Transform `ops` to apply after `against`. */

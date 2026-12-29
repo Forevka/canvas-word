@@ -1746,7 +1746,9 @@ export function buildStylesheet(data: StylesData, lists: Record<string, ListDefi
   }
   if (include.size === 0) {
     // The defaults alone say how text looks in Word. Ours for new documents would be in their way.
-    if (!data.carried?.["w:docDefaults"]) return undefined;
+    // Of a file without styles we write empty ones, which say nothing.
+    const says = (props: object): boolean => Object.values(props).some((v) => v !== undefined);
+    if (!data.carried?.["w:docDefaults"] || !(says(data.docDefaultsRun) || says(data.docDefaultsPara))) return undefined;
     const ours = defaultStylesheet();
     return { ...ours, styles: ours.styles.map((s) => (s.id === ours.defaultStyleId ? { ...s, char: mapCharPatch(data.docDefaultsRun), para: mapParaPatch(data.docDefaultsPara) } : s)), carried: data.carried };
   }
