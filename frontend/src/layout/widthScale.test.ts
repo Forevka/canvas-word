@@ -76,6 +76,11 @@ describe("scaled characters", () => {
     expect(before({ widthScalePct: 200 })).toBeCloseTo(2 * before({}), 1);
   });
 
+  it("put the left edge of the decimal point at the tab, as Word does", () => {
+    const number = linesOf([run("\t12.5")], { tabStops: [{ posPx: 300, align: "decimal" }] })[0]!.fragments.find((f) => f.text.includes("12"))!;
+    expect(number.x + widthOf("12")).toBeCloseTo(300, 1);
+  });
+
   // Without letter spacing: the canvas of the tests does not have it.
   it("have the caret after the last letter where the text ends", () => {
     const frag = linesOf([run("nnnn nnnn", { widthScalePct: 150 })])[0]!.fragments[0]!;

@@ -15,7 +15,7 @@
 // values here, after merging — any layer may carry the reference.
 
 import { activeConds, cellCondFlags, type Carried, type TableCond, type TableCondOverrides } from "@cw/shared";
-import { carry, CARRY } from "./carry";
+import { carry, CARRY, escapeAttr } from "./carry";
 import { decodeBorders, decodeCellMargin, decodeShdFill, mergeBorders } from "./borders";
 import { decodeParaProps, decodeRunProps } from "./props";
 import { applyTintShade, themeColor, themeFont, type Theme } from "./theme";
@@ -364,6 +364,14 @@ export function createStyleResolver(data: StylesData, theme: Theme, oldTables = 
       if (direct.themeFonts) out.themeFonts = direct.themeFonts;
       else if (!merged.fontThemeAscii || out.fontAscii) delete out.themeFonts;
       if (out.themeFonts && theme.fontSchemeId) out.themeId = theme.fontSchemeId;
+      const latin = out.fontAscii ?? out.fontHAnsi;
+      if (latin) {
+        if ((direct.fontEastAsia ?? direct.fontThemeEastAsia) && out.fontEastAsia === latin && (translateTheme(layer).fontEastAsia ?? latin) !== latin) out.ownEastAsia = true;
+        // The model has no word for a font that is the Latin one too, so the reference has to say it.
+        for (const [slot, font] of [["cs", out.fontCs], ["eastAsia", out.fontEastAsia]] as const) {
+          if (font === latin && out.themeFonts && !new RegExp(` w:${slot}(?:T|t|=)`).test(out.themeFonts)) out.themeFonts = out.themeFonts.replace(/\s*\/>$/, () => ` w:${slot}="${escapeAttr(font)}"/>`);
+        }
+      }
       return out;
     },
     para(direct, table) {

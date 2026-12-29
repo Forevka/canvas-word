@@ -47,13 +47,20 @@ const ENV_FOR_FENCE: Record<string, string> = {
   "(": "pmatrix", "[": "bmatrix", "{": "Bmatrix", "|": "vmatrix", "‖": "Vmatrix",
 };
 
+/** Parts beside each other. LaTeX makes nothing of a space, but a reader sees two numbers in "1 0". */
+const beside = (parts: string[]): string =>
+  parts.reduce((tex, part) => {
+    const goesOn = /[0-9]$/.test(tex) ? /^[0-9]|^[.,]$/.test(part) : /[0-9][.,]$/.test(tex) && /^[0-9]/.test(part);
+    return tex === "" || goesOn ? tex + part : `${tex} ${part}`;
+  }, "");
+
 /** Serialize a node; `tight` true means the result is a single atom (no braces
  *  needed when used as a script/argument). */
 function node(n: MathNode): { tex: string; tight: boolean } {
   switch (n.type) {
     case "row": {
       const parts = n.children.map(node).filter((p) => p.tex !== "");
-      return { tex: parts.map((p) => p.tex).join(" "), tight: parts.length <= 1 };
+      return { tex: beside(parts.map((p) => p.tex)), tight: parts.length <= 1 };
     }
     case "ident": {
       if (n.variant === "normal" && FUNCS.has(n.text)) return { tex: `\\${n.text}`, tight: true };
@@ -217,5 +224,5 @@ function matrix(rows: MathNode[][], env: string): string {
  *  collapse — that would rewrite the spaces inside `\text{…}` (which the LaTeX
  *  parser now preserves), so `\text{a  b}` must round-trip verbatim. */
 export function mathToLatex(root: MathRow): string {
-  return root.children.map(inner).join(" ").trim();
+  return beside(root.children.map(inner)).trim();
 }

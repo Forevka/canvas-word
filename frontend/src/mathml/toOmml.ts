@@ -172,7 +172,7 @@ function nodeXml(n: MathNode, look: string): string {
       return runXml(look, n.text, sty, scr, true);
     }
     case "op":
-      return runXml(look, n.text, "p");
+      return runXml(look, n.text, n.variant ? runPropsFor(n.variant).sty : "p");
     case "text":
       return el("m:r", undefined, el("m:rPr", undefined, el("m:nor")) + look + el("m:t", { "xml:space": "preserve" }, escapeText(n.text)));
     case "space":

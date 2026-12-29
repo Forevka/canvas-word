@@ -7,6 +7,7 @@ import * as fontkit from "fontkit";
 import type { Font } from "fontkit";
 import { cloneFamilyFor, FONT_FILES, KERNED, SINGLE_FACE_FILES } from "../../fonts/clones";
 import { KERNED_ONLY, PLAIN, withoutFeatures } from "../../fonts/features";
+import { symbolFont, type SymbolFont } from "../../fonts/symbolFonts";
 import {
   activeFontRegistry,
   customFontFor,
@@ -97,6 +98,8 @@ export interface ResolvedFont {
   family: string;
   bold: boolean;
   italic: boolean;
+  /** Stands for a symbol font of Word's, whose characters have numbers of their own. */
+  symbols?: SymbolFont;
 }
 
 /** Resolve a requested family+style to a loaded face. A registered custom family
@@ -104,10 +107,11 @@ export interface ResolvedFont {
  *  never substituted; otherwise it maps to the bundled clone (or Arimo). */
 export function resolveFont(family: string, bold: boolean, italic: boolean): ResolvedFont {
   const { clone, substituted } = cloneFamilyFor(family);
+  const symbols = substituted ? symbolFont(family.endsWith(KERNED) ? family.slice(0, -KERNED.length) : family) : undefined;
   const face = (file: string, plain: LoadedFont, substituted: boolean): ResolvedFont => {
     const kerned = family.endsWith(KERNED) ? plain.kerned?.() : undefined;
     const { font, bytes } = kerned ?? plain;
-    return { file: kerned ? file + KERNED : file, font, bytes, substituted, family: kerned ? clone + KERNED : clone, bold, italic };
+    return { file: kerned ? file + KERNED : file, font, bytes, substituted, family: kerned ? clone + KERNED : clone, bold, italic, ...(symbols ? { symbols } : {}) };
   };
   const style = bold && italic ? "BoldItalic" : bold ? "Bold" : italic ? "Italic" : "Regular";
 

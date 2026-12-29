@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import type { Document, Paragraph, SectionProps, ShapeBlock, ShapeGroupChild, ShapePath } from "@cw/shared";
 import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, applyOp } from "@cw/shared";
 import { runImport } from "../../import/docx/pipeline";
-import { simpleDocx } from "../../import/docx/fixture";
+import { simpleDocx, styledDocx, THEME_XML } from "../../import/docx/fixture";
 import { writeDocx } from "./writeDocx";
 import { strFromU8, unzipSync } from "fflate";
 
@@ -123,6 +123,54 @@ describe("drawing shapes — DrawingML wps:wsp round-trip", () => {
     expect(out.heightPx).toBe(90);
     expect(out.fill).toEqual({ color: "#bcd6ef" });
     expect(out.stroke).toEqual({ color: "#41719c", widthPt: 1.5 });
+  });
+
+  describe("a color that isn't written as a number", () => {
+    const theme = THEME_XML.replace("</a:themeElements>", '<a:fmtScheme name="Office"><a:lnStyleLst><a:ln w="6350"/><a:ln w="12700"/><a:ln w="19050"/></a:lnStyleLst></a:fmtScheme></a:themeElements>');
+    const drawn = (look: string, style = ""): ShapeBlock => {
+      const body = `<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1905000" cy="1143000"/><wp:docPr id="1" name="Shape"/>
+        <a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+          <wps:wsp><wps:cNvSpPr/><wps:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${look}</wps:spPr>${style}<wps:bodyPr/></wps:wsp>
+        </a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
+      const { doc } = runImport(styledDocx(body, undefined, theme));
+      const [read, saved] = [firstShape(doc), firstShape(roundTrip(doc))];
+      expect([saved.fill, saved.stroke]).toEqual([read.fill, read.stroke]);
+      return read;
+    };
+    const styleOf = (line: string, fill: string): string => `<wps:style>${line}${fill}<a:effectRef idx="0"/><a:fontRef idx="minor"/></wps:style>`;
+    const ref = (kind: string, idx: number, color: string): string => `<a:${kind}Ref idx="${idx}">${color}</a:${kind}Ref>`;
+    const accent = '<a:schemeClr val="accent1"/>';
+
+    it("is read by its name, as Word's own text boxes have it", () => {
+      const s = drawn('<a:solidFill><a:prstClr val="white"/></a:solidFill><a:ln w="6350"><a:solidFill><a:prstClr val="black"/></a:solidFill></a:ln>');
+      expect([s.fill, s.stroke]).toEqual([{ color: "#ffffff" }, { color: "#000000", widthPt: 0.5 }]);
+    });
+
+    it("is read from the theme, lighter or darker as the shape says", () => {
+      expect(drawn(`<a:solidFill>${accent}</a:solidFill>`).fill).toEqual({ color: "#4472c4" });
+      expect(drawn('<a:solidFill><a:schemeClr val="tx1"/></a:solidFill>').fill).toEqual({ color: "#000000" });
+      // "Lighter 80 %" and "Darker 25 %" of Word's color menu.
+      expect(drawn('<a:solidFill><a:schemeClr val="accent1"><a:lumMod val="20000"/><a:lumOff val="80000"/></a:schemeClr></a:solidFill>').fill).toEqual({ color: "#dae3f3" });
+      expect(drawn('<a:solidFill><a:schemeClr val="accent1"><a:lumMod val="75000"/></a:schemeClr></a:solidFill>').fill).toEqual({ color: "#2f5597" });
+    });
+
+    it("comes from the style of the shape where the shape has none", () => {
+      const s = drawn("", styleOf(ref("ln", 2, accent), ref("fill", 1, '<a:schemeClr val="accent2"/>')));
+      expect([s.fill, s.stroke]).toEqual([{ color: "#ed7d31" }, { color: "#4472c4", widthPt: 1 }]);
+      const own = drawn('<a:noFill/><a:ln w="38100"><a:prstDash val="dash"/></a:ln>', styleOf(ref("ln", 2, accent), ref("fill", 1, accent)));
+      expect([own.fill, own.stroke]).toEqual([{ none: true }, { color: "#4472c4", widthPt: 3, dash: "dash" }]);
+    });
+
+    it("is none where the style has number 0", () => {
+      const s = drawn("", styleOf(ref("ln", 0, accent), ref("fill", 0, accent)));
+      expect([s.fill, s.stroke]).toEqual([{ none: true }, { none: true }]);
+    });
+
+    it("is not taken from the document that was opened before", () => {
+      drawn(`<a:solidFill>${accent}</a:solidFill>`);
+      const plain = `<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1905000" cy="1143000"/><wp:docPr id="1" name="Shape"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr/><wps:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill>${accent}</a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
+      expect(firstShape(runImport(simpleDocx(plain)).doc).fill).toBeUndefined();
+    });
   });
 
   it("imports a hand-written adjust + rotation + dash (the importer as oracle)", () => {

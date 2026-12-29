@@ -5,6 +5,7 @@
 import type { Carried } from "@cw/shared";
 import { pxToTwips } from "../units";
 import { WORD_GOAL_VAR } from "../../import/docx/carry";
+import { VERTICAL_ROOM_VAR } from "../../import/docx/verticalRoom";
 import { carriedXml } from "./carry";
 import { isLongHex } from "./documentXml";
 import { COMPAT_ORDER, orderChildren, SETTINGS_ORDER } from "./schemaOrder";
@@ -23,6 +24,8 @@ export interface SettingsXmlOptions {
   docId?: string;
   /** A goal for the number of words, as a document variable. */
   wordGoal?: number;
+  /** Which sizes are only for vertical text, row by row: see sayRoom. */
+  verticalRoom?: readonly string[];
   /** What the model doesn't know (see carry.ts). */
   carried?: Carried;
 }
@@ -57,12 +60,17 @@ export function settingsXml(opts: SettingsXmlOptions): string {
   // CT_Settings is an xsd:sequence; Word rejects out-of-order children (issue #180).
   // w15:docId (Office 2013+) rides at the end via the w15 extension; the namespace +
   // mc:Ignorable are declared on the root below.
-  if (opts.wordGoal !== undefined && opts.wordGoal > 0) {
+  // Word takes a variable of 65,280 characters at most. The rows beyond that keep the height they have.
+  const verticalRoom = `${(opts.verticalRoom ?? []).join(" ")} `.slice(0, 65_000).replace(/ [^ ]*$/, "");
+  const ours = [
+    ...(opts.wordGoal !== undefined && opts.wordGoal > 0 ? [el("w:docVar", { "w:name": WORD_GOAL_VAR, "w:val": Math.round(opts.wordGoal) })] : []),
+    ...(verticalRoom ? [el("w:docVar", { "w:name": VERTICAL_ROOM_VAR, "w:val": verticalRoom })] : []),
+  ].join("");
+  if (ours) {
     // The document may have variables of its own, and there is one element for all of them.
-    const goal = el("w:docVar", { "w:name": WORD_GOAL_VAR, "w:val": Math.round(opts.wordGoal) });
     const at = carried.findIndex((x) => x.startsWith("<w:docVars>"));
-    if (at >= 0) carried[at] = carried[at]!.replace("</w:docVars>", `${goal}</w:docVars>`);
-    else carried.push(el("w:docVars", undefined, goal));
+    if (at >= 0) carried[at] = carried[at]!.replace("</w:docVars>", `${ours}</w:docVars>`);
+    else carried.push(el("w:docVars", undefined, ours));
   }
   const children = [
     opts.displayBackgroundShape ? el("w:displayBackgroundShape") : "",

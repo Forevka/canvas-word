@@ -20,6 +20,14 @@ describe("mathToLatex", () => {
     expect(mathToLatex(fromLatex("\\mathbb{R}"))).toBe("\\mathbb{R}");
   });
 
+  it("keeps the digits of a number together", () => {
+    for (const tex of ["2.5 \\cdot 10^{- 5}", "3,14 x + 0.5", "\\frac{12}{100}", "x^{10}"]) {
+      expect(mathToLatex(fromLatex(tex))).toBe(tex);
+      expect(fromLatex(mathToLatex(fromLatex(tex)))).toEqual(fromLatex(tex));
+    }
+    expect(mathToLatex(fromLatex("\\left. x \\right. 5 \\, 6"))).toBe("\\left. x \\right. 5 \\, 6");
+  });
+
   it("round-trips delimiters and matrices", () => {
     expect(mathToLatex(fromLatex("\\left(x\\right)"))).toContain("\\left(");
     const m = mathToLatex(fromLatex("\\begin{bmatrix} 1 & 0 \\\\ 0 & 1 \\end{bmatrix}"));

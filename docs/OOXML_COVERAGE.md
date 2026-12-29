@@ -561,8 +561,9 @@ webSettings.xml / fontTable.xml ......... 📦 (not with embedded fonts)
 - **Shading** (`decodeShdFill`) reads `@w:fill` (+ `@w:val`/`@w:color` for pattern approximation);
   other pattern types are approximated by color or cleared.
 - ¹ **Tracked changes and comments** go through an adapter around the importer and the writer
-  (`frontend/src/review/ooxml`), in the body and its tables. In headers, footers and notes changes are accepted, with a
-  warning. Images inside a tracked change are accepted too: added ones stay, removed ones go
+  (`frontend/src/review/ooxml`), in the body, headers, footers, notes and text boxes. In headers of earlier sections,
+  tables within tables (but for changes of text) and text boxes in tables or groups changes are accepted, with a warning,
+  as nothing can be edited there. Images inside a tracked change are accepted too: added ones stay, removed ones go
   (but not those in a removed table row, which come back with it). On the way out, changes in paragraphs with content controls (other than form fields) and in
   generated tables of contents are left out, with a warning. `importDocx(file)` without `{ tracked: true }` accepts all
   changes and leaves comments out.

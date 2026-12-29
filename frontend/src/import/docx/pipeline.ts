@@ -8,9 +8,10 @@ import { amountBefore, READ_PAGE } from "../../export/docx/wordPages";
 import { watermarkSize } from "../../layout/watermark";
 import type { Carried } from "@cw/shared";
 import { carrySettings, PartReader, readParts, WORD_GOAL_VAR } from "./carry";
+import { VERTICAL_ROOM_VAR } from "./verticalRoom";
 import { findMainDocumentPart } from "./contentTypes";
-import { parseDocumentXml, parseEndnotesXml, parseFootnotesXml, parseHeaderFooterXml } from "./documentParser";
-import { buildStylesheet, buildTableStyles, createMapper, mapSdts, setAutoSpacing, setMarkBeforeBreak, setRunSetsLine, type LinkResolver, type Mapper } from "./mapToModel";
+import { parseDocumentXml, parseEndnotesXml, parseFootnotesXml, parseHeaderFooterXml, setDrawingTheme } from "./documentParser";
+import { buildStylesheet, buildTableStyles, createMapper, mapSdts, setAutoSpacing, setMarkBeforeBreak, setRunSetsLine, setVerticalRoom, type LinkResolver, type Mapper } from "./mapToModel";
 import { createMediaStore, type MediaStore } from "./media";
 import { parseNumberingXml, EMPTY_NUMBERING } from "./numbering";
 import { findByType, parseRelationships, relsPartFor, type Relationships } from "./relationships";
@@ -75,6 +76,7 @@ export function runImport(
 
   progress("parse", 0);
   const sources = readSources(archive, rels);
+  setDrawingTheme(theme);
   const ir = parseDocumentXml(documentXml, mainPart, warnings, Object.keys(sources.sources).length > 0);
   // Notes and bands have citations too, and one registry is for all.
   const fields = ir.fields ?? {};
@@ -86,6 +88,7 @@ export function runImport(
   setAutoSpacing(!settings.sumParagraphSpacing);
   const mode = Number(settings.compatSettings?.find((c) => c.name === "compatibilityMode")?.val ?? 12);
   setRunSetsLine(mode >= 15);
+  setVerticalRoom(settings.verticalRoom);
   setMarkBeforeBreak(!settings.splitPageBreakAndMark || mode >= 15); // since 2013 Word doesn't heed it
   const resolver = createStyleResolver(styles, theme, mode < 15);
   const bands = inheritedBands(ir.blocks, ir.section, settings.evenAndOdd);
@@ -122,7 +125,7 @@ export function runImport(
   const watermarks = new Map<string, Watermark>();
   const story = (relId: string | undefined): Block[] | undefined => {
     const found: Watermark[] = [];
-    const story = mapStory(archive, rels, relId, mapper, mediaFor, warnings, ir.sdts, fields, section, found);
+    const story = mapStory(archive, opts, rels, relId, mapper, mediaFor, warnings, ir.sdts, fields, section, found);
     if (!found[0]) return story;
     watermarks.set(relId!, found[0]);
     const [first, ...more] = story ?? [];
@@ -157,7 +160,7 @@ export function runImport(
   // Footnotes: map the bodies of the notes actually referenced (in document
   // order, so numbering matches). Each note's own rels resolve its media/links.
   const footnotePart = partNameByRelType(rels, "footnotes") ?? "word/footnotes.xml";
-  const footnoteXml = archive.text(footnotePart);
+  const footnoteXml = textOf(archive, footnotePart, opts);
   const footnoteIR = footnoteXml !== undefined ? parseFootnotesXml(footnoteXml, footnotePart, warnings, ir.sdts, fields) : new Map();
   const footnotes: Record<string, Paragraph[]> = {};
   if (footnoteIR.size > 0) {
@@ -182,7 +185,7 @@ export function runImport(
   // Endnotes: same shape as footnotes, but laid out at the document end. Map the
   // bodies of the notes actually referenced (document order, so numbering matches).
   const endnotePart = partNameByRelType(rels, "endnotes") ?? "word/endnotes.xml";
-  const endnoteXml = archive.text(endnotePart);
+  const endnoteXml = textOf(archive, endnotePart, opts);
   const endnoteIR = endnoteXml !== undefined ? parseEndnotesXml(endnoteXml, endnotePart, warnings, ir.sdts, fields) : new Map();
   // Walk the refs unconditionally so a document with w:endnoteReference markers
   // but no real note bodies (missing part, only pseudo-notes) still surfaces an
@@ -316,8 +319,15 @@ function settleReferences(doc: Document): void {
   }
 }
 
+/** A part as it is to be read. */
+const textOf = (archive: Archive, name: string, opts: RunImportOpts | undefined): string | undefined => {
+  const stored = archive.text(name);
+  return stored === undefined ? undefined : (opts?.rewrite?.(name, stored) ?? stored);
+};
+
 function mapStory(
   archive: Archive,
+  opts: RunImportOpts | undefined,
   documentRels: Relationships,
   relId: string | undefined,
   mapper: Mapper,
@@ -330,7 +340,7 @@ function mapStory(
 ): Block[] | undefined {
   if (!relId) return undefined;
   const rel = documentRels.get(relId);
-  const xml = rel && !rel.external ? archive.text(rel.target) : undefined;
+  const xml = rel && !rel.external ? textOf(archive, rel.target, opts) : undefined;
   if (rel === undefined || xml === undefined) {
     warnings.add("header-missing", "A referenced header/footer part was missing from the archive.");
     return undefined;
@@ -433,6 +443,8 @@ interface ParsedSettings {
   docId?: string;
   /** Our own document variable, for `Document.wordGoal`. */
   wordGoal?: number;
+  /** Another, see VERTICAL_ROOM_VAR. */
+  verticalRoom?: string;
 }
 
 /** Decode the document-level settings.xml bits the model cares about. */
@@ -441,11 +453,12 @@ function parseSettings(settingsXml: string): ParsedSettings {
   if (!root) return { evenAndOdd: false };
   const out: ParsedSettings = { evenAndOdd: !!onOff(el(root, "w:evenAndOddHeaders") ?? el(root, "w:evenAndOddHeadersAndFooters")) };
   const vars = el(root, "w:docVars");
-  const goal = vars && els(vars, "w:docVar").find((v) => attr(v, "w:name") === WORD_GOAL_VAR);
-  if (vars && goal) {
+  const [goal, room] = [WORD_GOAL_VAR, VERTICAL_ROOM_VAR].map((name) => vars && els(vars, "w:docVar").find((v) => attr(v, "w:name") === name));
+  if (vars && (goal || room)) {
     const words = numAttr(goal, "w:val");
     if (words !== undefined && words > 0) out.wordGoal = Math.round(words);
-    vars.children = vars.children.filter((c) => c !== goal); // the rest is carried
+    if (room) out.verticalRoom = attr(room, "w:val") ?? "";
+    vars.children = vars.children.filter((c) => c !== goal && c !== room); // the rest is carried
     if (vars.children.length === 0) root.children = root.children.filter((c) => c !== vars);
   }
   const twips = numAttr(el(root, "w:defaultTabStop"), "w:val");

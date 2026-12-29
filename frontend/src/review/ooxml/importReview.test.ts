@@ -300,9 +300,9 @@ describe("tracked changes from Word", () => {
     }
   });
 
-  it("in a text box are accepted, with a warning", () => {
+  it("in a text box are suggestions there", () => {
     const o = open(p(r("a")) + p(box(p(r("in ") + ins("new ") + del("old")))) + p(r("b")));
-    expect([JSON.stringify(o.doc.blocks[1]).match(/"text":"[^"]*"/g)!.join(), o.review.suggestions, o.warnings]).toEqual(['"text":"in new "', [], ["review-outside-body"]]);
+    expect([JSON.stringify(o.doc.blocks[1]).match(/"text":"[^"]*"/g)!.join(), o.review.suggestions.map((s) => [s.kind, s.anchor.start.offset]), o.warnings]).toEqual(['"text":"in new old"', [["insert", 3], ["delete", 7]], []]);
   });
 
   it("of formatting that makes no difference here are reported", () => {
@@ -336,9 +336,8 @@ describe("tracked changes from Word", () => {
       p(`<w:moveFrom ${by()}>${r("x")}</w:moveFrom>`) + p(r("y"), "", `<w:jc w:val="center"/><w:pPrChange ${by()}><w:pPr/></w:pPrChange>`) +
         `<w:tbl><w:tblPr><w:tblPrChange ${by()}><w:tblPr/></w:tblPrChange></w:tblPr>${row([r("a")])}</w:tbl>` +
         p(`<w:del ${by()}><w:r><w:drawing/></w:r></w:del>`) + `<w:sectPr><w:sectPrChange ${by()}/></w:sectPr>`,
-      { "word/header1.xml": `<w:hdr>${p(ins("h"))}</w:hdr>` },
     );
-    expect(warnings).toEqual(expect.arrayContaining(["review-moves", "review-table-format", "review-images", "review-section-format", "review-outside-body"]));
+    expect(warnings).toEqual(expect.arrayContaining(["review-moves", "review-table-format", "review-images", "review-section-format"]));
   });
 });
 

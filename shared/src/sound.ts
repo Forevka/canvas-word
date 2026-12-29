@@ -188,7 +188,7 @@ const mathNodes: Rule<MathNode> = either<MathNode>("type", {
   row,
   ident: shape<Math_<"ident">>({ type: word, text, variant }, { type: always("ident"), text: none }),
   number: shape<Math_<"number">>({ type: word, text, variant }, { type: always("number"), text: none }),
-  op: shape<Math_<"op">>({ type: word, text, stretchy: flag, form: word }, { type: always("op"), text: none }),
+  op: shape<Math_<"op">>({ type: word, text, stretchy: flag, form: word, variant }, { type: always("op"), text: none }),
   text: shape<Math_<"text">>({ type: word, text }, { type: always("text"), text: none }),
   space: shape<Math_<"space">>({ type: word, widthEm: size }, { type: always("space") }),
   frac: shape<Math_<"frac">>({ type: word, num: mathNode, den: mathNode, bevelled: flag, thickness: word }, { type: always("frac"), num: noNode, den: noNode }),

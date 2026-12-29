@@ -9,7 +9,7 @@ import { sampleDoc } from "../../model/sampleDoc";
 import { intercept } from "../intercept";
 import { runExport } from "./exportReview";
 import { runImport } from "./importReview";
-import { by, CASES, del, ins, p, r, row, table, wordText } from "./word";
+import { by, CASES, del, ins, p, r, row, settle, table, wordText } from "./word";
 
 type Reviewed = { doc: Document; review: ReviewLayer };
 const open = (bytes: Uint8Array): Reviewed & { warnings: string[] } => {
@@ -649,10 +649,107 @@ describe("tracked changes for Word", () => {
     doc.footnotes = { ...doc.footnotes, n: [inNote] };
     const review = emptyReview("d");
     for (const [i, blockId] of [entry.id, control.id, inNote.id].entries()) review.suggestions.push({ id: `s${i}`, kind: "insert", author: { id: "a", firstName: "A", lastName: "" }, createdAt: 1, anchor: { start: { blockId, offset: 0 }, end: { blockId, offset: 2 } } });
-    expect((await save({ doc, review })).warnings).toEqual(expect.arrayContaining(["review-generated", "review-in-controls", "review-outside-body"]));
+    expect((await save({ doc, review })).warnings).toEqual(expect.arrayContaining(["review-generated", "review-in-controls"]));
   });
 
-  it("are saved as accepted in headers, notes and paragraphs with content controls, as the warnings say", async () => {
+  describe("in a part of what a field says", () => {
+    const char = (type: string): string => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+    const field = (instruction: string, result: string): string => `${char("begin")}<w:r><w:instrText xml:space="preserve"> ${instruction} </w:instrText></w:r>${char("separate")}${result}${char("end")}`;
+    const caption = (text: string): string => p(`<w:bookmarkStart w:id="90" w:name="_Ref1"/>${r(text)}<w:bookmarkEnd w:id="90"/>`);
+    const file = (body: string): Uint8Array => makeDocx({ "[Content_Types].xml": CONTENT_TYPES_XML, "word/document.xml": documentXml(body) });
+    const updated = del("Figure 1") + ins("Figure 2");
+    const line = ({ doc }: Pick<Reviewed, "doc">): string => texts(doc.blocks).at(-1)!;
+
+    it.each([["REF _Ref1 \\h", updated], ["REF _Ref1 \\h", r("Figure ") + del("1") + ins("2")], ["DATE", del("1 May") + ins("2 May")], ["IF 1 = 1 a b", r("Figure ") + del("1") + ins("2")]])("%s: are written there, and the field stays: %#", async (instruction, result) => {
+      const first = open(file(caption("Figure 2") + p(r("see ") + field(instruction, result) + r(" here"))));
+      const { bytes, warnings } = await save(first);
+      expect(warnings).toEqual([]);
+      const again = open(bytes);
+      for (const o of [first, again]) {
+        expect(o.review.suggestions.map((s) => s.kind)).toEqual(["delete", "insert"]);
+        expect(Object.values(o.doc.fields ?? {}).map((f) => f.spec?.type)).toEqual([instruction.split(" ")[0]]);
+      }
+      expect(line(again)).toBe(line(first));
+      const [now, was] = (["accept", "reject"] as const).map((how) => open(settle(bytes, how)));
+      expect([line(now!), line(was!)]).toEqual([line({ doc: bakeReview(first.doc, first.review, "accept") }), line({ doc: bakeReview(first.doc, first.review, "reject") })]);
+      expect(Object.keys(was!.doc.fields!)).toHaveLength(1);
+    });
+    it("are not about all of it once it says something else", async () => {
+      const first = open(file(caption("Figure 7") + p(del("see ") + field("REF _Ref1 \\h", updated) + r(" here"))));
+      const again = open((await save(first)).bytes);
+      expect(line(again)).toBe("see Figure 7 here");
+      expect(again.review.suggestions.map((s) => [s.kind, s.anchor.start.offset, s.anchor.end.offset])).toEqual([["delete", 0, 4]]);
+    });
+    /** `line` as it is after all changes in the file were accepted, and rejected. */
+    const settled = (bytes: Uint8Array): string[] => (["accept", "reject"] as const).map((how) => line(open(settle(bytes, how))));
+    const bob = { id: "bob", firstName: "Bob", lastName: "" };
+    const change = (first: Reviewed, kind: "insert" | "delete", from: number, to: number, createdAt: number, author = bob): void => {
+      const id = first.doc.blocks.at(-1)!.id;
+      first.review.suggestions.push({ id: `${kind}${from}`, kind, anchor: { start: { blockId: id, offset: from }, end: { blockId: id, offset: to } }, author, createdAt });
+    };
+    // "keep. " is 6 long, "see " 4, both figures 16 and " here" 5.
+    const sentence = (instruction: string, around = r): Reviewed => open(file(caption("Figure 7") + p(r("keep. ") + around("see ") + field(instruction, updated) + around(" here"))));
+
+    it.each(["REF _Ref1 \\h", "PAGEREF _Ref1 \\h"])("go with the field when what is around it is deleted too (%s)", async (instruction) => {
+      const first = sentence(instruction);
+      change(first, "delete", 6, 31, Date.UTC(2026, 6, 1));
+      const { bytes, warnings } = await save(first);
+      const [now, was] = settled(bytes);
+      expect(now).toBe("keep. ");
+      expect(was).toMatch(/^keep\. see (Figure 7|1) here$/);
+      expect(warnings).toEqual(["review-in-fields"]);
+    });
+    it("go with the field when all around it was added", async () => {
+      const first = sentence("REF _Ref1 \\h");
+      change(first, "insert", 6, 31, 1);
+      expect(settled((await save(first)).bytes)).toEqual(["keep. see Figure 7 here", "keep. "]);
+    });
+    it("go with the field when several people together deleted all of it", async () => {
+      // As Word writes it: what somebody had deleted already isn't deleted once more.
+      const first = sentence("REF _Ref1 \\h");
+      for (const [from, to] of [[6, 10], [18, 26], [26, 31]] as const) change(first, "delete", from, to, Date.UTC(2026, 6, 1));
+      const { bytes } = await save(first);
+      expect(settled(bytes)).toEqual(["keep. ", "keep. see Figure 7 here"]);
+      expect(open(bytes).review.suggestions.map((s) => [s.kind, s.author.firstName])).toEqual([["delete", "Bob"]]);
+    });
+    it("go with the field when several people together added all of it", async () => {
+      const first = sentence("REF _Ref1 \\h");
+      for (const [from, to] of [[6, 18], [26, 31]] as const) change(first, "insert", from, to, 1);
+      expect(settled((await save(first)).bytes)).toEqual(["keep. see Figure 7 here", "keep. "]);
+    });
+    it("go with one field and not with another of which only a part was deleted", async () => {
+      const first = open(file(caption("Figure 7") + p(r("keep. ") + field("REF _Ref1 \\h", updated) + r(" and ") + field("REF _Ref1 \\h", updated) + r(" here"))));
+      change(first, "delete", 6, 30, Date.UTC(2026, 6, 1));
+      const { bytes, warnings } = await save(first);
+      expect(settled(bytes)).toEqual(["keep. Figure 7 here", "keep. Figure 7 and Figure 7 here"]);
+      expect(warnings).toEqual(["review-in-fields"]);
+    });
+    it("go with a paragraph that is deleted as a whole", async () => {
+      const first = open(file(caption("Figure 7") + p(r("see ") + field("REF _Ref1 \\h", updated) + r(" here")) + p(r("end"))));
+      const { id } = first.doc.blocks[1]!;
+      const res = intercept({ ops: [{ type: "removeBlock", blockId: id }], origin: "command" } as never, first.review, first.doc, bob, Date.UTC(2026, 6, 1));
+      let { doc, review } = first;
+      for (const op of res.core.ops) {
+        const next = applyEdit(doc, op);
+        [doc, review] = [next.doc, rebaseReview(review, next.mapPosition)];
+      }
+      for (const op of res.reviewOps) review = applyReviewOp(review, op).layer;
+      const { bytes } = await save({ doc, review });
+      expect(both(open(settle(bytes, "accept")))[0]).toEqual(["Figure 7", "end"]);
+      expect(both(open(settle(bytes, "reject")))[0]).toEqual(["Figure 7", "see Figure 7 here", "end"]);
+    });
+    it.each(["PAGEREF _Ref1 \\h", "REF _Ref1 \\h"])("say so where they can't be written (%s)", async (instruction) => {
+      expect((await save(sentence(instruction))).warnings).toEqual(["review-in-fields"]);
+    });
+    it("are written when the one who made them began before it", async () => {
+      const first = open(file(caption("Figure 2") + p(r("see ") + field("QUOTE x", r("Figure 2")) + r(" here"))));
+      const id = first.doc.blocks[1]!.id;
+      first.review.suggestions = [{ id: "s", kind: "delete", anchor: { start: { blockId: id, offset: 2 }, end: { blockId: id, offset: 10 } }, author: { id: "ada", firstName: "Ada", lastName: "Lovelace" }, createdAt: 1772359200000 }];
+      const { bytes } = await save(first);
+      expect((["accept", "reject"] as const).map((how) => line(open(settle(bytes, how))))).toEqual(["se 2 here", "see Figure 2 here"]);
+    });
+  });
+  it("are saved as accepted in paragraphs with content controls, as the warning says, and written in headers", async () => {
     const sdt = `<w:sdt><w:sdtPr><w:text/></w:sdtPr><w:sdtContent>${r("field")}</w:sdtContent></w:sdt>`;
     const NS = `xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"`;
     const { doc } = open(makeDocx({
@@ -676,11 +773,12 @@ describe("tracked changes for Word", () => {
       now = { doc: d, review: reviewOps.reduce((l, op) => applyReviewOp(l, op).layer, review) };
     }
     const { bytes, warnings } = await save(now);
-    expect(warnings.sort()).toEqual(["review-in-controls", "review-outside-body"]);
+    expect(warnings).toEqual(["review-in-controls"]);
     const again = open(bytes);
     const said = (blocks: Block[]): string[] => blocks.map((b) => textOfRuns((b as Paragraph).runs));
-    expect([said(again.doc.blocks), said(again.doc.section.header!)]).toEqual([["body", "words field"], ["old line"]]);
-    expect(again.review.suggestions).toEqual([]);
+    expect(said(again.doc.blocks)).toEqual(["body", "words field"]);
+    const header = (how: "accept" | "reject"): string[] => said(bakeReview(again.doc, again.review, how).section.header!);
+    expect([header("accept"), header("reject")]).toEqual([["old line"], ["old header", "second line"]]);
   });
 
   // Somebody deletes a word, and later the sentence around it: both suggestions stay.
@@ -699,7 +797,8 @@ describe("tracked changes for Word", () => {
     review.suggestions = [line, header].flatMap((b, i) => ranges.map(([from, to], j) => ({
       id: `${i}-${j}`, kind: "delete" as const, anchor: { start: { blockId: b.id, offset: from }, end: { blockId: b.id, offset: to } }, author: { id: "a", firstName: "Ann", lastName: "" }, createdAt: j * 100_000,
     })));
-    const again = open((await save({ doc, review })).bytes);
+    const saved = open((await save({ doc, review })).bytes);
+    const again = { doc: bakeReview(saved.doc, saved.review, "accept") };
     const left = [..."abcdefghij"].filter((_, i) => !ranges.some(([from, to]) => i >= from && i < to)).join("");
     expect([again.doc.blocks[0], again.doc.section.header![0]].map((b) => textOfRuns((b as Paragraph).runs))).toEqual([`${left} tail field`, `${left} tail`]);
   });

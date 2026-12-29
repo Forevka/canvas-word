@@ -14,7 +14,7 @@ import {
 import type { Block, CellBorder, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, ObjectSpacing, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop, Token } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
 import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, isPageStart, resolveSections, sameSheet, sliceRuns, turnedBox } from "@cw/shared";
-import { displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type DisplayDocument, type References, type ShownRange, type StruckText, noteFromFile, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, resolveStyle, textOfRuns, makesRoom, verticalRowHeights, withTableLines, numberedParagraph } from "@cw/shared";
+import { displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type DisplayDocument, type References, type ShownRange, type StruckText, noteFromFile, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, resolveStyle, textOfRuns, makesRoom, verticalRowHeights, withTableLines, numberedParagraph, TOKEN } from "@cw/shared";
 import { pagedBands, type PagedBands } from "./pageReferences";
 import { placeLists } from "./derivedText";
 // Section resolution moved to the shared model core; re-export so existing
@@ -1040,8 +1040,8 @@ function resolveTabStop(curX: number, stops: TabStop[], contentWidth: number, in
   return { posPx: Math.min(pos, Math.max(curX + 1, contentWidth)), align: "left", leader: "none" };
 }
 
-/** Width of a piece's text up to (and including) its decimal separator — for
- *  decimal-aligned tab stops. Measured with the piece's leading run font. */
+/** Width of a piece's text up to its decimal separator, whose left edge Word puts at a decimal
+ *  tab stop. Measured with the piece's leading run font. */
 function decimalPrefixWidth(runs: Run[]): number {
   const text = runs.map((r) => r.text).join("");
   const font = charStyleToFont(runs[0]?.style ?? DEFAULT_DECIMAL_STYLE);
@@ -1049,7 +1049,7 @@ function decimalPrefixWidth(runs: Run[]): number {
   // period, so a thousands comma in "$1,234.50" doesn't hijack the alignment.
   let m = text.indexOf(".");
   if (m < 0) m = text.indexOf(",");
-  return measureTextWidth(m < 0 ? text : text.slice(0, m + 1), font) * widthScale(runs[0]?.style ?? DEFAULT_DECIMAL_STYLE);
+  return measureTextWidth(m < 0 ? text : text.slice(0, m), font) * widthScale(runs[0]?.style ?? DEFAULT_DECIMAL_STYLE);
 }
 const DEFAULT_DECIMAL_STYLE = { fontFamily: "Georgia, serif", fontSizePx: 16 } as CharStyle;
 
@@ -3828,20 +3828,32 @@ function blockTexts(blocks: Block[]): string[] {
   return out;
 }
 
-function substituteBlock(b: Block, page: PageNumber, pages: number, sectionPages: number, fields: Document["fields"]): Block {
+/** By the id that a paragraph has on one page: its own, and where its text differs there. */
+type OnPage = Map<string, { id: string; ranges: ShownRange[] }>;
+
+function substituteBlock(b: Block, page: PageNumber, pages: number, sectionPages: number, fields: Document["fields"], onPage: OnPage): Block {
   const subPara = (p: Paragraph): Paragraph => {
     if (!p.runs.some((r) => r.text.includes("{"))) return p;
     const id = `${p.id}@p${page.number}-${page.label}/${sectionPages}`; // per-page identity keeps the band prepare-cache honest
     const join = activeJoins.get(p.id);
     if (join) activeJoins.set(id, join);
     activeSpaces.set(id, spaceOf(p));
-    return {
-      ...p,
-      id,
-      runs: p.runs.map((r) => ({ ...r, text: substituteTokens(r.style.fieldId ? fullPageToken(r.text, fields?.[r.style.fieldId]?.spec) : r.text, page, pages, sectionPages) })),
-    };
+    const ranges: ShownRange[] = [];
+    let at = 0;
+    const runs = p.runs.map((r) => {
+      const spec = r.style.fieldId ? fields?.[r.style.fieldId]?.spec : undefined;
+      const text = r.text.replace(TOKEN, (token, start: number) => {
+        const shown = substituteTokens(fullPageToken(token, spec), page, pages, sectionPages);
+        ranges.push({ start: at + start, end: at + start + token.length, text: shown });
+        return shown;
+      });
+      at += r.text.length;
+      return { ...r, text };
+    });
+    onPage.set(id, { id: p.id, ranges });
+    return { ...p, id, runs };
   };
-  const sub = (inner: Block): Block => substituteBlock(inner, page, pages, sectionPages, fields);
+  const sub = (inner: Block): Block => substituteBlock(inner, page, pages, sectionPages, fields, onPage);
   // The text of a text box is on the page as much as the text around it.
   const subShape = (s: ShapeBlock): ShapeBlock => ({
     ...s,
@@ -3854,6 +3866,7 @@ function substituteBlock(b: Block, page: PageNumber, pages: number, sectionPages
     return {
       ...b,
       rows: b.rows.map((row) => ({
+        ...row,
         cells: row.cells.map((cell) => ({
           ...cell,
           blocks: cell.blocks.map(sub),
@@ -3862,6 +3875,37 @@ function substituteBlock(b: Block, page: PageNumber, pages: number, sectionPages
     };
   }
   return b;
+}
+
+/** What is placed gets its own ids and the model's offsets back, or no caret and no mark would find
+ *  its place there. The lines may be in a cache, so they are copied. */
+function backToModel(blocks: PlacedBlock[], onPage: OnPage): void {
+  for (const b of blocks) {
+    const own = onPage.get(b.blockId);
+    if (own) {
+      const { id, ranges } = own;
+      const place = (offset: number): number => modelRange(ranges, offset, offset).start;
+      b.blockId = id;
+      b.lines = b.lines.map((line) => ({
+        ...line,
+        fragments: line.fragments.map((f) => {
+          const [startOffset, endOffset] = [place(f.startOffset), place(f.endOffset)];
+          const offsetMap = Array.from({ length: f.text.length + 1 }, (_, i) =>
+            i === f.text.length ? endOffset - startOffset : Math.max(0, toModelOffset(ranges, f.startOffset + (f.offsetMap?.[i] ?? i)) - startOffset));
+          return { ...f, blockId: id, startOffset, endOffset, ...(offsetMap.some((o, i) => o !== i) ? { offsetMap } : {}) };
+        }),
+        ...(line.emptyOffset !== undefined ? { emptyOffset: place(line.emptyOffset) } : {}),
+        ...(line.trail ? { trail: line.trail.map((t) => ({ ...t, offset: place(t.offset) })) } : {}),
+      }));
+    }
+    if (b.table) for (const row of b.table.rows) for (const cell of row.cells) backToModel(cell.blocks, onPage);
+    if (b.shape) shapesBack(b.shape, onPage);
+  }
+}
+
+function shapesBack(shape: PlacedShape, onPage: OnPage): void {
+  if (shape.text) backToModel(shape.text.blocks, onPage);
+  for (const child of shape.children ?? []) shapesBack(child.shape, onPage);
 }
 
 /** A header or footer from its top on. `anchors` are its pictures and shapes in front of or behind
@@ -3909,8 +3953,9 @@ function layoutBand(
   let y = 0;
   joinBoxes(blocks);
   spaceParagraphs(blocks);
+  const onPage: OnPage = new Map();
   for (const original of blocks) {
-    const b = rawMode ? original : substituteBlock(original, page, pageCount, sectionPages, fields);
+    const b = rawMode ? original : substituteBlock(original, page, pageCount, sectionPages, fields, onPage);
     const standing = b.kind === "image" || b.kind === "shape" ? standingOf(b) : undefined;
     if (b.kind === "paragraph") {
       y += spaceAbove(b);
@@ -3989,6 +4034,7 @@ function layoutBand(
       y += m.height;
     }
   }
+  backToModel(placed, onPage);
   return { placed, height: y, beside, anchors };
 }
 

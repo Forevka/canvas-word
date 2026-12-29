@@ -74,6 +74,7 @@ import type {
 import { EMBEDDED_SKIPPED, WarningSink } from "./types";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 import { emuToPx, halfPointsToPx, marginTwipsToPx, round2, round4, twipsToPx } from "./units";
+import { readRooms, rowPlace, type RowRoom } from "./verticalRoom";
 
 /** Word's w:header and w:footer when a section has none. */
 const DEFAULT_BAND_DISTANCE_PX = 48;
@@ -1206,6 +1207,16 @@ export function createMapper(
       ir.rows.some((r) => r.borders || r.cells.some((c) => c.borders || c.bordersSpecified));
     for (const row of placedRows) for (const p of row) if (!p.gap) styleCell(p, ir, styled, hasBorderInfo, width, ir.rows.length, conds);
 
+    // Rows whose height is only what vertical text needed when we saved the file. The text goes on making room.
+    const spanned = placedRows.flatMap((row, ri) => row.filter((p) => isVertical(p.cell)).map((p) => ({ p, rows: Array.from({ length: p.cell.rowSpan ?? 1 }, (_, i) => ri + i) })));
+    const roomOf = placedRows.map((row, ri) => (ir.place === undefined || spanned.length === 0 ? undefined : verticalRoom.get(rowPlace(ir.place, ri, placedRows.length, row.map((p) => p.cell)))));
+    const madeByUs = (r: number): boolean => ir.rows[r]?.props?.heightRule === "atLeast" && roomOf[r]?.height === ir.rows[r]!.props!.heightTwips;
+    const asInWord = new Set(spanned.flatMap(({ rows }) => (rows.every(madeByUs) ? [] : rows)));
+    const makingRoom = new Set(spanned.flatMap(({ rows }) => (rows.some((r) => asInWord.has(r)) ? [] : rows)));
+    for (const { p, rows } of spanned) {
+      const width = p.ir?.preferredWidth;
+      if (width && rows.every((r) => makingRoom.has(r)) && roomOf[p.startRow]?.widths.get(p.startCol) === (width.type === "pct" ? `p${Math.round(width.frac * 5000)}` : `d${width.twips}`)) delete p.cell.preferredWidth;
+    }
     const rows: TableRow[] = placedRows.map((row, ri) => {
       const out: TableRow = { cells: row.map((p) => p.cell) };
       const irProps = ir.rows[ri]?.props;
@@ -1214,12 +1225,17 @@ export function createMapper(
         if (irProps.heightTwips !== undefined && irProps.heightRule) {
           props.height = { value: round2(twipsToPx(irProps.heightTwips)), rule: irProps.heightRule };
         }
+        if (makingRoom.has(ri)) {
+          const own = roomOf[ri]?.own;
+          if (own === undefined) delete props.height;
+          else props.height = { value: round2(twipsToPx(own)), rule: "atLeast" };
+        }
         if (irProps.cantSplit) props.cantSplit = true;
         if (irProps.tblHeader) props.repeatHeader = true;
         if (irProps.carried) props.carried = irProps.carried;
         if (Object.keys(props).length > 0) out.props = props;
       }
-      if (out.cells.some((c) => c.textDirection && c.textDirection !== "lrTbV")) out.props = { ...out.props, carried: { ...out.props?.carried, [CUT_AS_IN_WORD]: "" } };
+      if (!makingRoom.has(ri) && out.cells.some((c) => c.textDirection && c.textDirection !== "lrTbV")) out.props = { ...out.props, carried: { ...out.props?.carried, [CUT_AS_IN_WORD]: "" } };
       return out;
     });
     const table: TableBlock = { kind: "table", id: id(), revision: 0, rows };
@@ -1497,12 +1513,12 @@ function applyRunProps(style: Partial<CharStyle>, props: IRRunProps): void {
   // when they name a DISTINCT face: Word writes w:cs (and often w:eastAsia) equal to
   // w:ascii for plain Latin runs, which carries no extra information. An East Asian face named
   // for both is one that was chosen: left out, the saved run would take the document's default
-  // for East Asian text (MS PMincho came back as MS Mincho).
+  // for East Asian text (MS PMincho came back as MS Mincho). So would one that has a style with another.
   const latinFont = props.fontAscii ?? props.fontHAnsi;
   if (props.fontAscii) style.fontFamily = `${props.fontAscii}, serif`;
   else if (props.fontHAnsi) style.fontFamily = `${props.fontHAnsi}, serif`;
   if (props.fontCs && props.fontCs !== latinFont) style.fontFamilyComplexScript = `${props.fontCs}, serif`;
-  if (props.fontEastAsia && (props.fontEastAsia !== latinFont || namesEastAsianFont(props.fontEastAsia))) style.fontFamilyEastAsia = `${props.fontEastAsia}, serif`;
+  if (props.fontEastAsia && (props.fontEastAsia !== latinFont || props.ownEastAsia || namesEastAsianFont(props.fontEastAsia))) style.fontFamilyEastAsia = `${props.fontEastAsia}, serif`;
   if (props.letterSpacingTwips !== undefined) style.letterSpacingPx = round2(twipsToPx(props.letterSpacingTwips));
   if (props.sizeHalfPoints !== undefined) style.fontSizePx = round2(halfPointsToPx(props.sizeHalfPoints));
   if (props.bold !== undefined) style.bold = props.bold;
@@ -1631,6 +1647,13 @@ let markBeforeBreak = true;
 export const setMarkBeforeBreak = (on: boolean): void => {
   markBeforeBreak = on;
 };
+
+/** The rows that only have the height that their vertical text needs in Word. Set as autoSpacing. */
+let verticalRoom: ReadonlyMap<string, RowRoom> = new Map();
+export const setVerticalRoom = (said = ""): void => {
+  verticalRoom = readRooms(said);
+};
+const isVertical = (cell: TableCell): boolean => !!cell.textDirection && cell.textDirection !== "lrTb" && cell.textDirection !== "lrTbV";
 
 /** Shared paragraph-property mapping for full ParaStyle and partial style-gallery
  *  patches — mirrors applyRunProps for w:rPr. The full mapper layers defaults +

@@ -9,6 +9,7 @@ import { describe, expect, it, beforeAll } from "vitest";
 import type { CharStyle, Document, Paragraph, ParaStyle } from "@cw/shared";
 import { installMeasureHost } from "../shared/measureHost";
 import { resolveFont } from "../shared/fontRegistry";
+import { likeSymbol, symbolFont } from "../../fonts/symbolFonts";
 import { segmentByFace } from "../shared/glyphFallback";
 import { FontkitMeasureContext } from "../shared/fontkitContext";
 import { renderPdf } from "./renderPdf";
@@ -57,6 +58,36 @@ const isPdf = (b: Uint8Array): boolean =>
 const latin1 = (b: Uint8Array): string => Buffer.from(b).toString("latin1");
 
 // ── glyphFallback unit tests ──────────────────────────────────────────────────
+
+describe("the characters of Word's symbol fonts", () => {
+  const drawn = (font: string, char: string): { text: string; missing?: string }[] => segmentByFace(char, resolveFont(font, false, false));
+
+  it("are drawn as the characters that look like them", () => {
+    expect(["\uf0fc", "\uf0e0", "\uf0a8", "\uf04a"].map((c) => drawn("Wingdings", c)[0]!.text)).toEqual(["✔", "→", "◻", "☺"]);
+    expect(["\uf061", "\uf0b3", "\uf0ae"].map((c) => drawn("Symbol", c)[0]!.text)).toEqual(["α", "≥", "→"]);
+    expect(drawn("Wingdings 2", "\uf052")[0]!.text).toBe("☑");
+    expect(drawn("Calibri", "\uf0fc")[0]!.missing).toBe("\uf0fc"); // it is a number in those fonts only
+  });
+
+  it("are each one that a font here has", () => {
+    for (const font of ["Symbol", "Wingdings", "Wingdings 2"]) {
+      const known = Array.from({ length: 0xff }, (_, i) => String.fromCharCode(0xf001 + i)).filter((c) => likeSymbol(symbolFont(font)!, c));
+      expect(known.length).toBeGreaterThan(5);
+      expect(known.filter((c) => drawn(font, c).some((s) => s.missing)).map((c) => `${c.charCodeAt(0).toString(16)} ${likeSymbol(symbolFont(font)!, c)}`)).toEqual([]);
+    }
+  });
+
+  it("are in the PDF without a word of missing ones, and as wide as they were measured", async () => {
+    const doc = docOf(para("\uf0fc\uf0e0", { fontFamily: "Wingdings, sans-serif", symbol: { font: "Wingdings", char: "F0FC" } }));
+    const { warnings } = await renderPdf(doc);
+    expect(warnings.map((w) => w.code)).toEqual(["font-substituted"]);
+    const ctx = new FontkitMeasureContext();
+    ctx.font = "16px Wingdings";
+    const width = ctx.measureText("\uf0fc").width;
+    ctx.font = "16px Arial";
+    expect(width).toBeCloseTo(ctx.measureText("✔").width, 5);
+  });
+});
 
 describe("segmentByFace — per-glyph fallback segmentation", () => {
   it("returns a single primary segment for ASCII-only text (fast path)", () => {
