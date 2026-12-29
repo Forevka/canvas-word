@@ -214,7 +214,7 @@ describe("renewing the token of 5 minutes on a computer whose clock is wrong", (
   it("doesn't storm a host that gives the same one again, which is about to run out", async () => {
     let left = LIFE;
     const times = await asked(0, () => ({ expiresIn: left }), {}, () => (left = Math.max(1, left - 1000)));
-    times.slice(1).forEach((x, i) => expect(x - times[i]!).toBeGreaterThanOrEqual(3));
+    times.slice(1).forEach((x, i) => expect(x - times[i]!).toBeGreaterThanOrEqual(2));
   });
 
   /** A host that keeps a token until it has only `spare` left. The first one is `age` old. */
@@ -240,6 +240,17 @@ describe("renewing the token of 5 minutes on a computer whose clock is wrong", (
       await asked(0, () => (older ? { expiresAt: Date.now() + left() } : { expiresIn: left() }), { getToken, tokenLeft }, () => void least.push(left()));
       expect(Math.min(...least), JSON.stringify({ spare, age, older })).toBeGreaterThan(0);
       client.destroy();
+    }
+  });
+
+  it("renews one of 4 seconds in time, of which little more than 3 can be left when it comes", async () => {
+    const left = { head: 0, expiresAt: Date.now() + 3_050, expiresIn: 3_050 };
+    start({ getToken: async () => "t" });
+    const ws = await admit(left);
+    for (let n = 1; n <= 5; n++) {
+      await vi.advanceTimersByTimeAsync(2_900); // the way to the server takes some time too
+      expect(ws.of("auth")).toHaveLength(n);
+      ws.deliver({ type: "ready", role: "write", ...left });
     }
   });
 

@@ -220,8 +220,9 @@ const RENEW_MARGIN_MS = 30_000;
 /** Unless the server refused one, a new token isn't asked for sooner after the last if nothing says how long
  *  they last. */
 const RENEW_PAUSE_MS = 30_000;
-/** Nor sooner than this if something does. */
-const RENEW_FLOOR_MS = 3_000;
+/** Nor sooner than this if something does. Tokens can last as little as 4 seconds, and lose up to one of
+ *  them, as they end at a whole second. */
+const RENEW_FLOOR_MS = 2_000;
 
 /** An HTTP request that failed, as the socket would say it. No answer, a token that has run
  *  out and a limit say nothing about what was sent. */
