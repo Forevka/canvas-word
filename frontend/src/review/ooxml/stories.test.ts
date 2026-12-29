@@ -112,6 +112,13 @@ describe("tracked changes that edits don't reach", () => {
     expect(said(open(file({ body: cell(rows + p("")) + p(r("z")) }), false).doc)).toEqual(["a", "new", "z"]);
     expect(said(open(file({ body: cell(table(row([del("old")], `<w:del ${by()}/>`)) + p("")) + p(r("z")) }), false).doc)).toEqual(["z"]);
   });
+  it("in thousands of tables within tables are accepted in the time that so many tables take", () => {
+    const long = file({ body: nested(p(r("a ") + del("old") + ins("new"))).repeat(4000) });
+    const from = performance.now();
+    const o = open(long, false);
+    expect(performance.now() - from).toBeLessThan(8000);
+    expect(said(o.doc)).toEqual(Array(4000).fill(["a new", "z"]).flat());
+  });
   it("in a table within a table stay in the file when they are of its text, and a paragraph's end that came or went is accepted", async () => {
     const text = open(file({ body: nested(p(r("a ") + del("old") + ins("new"))) }));
     expect([text.review!.suggestions.map((s) => s.kind), text.warnings]).toEqual([["delete", "insert"], []]);

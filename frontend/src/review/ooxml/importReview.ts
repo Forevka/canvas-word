@@ -703,12 +703,15 @@ type Places = Map<number, { start: DocPosition; end: DocPosition }>;
  *  text in tables within tables stays as it is with `tracked`, and is written for Word again. */
 function withoutUnreachable(doc: Document, marks: Mark[], at: Places, looks: ReadonlyMap<string, Paragraph>, prefix: string, warn: (code: string, message: string) => void, tracked: boolean): Document {
   const isText = ({ kind }: Mark): boolean => kind === "ins" || kind === "del" || kind === "format";
-  const far = new Set([...at].filter(([, { start }]) => !locateParagraph(doc, start.blockId)).map(([n]) => n));
-  if (far.size === 0) return doc;
+  const far = [...at].filter(([, { start }]) => !locateParagraph(doc, start.blockId));
+  if (far.length === 0) return doc;
+  // By their paragraph, and in their order: there can be thousands of tables, and as many changes.
+  const farIn = new Map<string, { n: number; nth: number }[]>();
+  for (const [nth, [n, { start }]] of far.entries()) farIn.get(start.blockId)?.push({ n, nth }) ?? farIn.set(start.blockId, [{ n, nth }]);
   const settle = (list: Block[], inTable: boolean): Block[] => {
     const own = new Set(inOrder(list).map((b) => b.id));
     const ids = new Set([...own, ...boxesIn(list).flat().map((b) => b.id)]);
-    const here = [...far].filter((n) => at.has(n) && ids.has(at.get(n)!.start.blockId));
+    const here = [...ids].flatMap((id) => farIn.get(id) ?? []).sort((x, y) => x.nth - y.nth).map(({ n }) => n).filter((n) => at.has(n));
     const settled = here.filter((n) => !inTable || !own.has(at.get(n)!.start.blockId) || (marks[n]!.kind !== "comment" && !(tracked && isText(marks[n]!))));
     if (settled.length === 0) return list;
     if (tracked) warn(...OUTSIDE);
@@ -721,7 +724,8 @@ function withoutUnreachable(doc: Document, marks: Mark[], at: Places, looks: Rea
     const places: Places = new Map(settled.filter((n) => marks[n]!.kind !== "comment").map((n) => [n, at.get(n)!]));
     for (const n of settled) at.delete(n);
     const inner = withoutUnreachable(alone, marks, places, looks, prefix, warn, tracked);
-    let { doc: now, review } = suggested(inner, marks, places, looks, new Map(), warn, false);
+    const renumbered = new Map([...places.keys()].sort((x, y) => x - y).map((n, i) => [n, i]));
+    let { doc: now, review } = suggested(inner, [...renumbered.keys()].map((n) => marks[n]!), new Map([...places].map(([n, range]) => [renumbered.get(n)!, range])), looks, new Map(), warn, false);
     for (const { id } of review.suggestions.filter((s) => s.kind === "delete")) {
       const { start, end } = review.suggestions.find((s) => s.id === id)!.anchor;
       const next = applyEdit(now, { type: "deleteRange", blockId: start.blockId, start: start.offset, end: end.offset });
