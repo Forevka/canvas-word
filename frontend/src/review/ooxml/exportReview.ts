@@ -78,6 +78,11 @@ const withStyles = (doc: Document, styles: ReadonlyMap<string, ParaStyle>): Docu
     const at = locateParagraph(d, id);
     return at ? replaceParagraphAt(d, at, { ...paragraphAt(d, at), style }) : d;
   }, doc);
+/** With another one in place of a paragraph, also of those in tables within tables, which edits don't reach. */
+const withParagraphs = (doc: Document, others: ReadonlyMap<string, Paragraph>): Document => {
+  const to = (blocks: Block[]): Block[] => blocks.map((b) => (b.kind === "table" ? { ...b, rows: b.rows.map((r) => ({ ...r, cells: r.cells.map((c) => ({ ...c, blocks: to(c.blocks) })) })) } : others.get(b.id) ?? b));
+  return withStories(doc, to);
+};
 
 /** What undoes a change of formatting. */
 const formatBefore = (s: Suggestion): Partial<CharStyle> => ({ ...s.inverse, ...Object.fromEntries((s.inverseUnset ?? []).map((k) => [k, undefined])) });
@@ -603,8 +608,9 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
     // Last first, so that places stay.
     for (const { blockId, from, to } of united.reverse()) {
       if (to <= from) continue;
-      const next = applyEdit(d, { type: "deleteRange", blockId, start: from, end: to });
-      d = next.doc;
+      const near = locateParagraph(d, blockId) !== null;
+      const next = applyEdit(near ? d : { ...d, blocks: [blockById(d, blockId)!] }, { type: "deleteRange", blockId, start: from, end: to });
+      d = near ? next.doc : { ...withParagraphs(d, new Map([[blockId, next.doc.blocks[0] as Paragraph]])), bookmarks: next.doc.bookmarks ?? {} };
       left = rebaseReview(left, next.mapPosition);
     }
     return { doc: d, left };
@@ -631,10 +637,12 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
   for (const { mark, blockId, from, to } of aboutWholeFields(places, unwritten, inFields)) put(mark, { blockId, offset: from }, { blockId, offset: to });
   // The last change is taken back first, as the look before it is what the one before had made.
   let before = looked.size > 0 ? withStyles(doc, looked) : undefined;
+  const were = new Map<string, Paragraph>();
   for (const [id, from, to, look] of earlier.reverse()) {
-    before ??= doc;
-    before = applyOp(before, { type: "setRuns", blockId: id, runs: applyStylePatchToRuns(blockById(before, id)!.runs, from, to, look) }).doc;
+    const p = were.get(id) ?? blockById(before ?? doc, id)!;
+    were.set(id, { ...p, runs: applyStylePatchToRuns(p.runs, from, to, look) });
   }
+  if (were.size > 0) before = withParagraphs(before ?? doc, were);
   const controls = Object.fromEntries(Object.entries(doc.sdts ?? {}).filter(([, props]) => !isFormField(props)));
   for (const thread of review.threads) {
     if (thread.comments.length === 0) continue;

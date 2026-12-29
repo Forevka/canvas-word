@@ -150,6 +150,14 @@ describe("tracked changes that edits don't reach", () => {
     const ends = open(file({ body: nested(p(r("a"), MARK_INS) + p(r("b"), MARK_DEL) + p(r("c"))) }));
     expect([said(ends.doc), ends.review!.suggestions, ends.warnings]).toEqual([["a", "bc", "z"], [], ["review-outside-body"]]);
   });
+  it("in a table within a table are saved when they are of formatting, or beside a field to fill in", async () => {
+    const bold = `<w:r><w:rPr><w:b/><w:rPrChange ${by()}><w:rPr><w:i/></w:rPr></w:rPrChange></w:rPr><w:t>bold</w:t></w:r>`;
+    const looks = (await save(open(file({ body: nested(p(r("a ") + bold)) })))).parts.find(([name]) => name === "word/document.xml")![1];
+    expect(/<w:rPrChange [^>]*>(.*?)<\/w:rPrChange>/s.exec(looks)?.[1]).toMatch(/<w:i w:val="1"\/>/);
+    const control = `<w:sdt><w:sdtPr><w:text/></w:sdtPr><w:sdtContent>${r("fill in")}</w:sdtContent></w:sdt>`;
+    const beside = (await save(open(file({ body: nested(p(r("a ") + del("old ") + control + ins(" new"))) })))).parts.find(([name]) => name === "word/document.xml")![1];
+    expect(HOW.map((how) => wordText(beside, how).filter((x) => x))).toEqual([["a fill in new", "z"], ["a fill in new", "z"]]);
+  });
   it("in a text box in a table are accepted, with a notice", () => {
     const o = open(file({ body: cell(p(box(p(r("in ") + del("old") + ins("new")))) + p("")) }));
     expect([/"text":"in [^"]*"/.exec(JSON.stringify(o.doc.blocks[0]))![0], o.review!.suggestions, o.warnings]).toEqual(['"text":"in new"', [], ["review-outside-body"]]);
