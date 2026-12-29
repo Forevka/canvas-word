@@ -104,13 +104,17 @@ describe.each<[string, boolean, () => ChangeStore]>([
       [{ type: "deleteRange", blockId: "p1", start: 0, end: 1 }, { type: "removeBlock", blockId: "p2" }],
       [{ type: "removeTableRow", tableId: "t", rowIndex: 1 }],
       [{ type: "setRuns", blockId: "p1", runs: [{ text: "x", style }] }],
+      [{ type: "insertBlock", index: 1, block: p("p3", "abc"), moved: false }], // as other programs may say it
+      [{ type: "removeBlock", blockId: "p3", moved: false }],
+      [{ type: "insertBlock", index: 1, block: p("p1", "abc"), moved: true }],
+      [{ type: "removeBlock", blockId: "p1", moved: true }],
     ];
     for (const ops of edits) await edit("ada", 0, ...ops);
     const { entries } = (await store.getActivity(docId, { limit: 100 }))!;
     const log = await store.getChanges(docId, 0);
     expect(entries.map((e) => e.amounts).reverse()).toEqual(log.map((c) => amountsOf(c.ops)));
-    expect(entries.map((e) => e.amounts?.written).reverse()).toEqual([3, 4, 4, 3, 2, 0, 0, 0, 0]);
-    expect(entries.map((e) => e.amounts?.deleted).reverse()).toEqual([0, 0, 0, 0, 0, 2, null, null, 0]);
+    expect(entries.map((e) => e.amounts?.written).reverse()).toEqual([3, 4, 4, 3, 2, 0, 0, 0, 0, 3, 0, 0, 0]);
+    expect(entries.map((e) => e.amounts?.deleted).reverse()).toEqual([0, 0, 0, 0, 0, 2, null, null, 0, 0, null, 0, 0]);
   });
 
   it_("answers with all of the single edits as before, or with a page of them", async () => {
@@ -173,6 +177,7 @@ describe.each<[string, boolean, () => ChangeStore]>([
     const then = (await (await get(`/versions/1/document?named=${id}`)).json()) as { suggestions: { id: string }[] };
     expect(then.suggestions.map((s) => s.id)).toEqual(["early"]);
     expect(((await (await get("/versions", { name: "Now" })).json()) as { version: number }).version).toBe(2);
+    expect(((await (await get("/versions", { name: "Now too", version: null })).json()) as { version: number }).version).toBe(2);
     expect((await get("/versions", { name: "Not yet", version: 3 })).status).toBe(404);
   });
 

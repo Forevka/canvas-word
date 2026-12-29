@@ -90,7 +90,7 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
       clearTimeout(timer);
       if (p.expiresAt !== undefined) closeIn(p.expiresAt - Date.now(), "token expired");
       const head = await rootStore.scoped(p.namespace).getHead(docId);
-      reply({ type: WS_MSG.Ready, protocol: PROTOCOL_VERSION, role: p.role, head, maxMessage: WS_MAX_PAYLOAD, ...lacks(p), ...(p.expiresAt !== undefined ? { expiresAt: p.expiresAt, expiresIn: Math.max(0, p.expiresAt - Date.now()) } : {}) });
+      reply({ type: WS_MSG.Ready, protocol: PROTOCOL_VERSION, role: p.role, head, maxMessage: WS_MAX_PAYLOAD, seen: true, ...lacks(p), ...(p.expiresAt !== undefined ? { expiresAt: p.expiresAt, expiresIn: Math.max(0, p.expiresAt - Date.now()) } : {}) });
     };
     /** The names behind the ids in the history. Whoever can only read or comment doesn't get
      *  into it, and with public links there can be any number of them. */

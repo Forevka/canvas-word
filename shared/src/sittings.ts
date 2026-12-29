@@ -86,7 +86,7 @@ export function amountsOf(ops: readonly Op[]): EditAmounts {
       case "insertBlock":
       case "insertTableRow":
       case "insertTableColumn":
-        if (!("moved" in op && op.moved)) sum.written += textIn(op);
+        if (!("moved" in op && op.moved === true)) sum.written += textIn(op);
         break;
       case "deleteRange":
         if (sum.deleted !== null) sum.deleted += Math.max(0, op.end - op.start);
@@ -94,7 +94,7 @@ export function amountsOf(ops: readonly Op[]): EditAmounts {
       case "removeBlock":
       case "removeTableRow":
       case "removeTableColumn":
-        if (!("moved" in op && op.moved)) sum.deleted = null;
+        if (!("moved" in op && op.moved === true)) sum.deleted = null;
         break;
     }
   }

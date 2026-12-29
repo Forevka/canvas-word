@@ -79,10 +79,12 @@ export async function authoriseReviewOp(
     const thread = threads.get(op.threadId);
     if (!thread || (op.type === "editComment" && !thread.comments.some((c) => c.id === op.commentId))) throw new DeletedError("This comment was deleted.");
   };
-  /** Resolved by somebody who hadn't seen the last answer, it is stored as open: what every
-   *  version of the editor understands. */
-  const asSeen = ({ threads }: Awaited<ReturnType<typeof load>>): ReviewOp =>
-    op.type === "setThreadStatus" && overlooksAnswer(env, threads.get(op.threadId)) ? { ...op, status: "open" } : op;
+  /** Resolved by somebody who hadn't seen the last answer, it is stored with the status that the
+   *  thread has: what every version of the editor understands. */
+  const asSeen = ({ threads }: Awaited<ReturnType<typeof load>>): ReviewOp => {
+    const thread = op.type === "setThreadStatus" ? threads.get(op.threadId) : undefined;
+    return op.type === "setThreadStatus" && thread && overlooksAnswer(env, thread) ? { ...op, status: thread.status } : op;
+  };
   const pointsToThread = "threadId" in op && op.type !== "removeComment";
   if (!user) {
     if (!canWrite && /^(remove|edit)/.test(op.type)) throw new ForbiddenError("your role can only add comments");

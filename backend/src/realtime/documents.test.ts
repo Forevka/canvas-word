@@ -96,6 +96,22 @@ describe("two servers on one database", () => {
     await resolve("4"); // an older editor doesn't say what it had seen
     expect(await status()).toBe("resolved");
   });
+
+  it("leave a thread resolved that somebody resolved who had read the answer, when one who hadn't does so later", async () => {
+    const { store, docId } = await setup();
+    const documents = server(store, []);
+    const say = (id: string, op: ReviewOp, seen?: string[]) => documents.review(docId, who, { id, op, dependsOnSeq: 0, ...(seen ? { seen } : {}) });
+    const [resolved, open] = (["resolved", "open"] as const).map((status): ReviewOp => ({ type: "setThreadStatus", threadId: "t", status }));
+    const status = async () => (await loadWithReview(store, docId))!.review.threads[0]!.status;
+    await say("1", { type: "addThread", t: thread("t", "a", 0, 3) });
+    await say("r", { type: "addComment", threadId: "t", c: { ...thread("t", "a", 0, 3).comments[0]!, id: "r" } });
+    await say("2", resolved!, ["t-1", "r"]);
+    await say("3", resolved!, ["t-1"]);
+    expect(await status()).toBe("resolved");
+    await say("4", open!);
+    await say("5", resolved!, ["t-1"]);
+    expect(await status()).toBe("open");
+  });
 });
 
 describe("a new block", () => {

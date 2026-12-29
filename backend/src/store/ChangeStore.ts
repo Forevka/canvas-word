@@ -395,10 +395,10 @@ const AMOUNTS = `
     FROM (
       SELECT o,
         CASE WHEN o->>'type' = 'insertText' THEN char_length(o->>'text')
-             WHEN o->>'type' IN ('insertRuns', 'insertBlock', 'insertTableRow', 'insertTableColumn') AND NOT o ? 'moved' THEN ${TEXT_IN} END AS n,
+             WHEN o->>'type' IN ('insertRuns', 'insertBlock', 'insertTableRow', 'insertTableColumn') AND o->'moved' IS DISTINCT FROM 'true' THEN ${TEXT_IN} END AS n,
         CASE WHEN o->>'type' = 'deleteRange' AND jsonb_typeof(o->'start') = 'number' AND jsonb_typeof(o->'end') = 'number'
              THEN greatest((o->>'end')::numeric - (o->>'start')::numeric, 0) END AS less,
-        o->>'type' IN ('removeBlock', 'removeTableRow', 'removeTableColumn') AND NOT o ? 'moved' AS gone
+        o->>'type' IN ('removeBlock', 'removeTableRow', 'removeTableColumn') AND o->'moved' IS DISTINCT FROM 'true' AS gone
       FROM jsonb_array_elements(CASE WHEN c.ops->0->>'type' = 'setDocument' THEN '[]' ELSE c.ops END) o
     ) each_op`;
 
