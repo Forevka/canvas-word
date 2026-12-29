@@ -5,6 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onlineBadge } from "./onlineBadge";
 import { SyncClient, type ConnectionStatus, type SyncClientOptions, type SyncEditor } from "./SyncClient";
 
+/** How often an op was moved past another to see what became of a text. */
+let looked = 0;
+vi.mock("@cw/shared", async (original) => {
+  const shared = await original<typeof import("@cw/shared")>();
+  return { ...shared, transformOps: (...args: Parameters<typeof shared.transformOps>) => ((looked += args[1].length), shared.transformOps(...args)) };
+});
+
 class FakeWS {
   static OPEN = 1;
   static all: FakeWS[] = [];
@@ -1427,6 +1434,17 @@ describe("text that others take away before it is saved", () => {
     expect(await lost([join, typed("p", 10, " mine")], [without])).toEqual([]);
     expect(await lost([join, typed("p", 7, " mine")], [without])).toEqual([]);
     expect(await lost([typed("p", 3, " mine"), split, { type: "deleteRange", blockId: "n", start: 0, end: 2 }, typed("n", 2, "!")], [restored({ p: "1", q: "new" })])).toEqual([]);
+  });
+
+  it("is looked for only in what goes: somebody may come back after typing for hours", async () => {
+    /** At both ends in turn, so that no two are beside each other. */
+    const all = (blockId: string, length: number, count: number): Op[] => Array.from({ length: count }, (_, i) => typed(blockId, i % 2 ? length + i : 0, i % 2 ? "b " : "a "));
+    const ours = [...all("p", 3, 200), ...all("q", 7, 20)];
+    looked = 0;
+    expect(await lost(ours, [{ type: "removeBlock", blockId: "z" }])).toEqual([]);
+    expect(looked).toBe(0);
+    expect(await lost(ours, [gone])).toEqual([[`${"a ".repeat(10).trim()} \u2026 ${"b ".repeat(10).trim()}`, "r0", "Ann"]]);
+    expect(looked).toBeLessThan(2000);
   });
 
   it("is told of paragraphs that were pasted, and only of what is left of it", async () => {

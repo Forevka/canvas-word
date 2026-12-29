@@ -804,7 +804,7 @@ export class SyncClient {
     this.shareConfirmed();
     this.opts.onRemote?.(change);
     const left = this.pendingOps();
-    const lost = mine && lostText(saved, mine, undoing(saved, pending), this.confirmed, applyOps(this.confirmed, left), undoing(this.confirmed, left));
+    const lost = mine && lostText(saved, mine, pending, this.confirmed, applyOps(this.confirmed, left), left);
     if (lost) this.opts.onLost!(lost, change, [...this.peers.values()].find((u) => u && u.id === change.userId) ?? this.peers.get(change.siteId));
     this.takeBack(undecided);
   }
