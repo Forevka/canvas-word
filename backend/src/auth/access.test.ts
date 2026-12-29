@@ -364,7 +364,9 @@ describe("/ws", () => {
     const [lapsed, renewed, swapped] = [await connect(docId), await connect(docId), await connect(docId)];
     for (const c of [lapsed, renewed, swapped]) {
       c.hello(brief());
-      expect((await c.next(WS_MSG.Ready)).expiresAt).toBeTypeOf("number");
+      const ready = await c.next(WS_MSG.Ready);
+      expect(ready.expiresAt).toBeTypeOf("number");
+      expect(Math.abs(Number(ready.expiresAt) - Date.now() - Number(ready.expiresIn))).toBeLessThan(5000);
     }
     renewed.send({ type: WS_MSG.Auth, token: token() });
     swapped.send({ type: WS_MSG.Auth, token: token({ sub: "someone-else" }) });

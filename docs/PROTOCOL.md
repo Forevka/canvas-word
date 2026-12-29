@@ -161,7 +161,7 @@ know.
 
 | `type` | Fields | |
 |---|---|---|
-| `ready` | `protocol`, `role`, `head`, `maxMessage`, `history?`, `comments?`, `expiresAt?` | You are in. `maxMessage` is how many bytes a message may have; servers before 0.14 don't say it, and take 16 MiB. Sent again after `auth`, and when your `role`, `history` or `comments` changes. The latter two are only there when `false`. |
+| `ready` | `protocol`, `role`, `head`, `maxMessage`, `history?`, `comments?`, `expiresAt?`, `expiresIn?` | You are in. `expiresIn` is how many ms your token still lasts: go by that and not by `expiresAt`, since the clock of a computer can be wrong. Servers up to 0.3.0 don't say it. `maxMessage` is how many bytes a message may have; servers before 0.14 don't say it, and take 16 MiB. Sent again after `auth`, and when your `role`, `history` or `comments` changes. The latter two are only there when `false`. |
 | `roster` | `entries` | Who else is here, in answer to `hello`. |
 | `change` | `change` | Accepted, with its `seq`. Your own come back too, which is the confirmation. |
 | `review` | `review` | Somebody else's. |

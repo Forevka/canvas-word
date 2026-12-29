@@ -109,6 +109,8 @@ export interface SyncClientOptions {
   user?: UserInfo | undefined;
   /** The credential to present; `renew` asks for a fresh one. */
   getToken?: ((renew: boolean) => Promise<string | undefined>) | undefined;
+  /** How many ms that one still lasts, if it says so itself. */
+  tokenLeft?: (() => number | undefined) | undefined;
   /** Changes with seq >= since, in order. Without it a reconnect cannot catch up. */
   fetchChanges?: ((since: number) => Promise<Change[]>) | undefined;
   /** The review overlay, and the version its anchors refer to. */
@@ -167,6 +169,7 @@ interface ServerMsg {
   history?: boolean;
   comments?: boolean;
   expiresAt?: number;
+  expiresIn?: number;
   head?: number;
   code?: number;
   message?: string;
@@ -210,6 +213,8 @@ const LONG_UNSAVED = 12;
 const OLD_SERVER_TRIES = 90;
 /** Renew a token this long before it expires. */
 const RENEW_MARGIN_MS = 30_000;
+/** Unless the server refused one, a new token isn't asked for sooner after the last. */
+const RENEW_PAUSE_MS = 30_000;
 
 /** An HTTP request that failed, as the socket would say it. No answer, a token that has run
  *  out and a limit say nothing about what was sent. */
@@ -253,6 +258,7 @@ export class SyncClient {
   private destroyed = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private renewTimer: ReturnType<typeof setTimeout> | null = null;
+  private renewedAt = -Infinity;
   private ackTimer: ReturnType<typeof setTimeout> | null = null;
   private readyTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly listeners = new AbortController();
@@ -342,7 +348,7 @@ export class SyncClient {
     let token: string | undefined;
     if (this.opts.getToken) {
       try {
-        token = await this.opts.getToken(renewToken);
+        token = await this.askToken(renewToken);
       } catch (e) {
         // The host's own endpoint failed, most likely for the same reason we are offline.
         console.warn("[collab] getAuthToken failed", e);
@@ -422,7 +428,7 @@ export class SyncClient {
         if (this.serverProtocol < 2) this.continueNothing();
         if (msg.maxMessage) this.maxMessage = msg.maxMessage;
         if (msg.role) this.opts.onRole?.(msg.role, rightsIn(msg));
-        this.scheduleRenewal(msg.expiresAt);
+        this.scheduleRenewal(msg);
         this.onAdmitted(msg.head);
         this.onComments(rightsIn(msg).comments);
         break;
@@ -559,16 +565,25 @@ export class SyncClient {
     if (this.failures.delete(id) && this.failures.size === 0) this.attempts = 0;
   }
 
-  private scheduleRenewal(expiresAt: number | undefined): void {
+  private askToken(renew: boolean): Promise<string | undefined> {
+    if (renew) this.renewedAt = performance.now();
+    return this.opts.getToken!(renew);
+  }
+
+  /** The clock of this computer can be an hour off, or be set meanwhile. So what counts is how long
+   *  the token still lasts, and only where nobody says that, the time at which it ends. */
+  private scheduleRenewal({ expiresAt, expiresIn }: ServerMsg): void {
     if (this.renewTimer) clearTimeout(this.renewTimer);
     this.renewTimer = null;
     if (expiresAt === undefined || !this.opts.getToken) return;
-    const left = expiresAt - Date.now();
-    // Short-lived tokens are renewed two thirds through rather than immediately.
-    const wait = Math.max(left - RENEW_MARGIN_MS, (left * 2) / 3);
+    const left = expiresIn ?? this.opts.tokenLeft?.() ?? expiresAt - Date.now();
+    // Short-lived tokens are renewed two thirds through rather than immediately. The server has just
+    // taken this one, so if it seems to have ended, it is the clock that is wrong.
+    const due = left > 0 ? Math.max(left - RENEW_MARGIN_MS, (left * 2) / 3) : RENEW_PAUSE_MS;
+    const wait = Math.max(due, this.renewedAt + RENEW_PAUSE_MS - performance.now());
     const ws = this.ws;
     this.renewTimer = setTimeout(() => {
-      this.opts.getToken!(true).then(
+      this.askToken(true).then(
         (token) => {
           if (this.ws === ws) this.sendMsg({ type: WS_MSG.Auth, token });
         },

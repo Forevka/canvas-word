@@ -972,7 +972,7 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
     startVersion,
     startDocument: shared,
     user: runtime.user,
-    ...(b.usesTokens ? { getToken: (renew: boolean) => b.token(docId, { renew }) } : {}),
+    ...(b.usesTokens ? { getToken: (renew: boolean) => b.token(docId, { renew }), tokenLeft: () => b.tokenLeft(docId) } : {}),
     fetchChanges: (since) => fetchChanges(b, docId, since, cursor),
     fetchReview: () => loadCollabReview(b, docId),
     post: (what) => postLarge(b, docId, what),

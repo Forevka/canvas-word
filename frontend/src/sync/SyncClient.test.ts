@@ -164,6 +164,76 @@ describe("connecting", () => {
   });
 });
 
+describe("renewing the token of 5 minutes on a computer whose clock is wrong", () => {
+  const LIFE = 300_000;
+  const HOUR = 3_600_000;
+  /** When a new one is asked for in 20 minutes, in seconds. `off`: how far the clock is ahead. The server lets
+   *  every one in, and says when it runs out as `says` does. */
+  const asked = async (off: number, says: () => object, opts: Partial<SyncClientOptions> = {}, during?: (second: number) => void): Promise<number[]> => {
+    const times: number[] = [];
+    const start0 = performance.now();
+    vi.setSystemTime(Date.now() + off);
+    let ws: FakeWS | undefined;
+    const ready = (): void => ws?.deliver({ type: "ready", role: "write", head: 0, expiresAt: Date.now() - off + LIFE, ...says() });
+    start({ getToken: async (renew) => (renew && times.push(Math.round((performance.now() - start0) / 1000)), "t"), ...opts });
+    ws = await admit({ head: 0, expiresAt: Date.now() - off + LIFE, ...says() });
+    let answered = 0;
+    for (let s = 0; s < 1200; s++) {
+      during?.(s);
+      await vi.advanceTimersByTimeAsync(1000);
+      if (ws.of("auth").length > answered) {
+        answered = ws.of("auth").length;
+        ready();
+      }
+    }
+    return times;
+  };
+
+  it("goes by how long the server says that it lasts", async () => {
+    for (const off of [0, HOUR, -HOUR]) {
+      expect(await asked(off, () => ({ expiresIn: LIFE }))).toEqual([270, 541, 812, 1083].map((x) => expect.closeTo(x, -1)));
+      client.destroy();
+    }
+  });
+
+  it("or by what the token says, where an older server doesn't", async () => {
+    for (const off of [HOUR, -HOUR]) {
+      expect(await asked(off, () => ({}), { tokenLeft: () => LIFE })).toHaveLength(4);
+      client.destroy();
+    }
+  });
+
+  it("asks twice a minute at most when nothing says it", async () => {
+    const times = await asked(HOUR, () => ({}));
+    expect(times[0]).toBeGreaterThanOrEqual(30);
+    expect(times.length).toBeGreaterThan(20);
+    expect(times.length).toBeLessThanOrEqual(40);
+  });
+
+  it("and when the host gives the same one again, that is about to run out", async () => {
+    let left = LIFE;
+    const times = await asked(0, () => ({ expiresIn: left }), {}, () => (left = Math.max(1, left - 1000)));
+    times.slice(1).forEach((x, i) => expect(x - times[i]!).toBeGreaterThanOrEqual(29));
+  });
+
+  it("isn't changed by a clock that is set while the document is open", async () => {
+    const set = (s: number): void => void ((s === 100 && vi.setSystemTime(Date.now() + HOUR)) || (s === 400 && vi.setSystemTime(Date.now() - 2 * HOUR)));
+    expect(await asked(0, () => ({ expiresIn: LIFE }), {}, set)).toHaveLength(4);
+  });
+
+  it("asks at once when the server refuses one", async () => {
+    const getToken = vi.fn(async () => "t");
+    start({ getToken });
+    const ws = await admit({ head: 0, expiresAt: Date.now() + LIFE, expiresIn: LIFE });
+    await vi.advanceTimersByTimeAsync(272_000);
+    expect(getToken).toHaveBeenCalledTimes(2);
+    ws.close(WS_CLOSE.Unauthorized);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(getToken).toHaveBeenCalledTimes(3);
+    expect(getToken).toHaveBeenLastCalledWith(true);
+  });
+});
+
 describe("losing the connection", () => {
   it("deletes only its own letter when an older server comes back, which puts somebody else's first", async () => {
     const at = (offset: number, text: string): Op => ({ type: "insertText", at: { blockId: "p", offset }, text });
