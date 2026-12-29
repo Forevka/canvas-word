@@ -4,6 +4,8 @@
 // dynamic import.
 
 import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -31,12 +33,7 @@ function mockFetch(impl: (url: string) => Response): void {
 }
 
 function okResponse(bytes: Uint8Array): Response {
-  return {
-    ok: true,
-    status: 200,
-    headers: new Headers(),
-    arrayBuffer: async () => bytes.buffer,
-  } as unknown as Response;
+  return new Response(bytes as Uint8Array<ArrayBuffer>);
 }
 
 describe("fontCache", () => {
@@ -120,6 +117,35 @@ describe("a font server that doesn't answer", () => {
     clock.mockRestore();
     warned.mockRestore();
   });
+});
+
+describe("a font server that never ends", () => {
+  it("has no more time for the font than for the headers, and can't send more than a font may have", async () => {
+    let every = 20; // ms
+    let open = 0;
+    const server = createServer((_req, res) => {
+      open++;
+      res.writeHead(200); // says no length
+      const drip = setInterval(() => res.write(Buffer.alloc(100)), every);
+      res.on("close", () => (open--, clearInterval(drip)));
+    });
+    await new Promise<void>((go) => server.listen(0, "127.0.0.1", go));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    vi.unstubAllGlobals();
+    vi.stubEnv("FONT_FETCH_TIMEOUT_MS", "400");
+    try {
+      await expect(mod.fetchAndCache(`${base}/slow`)).rejects.toThrow("timeout");
+      vi.stubEnv("FONT_FETCH_TIMEOUT_MS", "20000");
+      vi.stubEnv("FONT_FETCH_MAX_BYTES", "1000");
+      every = 1;
+      await expect(mod.fetchAndCache(`${base}/large`)).rejects.toThrow("font too large");
+      await vi.waitFor(() => expect(open).toBe(0)); // neither goes on
+    } finally {
+      vi.unstubAllEnvs();
+      server.closeAllConnections();
+      server.close();
+    }
+  }, 10_000);
 });
 
 describe("two apps in one place", () => {

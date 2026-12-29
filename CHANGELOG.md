@@ -19,6 +19,12 @@ Pictures of pages, for lists of documents. They come from `@forevka/wordcanvas-s
 - **`exportPage(doc, page)`** from `@forevka/wordcanvas/export` gives one page as a PDF of its own, without laying out all of a long document.
 - Browsers can read the headers `ETag` and `Retry-After` of the server's answers from another origin.
 
+### Fixed
+
+- **Server: a font server that sends a font very slowly, or without end, no longer holds up exports.** The whole font has to be there
+  within `FONT_FETCH_TIMEOUT_MS` (10000), which used to count for the headers only, and `FONT_FETCH_MAX_BYTES` (10 MB) also ends
+  the download of one that doesn't say how large it is.
+
 ## [0.16.0] — 2026-12-29
 
 A version history that people can read, and a clear message when tracked changes of a Word file couldn't be kept. It goes with

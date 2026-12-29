@@ -137,23 +137,32 @@ export async function fetchAndCache(url: string, fetcher: typeof fetch = fetch, 
       const MAX = posNum(process.env.FONT_FETCH_MAX_BYTES, 10 * 1024 * 1024);
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), posNum(process.env.FONT_FETCH_TIMEOUT_MS, 10000));
-      let res: Response;
+      let bytes: Uint8Array;
       try {
         // redirect:"error" — an allowlisted/validated URL must not be able to 30x-hop
         // to a disallowed or internal host after the up-front check.
-        res = await fetcher(url, { signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal, redirect: "error" });
+        const res = await fetcher(url, { signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal, redirect: "error" });
+        if (!res.ok) throw new FontFetchError(url, `HTTP ${res.status}`);
+        // Reject oversized fonts early (advertised length), then as they come in: a server
+        // needn't say how much it is going to send.
+        const declared = res.headers.get("content-length");
+        if (declared && Number(declared) > MAX) throw new FontFetchError(url, "font too large");
+        const chunks: Uint8Array[] = [];
+        let size = 0;
+        for await (const chunk of (res.body ?? []) as unknown as AsyncIterable<Uint8Array>) {
+          size += chunk.byteLength;
+          if (size > MAX) throw new FontFetchError(url, "font too large");
+          chunks.push(chunk);
+        }
+        bytes = new Uint8Array(Buffer.concat(chunks));
       } catch (e) {
+        if (e instanceof FontFetchError) throw e;
         if (e instanceof Error && e.name === "AbortError") throw new FontFetchError(url, "timeout");
         throw new FontFetchError(url, e instanceof Error ? e.message : String(e));
       } finally {
         clearTimeout(timeout);
+        controller.abort(); // what it still sends, nobody reads
       }
-      if (!res.ok) throw new FontFetchError(url, `HTTP ${res.status}`);
-      // Reject oversized fonts early (advertised length), then after download.
-      const declared = res.headers.get("content-length");
-      if (declared && Number(declared) > MAX) throw new FontFetchError(url, "font too large");
-      const bytes = new Uint8Array(await res.arrayBuffer());
-      if (bytes.byteLength > MAX) throw new FontFetchError(url, "font too large");
       await mkdir(CACHE_DIR, { recursive: true });
       const tmp = `${path}.${process.pid}.${bytes.byteLength}.tmp`;
       await writeFile(tmp, bytes);
