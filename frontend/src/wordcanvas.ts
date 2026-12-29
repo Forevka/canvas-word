@@ -22,6 +22,7 @@ import type { Feature, FeatureOptions } from "./features";
 import type { BadgeDecoration, DecorationSpec, RangeDecoration } from "./decorations";
 import type { AuthTokenRequest, GetAuthToken } from "./sync/backend";
 import type { ConnectionState } from "./sync/SyncClient";
+import type { ImportWarning } from "./import/docx/types";
 import { isFileAuthor } from "@cw/shared";
 import { registerBlockType } from "./blockRegistry";
 import type { CustomBlockType, CustomBlockBox, CustomBlockMeasureCtx, CustomBlockSize } from "./blockRegistry";
@@ -259,6 +260,10 @@ export interface WordCanvasEventMap {
   /** The document named by `docId` could not be opened. The editor shows an empty,
    *  view-only page. */
   loadError: { docId: string; status?: number; message: string };
+  /** A .docx was opened, from the toolbar or with `openDocx`. The warnings say what in it is shown
+   *  or saved differently. With one that has the code "changes-accepted", tracked changes couldn't be
+   *  kept: ask before you write the document back over the file. */
+  imported: { warnings: ImportWarning[] };
   /** A custom ribbon button emitted an event via `ctx.emit(name, payload)`. */
   custom: { name: string; payload?: unknown };
 }
@@ -527,10 +532,11 @@ export class WordCanvas {
   }
   /** Open the review pane at a comment, and scroll to the text it is about if that is still there. For a
    *  link or a notification: it waits for the document and its comments, and leaves the caret and the
-   *  keyboard where they are. False if there is no such thread, if the user may not see comments, or if the
+   *  keyboard where they are. With `caret` the caret goes to that text, for a host that calls `focus()`
+   *  next. False if there is no such thread, if the user may not see comments, or if the
    *  document can't be opened or its comments don't come within a minute. */
-  async showComment(threadId: string): Promise<boolean> {
-    return (await Promise.race([this.ready, this.over]))?.showComment(threadId) ?? false;
+  async showComment(threadId: string, options?: { caret?: boolean }): Promise<boolean> {
+    return (await Promise.race([this.ready, this.over]))?.showComment(threadId, options) ?? false;
   }
 
   /** Current selection/caret. Returns null before the editor is ready or when

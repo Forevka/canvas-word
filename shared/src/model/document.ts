@@ -604,8 +604,8 @@ export type ShapePreset =
   | "line"
   // Widened gallery (issue #244, A3): more Basic-Shapes + Block-Arrows presets. Each
   // is a standard DrawingML a:prstGeom@prst name, so export stays a pass-through and
-  // import whitelists them; the painters trace a faithful default (fixed-proportion)
-  // path for each — a:avLst adjust guides still only round-trip, they don't reshape.
+  // import whitelists them; the painters trace a path for each, as its a:avLst handles say
+  // (all but those of the pentagon and the star).
   | "pentagon"
   | "hexagon"
   | "star5"
@@ -649,9 +649,10 @@ export interface ShapeTextBody {
   anchor?: "t" | "ctr" | "b" | "just" | "dist";
 }
 
-/** Shape fill (a:solidFill / a:noFill). `{ color }` is a solid CSS hex fill;
- *  `{ none }` is an explicit no-fill. Absent = the theme-neutral default fill. */
-export type ShapeFill = { color: string } | { none: true };
+/** Shape fill (a:solidFill / a:gradFill / a:noFill). `{ color }` is a solid CSS hex fill, with
+ *  `gradient` the one in the middle of that a:gradFill, which is written back; `{ none }` is an
+ *  explicit no-fill. Absent = the theme-neutral default fill. */
+export type ShapeFill = { color: string; gradient?: string } | { none: true };
 
 /** Shape outline (a:ln). `{ color, widthPt }` is a solid stroke of `widthPt` points
  *  in CSS hex `color`, optionally dashed (`dash`); `{ none }` is an explicit

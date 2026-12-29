@@ -597,9 +597,9 @@ export interface Editor {
   seedReview(layer: ReviewLayer): void;
   /** Scroll to and select a suggestion or comment thread by id (panel "go to"). */
   revealReview(id: string): void;
-  /** Scroll to the text a comment is about, if it is still there. Neither the caret nor the
-   *  keyboard goes along. */
-  scrollToComment(threadId: string): void;
+  /** Scroll to the text a comment is about, if it is still there. The keyboard doesn't go along,
+   *  and the caret only with `caret`. */
+  scrollToComment(threadId: string, caret?: boolean): void;
   /** Go to the next or previous open comment or suggestion, round the document. */
   goToReview(kind: ReviewKind, direction: 1 | -1): void;
   /** Accept or reject the suggestion at the caret, and go to the next one. With none at the
@@ -2556,7 +2556,7 @@ export function createEditor(
       const id = rop.type === "removeSuggestion" ? rop.id : rop.type === "addSuggestion" ? rop.s.id : undefined;
       const s = id === undefined ? undefined : suggestionsBefore.find((x) => x.id === id);
       const t = rop.type === "addThread" ? threadsBefore.find((x) => x.id === rop.t.id) : undefined; // it was cut, and is moved here
-      reviewInverses.unshift(s ? { type: "addSuggestion", s } : t ? { type: "addThread", t } : inverse);
+      reviewInverses.unshift(s ? { ...(rop.type === "addSuggestion" ? rop : { type: "addSuggestion" }), s } : t ? { type: "addThread", t } : inverse);
     }
     if (trn.origin !== "transient" && (trn.ops.length > 0 || reviewOps.length > 0)) {
       undoMgr.record({
@@ -5137,7 +5137,10 @@ export function createEditor(
       // Off-page right-clicks are clamped onto the edge — don't let them "hit" a
       // background image there (mirrors the left-click rule).
       const imageId = pt.inside ? hitTestSelectableObject(objects(), pt.pageIndex, pt.x, pt.y, scope())?.blockId ?? null : null;
-      if (imageId) {
+      const at = readonly && imageId ? hitTest(tree, pt.pageIndex, pt.x, pt.y, scope()) : null;
+      if (at && positionWithinSelection(at)) {
+        // The picture can't be selected instead here, only copied with what is selected around it.
+      } else if (imageId) {
         // Preserve an F5 multi-select when the right-click lands on one of its
         // members, so "Group" stays reachable from the menu; otherwise select it.
         if (!(coSelected.length && allSelectedObjectIds().includes(imageId))) selectObject(imageId);
@@ -5620,8 +5623,9 @@ export function createEditor(
         if (b.struck!.id === id) return paint.ensureVisible({ pageIndex: page.index, x: b.x, y: b.y, height: placedHeight(b) }, "center");
       }
     },
-    scrollToComment: (threadId: string): void => {
+    scrollToComment: (threadId: string, caret = false): void => {
       const at = review.threads.find((t) => t.id === threadId)?.anchor.start;
+      if (caret && at && blockById(doc, at.blockId) && goTo(at, at, "center")) return;
       const rect = at && caretRect(tree, at, scopeAt(at.blockId));
       if (rect) paint.ensureVisible(rect, "center");
     },

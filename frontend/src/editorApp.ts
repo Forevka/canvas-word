@@ -1,9 +1,10 @@
-import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, isContentsEntry, isFileAuthor, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, resolveReferences, sliceRuns, soundDocument, toShownOffset, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
+import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, isContentsEntry, isFileAuthor, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, resolveReferences, sliceRuns, soundDocument, toShownOffset, userDisplayName, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
 import { resolveConfig, type ChromePreset } from "./config";
 import { emptyParagraphFor } from "./builder/blockFactory";
 import { isHuge } from "./media/imageSize";
 import { mediaIdsOf, mediaStore, mediaUrl, pruneOrphanMedia, registerMediaBytes, registerMediaRetention, rehydrateDocMedia } from "./media/store";
 import { AuthError, Backend, BackendError } from "./sync/backend";
+import type { Activity, HistoryList } from "./ui/historyList";
 import { createVersionHistory } from "./ui/versionHistory";
 import { createFeatures, type Feature } from "./features";
 import { lazyDialog, loadDialogsAhead } from "./ui/lazyDialog";
@@ -24,7 +25,7 @@ import { uuid } from "./app/uuid";
 import { firstFamilyToken, toolbarFonts } from "./fonts/clones";
 import { createFontRegistry, normalizeFamily } from "./fonts/customRegistry";
 import { forgetWidths } from "./layout/prepareCache";
-import type { CompareResult, EditorHandle, TextFormat, TrackedExport, WordCanvasRuntime } from "./app/runtime";
+import type { CompareResult, EditorHandle, Participant, TextFormat, TrackedExport, WordCanvasRuntime } from "./app/runtime";
 import { buildShell } from "./app/shell";
 import { ensureWordCanvasStyles } from "./ui/styles";
 import { pressedByKey, showContextMenu, type MenuEntry } from "./ui/contextMenu";
@@ -720,6 +721,7 @@ const editorOpts = {
   onCommentLeft: ({ text, onSettled }: CommentDraft) => void showNotice(NOT_SENT, "warning", 0, text, onSettled),
   onModeChanged: (mode: EditMode) => {
     runtime.onEvent?.({ type: "modeChanged", mode });
+    showMode();
     syncMode();
     syncToolbar();
     refreshReview();
@@ -787,6 +789,14 @@ const accessOpts = () =>
   : access === "comment" ? { mode: "view" as const, allowedModes: ["view" as const], commentOnly: true }
   : { mode: "view" as const, allowedModes: ["view" as const] };
 let editor = createEditor(app, doc, { ...editorOpts, ...hostOpts(), ...accessOpts() });
+let leaveStyles: () => void = () => {};
+/** While the text can't be changed, what changes it isn't offered beside it either. */
+const showMode = (): void => {
+  const viewing = editor.getMode() === "view";
+  shell.root.classList.toggle("cw-viewing", viewing);
+  if (viewing) leaveStyles();
+};
+showMode();
 // A click on the tools, the outline, a ruler or the status bar leaves the keyboard with the
 // text. A finger doesn't call up the keys with it.
 for (const part of [shell.toolbar, shell.outline, shell.ruler, shell.vruler, shell.statusbar]) {
@@ -889,6 +899,8 @@ if (runtime.view?.zoom != null) editor.setZoom(runtime.view.zoom);
 // Listeners notified whenever a remote change is applied (the activity panel,
 // Part 3, registers here).
 const remoteChangeListeners: Array<(change: Change) => void> = [];
+/** Who else has the document open. */
+let othersHere: Participant[] = [];
 
 /** Rights can change while the document is open. The server enforces them either way;
  *  this makes the editor offer what the user can really do. What an editor allows is
@@ -995,7 +1007,10 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
     },
     onUserEntered: (siteId, user) => runtime.onEvent?.({ type: "userEntered", siteId, user }),
     onUserLeave: (siteId, user) => runtime.onEvent?.({ type: "userLeave", siteId, user }),
-    onPresence: (participants) => runtime.onEvent?.({ type: "presence", participants }),
+    onPresence: (participants) => {
+      othersHere = participants;
+      runtime.onEvent?.({ type: "presence", participants });
+    },
     onRemote: (change: Change) => {
       for (const l of [...remoteChangeListeners]) l(change);
     },
@@ -1155,6 +1170,7 @@ const replaceDocument = (next: typeof doc): void => {
   editor = createEditor(app, doc, { ...editorOpts, ...hostOpts(), ...accessOpts() });
   applyGridView(); // re-seed grid state onto the fresh paint layer
   showChromeForAccess(); // before the rulers, which can't be drawn while hidden
+  showMode();
   refreshOutline();
   refreshStatus();
   refreshRuler();
@@ -1167,6 +1183,8 @@ const replaceDocument = (next: typeof doc): void => {
   window.__cw = { doc, tree: undefined, engine, editor, createLayoutEngine, sampleDoc, stressDoc, persist };
 };
 
+/** Closes the message about the changes that the file opened last couldn't keep. */
+let acceptedNotice = (): void => {};
 // A freshly opened/set document is a NEW document: drop any live collab session
 // so the next Share publishes a fresh doc/link (fork), and clear ?collab.
 // Publishing is lazy — it happens on the first Share click, not on open.
@@ -1174,6 +1192,7 @@ const detachCollabSession = (): void => {
   sync?.destroy();
   sync = null;
   closeUnsavedNotice();
+  acceptedNotice(); // it was about the file before
   access = "write"; // a copy of their own
   rights = { history: true, comments: true };
   collabId = null;
@@ -1203,7 +1222,8 @@ const setDocumentFromApi = (next: Document): void => {
   });
 };
 
-const openDocxFile = async (file: File | ArrayBuffer): Promise<void> => {
+/** `chosen` by the user, on their computer: a host may write its own back by itself. */
+const openDocxFile = async (file: File | ArrayBuffer, chosen = false): Promise<void> => {
   const i0 = performance.now();
   const busy = showBusy("Opening document…");
   try {
@@ -1218,6 +1238,9 @@ const openDocxFile = async (file: File | ArrayBuffer): Promise<void> => {
     importWarnings = result.warnings; // drive the fidelity badge (Move 3)
     refreshFidelity();
     setDocTitleFromFile(file instanceof File ? file.name : null); // reflect the opened file's name
+    const accepted = result.warnings.find((w) => w.code === "changes-accepted");
+    acceptedNotice = accepted ? showNotice(accepted.message + (chosen ? " The file itself is unchanged until it is saved over." : ""), "warning", 0) : () => {}; // until closed: saving over the file would lose them
+    runtime.onEvent?.({ type: "imported", warnings: result.warnings });
   } catch (e) {
     console.error("[docx-import]", e);
     const name = file instanceof File ? file.name : "document";
@@ -1377,6 +1400,9 @@ const showComparison = async (before: Version, after: Version): Promise<CompareR
   features.used("compare");
   return result;
 };
+/** What was changed between two versions, for a preview. */
+const changesBetween = async (before: Document, after: Document, signal: AbortSignal): Promise<{ count: number; mount(host: HTMLElement): () => void }> =>
+  (await import("./compare/inPreview")).changesBetween(before, after, signal, mountReadonly);
 /** The document as it would be with every suggestion accepted, which is also how a file is read. */
 const documentNow = (): Version => ({ doc: bakeReview(editor.getDocument(), editor.getReview(), "accept"), name: "this document" });
 const compareWith = async (other: Document | ArrayBuffer | File): Promise<CompareResult> => {
@@ -1887,15 +1913,18 @@ if (toolbar) {
     colorPicker.click();
   };
   /** Makes `cells` one stop for Tab: the arrows go along them, Home and End to the ends. */
-  const arrowKeys = (cells: HTMLElement[], cols: number): void => {
+  const arrowKeys = (all: HTMLElement[], cols: number): void => {
+    let cells = all;
     const go = (i: number): void => {
       const j = Math.max(0, Math.min(cells.length - 1, i));
-      cells.forEach((c, k) => (c.tabIndex = k === j ? 0 : -1));
+      for (const c of all) c.tabIndex = c === cells[j] ? 0 : -1;
       cells[j]!.focus();
     };
-    cells.forEach((c, i) => {
-      c.tabIndex = i === 0 ? 0 : -1;
+    all.forEach((c, first) => {
+      c.tabIndex = first === 0 ? 0 : -1;
       c.addEventListener("keydown", (ev: KeyboardEvent) => {
+        cells = all.filter((x) => x.offsetParent); // some can be hidden
+        const i = cells.indexOf(c);
         switch (ev.key) {
           case "ArrowRight": go(i + 1); break;
           case "ArrowLeft": go(i - 1); break;
@@ -2469,7 +2498,7 @@ if (toolbar) {
     input.accept = `.docx,${DOCX_MIME}`;
     input.addEventListener("change", () => {
       const file = input.files?.[0];
-      if (file) void openDocxFile(file);
+      if (file) void openDocxFile(file, true);
     });
     input.click();
   });
@@ -4055,25 +4084,22 @@ if (toolbar) {
     aclose.textContent = "×";
     aclose.style.cssText = "border:none;background:transparent;font-size:18px;cursor:pointer;color:#605e5c;";
     ahead.append(atitle, aclose);
-    const ameta = el("div");
-    ameta.style.cssText = "flex:0 0 auto;padding:10px 12px;color:#605e5c;border-bottom:1px solid #f0eeee;";
-    const alist = el("div");
-    alist.style.cssText = "flex:1 1 auto;overflow-y:auto;padding:2px 0;";
-    const timeAgo = (ts: number): string => {
-      const s = Math.max(0, (Date.now() - ts) / 1000);
-      if (s < 60) return "just now";
-      if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-      if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-      return new Date(ts).toLocaleDateString();
-    };
     const versions = createVersionHistory({
       surfaces,
       backend: backend!,
       docId: () => collabId,
       canWrite: () => access === "write" && !readonly,
       canCompare: () => features.on("compare"),
+      canNameOlder: () => pagedHistory,
       signal: teardown.signal,
-      timeAgo,
+      changes: changesBetween,
+      hasNow: () => ({ suggestions: editor.getReview().suggestions.length > 0, comments: editor.getReview().threads.length > 0 }),
+      others: () => {
+        const people = new Map(othersHere.map(({ siteId, user }) => [user?.id ?? siteId, user ? userDisplayName(user) : "Somebody"]));
+        if (runtime.user) people.delete(runtime.user.id); // in another tab
+        return [...people.values()];
+      },
+      onNames: () => history?.redraw(),
       compareWithNow: (old, title) => void showComparison({ doc: old, name: title }, documentNow()).catch(reportCompare),
       restored: (version, takeBack) => {
         if (sync?.getVersion() === version) return editor.restored(takeBack);
@@ -4097,66 +4123,46 @@ if (toolbar) {
       onError: (message) => showNotice(message, "warning"),
     });
     closeVersionPreview = versions.closePreview;
-    panel.append(ahead, versions.el, ameta, alist);
+    let open = false;
+    /** The list of what people did, once it is there. */
+    let history: HistoryList | undefined;
+    /** Whether the server can page the history, and name older versions. */
+    let pagedHistory = false;
+    panel.append(ahead, versions.el);
     shell.workarea.appendChild(panel);
 
-    const nameOf = (f: string, l: string): string => `${f} ${l}`.trim() || "Unknown";
-    const kindLabel = (origin: string): string =>
-      origin === "typing" ? "typed"
-      : origin === "paste" ? "pasted"
-      : origin === "undo" ? "undo"
-      : origin === "redo" ? "redo"
-      : "edited";
-
-    interface ActivityResp {
-      createdBy: string | null;
-      creatorFirstName: string;
-      creatorLastName: string;
-      createdAt: number;
-      entries: Array<{ seq: number; firstName: string; lastName: string; ts: number; origin: string; opCount: number }>;
-    }
-    const render = (a: ActivityResp): void => {
-      ameta.textContent = a.createdBy
-        ? `Created by ${nameOf(a.creatorFirstName, a.creatorLastName)} · ${timeAgo(a.createdAt)}`
-        : "Created locally";
-      alist.textContent = "";
-      if (a.entries.length === 0) {
-        const e = el("div");
-        e.style.cssText = "padding:12px;color:#80868b;";
-        e.textContent = "No edits yet.";
-        alist.appendChild(e);
-        return;
-      }
-      for (const en of a.entries) {
-        const row = el("button");
-        row.style.cssText =
-          "width:100%;border:none;border-bottom:1px solid #f6f5f5;background:transparent;font:inherit;text-align:left;cursor:pointer;padding:7px 12px;display:flex;justify-content:space-between;gap:8px;";
-        row.title = "See the document right after this edit";
-        row.addEventListener("click", () => void versions.preview(en.seq + 1, `After ${nameOf(en.firstName, en.lastName)}'s edit, ${timeAgo(en.ts)}`));
-        const who = el("span");
-        who.style.color = "#323130";
-        who.textContent = `${nameOf(en.firstName, en.lastName)} · ${kindLabel(en.origin)}`;
-        const when = el("span");
-        when.style.cssText = "color:#80868b;white-space:nowrap;";
-        when.textContent = timeAgo(en.ts);
-        row.append(who, when);
-        alist.appendChild(row);
-      }
+    const newHistory = async (): Promise<HistoryList> => {
+      const { createHistoryList } = await import("./ui/historyList");
+      return createHistoryList({
+        load: async (query) => {
+          const answer = (await (await backend!.request(collabId!, `/docs/${encodeURIComponent(collabId!)}/activity${query}`)).json()) as Activity;
+          if (!query.startsWith("?entries")) pagedHistory = answer.sittings !== undefined;
+          return answer;
+        },
+        docId: () => (backend ? collabId : null),
+        version: () => sync?.getVersion() ?? 0,
+        perWord: () => {
+          const { words, chars } = countDocument(editor.getDocument());
+          return words < 50 ? 6 : chars / words; // what is written here, or English
+        },
+        named: versions.nameOf,
+        open: (version, title, o) => void versions.preview(version, title, o),
+        onError: (message) => showNotice(message, "warning"),
+      });
     };
-
+    let loadingHistory: Promise<void> | undefined;
     const fetchActivity = async (): Promise<void> => {
-      if (!rights.history) return;
-      if (!collabId || !backend) {
-        ameta.textContent = "Share the document (or open one online) to track activity.";
-        alist.textContent = "";
-        return;
-      }
-      try {
-        const r = await backend.request(collabId, `/docs/${encodeURIComponent(collabId)}/activity`);
-        render((await r.json()) as ActivityResp);
-      } catch {
-        /* ignore */
-      }
+      if (!open || !rights.history) return;
+      loadingHistory ??= newHistory().then((list) => {
+        if (teardown.signal.aborted) return;
+        history = list;
+        panel.append(list.el);
+      }, (e: unknown) => {
+        loadingHistory = undefined; // the next time it is asked for
+        console.warn("[wordcanvas] failed to load the history:", e);
+      });
+      await loadingHistory;
+      if (open) await history?.refresh();
     };
 
     // Live refresh: debounced on remote changes (the author's own edits surface
@@ -4171,7 +4177,6 @@ if (toolbar) {
     });
 
     let pollTimer: ReturnType<typeof setInterval> | null = null;
-    let open = false;
     toggleActivity = (): void => {
       if (!open && !rights.history) return;
       open = !open;
@@ -4292,6 +4297,12 @@ if (toolbar) {
     railBtn("objects", ICONS.shapes, "Objects");
     railBtn("styles", ICONS.styleNew, "Styles");
     railBtn("marks", ICONS.bookmark, "Marks");
+    const stylesTab = railBtns.get("styles")!;
+    stylesTab.classList.add("cw-changes");
+    leaveStyles = (): void => {
+      if (stylesTab.classList.contains("active")) setNav("headings");
+      railBtns.forEach((b, id) => (b.tabIndex = id === "headings" ? 0 : -1));
+    };
     arrowKeys([...railBtns.values()], 1);
 
     // Objects tab: images / shapes / tables / equations, click to reveal.
@@ -4326,7 +4337,7 @@ if (toolbar) {
     const buildPages = (): void => {
       pagesPanel.textContent = "";
       if (config.organizePages) {
-        const act = el("button", "cw-nav-action");
+        const act = el("button", "cw-nav-action cw-changes");
         act.textContent = "Reorder pages…";
         act.addEventListener("mousedown", (e) => e.preventDefault());
         act.addEventListener("click", () => openOrganize());
@@ -4675,6 +4686,7 @@ if (toolbar) {
         // Drag-to-reorder this heading's section.
         row.draggable = true;
         row.addEventListener("dragstart", (ev) => {
+          if (editor.getMode() === "view") return ev.preventDefault();
           dragFromId = e.id;
           if (ev.dataTransfer) { ev.dataTransfer.setData("text/plain", e.id); ev.dataTransfer.effectAllowed = "move"; }
           row.classList.add("cw-outline-dragging");
@@ -4766,7 +4778,7 @@ if (toolbar) {
   // ---- Bookmarks panel (list + Go To + add/rename/delete) -----------------
   {
     // Bookmarks render into the Navigator's Marks tab (row 17), not a drawer.
-    const addBtn = el("button", "cw-nav-action");
+    const addBtn = el("button", "cw-nav-action cw-changes");
     addBtn.textContent = "＋ Add bookmark";
     addBtn.title = "Add a bookmark for the current selection";
     const list = el("div", "cw-outline-list");
@@ -4789,7 +4801,7 @@ if (toolbar) {
       list.textContent = "";
       if (names.length === 0) {
         const empty = el("div", "outline-empty");
-        empty.textContent = "No bookmarks. Select text (or place the caret) and press + to add one.";
+        empty.textContent = editor.getMode() === "view" ? "No bookmarks." : "No bookmarks. Select text (or place the caret) and press + to add one.";
         list.appendChild(empty);
         return;
       }
@@ -4806,7 +4818,7 @@ if (toolbar) {
           editor.focus();
         });
         const iconBtn = (glyph: string, tip: string, onClick: () => void): HTMLButtonElement => {
-          const b = el("button");
+          const b = el("button", "cw-changes");
           b.textContent = glyph;
           b.title = tip;
           b.style.cssText = "border:none;background:transparent;cursor:pointer;color:#605e5c;width:24px;height:24px;border-radius:4px;font-size:13px;";
@@ -7225,12 +7237,12 @@ const handle: EditorHandle = {
   addComment: (body, mentions) => editor.addComment(body, mentions),
   replyToComment: (threadId, body, mentions) => editor.replyToComment(threadId, body, mentions),
   resolveThread: (threadId, resolved) => editor.resolveThread(threadId, resolved),
-  showComment: async (threadId) => {
+  showComment: async (threadId, options) => {
     const isThere = (): boolean => !teardown.signal.aborted && access !== "none" && rights.comments && editor.getReview().threads.some((t) => t.id === threadId);
     if (!isThere() && rights.comments) await sync?.reviewSettled(60_000);
     if (!isThere()) return false;
     showThread(threadId); // first, as it takes room from the pages
-    editor.scrollToComment(threadId);
+    editor.scrollToComment(threadId, options?.caret);
     return true;
   },
   runCommand: (id) => runRegisteredCommand(id),

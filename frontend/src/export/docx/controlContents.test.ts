@@ -74,9 +74,11 @@ describe.each(Object.entries(KINDS))("a content control for %s", (type, kind) =>
   ])("is written as Word takes it when a bookmark %s", async (_, from, to, expected) => {
     const doc = open(p(run("before")) + control(kind, p(run("inside"))) + p(run("after")));
     const at = ([paragraph, offset]: number[]) => ({ blockId: paragraphsOf(doc)[paragraph!]!.id, offset: offset! });
-    const { xml, kinds } = await saved({ ...doc, bookmarks: { mark: { start: at(from as number[]), end: at(to as number[]) } } });
-    expect(xml).toContain('w:name="mark"');
-    expect(kinds).toEqual([expected]);
+    for (const name of ["mark", "_cwrev_1"]) { // as those for tracked changes used to be called
+      const { xml, kinds } = await saved({ ...doc, bookmarks: { [name]: { start: at(from as number[]), end: at(to as number[]) } } });
+      expect(xml).toContain(`w:name="${name}"`);
+      expect(kinds).toEqual([expected]);
+    }
   });
 
   it("holds a comment only as one for rich text", async () => {

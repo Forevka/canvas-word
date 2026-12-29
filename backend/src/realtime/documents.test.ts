@@ -66,6 +66,52 @@ describe("two servers on one database", () => {
     expect(told).toEqual(["1", "2"]);
     expect((await store.getReviewOps(docId)).map((e) => e.id)).toEqual(["1", "2"]);
   });
+
+  it.each(["before", "while"])("leave a thread open that somebody answered %s it was being resolved by one who hadn't seen that", async (when) => {
+    const { store, docId } = await setup();
+    const told: string[] = [];
+    const [one, other] = [server(store, told), server(store, told)];
+    const status = async () => (await loadWithReview(store, docId))!.review.threads[0]!.status;
+    const answer = (id: string) => one.review(docId, who, { id, op: { type: "addComment", threadId: "t", c: { ...thread("t", "a", 0, 3).comments[0]!, id } }, dependsOnSeq: 0 });
+    const resolve = (id: string, seen?: string[]) => other.review(docId, who, { id, op: { type: "setThreadStatus", threadId: "t", status: "resolved" }, dependsOnSeq: 0, ...(seen ? { seen } : {}) });
+    await one.review(docId, who, { id: "1", op: { type: "addThread", t: thread("t", "a", 0, 3) }, dependsOnSeq: 0 });
+    if (when === "before") await answer("r");
+    else {
+      const getReviewOps = store.getReviewOps.bind(store);
+      store.getReviewOps = async (...args) => {
+        const seen = await getReviewOps(...args);
+        store.getReviewOps = getReviewOps;
+        await answer("r");
+        return seen;
+      };
+    }
+    await resolve("2", ["t-1"]);
+    expect(await status()).toBe("open");
+    expect((await store.getReviewOps(docId)).map((e) => e.id)).toEqual(["1", "r", "2"]);
+
+    await resolve("3", ["t-1", "r"]);
+    expect(await status()).toBe("resolved");
+    await answer("r2");
+    expect(await status()).toBe("open");
+    await resolve("4"); // an older editor doesn't say what it had seen
+    expect(await status()).toBe("resolved");
+  });
+
+  it("leave a thread resolved that somebody resolved who had read the answer, when one who hadn't does so later", async () => {
+    const { store, docId } = await setup();
+    const documents = server(store, []);
+    const say = (id: string, op: ReviewOp, seen?: string[]) => documents.review(docId, who, { id, op, dependsOnSeq: 0, ...(seen ? { seen } : {}) });
+    const [resolved, open] = (["resolved", "open"] as const).map((status): ReviewOp => ({ type: "setThreadStatus", threadId: "t", status }));
+    const status = async () => (await loadWithReview(store, docId))!.review.threads[0]!.status;
+    await say("1", { type: "addThread", t: thread("t", "a", 0, 3) });
+    await say("r", { type: "addComment", threadId: "t", c: { ...thread("t", "a", 0, 3).comments[0]!, id: "r" } });
+    await say("2", resolved!, ["t-1", "r"]);
+    await say("3", resolved!, ["t-1"]);
+    expect(await status()).toBe("resolved");
+    await say("4", open!);
+    await say("5", resolved!, ["t-1"]);
+    expect(await status()).toBe("open");
+  });
 });
 
 describe("a new block", () => {

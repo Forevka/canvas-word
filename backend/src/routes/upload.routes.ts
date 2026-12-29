@@ -25,7 +25,7 @@ export function registerUploadRoutes(app: FastifyInstance, { store, access, emit
         querystring: { type: "object", properties: { tracked: { type: "string", enum: ["keep", "accept"], default: "keep", description: "What to do with tracked changes and comments: keep them as suggestions and comments, or accept the changes and leave the comments out" } } },
         consumes: [DOCX_MIME, OCTET_STREAM_MIME],
         response: {
-          201: { type: "object", properties: { docId: { type: "string", format: "uuid" } }, additionalProperties: true },
+          201: { type: "object", properties: { docId: { type: "string", format: "uuid" }, warnings: { type: "array", items: { $ref: "ImportWarning#" } } }, additionalProperties: true },
           400: { $ref: "Error#" },
           401: { $ref: "Error#" }, 413: { $ref: "Error#" }, 415: { $ref: "Error#" }, 422: { $ref: "Error#" }, 503: { $ref: "Error#" },
         },

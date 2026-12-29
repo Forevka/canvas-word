@@ -8,8 +8,9 @@ import { WebSocket } from "ws";
 import { createApp, type CreatedApp } from "../app";
 import { signDocToken, tokenAuthorizer } from "../auth/docToken";
 import { createPool } from "../db";
-import { PgChangeStore, type ChangeStore } from "../store/ChangeStore";
+import { PgChangeStore, type ChangeStore, type ReviewBatch } from "../store/ChangeStore";
 import { MemoryChangeStore } from "../store/memoryStore";
+import { suggestionEvents } from "./reviewEvents";
 
 const pool = createPool();
 const dbUp = !process.env.SKIP_DB_TESTS && (await pool.query("SELECT 1").then(() => true, () => false));
@@ -284,4 +285,12 @@ describe("choosing events", () => {
     expect((await patch({ events: ["comment.created", "comment.replied"] })).statusCode).toBe(200);
     expect((await store.listWebhooks()).find((w) => w.id === hook.id)).toMatchObject({ events: ["comment.created", "comment.replied"], active: true });
   });
+});
+
+it("a suggestion that somebody settled stays that, though another's editor says afterwards where it is", () => {
+  const first: ReviewLayer = { docId: "d", baseVersion: 0, threads: [], suggestions: [suggestion("s1", "eve"), suggestion("s2", "eve")] };
+  const ops: Array<[string, ReviewOp]> = [["ada", { type: "removeSuggestion", id: "s1" }], ["bob", { type: "removeSuggestion", id: "s2" }], ["bob", { type: "addSuggestion", s: suggestion("s1", "eve"), moved: true }]];
+  const log = ops.map(([who, op], i) => ({ serial: i + 1, id: `${i}`, op, dependsOnSeq: 0, author: person(who) }));
+  const resolved = (who: string): string[] => suggestionEvents(first, log, { after: 0, upTo: 3, user: person(who) } as ReviewBatch, new Set()).resolved.map((s) => s.id);
+  expect([resolved("ada"), resolved("bob")]).toEqual([["s1"], ["s2"]]);
 });

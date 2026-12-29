@@ -9,7 +9,7 @@
 // different store without touching the server.
 
 import type { Pool, PoolClient } from "pg";
-import { PROTOCOL_VERSION, SNAPSHOT_VERSION, transformOps, type Change, type Op, type ReviewLayer, type ReviewOpEnvelope, type SerializedDocument, type UserInfo } from "@cw/shared";
+import { PROTOCOL_VERSION, SNAPSHOT_VERSION, transformOps, type Change, type EditAmounts, type Op, type ReviewLayer, type ReviewOpEnvelope, type SerializedDocument, type UserInfo } from "@cw/shared";
 import type { ResolvedFontsConfig } from "@forevka/wordcanvas/export";
 import { mediaKey, type MediaStorage } from "../media/MediaStorage";
 import { RefusedError, withStored } from "./refused";
@@ -39,6 +39,17 @@ export interface ActivityEntry {
   ts: number;
   origin: Change["origin"];
   opCount: number;
+  /** In a page of the history only, as the next one. */
+  amounts?: EditAmounts;
+  /** It put another document in the place of this one. */
+  whole?: boolean;
+}
+
+/** A stretch of the log: at most `limit` edits, the newest of those before `before` and not before `from`. */
+export interface ActivityPage {
+  limit: number;
+  before?: number;
+  from?: number;
 }
 
 export interface DocumentActivity {
@@ -328,8 +339,9 @@ export interface ChangeStore {
   getHead(docId: string): Promise<number | null>;
   /** Upsert a caller-supplied user (id + names) for attribution. */
   upsertUser(user: UserInfo): Promise<void>;
-  /** Full edit history with author names, or null if the document is missing. */
-  getActivity(docId: string): Promise<DocumentActivity | null>;
+  /** Edit history with author names, newest first, or null if the document is missing. All of it
+   *  without `page`; with it, each entry also says how much it wrote and deleted. */
+  getActivity(docId: string, page?: ActivityPage): Promise<DocumentActivity | null>;
   /** False if this namespace had the image already. */
   putMedia(rec: MediaRecord): Promise<boolean>;
   getMedia(hash: string): Promise<MediaRecord | null>;
@@ -371,8 +383,24 @@ export interface ChangeStore {
   /** A named version, with the serial of the last review op there was when it was named, or
    *  null if the document has none of that id and number. */
   getNamedVersion(docId: string, id: string, version: number): Promise<{ name: string; lastOp: number } | null>;
+  /** Name a version, with the suggestions there were at the end of it. */
   createVersion(docId: string, input: { version: number; name: string; createdBy?: string }): Promise<VersionRecord>;
 }
+
+/** What amountsOf (shared) says, of an op `o`. A version that takes the place of everything isn't read. */
+const TEXT_IN = "(SELECT coalesce(sum(char_length(t #>> '{}')), 0) FROM jsonb_path_query(o, 'strict $.**.runs[*].text') t WHERE jsonb_typeof(t) = 'string')";
+const AMOUNTS = `
+  SELECT coalesce(sum(n), 0) AS written, coalesce(sum(n) FILTER (WHERE o ? 'suggestion'), 0) AS suggested,
+         CASE WHEN bool_or(gone) THEN NULL ELSE coalesce(sum(less), 0) END AS deleted
+    FROM (
+      SELECT o,
+        CASE WHEN o->>'type' = 'insertText' THEN char_length(o->>'text')
+             WHEN o->>'type' IN ('insertRuns', 'insertBlock', 'insertTableRow', 'insertTableColumn') AND o->'moved' IS DISTINCT FROM 'true' THEN ${TEXT_IN} END AS n,
+        CASE WHEN o->>'type' = 'deleteRange' AND jsonb_typeof(o->'start') = 'number' AND jsonb_typeof(o->'end') = 'number'
+             THEN greatest((o->>'end')::numeric - (o->>'start')::numeric, 0) END AS less,
+        o->>'type' IN ('removeBlock', 'removeTableRow', 'removeTableColumn') AND o->'moved' IS DISTINCT FROM 'true' AS gone
+      FROM jsonb_array_elements(CASE WHEN c.ops->0->>'type' = 'setDocument' THEN '[]' ELSE c.ops END) o
+    ) each_op`;
 
 const DELIVERY_COLS = `v.id, v.webhook_id, v.doc_id, v.event, v.status, v.response_code, v.attempts, v.last_error,
               (extract(epoch from v.created_at) * 1000)::bigint AS created_at, (extract(epoch from v.retry_at) * 1000)::bigint AS retry_at`;
@@ -908,7 +936,7 @@ export class PgChangeStore implements ChangeStore {
     const res = await this.pool.query<VersionRow>(
       `WITH v AS (
          INSERT INTO document_versions (doc_id, version, name, created_by, last_op)
-         SELECT id, $3, $4, $5, coalesce((SELECT max(r.id) FROM review_ops r WHERE r.doc_id = documents.id), 0) FROM documents WHERE id = $1 AND namespace = $2 RETURNING *)
+         SELECT id, $3, $4, $5, coalesce((SELECT max(r.id) FROM review_ops r WHERE r.doc_id = documents.id AND r.depends_on_seq <= $3), 0) FROM documents WHERE id = $1 AND namespace = $2 RETURNING *)
        SELECT ${VERSION_COLS} FROM v LEFT JOIN users u ON u.id = v.created_by AND u.namespace = $2`,
       [docId, this.namespace, input.version, input.name, input.createdBy ?? null],
     );
@@ -926,7 +954,7 @@ export class PgChangeStore implements ChangeStore {
     );
   }
 
-  async getActivity(docId: string): Promise<DocumentActivity | null> {
+  async getActivity(docId: string, page?: ActivityPage): Promise<DocumentActivity | null> {
     const docRes = await this.pool.query<{ created_by: string | null; created_at: string }>(
       `SELECT d.created_by, (extract(epoch from d.created_at) * 1000)::bigint AS created_at
        FROM documents d WHERE d.id = $1 AND d.namespace = $2`,
@@ -950,12 +978,18 @@ export class PgChangeStore implements ChangeStore {
       ts: string;
       origin: string;
       op_count: string;
+      written?: string;
+      suggested?: string;
+      deleted?: string | null;
+      whole?: boolean | null;
     }>(
       `SELECT c.seq, c.user_id, u.first_name, u.last_name, c.ts, c.origin,
-              jsonb_array_length(c.ops) AS op_count
+              jsonb_array_length(c.ops) AS op_count${page ? ", a.*, c.ops->0->>'type' = 'setDocument' AS whole" : ""}
        FROM changes c LEFT JOIN users u ON u.id = c.user_id AND u.namespace = $2
-       WHERE c.doc_id = $1 ORDER BY c.seq DESC`,
-      [docId, this.namespace],
+       ${page ? `CROSS JOIN LATERAL (${AMOUNTS}) a` : ""}
+       WHERE c.doc_id = $1 ${page ? "AND c.seq >= $3 AND ($4::bigint IS NULL OR c.seq < $4)" : ""}
+       ORDER BY c.seq DESC ${page ? "LIMIT $5" : ""}`,
+      [docId, this.namespace, ...(page ? [page.from ?? 0, page.before ?? null, page.limit] : [])],
     );
 
     return {
@@ -972,6 +1006,9 @@ export class PgChangeStore implements ChangeStore {
         ts: Number(r.ts),
         origin: r.origin as Change["origin"],
         opCount: Number(r.op_count),
+        ...(!page ? {} : r.whole ? { whole: true } : {
+          amounts: { written: Number(r.written), suggested: Number(r.suggested), deleted: r.deleted == null ? null : Number(r.deleted) },
+        }),
       })),
     };
   }

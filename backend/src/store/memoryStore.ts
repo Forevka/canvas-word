@@ -3,10 +3,11 @@
 // dev backend. Mirrors PgChangeStore's semantics, including OT rebase on append.
 
 import { randomUUID } from "node:crypto";
-import { transformOps, type Change, type ReviewOpEnvelope, type SerializedDocument, type UserInfo } from "@cw/shared";
+import { amountsOf, transformOps, type Change, type ReviewOpEnvelope, type SerializedDocument, type UserInfo } from "@cw/shared";
 import { DEFAULT_NAMESPACE, DocumentExistsError, fullNamespaces } from "./ChangeStore";
 import { RefusedError, withStored } from "./refused";
 import type {
+  ActivityPage,
   ApiTokenRecord,
   ChangeStore,
   CreateDocumentOptions,
@@ -243,12 +244,14 @@ export class MemoryChangeStore implements ChangeStore {
     if (user.id) this.t.users.set(this.key(user.id), { ...user, namespace: this.namespace, updatedAt: Date.now() });
   }
 
-  async getActivity(docId: string): Promise<DocumentActivity | null> {
+  async getActivity(docId: string, page?: ActivityPage): Promise<DocumentActivity | null> {
     const d = this.doc(docId);
     if (!d) return null;
     const creator = d.createdBy ? this.t.users.get(this.key(d.createdBy)) : undefined;
     const entries = [...this.logOf(docId)]
+      .filter((c) => !page || ((c.seq ?? 0) >= (page.from ?? 0) && (c.seq ?? 0) < (page.before ?? Infinity)))
       .sort((a, b) => (b.seq ?? 0) - (a.seq ?? 0))
+      .slice(0, page?.limit)
       .map((c) => {
         const u = c.userId ? this.t.users.get(this.key(c.userId)) : undefined;
         return {
@@ -259,6 +262,7 @@ export class MemoryChangeStore implements ChangeStore {
           ts: c.ts,
           origin: c.origin,
           opCount: c.ops.length,
+          ...(!page ? {} : c.ops[0]?.type === "setDocument" ? { whole: true } : { amounts: amountsOf(c.ops) }),
         };
       });
     return {
@@ -423,7 +427,8 @@ export class MemoryChangeStore implements ChangeStore {
       lastName: u?.lastName ?? "",
       createdAt: Date.now(),
     };
-    this.t.versions.set(docId, [...(this.t.versions.get(docId) ?? []), { ...rec, lastOp: this.t.reviewOps.get(docId)?.length ?? 0 }]);
+    const lastOp = (this.t.reviewOps.get(docId) ?? []).map((env) => env.dependsOnSeq <= input.version).lastIndexOf(true) + 1;
+    this.t.versions.set(docId, [...(this.t.versions.get(docId) ?? []), { ...rec, lastOp }]);
     return rec;
   }
 

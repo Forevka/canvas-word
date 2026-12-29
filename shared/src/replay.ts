@@ -35,6 +35,7 @@ function rebaseHidden(doc: Document, r: BookmarkRange, map: (p: DocPosition) => 
 /** Move bookmark ranges along with an edit. */
 export function rebaseBookmarks(doc: Document, mapPosition: MapPosition, op?: Op): Document {
   if (!doc.bookmarks) return doc;
+  if (mapPosition.steps) return mapPosition.steps.reduce((d, step) => rebaseBookmarks(d, step, step.edit?.op), doc);
   const next: Record<string, BookmarkRange> = {};
   let changed = false;
   for (const [name, r] of Object.entries(doc.bookmarks)) {
@@ -69,8 +70,8 @@ export function restoreBookmarks(before: Document, res: ApplyResult): Op[] {
 export function applyEdit(doc: Document, op: Op): ApplyResult {
   const res = applyOp(doc, op);
   const { mapPosition: moved } = res; // `res` in the function would keep the whole document in memory for every edit
-  const { inserted, still } = moved;
-  const mapPosition = Object.assign((p: DocPosition) => moved(p), { ...(inserted ? { inserted } : {}), ...(still ? { still } : {}), edit: { op, inverse: res.inverse } });
+  const { inserted, still, steps } = moved;
+  const mapPosition = Object.assign((p: DocPosition) => moved(p), { ...(inserted ? { inserted } : {}), ...(still ? { still } : {}), ...(steps ? { steps } : {}), edit: { op, inverse: res.inverse } });
   return { ...res, doc: rebaseBookmarks(res.doc, mapPosition, op), mapPosition };
 }
 

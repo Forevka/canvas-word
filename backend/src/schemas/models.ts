@@ -57,9 +57,22 @@ const Change = {
   additionalProperties: true,
 } as const;
 
+const ImportWarning = {
+  $id: "ImportWarning",
+  type: "object",
+  description: "What of a .docx is shown or saved differently",
+  properties: {
+    code: { type: "string" },
+    message: { type: "string", description: "a sentence for people" },
+    count: { type: "integer", description: "with `changes-accepted`: how many tracked changes of the file couldn't be kept as suggestions" },
+    places: { type: "array", description: "and where they were", items: { type: "object", properties: { place: { type: "string" }, count: { type: "integer" } } } },
+  },
+  additionalProperties: true,
+} as const;
+
 /** Register every shared schema. Must run before routes that $ref them. */
 export function registerSchemas(app: FastifyInstance): void {
-  for (const schema of [Error, Document, SerializedDocument, Op, Change]) {
+  for (const schema of [Error, Document, SerializedDocument, Op, Change, ImportWarning]) {
     app.addSchema(schema);
   }
 }

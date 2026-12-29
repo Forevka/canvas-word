@@ -60,6 +60,63 @@ export function star5Points(x: number, y: number, w: number, h: number): [number
   });
 }
 
+/** A handle of a shape (a:avLst): how much of `side` it says, from none to `most`. */
+const handle = ({ adjust }: PlacedShape, name: string, usual: number, side: number, most: number): number => {
+  const said = adjust?.[name];
+  return Math.max(0, Math.min(most, (side * (Number.isFinite(said) ? said! : usual)) / 100_000));
+};
+
+export function cornerRadius(shape: PlacedShape): number {
+  const side = Math.min(shape.width, shape.height);
+  return handle(shape, "adj", 16_667, side, side / 2);
+}
+
+/** The corners of a shape that has only straight sides, with its top left at (x, y), as Word has
+ *  them. None for the others. */
+export function shapeCorners(shape: PlacedShape, x: number, y: number): [number, number][] | undefined {
+  const { preset, width: w, height: h } = shape;
+  const side = Math.min(w, h);
+  switch (preset) {
+    case "triangle": {
+      const top = handle(shape, "adj", 50_000, w, w);
+      return [[x + top, y], [x + w, y + h], [x, y + h]];
+    }
+    case "diamond": return [[x + w / 2, y], [x + w, y + h / 2], [x + w / 2, y + h], [x, y + h / 2]];
+    case "pentagon": // regular, point up
+      return [[x + w / 2, y], [x + w, y + h * 0.38], [x + w * 0.82, y + h], [x + w * 0.18, y + h], [x, y + h * 0.38]];
+    case "hexagon": {
+      const a = handle(shape, "adj", 25_000, side, w / 2);
+      return [[x + a, y], [x + w - a, y], [x + w, y + h / 2], [x + w - a, y + h], [x + a, y + h], [x, y + h / 2]];
+    }
+    case "star5": return star5Points(x, y, w, h);
+    case "parallelogram": {
+      const a = handle(shape, "adj", 25_000, side, w);
+      return [[x + a, y], [x + w, y], [x + w - a, y + h], [x, y + h]];
+    }
+    case "trapezoid": {
+      const a = handle(shape, "adj", 25_000, side, w / 2);
+      return [[x + a, y], [x + w - a, y], [x + w, y + h], [x, y + h]];
+    }
+    case "rightArrow":
+    case "leftArrow": {
+      const head = handle(shape, "adj2", 50_000, side, w);
+      const half = handle(shape, "adj1", 50_000, h, h) / 2;
+      const [tail, neck, tip] = preset === "rightArrow" ? [x, x + w - head, x + w] : [x + w, x + head, x];
+      const [t, b] = [y + h / 2 - half, y + h / 2 + half];
+      return [[tail, t], [neck, t], [neck, y], [tip, y + h / 2], [neck, y + h], [neck, b], [tail, b]];
+    }
+    case "upArrow":
+    case "downArrow": {
+      const head = handle(shape, "adj2", 50_000, side, h);
+      const half = handle(shape, "adj1", 50_000, w, w) / 2;
+      const [tail, neck, tip] = preset === "downArrow" ? [y, y + h - head, y + h] : [y + h, y + head, y];
+      const [l, r] = [x + w / 2 - half, x + w / 2 + half];
+      return [[l, tail], [l, neck], [x, neck], [x + w / 2, tip], [x + w, neck], [r, neck], [r, tail]];
+    }
+    default: return undefined;
+  }
+}
+
 /** Resolve a placed shape's fill + stroke into concrete paint values the canvas and
  *  PDF painters both consume (keeping them in lockstep). `fill`/`stroke` come back
  *  null when there is nothing to paint (explicit `none`, or a line's absent fill).

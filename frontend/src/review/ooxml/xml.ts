@@ -56,13 +56,14 @@ export function writePart(root: XmlEl): string {
 /** The name of the bookmark for a mark. That of anything but added and deleted text is told apart
  *  (`Number` reads both the same): only those are borders between two choices of a form field. */
 export const markName = (prefix: string, n: number, kind: string): string => `${prefix}${n}${kind === "ins" || kind === "del" ? "" : ".0"}`;
-export const isReviewMark = (name: string | undefined): boolean => /^_cwrev\d*_/.test(name ?? "");
+export const isReviewMark = (name: string | undefined): boolean => /^_cwrev\d*:/.test(name ?? "");
 /** Whether text was added or deleted there. */
-export const isTextMark = (name: string | undefined): boolean => /^_cwrev\d*_\d+$/.test(name ?? "");
+export const isTextMark = (name: string | undefined): boolean => /^_cwrev\d*:\d+$/.test(name ?? "");
 
-/** A start for the names of our bookmarks that none in the document has. */
+/** A start for the names of our bookmarks that none in the document has. Word allows no colon in
+ *  a name, so that nobody else's is taken for one of ours either. */
 export function freePrefix(taken: (prefix: string) => boolean): string {
-  let prefix = "_cwrev_";
-  for (let i = 2; taken(prefix); i++) prefix = `_cwrev${i}_`;
+  let prefix = "_cwrev:";
+  for (let i = 2; taken(prefix); i++) prefix = `_cwrev${i}:`;
   return prefix;
 }

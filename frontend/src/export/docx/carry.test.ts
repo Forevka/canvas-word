@@ -1,8 +1,8 @@
-import { mergeDocuments, blankDocument, CARRIED_OBJECT, DEFAULT_CHAR_STYLE, type CarriedObject, type CustomBlock, type Document, type Paragraph } from "@cw/shared";
+import { mergeDocuments, blankDocument, CARRIED_OBJECT, DEFAULT_CHAR_STYLE, resolveStyle, type CarriedObject, type CustomBlock, type Document, type Paragraph } from "@cw/shared";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import { CORPUS } from "../../fidelity/corpus";
-import { drawingXml, makeDocx, PNG_1PX, REL_TYPES, relsXml, documentXml, CONTENT_TYPES_XML, simpleDocx } from "../../import/docx/fixture";
+import { drawingXml, makeDocx, PNG_1PX, REL_TYPES, relsXml, documentXml, CONTENT_TYPES_XML, simpleDocx, styledDocx, stylesPartXml } from "../../import/docx/fixture";
 import { runImport } from "../../import/docx/pipeline";
 import { runExport } from "../pipeline";
 import { isWellFormed } from "./carry";
@@ -278,4 +278,30 @@ describe("a document that somebody has tampered with", () => {
     expect(warnings).toContain("object-dropped");
     expect(text("word/document.xml")).not.toContain("w:drawing");
   });
+});
+
+it("a file with defaults but no style keeps them, and has the headings that every document has", async () => {
+  const defaults = `<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Garamond" w:hAnsi="Garamond"/><w:sz w:val="30"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="200"/></w:pPr></w:pPrDefault></w:docDefaults>`;
+  let bytes = styledDocx("<w:p><w:r><w:t>a</w:t></w:r></w:p>", stylesPartXml("", defaults));
+  for (let i = 0; i < 2; i++) {
+    const { doc } = runImport(bytes);
+    expect(doc.stylesheet!.styles.map((s) => s.id)).toEqual(expect.arrayContaining(["Normal", "Heading1"]));
+    expect(resolveStyle(doc.stylesheet!, "Normal").char).toMatchObject({ fontSizePx: 20 });
+    bytes = (await runExport(doc, "docx")).bytes;
+    const styles = strFromU8(unzipSync(bytes)["word/styles.xml"]!);
+    expect(styles).toContain('<w:rFonts w:ascii="Garamond" w:hAnsi="Garamond"/>');
+    expect(styles).toContain('<w:spacing w:after="200"/>');
+  }
+});
+
+it("a file without styles gets none by being saved, and looks the same each time it is opened", async () => {
+  let bytes = simpleDocx(`<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>a</w:t></w:r></w:p>`);
+  const looks: string[] = [];
+  for (let i = 0; i < 4; i++) {
+    const { doc } = runImport(bytes);
+    expect(doc.stylesheet).toBeUndefined();
+    looks.push(JSON.stringify((doc.blocks[0] as Paragraph).style));
+    bytes = (await runExport(doc, "docx")).bytes;
+  }
+  expect(new Set(looks).size).toBe(1);
 });

@@ -1,7 +1,7 @@
 // Writes back what the importer kept without understanding it (import/docx/carry.ts).
 import { strFromU8 } from "fflate";
 import { base64ToBytes, CARRIED_OBJECT, withoutActingFields, type Carried, type CarriedObject, type CarriedPart, type SdtProps } from "@cw/shared";
-import { CARRY, PLAIN, xmlOf } from "../../import/docx/carry";
+import { CARRY, DRAWING, PLAIN, xmlOf } from "../../import/docx/carry";
 import { parseXml } from "../../import/docx/xml";
 import type { RelManager } from "./relationships";
 import { WML_NS } from "./xmlWrite";
@@ -22,6 +22,9 @@ function clean(xml: string, tag: string, known: ReadonlySet<string>): string | u
 /** The carried elements that may stand here, one string each. */
 export const carriedXml = (carried: Carried | undefined, place: keyof typeof CARRY): string[] =>
   carried ? CARRY[place].flatMap((tag) => (typeof carried[tag] === "string" ? (clean(carried[tag], tag, PLAIN) ?? []) : [])) : [];
+
+/** The gradient of a shape. */
+export const gradientXml = (xml: unknown): string | undefined => (typeof xml === "string" ? clean(xml, "a:gradFill", DRAWING) : undefined);
 
 const NAME = "[^\\s<>/=&'\"!?\\d.-][^\\s<>/=&'\"!?]*";
 const TOKEN = new RegExp(`<!--(?:(?!--)[^])*-->|<\\?[^]*?\\?>|<!\\[CDATA\\[[^]*?\\]\\]>|<(/?)(${NAME})((?:\\s+${NAME}\\s*=\\s*(?:"[^"<]*"|'[^'<]*'))*)\\s*(/?)>`, "g");

@@ -11,6 +11,7 @@ import {
 } from "@cw/shared";
 import { allows, type Principal } from "../auth/access";
 import { authoriseChange, authoriseReviewOp, deletedComments, DeletedError, ForbiddenError, mediaIdsIn } from "../auth/authorship";
+import { BEFORE, BEFORE_FILE } from "../store/activity";
 import type { ChangeStore } from "../store/ChangeStore";
 import { threadsBefore } from "../store/earlierPlaces";
 import { checkpoint, CHECKPOINT_EVERY, CHECKPOINT_OPS, documentTag, loadDocument, loadTagged, loadWithReview, type LoadedDocument } from "../store/history";
@@ -46,8 +47,6 @@ const STRETCH = 100;
 
 /** The siteId of a version that takes the place of all there is: an earlier one, or a file. */
 const RESTORED = "server";
-const BEFORE = "Before restoring";
-const BEFORE_FILE = "Before replacing it with a Word file";
 /** So long is looked for the places that comments had, and so long while others wait for it. */
 const SEARCH_MS = 60_000;
 const SEARCH_HELD_MS = 5_000;

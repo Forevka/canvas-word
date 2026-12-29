@@ -10,10 +10,11 @@
 
 import type { DocPosition } from "../model/position";
 import type { UserInfo } from "../change";
-import type { Comment, CommentThread, Fragment, ReviewLayer, Suggestion, ThreadStatus } from "./model";
+import { isCollapsedAnchor, rangesOf, type Comment, type CommentThread, type Fragment, type ReviewLayer, type Suggestion, type ThreadStatus } from "./model";
 
 export type ReviewOp =
-  | { type: "addSuggestion"; s: Suggestion }
+  /** `moved`: only its places are others, so if somebody has settled it meanwhile, it stays that. */
+  | { type: "addSuggestion"; s: Suggestion; moved?: true }
   | { type: "removeSuggestion"; id: string }
   | { type: "growSuggestion"; id: string; end: DocPosition }
   | { type: "addThread"; t: CommentThread }
@@ -33,7 +34,15 @@ export interface ReviewOpEnvelope {
   op: ReviewOp;
   dependsOnSeq: number;
   author?: UserInfo;
+  /** With an op that resolves a thread: the ids of the comments that whoever resolves it had
+   *  before them. Editors up to 0.15 don't say it. */
+  seen?: string[];
 }
+
+/** Whether `env` resolves `thread` without knowing of an answer in it. Then the thread stays as
+ *  it is: open, or nobody would see that answer, or resolved by somebody who has. */
+export const overlooksAnswer = ({ op, seen }: Pick<ReviewOpEnvelope, "op" | "seen">, thread: CommentThread | undefined): boolean =>
+  op.type === "setThreadStatus" && op.status === "resolved" && Array.isArray(seen) && !!thread?.comments.some((c) => !seen.includes(c.id));
 
 export interface ReviewApplyResult {
   layer: ReviewLayer;
@@ -72,10 +81,15 @@ function replaceThread(l: ReviewLayer, id: string, fn: (t: CommentThread) => Com
   return { ...l, threads };
 }
 
+/** Whether another place of a suggestion is one. Its text can have gone and come back on the way
+ *  to it: then the place it has is the right one. */
+const hasPlace = (s: Suggestion): boolean => !rangesOf(s).every(isCollapsedAnchor);
+
 export function applyReviewOp(layer: ReviewLayer, op: ReviewOp): ReviewApplyResult {
   switch (op.type) {
     case "addSuggestion": {
       const prev = findSuggestion(layer, op.s.id);
+      if (op.moved) return prev && hasPlace(op.s) ? { layer: putSuggestion(layer, op.s), inverse: { ...op, s: prev } } : { layer, inverse: op };
       return {
         layer: putSuggestion(layer, op.s),
         // Re-adding over an existing record: inverse restores the prior one.
@@ -230,7 +244,7 @@ export function applyReviewOps(layer: ReviewLayer, ops: readonly ReviewOp[]): Re
   for (const op of ops) {
     switch (op.type) {
       case "addSuggestion":
-        suggestions.put(op.s);
+        if (!op.moved || (suggestions.get(op.s.id) && hasPlace(op.s))) suggestions.put(op.s);
         break;
       case "removeSuggestion":
         suggestions.delete(op.id);

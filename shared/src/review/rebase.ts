@@ -80,6 +80,7 @@ const isGone = (r: ReviewAnchor, now: readonly ReviewAnchor[]): boolean =>
 /** Through ONE op. What is typed within a suggestion or right behind it is part of it only if the
  *  op says so: accepting a deletion must not take what somebody wrote instead. */
 export function mapSuggestion(s: Suggestion, mapPosition: MapPosition): Suggestion {
+  if (mapPosition.steps) return mapPosition.steps.reduce(mapSuggestion, s);
   if (s.kind === "structural") {
     const anchor = mapReviewAnchor(s.anchor, mapPosition);
     return anchor === s.anchor ? s : { ...s, anchor, ...(s.structural ? { structural: withItsEnd(s, anchor, mapPosition)! } : {}) };
@@ -140,6 +141,7 @@ export function untangled(layer: ReviewLayer): ReviewLayer {
 /** Rebase every suggestion + thread anchor through one core op's mapPosition.
  *  Pure; returns a new layer (cheap — only anchors change). */
 export function mapReviewAnchors(layer: ReviewLayer, mapPosition: MapPosition): ReviewLayer {
+  if (mapPosition.steps) return mapPosition.steps.reduce(mapReviewAnchors, layer);
   return {
     ...layer,
     suggestions: mapPosition.still ? layer.suggestions : layer.suggestions.map((s) => mapSuggestion(s, mapPosition)),

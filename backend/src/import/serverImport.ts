@@ -26,7 +26,7 @@ import { BusyError } from "../store/refused";
 export interface UploadResult {
   docId: string;
   version: number;
-  warnings: { code: string; message: string }[];
+  warnings: { code: string; message: string; /** With "changes-accepted": how many, and where. */ count?: number; places?: { place: string; count: number }[] }[];
 }
 
 /** A .docx as a document. Its images go by their content, and are in `media` until they are stored. */

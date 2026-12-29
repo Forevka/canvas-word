@@ -39,6 +39,7 @@ export * from "./ids";
 export * from "./persist/media";
 export * from "./persist/serialize";
 export * from "./change";
+export * from "./sittings";
 export * from "./toc";
 export * from "./wordCount";
 export * from "./fields";

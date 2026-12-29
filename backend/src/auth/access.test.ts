@@ -326,7 +326,7 @@ describe("/ws", () => {
   it("enforces the role on each message", async () => {
     const reader = await connect(docId);
     reader.hello(token({ role: "read" }));
-    expect(await reader.next(WS_MSG.Ready)).toMatchObject({ role: "read" });
+    expect(await reader.next(WS_MSG.Ready)).toMatchObject({ role: "read", seen: true });
     const [head, reviews] = [await store.getHead(docId), (await store.getReviewOps(docId)).length];
     const change = edit();
     reader.send({ type: WS_MSG.Submit, change });

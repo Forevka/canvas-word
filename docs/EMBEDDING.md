@@ -80,7 +80,8 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
 - **A link to a comment**, for example in a notification: `showComment(threadId)` waits for the
   document and its comments, opens the review pane at that thread and scrolls to its text. It finds
   resolved threads too, and those whose text is gone. The caret and the keyboard stay where they
-  are. It answers `false` if there is no such thread, if the user may not see comments, or if the
+  are. If you want people to type there next, call `showComment(threadId, { caret: true })` and then
+  `focus()`. It answers `false` if there is no such thread, if the user may not see comments, or if the
   document or its comments can't be loaded. You get the ids from `commentAdded` and `getReview()`.
 
   ```js
@@ -90,6 +91,16 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
 - **Names from a Word file** aren't checked: anybody can write any name into a file. Comments and
   suggestions that came with one say "from the file" next to the name. Where you show or use
   authors yourself, `isFileAuthor(comment.author)` tells them from people who signed in.
+- **A .docx was opened** with the toolbar or `openDocx`: `imported` has the warnings. One with the code
+  `changes-accepted` says that tracked changes in the file couldn't be kept. The file still has them, which the
+  message leaves to you to say, so ask before you write the document back over it:
+
+  ```js
+  editor.on("imported", ({ warnings }) => {
+    const accepted = warnings.find((w) => w.code === "changes-accepted");
+    if (accepted) askBeforeSaving(accepted.message); // accepted.count, accepted.places
+  });
+  ```
 - **A document that can't be opened** leaves an empty, view-only page and emits
   `loadError`, also when the server sends nothing for 60 seconds. A slow line is no
   problem as long as something arrives.

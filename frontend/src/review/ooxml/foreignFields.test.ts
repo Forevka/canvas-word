@@ -8,11 +8,12 @@ import { describe, expect, it } from "vitest";
 import { applyOps, applyReviewOp, compareDocuments, emptyReview, paragraphsOf, textOfRuns, type DocPosition, type Document } from "@cw/shared";
 import { deleteBackward, insertText } from "../../editor/commands";
 import type { Command } from "../../editor/state";
-import { CONTENT_TYPES_XML, documentXml, makeDocx } from "../../import/docx/fixture";
+import { CONTENT_TYPES_XML, documentXml, makeDocx, relsXml } from "../../import/docx/fixture";
 import { runImport } from "../../import/docx/pipeline";
 import { intercept } from "../intercept";
 import { runExport } from "./exportReview";
-import { settle } from "./word";
+import { runImport as runReviewed } from "./importReview";
+import { ins, settle } from "./word";
 
 const run = (s: string): string => `<w:r><w:t xml:space="preserve">${s}</w:t></w:r>`;
 const mark = (type: string): string => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
@@ -104,5 +105,36 @@ describe("suggestions in a list of sources", () => {
       expect(reads(settle(bytes, "accept"))).toBe(accepted ?? (await saved(applyOps(doc, edit.ops))));
       expect(reads(settle(bytes, "reject"))).toBe(await saved(doc));
     });
+  }
+});
+
+it("what EndNote and Mendeley Cite keep in a file is in it after saving, so there is nothing to say of it", async () => {
+  const REL = "http://schemas.microsoft.com/office/2011/relationships";
+  const DATA = "PEVuZE5vdGU+PENpdGU+PEF1dGhvcj5SYXk8L0F1dGhvcj48L0NpdGU+PC9FbmROb3RlPg==";
+  const begin = `<w:r><w:fldChar w:fldCharType="begin"><w:fldData xml:space="preserve">${DATA}</w:fldData></w:fldChar></w:r>`;
+  const code = (text: string): string => `<w:r><w:instrText xml:space="preserve">${text}</w:instrText></w:r>`;
+  const endnote = begin + code(" ADDIN EN.CITE ") + begin + code(" ADDIN EN.CITE.DATA ") + mark("end") + mark("separate") + run("(Ray, 2019)") + mark("end");
+  const tag = `MENDELEY_CITATION_v3_${"eyJjaXRhdGlvbklEIjoiMSJ9".repeat(40)}`; // the citation itself
+  const mendeley = `<w:sdt><w:sdtPr><w:tag w:val="${tag}"/><w:id w:val="7"/></w:sdtPr><w:sdtContent>${run("(Sun, 2021)")}</w:sdtContent></w:sdt>`;
+  const extension = '<we:webextension xmlns:we="http://schemas.microsoft.com/office/webextensions/webextension/2010/11" id="{1}"><we:properties><we:property name="MENDELEY_CITATIONS" value="[{&quot;id&quot;:1}]"/></we:properties></we:webextension>';
+  const panes = '<wetp:taskpanes xmlns:wetp="http://schemas.microsoft.com/office/webextensions/taskpanes/2010/11"><wetp:taskpane dockstate="right" visibility="0" width="350" row="0"><wetp:webextensionref xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId1"/></wetp:taskpane></wetp:taskpanes>';
+  const type = (part: string, kind: string): string => `<Override PartName="/word/webextensions/${part}.xml" ContentType="application/vnd.ms-office.${kind}+xml"/>`;
+  let bytes: Uint8Array = makeDocx({
+    "[Content_Types].xml": CONTENT_TYPES_XML.replace("</Types>", `${type("taskpanes", "webextensiontaskpanes")}${type("webextension1", "webextension")}</Types>`),
+    "_rels/.rels": relsXml([{ id: "rId1", type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument", target: "word/document.xml" }, { id: "rId2", type: `${REL}/webextensiontaskpanes`, target: "word/webextensions/taskpanes.xml" }]),
+    "word/document.xml": documentXml(p(run("As ") + endnote + run(" and ") + mendeley + ins(" say"))),
+    "word/webextensions/taskpanes.xml": panes,
+    "word/webextensions/_rels/taskpanes.xml.rels": relsXml([{ id: "rId1", type: `${REL}/webextension`, target: "webextension1.xml" }]),
+    "word/webextensions/webextension1.xml": extension,
+  });
+  for (let i = 0; i < 3; i++) {
+    const { doc, review, warnings } = runReviewed(bytes, undefined, { tracked: true });
+    expect(warnings).toEqual([]);
+    bytes = (await runExport(doc, "docx", {}, undefined, undefined, review)).bytes;
+    const parts = unzipSync(bytes);
+    const xml = strFromU8(parts["word/document.xml"]!);
+    expect([xml.split(DATA).length - 1, xml.split(tag).length - 1]).toEqual([2, 1]);
+    expect(strFromU8(parts["word/webextensions/webextension1.xml"]!)).toBe(extension);
+    expect(strFromU8(parts["_rels/.rels"]!)).toContain(`${REL}/webextensiontaskpanes`);
   }
 });

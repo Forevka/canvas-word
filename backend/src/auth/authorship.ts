@@ -1,6 +1,6 @@
 // Attribution for writes that come with a verified identity: the client's claims
 // about who wrote something are replaced, not trusted.
-import { applyReviewOps, emptyReview, soundReview, soundReviewOp, type Change, type Comment, type ReviewLayer, type ReviewOp, type ReviewOpEnvelope } from "@cw/shared";
+import { applyReviewOps, emptyReview, overlooksAnswer, soundReview, soundReviewOp, type Change, type Comment, type ReviewLayer, type ReviewOp, type ReviewOpEnvelope } from "@cw/shared";
 import type { ChangeStore } from "../store/ChangeStore";
 import { withStored } from "../store/refused";
 import { allows, type Principal } from "./access";
@@ -79,11 +79,19 @@ export async function authoriseReviewOp(
     const thread = threads.get(op.threadId);
     if (!thread || (op.type === "editComment" && !thread.comments.some((c) => c.id === op.commentId))) throw new DeletedError("This comment was deleted.");
   };
+  /** Resolved by somebody who hadn't seen the last answer, it is stored with the status that the
+   *  thread has: what every version of the editor understands. */
+  const asSeen = ({ threads }: Awaited<ReturnType<typeof load>>): ReviewOp => {
+    const thread = op.type === "setThreadStatus" ? threads.get(op.threadId) : undefined;
+    return op.type === "setThreadStatus" && thread && overlooksAnswer(env, thread) ? { ...op, status: thread.status } : op;
+  };
   const pointsToThread = "threadId" in op && op.type !== "removeComment";
   if (!user) {
     if (!canWrite && /^(remove|edit)/.test(op.type)) throw new ForbiddenError("your role can only add comments");
-    if (pointsToThread) mustBeThere(await load());
-    return { env: { ...env, dependsOnSeq }, ...seen };
+    if (!pointsToThread) return { env: { ...env, dependsOnSeq } };
+    const known = await load();
+    mustBeThere(known);
+    return { env: { ...env, dependsOnSeq, op: asSeen(known) }, ...seen };
   }
 
   // Most ops add something new of the user's own, or touch nobody's words. Those need
@@ -111,7 +119,7 @@ export async function authoriseReviewOp(
     if (!canWrite && others) throw new ForbiddenError("others have commented in this thread");
   };
 
-  let stamped: ReviewOp = op;
+  let stamped = asSeen(known);
   switch (op.type) {
     case "addSuggestion": {
       // One that comes back, by an undo or with text that was cut and pasted, stays its author's.

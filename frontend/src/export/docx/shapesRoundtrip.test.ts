@@ -6,7 +6,7 @@
 // through a model → writeDocx → re-import cycle.
 import { describe, expect, it } from "vitest";
 import type { Document, Paragraph, SectionProps, ShapeBlock, ShapeGroupChild, ShapePath } from "@cw/shared";
-import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, applyOp } from "@cw/shared";
+import { blankDocument, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, applyOp } from "@cw/shared";
 import { runImport } from "../../import/docx/pipeline";
 import { simpleDocx, styledDocx, THEME_XML } from "../../import/docx/fixture";
 import { writeDocx } from "./writeDocx";
@@ -70,6 +70,52 @@ describe("drawing shapes — DrawingML wps:wsp round-trip", () => {
     expect(exportedDocXml(docOf(s))).toContain('<a:gd name="adj" fmla="val 18000"/>');
   });
 
+  // Word opens no file with a list that lacks a handle of the preset, has another one, or has them in another order.
+  describe("the handles of a preset", () => {
+    const listed = (xml: string): string[] => [...xml.matchAll(/<a:prstGeom prst="(\w+)">(?:<a:avLst\/>|<a:avLst>(.*?)<\/a:avLst>)/g)]
+      .map(([, preset, list = ""]) => [preset, ...[...list.matchAll(/name="(\w+)" fmla="val (-?\d+)"/g)].map(([, name, value]) => `${name}=${value}`)].join(" "));
+    const cases: [ShapeBlock["geometry"]["preset"], Record<string, number>, string][] = [
+      ["rightArrow", { adj1: 20000 }, "rightArrow adj1=20000 adj2=50000"],
+      ["leftArrow", { adj2: 80000 }, "leftArrow adj1=50000 adj2=80000"],
+      ["upArrow", { adj2: 80000, adj1: 20000 }, "upArrow adj1=20000 adj2=80000"],
+      ["downArrow", { adj1: 20000, adj2: 80000, adj3: 1 }, "downArrow adj1=20000 adj2=80000"],
+      ["rightArrow", { adj: 20000 }, "rightArrow"],
+      ["rightArrow", { adj1: NaN, adj2: 80000 }, "rightArrow adj1=50000 adj2=80000"],
+      ["roundRect", { adj: 20000, adj2: 20000 }, "roundRect adj=20000"],
+      ["roundRect", { adj1: 20000 }, "roundRect"],
+      ["triangle", { adj: 0 }, "triangle adj=0"],
+      ["parallelogram", { adj: 40000 }, "parallelogram adj=40000"],
+      ["trapezoid", { adj: 40000 }, "trapezoid adj=40000"],
+      ["hexagon", { adj: 40000 }, "hexagon adj=40000 vf=115470"],
+      ["hexagon", { vf: 100000 }, "hexagon adj=25000 vf=100000"],
+      ["pentagon", { vf: 100000 }, "pentagon hf=105146 vf=100000"],
+      ["star5", { adj: 30000 }, "star5 adj=30000 hf=105146 vf=110557"],
+      ["star5", { hf: 100000 }, "star5 adj=19098 hf=100000 vf=110557"],
+      ["rect", { adj: 20000 }, "rect"],
+      ["cloud" as "rect", { adj: 20000 }, "cloud"], // not one of ours, so nobody knows what is missing
+      ["constructor" as "rect", { adj: 20000 }, "constructor"],
+    ];
+
+    it("are written all and in order, or not at all", () => {
+      for (const [preset, adjust, expected] of cases) {
+        const one = shape({ geometry: { preset, adjust } });
+        expect(listed(exportedDocXml(docOf(one)))).toEqual([expected]);
+        expect(listed(exportedDocXml(docOf({ ...one, text: { blocks: [txtPara("In it")] } })))).toEqual([expected]);
+        const group = (inner: ShapeBlock): ShapeBlock => shape({ group: { childOffsetXPx: 0, childOffsetYPx: 0, childExtentXPx: 220, childExtentYPx: 90, children: [{ xPx: 0, yPx: 0, shape: inner }] } });
+        expect(listed(exportedDocXml(docOf(group(group(one)))))).toEqual([expected]);
+      }
+    });
+
+    it("are named when one is a formula, which gives way to the usual value", () => {
+      const read = (first: string): ReturnType<typeof runImport> => runImport(simpleDocx(`<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1905000" cy="1143000"/><wp:docPr id="1" name="Shape"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+        <wps:wsp><wps:cNvSpPr/><wps:spPr><a:prstGeom prst="rightArrow"><a:avLst><a:gd name="adj1" fmla="${first}"/><a:gd name="adj2" fmla="val 80000"/></a:avLst></a:prstGeom></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`));
+      const { doc, warnings } = read("*/ 50000 1 2");
+      expect(warnings.map((w) => w.code)).toEqual(["shape-handle"]);
+      expect(listed(exportedDocXml(doc))).toEqual(["rightArrow adj1=50000 adj2=80000"]);
+      expect(read("val 20000").warnings).toEqual([]);
+    });
+  });
+
   it("round-trips explicit no-fill and no-outline", () => {
     const s = shape({ fill: { none: true }, stroke: { none: true } });
     const out = firstShape(roundTrip(docOf(s)));
@@ -127,12 +173,12 @@ describe("drawing shapes — DrawingML wps:wsp round-trip", () => {
 
   describe("a color that isn't written as a number", () => {
     const theme = THEME_XML.replace("</a:themeElements>", '<a:fmtScheme name="Office"><a:lnStyleLst><a:ln w="6350"/><a:ln w="12700"/><a:ln w="19050"/></a:lnStyleLst></a:fmtScheme></a:themeElements>');
-    const drawn = (look: string, style = ""): ShapeBlock => {
-      const body = `<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1905000" cy="1143000"/><wp:docPr id="1" name="Shape"/>
+    const shapeOf = (look: string, style = ""): string => `<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1905000" cy="1143000"/><wp:docPr id="1" name="Shape"/>
         <a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
           <wps:wsp><wps:cNvSpPr/><wps:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${look}</wps:spPr>${style}<wps:bodyPr/></wps:wsp>
         </a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
-      const { doc } = runImport(styledDocx(body, undefined, theme));
+    const drawn = (look: string, style = ""): ShapeBlock => {
+      const { doc } = runImport(styledDocx(shapeOf(look, style), undefined, theme));
       const [read, saved] = [firstShape(doc), firstShape(roundTrip(doc))];
       expect([saved.fill, saved.stroke]).toEqual([read.fill, read.stroke]);
       return read;
@@ -159,6 +205,26 @@ describe("drawing shapes — DrawingML wps:wsp round-trip", () => {
       expect([s.fill, s.stroke]).toEqual([{ color: "#ed7d31" }, { color: "#4472c4", widthPt: 1 }]);
       const own = drawn('<a:noFill/><a:ln w="38100"><a:prstDash val="dash"/></a:ln>', styleOf(ref("ln", 2, accent), ref("fill", 1, accent)));
       expect([own.fill, own.stroke]).toEqual([{ none: true }, { color: "#4472c4", widthPt: 3, dash: "dash" }]);
+    });
+
+    it("is one of a gradient, which is there again in the file", () => {
+      const stop = (at: number, color: string): string => `<a:gs pos="${at}">${color}</a:gs>`;
+      const gradient = `<a:gradFill rotWithShape="1"><a:gsLst>${stop(0, '<a:schemeClr val="accent1"><a:alpha val="50000"/></a:schemeClr>')}${stop(100000, '<a:prstClr val="white"/>')}</a:gsLst><a:lin ang="5400000" scaled="0"/></a:gradFill>`;
+      const s = drawn(gradient);
+      expect(s.fill).toMatchObject({ color: "#a2b9e2" });
+      const written = (shape: ShapeBlock): string => strFromU8(unzipSync(writeDocx({ ...blankDocument(), blocks: [shape] }).bytes)["word/document.xml"]!);
+      expect(written(s)).toContain(`<a:gradFill rotWithShape="1"><a:gsLst>${stop(0, '<a:srgbClr val="4472c4"><a:alpha val="50000"/></a:srgbClr>')}${stop(100000, '<a:srgbClr val="ffffff"/>')}</a:gsLst><a:lin ang="5400000" scaled="0"/></a:gradFill>`);
+      // Another color here is instead of it, and a gradient that isn't one isn't written.
+      expect(written({ ...s, fill: { color: "#ff0000" } })).not.toContain("a:gradFill");
+      expect(written({ ...s, fill: { color: "#ff0000", gradient: "<a:gradFill><a:gsLst></a:gradFill><w:p/>" } })).toMatch(/<a:solidFill><a:srgbClr val="ff0000"\/>/i);
+    });
+
+    it("is said to be only one, or none, where a gradient has colors that aren't known here", () => {
+      const said = (...colors: string[]): string[] => runImport(simpleDocx(shapeOf(`<a:gradFill><a:gsLst>${colors.map((c, i) => `<a:gs pos="${i * 100000}">${c}</a:gs>`).join("")}</a:gsLst></a:gradFill>`))).warnings.map((w) => w.code);
+      const [white, unknown] = ['<a:prstClr val="white"/>', '<a:hslClr hue="0" sat="100000" lum="50000"/>'];
+      expect(said(white, white)).toEqual([]);
+      expect(said(white, unknown)).toEqual(["shape-gradient"]);
+      expect(said(unknown, unknown)).toEqual(["shape-gradient"]);
     });
 
     it("is none where the style has number 0", () => {

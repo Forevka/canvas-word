@@ -23,7 +23,8 @@ import {
   leaderWidth,
   normalizeLinkBlue,
   resolveShapePaint,
-  star5Points,
+  cornerRadius,
+  shapeCorners,
   runPaint,
   strikeOffset,
   SUB_SUPER_SCALE,
@@ -537,60 +538,21 @@ function placeholderBox(ctx: PaintCtx, x: number, y: number, w: number, h: numbe
   ctx.doc.rect(x, y, w, h).fill(IMAGE_PLACEHOLDER_COLOR);
 }
 
-/** Trace a preset geometry into the pdfkit path, inside the box (x,y,w,h) — the PDF
- *  mirror of the canvas traceShapePath (same proportions, so screen and export
- *  match). pdfkit consumes the path on fill/stroke, so it is retraced for each. */
-function shapePathPdf(doc: PDFKit.PDFDocument, preset: PlacedShape["preset"], x: number, y: number, w: number, h: number): void {
-  const poly = (pts: [number, number][]): void => {
-    doc.moveTo(pts[0]![0], pts[0]![1]);
-    for (let i = 1; i < pts.length; i++) doc.lineTo(pts[i]![0], pts[i]![1]);
+/** Trace a preset geometry into the pdfkit path, with its top left at (x,y) — the PDF
+ *  mirror of the canvas traceShapePath. pdfkit consumes the path on fill/stroke, so it
+ *  is retraced for each. */
+function shapePathPdf(doc: PDFKit.PDFDocument, shape: PlacedShape, x: number, y: number): void {
+  const { width: w, height: h } = shape;
+  const corners = shapeCorners(shape, x, y);
+  if (corners) {
+    corners.forEach(([cx, cy], i) => (i === 0 ? doc.moveTo(cx, cy) : doc.lineTo(cx, cy)));
     doc.closePath();
-  };
-  switch (preset) {
+    return;
+  }
+  switch (shape.preset) {
     case "ellipse": doc.ellipse(x + w / 2, y + h / 2, w / 2, h / 2); return;
     case "line": doc.moveTo(x, y).lineTo(x + w, y + h); return;
-    case "roundRect": doc.roundedRect(x, y, w, h, Math.min(w, h) * 0.18); return;
-    case "triangle": poly([[x + w / 2, y], [x + w, y + h], [x, y + h]]); return;
-    case "diamond": poly([[x + w / 2, y], [x + w, y + h / 2], [x + w / 2, y + h], [x, y + h / 2]]); return;
-    case "rightArrow": {
-      const head = Math.min(0.4 * w, w);
-      const t = y + h * 0.25, b = y + h * 0.75;
-      poly([[x, t], [x + w - head, t], [x + w - head, y], [x + w, y + h / 2], [x + w - head, y + h], [x + w - head, b], [x, b]]);
-      return;
-    }
-    case "leftArrow": {
-      const head = Math.min(0.4 * w, w);
-      const t = y + h * 0.25, b = y + h * 0.75;
-      poly([[x + w, t], [x + head, t], [x + head, y], [x, y + h / 2], [x + head, y + h], [x + head, b], [x + w, b]]);
-      return;
-    }
-    case "pentagon":
-      poly([[x + w / 2, y], [x + w, y + h * 0.38], [x + w * 0.82, y + h], [x + w * 0.18, y + h], [x, y + h * 0.38]]);
-      return;
-    case "hexagon":
-      poly([[x + w * 0.25, y], [x + w * 0.75, y], [x + w, y + h / 2], [x + w * 0.75, y + h], [x + w * 0.25, y + h], [x, y + h / 2]]);
-      return;
-    case "star5":
-      poly(star5Points(x, y, w, h));
-      return;
-    case "parallelogram":
-      poly([[x + w * 0.25, y], [x + w, y], [x + w * 0.75, y + h], [x, y + h]]);
-      return;
-    case "trapezoid":
-      poly([[x + w * 0.25, y], [x + w * 0.75, y], [x + w, y + h], [x, y + h]]);
-      return;
-    case "upArrow": {
-      const head = Math.min(0.4 * h, h);
-      const l = x + w * 0.25, r = x + w * 0.75;
-      poly([[l, y + h], [l, y + head], [x, y + head], [x + w / 2, y], [x + w, y + head], [r, y + head], [r, y + h]]);
-      return;
-    }
-    case "downArrow": {
-      const head = Math.min(0.4 * h, h);
-      const l = x + w * 0.25, r = x + w * 0.75;
-      poly([[l, y], [l, y + h - head], [x, y + h - head], [x + w / 2, y + h], [x + w, y + h - head], [r, y + h - head], [r, y]]);
-      return;
-    }
+    case "roundRect": doc.roundedRect(x, y, w, h, cornerRadius(shape)); return;
     default: doc.rect(x, y, w, h);
   }
 }
@@ -620,7 +582,7 @@ function paintShapePdf(doc: PDFKit.PDFDocument, shape: PlacedShape, x: number, y
   const h = shape.height;
   const trace = (): void => {
     if (shape.custom) customPathPdf(doc, shape.custom, x, y, w, h);
-    else shapePathPdf(doc, shape.preset, x, y, w, h);
+    else shapePathPdf(doc, shape, x, y);
   };
   doc.save();
   if (shape.rotation) doc.rotate(shape.rotation, { origin: [x + w / 2, y + h / 2] });

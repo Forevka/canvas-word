@@ -6,7 +6,7 @@
 // IR; mapToModel decides what the model can hold.
 
 import { carry, CARRY, carryContinued, carryExceptions, carryParagraph, carrySection, xmlOf } from "./carry";
-import type { CharStyle, FieldDef, FieldSpec, MathRow, ShapePath, ShapePathSegment, ShapeTextBody } from "@cw/shared";
+import type { CharStyle, FieldDef, FieldSpec, MathRow, ShapeFill, ShapePath, ShapePathSegment, ShapeTextBody } from "@cw/shared";
 import { evaluateIf, FORM_BLANK, isCustomFieldInstruction, isHostField, mergeFieldLabel, pageToken, parseFieldInstruction, parseFieldSpec, splitMergeFields, textOfRuns, actsOnOpening } from "@cw/shared";
 import { EMBEDDED_SKIPPED, ImportError, WarningSink } from "./types";
 import type {
@@ -30,7 +30,7 @@ import { decodeBorders, decodeCellMargin, decodeShdFill } from "./borders";
 import { bandRefs, decodeLineNumbering, decodeParaProps, decodeRunProps, pageNumberFormat, pageNumberStart } from "./props";
 import { decodeTableIndent } from "./styles";
 import { BODY, tablePlace } from "./verticalRoom";
-import { drawingColor, EMPTY_THEME, type Theme } from "./theme";
+import { drawingColor, EMPTY_THEME, gradientFill, type Theme } from "./theme";
 import { DRAWING_NS, keepAnchor, parseAnchorProps } from "./anchor";
 import { formField, formKind } from "./formFields";
 import { attr, children, el, els, findDeep, isOff, numAttr, onOff, parseXml, rootEl, textOf, val, type XmlNode } from "./xml";
@@ -1456,7 +1456,7 @@ interface WspCore {
   adjust?: Record<string, number>;
   custom?: ShapePath;
   rotationDeg?: number;
-  fill?: { color: string } | { none: true };
+  fill?: ShapeFill;
   stroke?: { color: string; widthPt: number; dash?: string } | { none: true };
   text?: IRBlock[];
   body?: TextBodyProps;
@@ -1505,6 +1505,7 @@ function parseWspCore(wsp: XmlNode, ctx: ParseCtx): WspCore | undefined {
       const fmla = attr(gd, "fmla");
       const m = fmla?.match(/^val\s+(-?\d+)$/);
       if (name && m) adjust[name] = Number(m[1]);
+      else ctx.warnings.add("shape-handle", "Handles of shapes that are given as a formula got their usual value.");
     }
     if (Object.keys(adjust).length > 0) core.adjust = adjust;
   }
@@ -1519,7 +1520,11 @@ function parseWspCore(wsp: XmlNode, ctx: ParseCtx): WspCore | undefined {
   if (spPr) {
     // Fill: spPr's DIRECT solidFill/noFill (never descend into a:ln's fill).
     const fillVal = solid(spPr);
+    const gradFill = el(spPr, "a:gradFill");
+    const gradient = gradFill && gradientFill(gradFill, drawingTheme);
+    if (gradFill && !gradient?.gradient) ctx.warnings.add("shape-gradient", "Gradients that this editor can't read became one color, or none.");
     if (fillVal) core.fill = { color: fillVal };
+    else if (gradient) core.fill = gradient;
     else if (el(spPr, "a:noFill")) core.fill = { none: true };
     else if (fillRef && !children(spPr).some((c) => /^a:\w+Fill$/.test(c.tagName))) {
       const color = drawingColor(fillRef, drawingTheme);

@@ -5,6 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onlineBadge } from "./onlineBadge";
 import { SyncClient, type ConnectionStatus, type SyncClientOptions, type SyncEditor } from "./SyncClient";
 
+/** How often an op was moved past another to see what became of a text. */
+let looked = 0;
+vi.mock("@cw/shared", async (original) => {
+  const shared = await original<typeof import("@cw/shared")>();
+  return { ...shared, transformOps: (...args: Parameters<typeof shared.transformOps>) => ((looked += args[1].length), shared.transformOps(...args)) };
+});
+
 class FakeWS {
   static OPEN = 1;
   static all: FakeWS[] = [];
@@ -1083,16 +1090,16 @@ describe("comments", () => {
     expect(seeded).toEqual([["t1"]]);
   });
 
-  describe("undoing a reply, which resolves the comment again,", () => {
+  describe("resolving a comment, also by undoing a reply,", () => {
     const by = (id: string) => ({ id, author: { id }, createdAt: 0, body: [] }) as unknown as CommentThread["comments"][number];
     const thread = (...ids: string[]): ReviewLayer => ({ ...emptyReview("d"), threads: [{ id: "t", status: "open", anchor: { start: { blockId: "p", offset: 0 }, end: { blockId: "p", offset: 1 } }, comments: ids.map(by) }] as unknown as CommentThread[] });
     const undo: ReviewOp[] = [{ type: "removeComment", threadId: "t", commentId: "mine" }, { type: "setThreadStatus", threadId: "t", status: "resolved" }];
     let layer: ReviewLayer;
     let stored: ReviewLayer;
-    const begin = async (): Promise<FakeWS> => {
+    const begin = async (seen = false): Promise<FakeWS> => {
       stored = layer = thread("first", "mine");
       start({ fetchReview: async () => ({ layer: stored, version: 0 }) }, { getReview: () => layer, seedReview: (l) => (layer = l), applyRemoteReviewOp: (op) => (layer = applyReviewOp(layer, op).layer) });
-      const ws = await admit();
+      const ws = await admit({ head: 0, seen });
       await vi.advanceTimersByTimeAsync(0);
       return ws;
     };
@@ -1133,21 +1140,73 @@ describe("comments", () => {
       expect(now()).toEqual(["open", ["first", "theirs"]]);
     });
 
-    it("resolves it where nobody else replied, and where somebody chose that", async () => {
+    it("resolves it where nobody else replied", async () => {
       const before = await begin();
       before.close(1006);
       local(undo);
       await vi.advanceTimersByTimeAsync(2000);
-      let ws = await admit();
+      const ws = await admit();
       await vi.advanceTimersByTimeAsync(0);
       expect(ops(ws)).toEqual(undo);
       expect(now()).toEqual(["resolved", ["first"]]);
-      client.destroy();
+    });
 
-      ws = await begin();
-      local([undo[1]!]);
+    it("opens again when somebody replies at the moment it is resolved, and is told what was seen", async () => {
+      const ws = await begin();
+      const resolve = undo[1]!;
+      local([resolve]);
+      expect(ws.of("review")[0]!.review).toMatchObject({ seen: ["first", "mine"] });
+      ws.deliver(reply("mine")); // again
+      expect(ops(ws)).toEqual([resolve]);
       ws.deliver(reply("theirs"));
-      expect(ops(ws)).toEqual([undo[1]]);
+      expect(ops(ws)).toEqual([resolve, open]);
+      expect(now()).toEqual(["open", ["first", "mine", "theirs"]]);
+    });
+
+    it("goes by what the others do with a reply that we hadn't seen, as a server does that knows of it", async () => {
+      const resolve = undo[1]!;
+      const theirs = (status: "open" | "resolved", ...seen: string[]): object => ({ type: "review", review: { op: { ...resolve, status }, dependsOnSeq: 0, seen } });
+      for (const known of [0, 1]) { // whether ours is stored when the reply comes
+        const ws = await begin(true);
+        local([resolve]);
+        if (known) ack(ws, 0);
+        ws.deliver(reply("theirs"));
+        expect(now()).toEqual(["open", ["first", "mine", "theirs"]]);
+        ws.deliver(theirs("resolved", "first", "mine", "theirs"));
+        expect(now()).toEqual(["resolved", ["first", "mine", "theirs"]]);
+        ws.deliver(theirs("open"));
+        expect(now()).toEqual(["open", ["first", "mine", "theirs"]]);
+        expect(ops(ws)).toEqual([resolve]);
+        client.destroy();
+      }
+    });
+
+    it.each([["resolved", "before", true], ["resolved", "after", true], ["open", "before", true], ["open", "before", false]] as const)(
+      "stays %s if the others left it so while we were away, and ours is stored %s the comments are loaded", async (status, when, seen) => {
+        (await begin(seen)).close(1006);
+        local([undo[1]!]);
+        const answered = thread("first", "mine", "theirs");
+        stored = { ...answered, threads: answered.threads.map((t) => ({ ...t, status })) };
+        await vi.advanceTimersByTimeAsync(2000);
+        const ws = await admit({ head: 0, seen });
+        if (when === "before") ack(ws, 0);
+        await vi.advanceTimersByTimeAsync(0);
+        if (when === "after") ack(ws, 0);
+        expect(now()).toEqual([status, ["first", "mine", "theirs"]]);
+        expect(ops(ws)).toEqual(seen ? [undo[1]] : [undo[1], open]);
+      });
+
+    it("stays open when the word that it was resolved comes after a later reply", async () => {
+      const ws = await begin();
+      const resolved = (seen?: string[]): object => ({ type: "review", review: { op: undo[1], dependsOnSeq: 0, ...(seen ? { seen } : {}) } });
+      ws.deliver(reply("theirs"));
+      ws.deliver(resolved(["first", "mine"])); // by way of another server
+      expect(now()).toEqual(["open", ["first", "mine", "theirs"]]);
+      ws.deliver(resolved(["first", "mine", "theirs"]));
+      expect(now()).toEqual(["resolved", ["first", "mine", "theirs"]]);
+      ws.deliver(reply("more"));
+      ws.deliver(resolved()); // an older editor doesn't say
+      expect(now()).toEqual(["resolved", ["first", "mine", "theirs", "more"]]);
     });
   });
 
@@ -1394,6 +1453,31 @@ describe("text that others take away before it is saved", () => {
   it("is nothing where it went into the paragraph that is there again", async () => {
     expect(await lost([join, typed("p", 6, " mine")], [restored({ q: "new one" })])).toEqual([]);
     expect(await lost([typed("p", 3, " mine")], [restored({ q: "new one" })])).toEqual([["mine", "r0", "Ann"]]);
+  });
+
+  it("is told where it was in a paragraph that we had joined to one that is still there", async () => {
+    const joined: Op = { type: "mergeParagraphs", firstBlockId: "p", second: { blockId: "q", offset: 3, length: 12, style: {} as never } };
+    expect(await lost([typed("q", 7, " mine"), joined], [restored({ p: "one" })])).toEqual([["mine", "r0", "Ann"]]);
+    expect(await lost([typed("q", 7, " mine"), joined], [gone])).toEqual([["mine", "r0", "Ann"]]);
+    expect(await lost([join, typed("p", 10, " mine")], [restored({ p: "one" })])).toEqual([["mine", "r0", "Ann"]]);
+  });
+
+  it("is nothing where it is in another place now", async () => {
+    const without: Op = { type: "setDocument", doc: says({ p: "one" }), replaced: [] };
+    expect(await lost([join, typed("p", 10, " mine")], [without])).toEqual([]);
+    expect(await lost([join, typed("p", 7, " mine")], [without])).toEqual([]);
+    expect(await lost([typed("p", 3, " mine"), split, { type: "deleteRange", blockId: "n", start: 0, end: 2 }, typed("n", 2, "!")], [restored({ p: "1", q: "new" })])).toEqual([]);
+  });
+
+  it("is looked for only in what goes: somebody may come back after typing for hours", async () => {
+    /** At both ends in turn, so that no two are beside each other. */
+    const all = (blockId: string, length: number, count: number): Op[] => Array.from({ length: count }, (_, i) => typed(blockId, i % 2 ? length + i : 0, i % 2 ? "b " : "a "));
+    const ours = [...all("p", 3, 200), ...all("q", 7, 20)];
+    looked = 0;
+    expect(await lost(ours, [{ type: "removeBlock", blockId: "z" }])).toEqual([]);
+    expect(looked).toBe(0);
+    expect(await lost(ours, [gone])).toEqual([[`${"a ".repeat(10).trim()} \u2026 ${"b ".repeat(10).trim()}`, "r0", "Ann"]]);
+    expect(looked).toBeLessThan(2000);
   });
 
   it("is told of paragraphs that were pasted, and only of what is left of it", async () => {

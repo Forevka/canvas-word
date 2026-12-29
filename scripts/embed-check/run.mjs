@@ -327,6 +327,30 @@ try {
     }
   });
 
+  await step("tracked changes that a file couldn't keep are told to the user and to the host", async () => {
+    const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+    const by = 'w:author="Ada Lovelace" w:date="2026-03-01T10:00:00Z"';
+    const file = (rPr) => zipSync(Object.fromEntries(Object.entries({
+      "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+      "word/document.xml": `<w:document ${W}><w:body><w:p><w:r><w:t>Text</w:t></w:r></w:p>${rPr}</w:body></w:document>`,
+    }).map(([k, v]) => [k, strToU8(v)])));
+    const seen = await page.evaluate(async ([changed, plain]) => {
+      const w = new WordCanvas({ container: document.getElementById("b") });
+      const told = [];
+      w.on("imported", ({ warnings }) => told.push(warnings.filter((x) => x.code === "changes-accepted").map((x) => [x.count, x.places])));
+      const shown = () => [...document.querySelectorAll('[role="status"]')].filter((n) => n.textContent.includes("couldn't be kept")).length;
+      const counts = [];
+      for (const bytes of [changed, changed, plain]) {
+        await w.openDocx(new Uint8Array(bytes).buffer);
+        counts.push(shown());
+      }
+      w.destroy();
+      return { told, counts };
+    }, [[...file(`<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:sectPrChange w:id="1" ${by}><w:sectPr/></w:sectPrChange></w:sectPr>`)], [...file("")]]);
+    const one = [[1, [{ place: "formatting", count: 1 }]]];
+    assert.deepEqual(seen, { told: [one, one, []], counts: [1, 1, 0] });
+  });
+
   await step("the contents say what a heading will say, in the document, in files and after a decision", async () => {
     const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
     const by = 'w:author="Ada Lovelace" w:date="2026-03-01T10:00:00Z"';
@@ -1848,6 +1872,24 @@ try {
     assert.equal(await online.evaluate(() => document.activeElement.value), "Mine", "the reply lost the keyboard");
     assert.equal(await show("nobody's"), false);
 
+    // With the caret, for a host that has people go on typing there.
+    const showWithCaret = (id) => online.evaluate(async (t) => {
+      const shown = await v.showComment(t, { caret: true });
+      await v.focus();
+      return shown;
+    }, id);
+    for (const { id, anchor } of threads.slice(1, -1)) {
+      assert.equal(await showWithCaret(id), true, id);
+      assert.deepEqual((await caret())[0], { anchor: anchor.start, focus: anchor.start }, `the caret isn't at ${id}`);
+      assert(Math.abs((await place()) - seen[id]) < 0.02, `${id}: scrolled to ${await place()} and not to ${seen[id]}`);
+    }
+    await showWithCaret("far");
+    await online.keyboard.type("Z");
+    assert.match(await online.evaluate(async () => (await v.whenReady()).getDocument().blocks.find((b) => b.id === "p190").runs[0].text), /^ZText/, "typing didn't go to the comment");
+    const [there] = await caret();
+    assert.equal(await showWithCaret("gone"), true);
+    assert.deepEqual((await caret())[0], there, "the caret went away for a comment without a text");
+
     comments = false;
     await mount();
     assert.equal(await show("far"), false, "it shows a comment that isn't for this user");
@@ -1867,6 +1909,62 @@ try {
     await mount();
     assert.equal(await online.evaluate(() => { const shown = v.showComment("far"); v.destroy(); return shown; }), false, "destroy() before the editor is there leaves somebody waiting");
     await online.close();
+  });
+
+  await step("somebody who can't change the text is offered nothing that would, and can copy what is around a picture", async () => {
+    await page.evaluate(async () => {
+      const doc = (await a.whenReady()).getDocument();
+      const p = doc.blocks.find((x) => x.kind === "paragraph" && x.runs.length > 0);
+      const canvas = Object.assign(document.createElement("canvas"), { width: 300, height: 200 });
+      const para = (id, text) => ({ ...p, id, runs: [{ text, style: p.runs[0].style }] });
+      const read = { ...doc, footnotes: {}, blocks: [para("one", "Before"), { id: "pic", kind: "image", src: canvas.toDataURL(), widthPx: 300, heightPx: 200, align: "left" }, para("two", "After")], bookmarks: { Here: { start: { blockId: "two", offset: 0 }, end: { blockId: "two", offset: 5 } } } };
+      window.reader = new WordCanvas({ container: document.getElementById("b"), readonly: true, organizePages: true });
+      await reader.whenReady();
+      await reader.setDocument(read);
+    });
+    const b = page.locator("#b");
+    const offered = async () => {
+      const there = [await b.locator('.cw-nav-tab[title="Styles"]').isVisible()];
+      await b.locator('.cw-nav-tab[title="Pages"]').click();
+      there.push(await b.getByText("Reorder pages").isVisible());
+      await b.locator('.cw-nav-tab[title="Marks"]').click();
+      await b.getByText("Here", { exact: true }).waitFor();
+      return [...there, await b.getByText("Add bookmark").isVisible(), await b.getByTitle("Rename bookmark").isVisible(), await b.getByTitle("Delete bookmark").isVisible()];
+    };
+    assert.deepEqual(await offered(), [false, false, false, false, false]);
+    await b.locator('.cw-nav-tab[title="Pages"]').press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await page.evaluate(() => document.activeElement.title), "Marks", "the arrows stop at the tab that isn't shown");
+
+    const picture = await page.evaluate(() => {
+      const area = document.querySelector("#b .cw-app");
+      const [at] = __cw.editor.getLayoutTree().pages[0].blocks.filter((x) => x.blockId === "pic");
+      const sheet = area.querySelector("canvas").getBoundingClientRect();
+      return { x: sheet.x + at.x + 100, y: sheet.y + at.y + 60 };
+    });
+    await b.getByLabel("Document editor").focus();
+    await page.keyboard.press("Control+a");
+    await page.mouse.click(picture.x, picture.y, { button: "right" });
+    const copy = page.locator(".cw-menu [role=menuitem]", { hasText: "Copy" });
+    assert.equal(await copy.getAttribute("aria-disabled"), null, "nothing can be copied");
+    await page.keyboard.press("Escape");
+    assert.equal(await page.evaluate(async () => (await reader.whenReady()).getSelection().focus.blockId), "two", "what was selected isn't any more");
+
+    // The same for a writer who has gone over to viewing, and back.
+    await page.evaluate(async () => {
+      const doc = (await reader.whenReady()).getDocument();
+      reader.destroy();
+      window.writer = new WordCanvas({ container: document.getElementById("b"), organizePages: true });
+      await writer.whenReady();
+      await writer.setDocument(doc);
+    });
+    await b.locator('.cw-nav-tab[title="Styles"]').click();
+    await page.evaluate(async () => (await writer.whenReady()).setMode("view"));
+    assert.equal(await b.locator(".cw-nav-tab.active").getAttribute("title"), "Headings");
+    assert.deepEqual(await offered(), [false, false, false, false, false]);
+    await page.evaluate(async () => (await writer.whenReady()).setMode("edit"));
+    assert.deepEqual(await offered(), [true, true, true, true, true]);
+    await page.evaluate(() => writer.destroy());
   });
 
   await step("destroy before ready cancels the mount (React StrictMode)", async () => {

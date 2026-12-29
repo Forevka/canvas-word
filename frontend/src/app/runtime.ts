@@ -7,6 +7,7 @@ import type { SpellcheckOptions } from "../spellcheck/spellcheck";
 import type { CitationsOptions } from "../ui/citations/host";
 import type { GetAuthToken } from "../sync/backend";
 import type { ConnectionState } from "../sync/SyncClient";
+import type { ImportWarning } from "../import/docx/types";
 import type { CompareChange, DocSelection, Document, Fragment, ReviewLayer, UserInfo } from "@cw/shared";
 import type { ChildDocument, EditMode, FieldResolver } from "../index";
 import type { DecorationSpec } from "../decorations";
@@ -123,6 +124,7 @@ export type WordCanvasEvent =
   | { type: "authError"; docId: string | null; status: 401 | 403; message: string }
   | { type: "refused"; docId: string; status: number; message: string; what: "comment" | "reply" | "suggestion" | "other"; text?: string; settled?: Promise<void> }
   | { type: "loadError"; docId: string; status?: number; message: string }
+  | { type: "imported"; warnings: ImportWarning[] }
   | { type: "custom"; name: string; payload?: unknown };
 
 /** Handle the editor app exposes back to the WordCanvas wrapper. */
@@ -208,9 +210,10 @@ export interface EditorHandle {
   resolveThread(threadId: string, resolved?: boolean): void;
   /** Open the review pane at a comment, and scroll to the text it is about if that is still there. For a
    *  link or a notification: it waits for the document and its comments, and leaves the caret and the
-   *  keyboard where they are. False if there is no such thread, if the user may not see comments, or if the
+   *  keyboard where they are. With `caret` the caret goes to that text, for a host that calls `focus()`
+   *  next. False if there is no such thread, if the user may not see comments, or if the
    *  document can't be opened or its comments don't come within a minute. */
-  showComment(threadId: string): Promise<boolean>;
+  showComment(threadId: string, options?: { caret?: boolean }): Promise<boolean>;
   /** Run a registered custom command by id (see the `commands` option). Returns
    *  false if no command with that id was registered. */
   runCommand(id: string): boolean;

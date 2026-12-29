@@ -493,6 +493,7 @@
 . interface WordCanvasEventMap.authError
 . interface WordCanvasEventMap.connectionChanged
 . interface WordCanvasEventMap.custom
+. interface WordCanvasEventMap.imported
 . interface WordCanvasEventMap.loadError
 . interface WordCanvasEventMap.modeChanged
 . interface WordCanvasEventMap.presence
@@ -1575,7 +1576,9 @@
 ./import interface ImportResult.warnings
 ./import interface ImportWarning
 ./import interface ImportWarning.code
+./import interface ImportWarning.count?
 ./import interface ImportWarning.message
+./import interface ImportWarning.places?
 ./import interface ReviewLayer
 ./import interface ReviewLayer.baseVersion
 ./import interface ReviewLayer.docId
