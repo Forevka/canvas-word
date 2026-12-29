@@ -530,10 +530,11 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
             if (doc === whole) throw e;
             count = Infinity; // it can still be fine as a whole
             continue;
+          } finally {
+            if (doc !== whole) tocNumbers.of.clear(); // of a contents entry whose heading wasn't there
           }
           if (doc === whole) break;
           tree.partial = true;
-          tocNumbers.of.clear(); // of a contents entry whose heading wasn't there
           // What stays together with the next can take a page of its own, so one more has to follow.
           if (tree.pages.length < upTo! + 2) continue;
           // How many lines a number takes moves what comes after it.

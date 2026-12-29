@@ -200,6 +200,23 @@ describe("the first pages only", () => {
     expect(() => laid(2)).toThrow("no");
   });
 
+  it("doesn't use for all of it what a part that went wrong knew of the contents", () => {
+    // Where the text leaves no room for the number. In the part, without the heading, it needs none.
+    const entry = (width: number, targetId: string): Paragraph => para("e", "x".repeat(width), { tocEntry: { targetId, level: 1 } as ParaStyle["tocEntry"] });
+    const width = Array.from({ length: 200 }, (_, i) => i + 1).find((n) => whole(doc([entry(n, "p1"), ...lines(3)])).pages[0]!.blocks[0]!.lines.at(-1)!.numberOnly)!;
+    /** How often it is laid out after it went wrong the time that `fails` says. */
+    const passes = (fails: number, options: { upTo?: number }): number => {
+      let count = 0;
+      const isGone = (id: string): boolean => {
+        if (id === "e" && ++count === fails) throw new Error("no");
+        return false;
+      };
+      createLayoutEngine().layout(doc([entry(width, "p1500"), ...lines(2000)]), undefined, { ...options, arrange: ({ doc: shown }) => ({ doc: shown, isGone, isNew: () => false, place: () => undefined }) });
+      return count - fails;
+    };
+    expect(passes(2, { upTo: 1 })).toBe(passes(0, {}));
+  });
+
   it("knows after all of it that there is no such page", () => {
     const tree = upTo(doc(lines(100)), 50);
     expect(tree.partial).toBeUndefined();
