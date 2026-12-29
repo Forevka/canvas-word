@@ -68,8 +68,9 @@ A standard JWT signed with HS256, so any JWT library can make one.
 | `comments` | | `false`: no comments. Only together with the role `read` |
 
 The clock of the user's computer doesn't matter. The editor renews a token about half a minute before
-it runs out, and not more than twice a minute, so let one last a minute or more. With a server
-up to 0.3.0, give it an `iat` (when it was made, in seconds) as well, or a wrong clock renews it too often or too late.
+it runs out, and not more than twice a minute, so let one last a minute or more. With a server up
+to 0.14.2, give it an `iat` (when it was made, in seconds) as well, or a wrong clock renews it too
+often or too late.
 
 **Node.js**
 
