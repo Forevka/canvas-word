@@ -604,8 +604,8 @@ export type ShapePreset =
   | "line"
   // Widened gallery (issue #244, A3): more Basic-Shapes + Block-Arrows presets. Each
   // is a standard DrawingML a:prstGeom@prst name, so export stays a pass-through and
-  // import whitelists them; the painters trace a faithful default (fixed-proportion)
-  // path for each — a:avLst adjust guides still only round-trip, they don't reshape.
+  // import whitelists them; the painters trace a path for each, as its a:avLst handles say
+  // (all but those of the pentagon and the star).
   | "pentagon"
   | "hexagon"
   | "star5"

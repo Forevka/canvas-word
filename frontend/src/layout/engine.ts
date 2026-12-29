@@ -4123,6 +4123,7 @@ function placedShapeOf(sb: ShapeBlock, width = sb.widthPx, height = sb.heightPx)
     return shape;
   }
   if (sb.geometry.custom) shape.custom = sb.geometry.custom;
+  if (sb.geometry.adjust) shape.adjust = sb.geometry.adjust;
   if (sb.fill) shape.fill = sb.fill;
   if (sb.stroke) shape.stroke = sb.stroke;
   if (sb.rotation) shape.rotation = sb.rotation;

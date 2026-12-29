@@ -430,7 +430,7 @@ w:drawing → wp:inline / wp:anchor → a:graphicData @uri=…/wordprocessingSha
 ├─ a:ln (@w + a:solidFill / a:noFill) ... ✅ solid outline (point width) / explicit none
 │   └─ a:prstDash (@val) ................ ✅ solid/dash/dot/dashDot/lgDash
 ├─ wp14:anchorId / wp14:editId .......... ✅ ShapeBlock.drawingId (preserved verbatim; export de-dups)
-├─ a:avLst / a:gd (adjust handles) ...... ✅ raw guide values (name → `val N`) round-trip via geometry.adjust
+├─ a:avLst / a:gd (adjust handles) ...... ✅ raw guide values (name → `val N`) round-trip via geometry.adjust and are drawn (not those of star and pentagon)
 ├─ a:xfrm @rot (rotation) ............... ✅ ShapeBlock.rotation (degrees ↔ 60000ths)
 ├─ wps:txbx / w:txbxContent (text body) . ✅ ShapeBlock.text — paragraph flow, editable caret-in-box + round-trip (Part 6 / #219)
 ├─ wp:anchor + wp:wrapSquare (float) .... ✅ ShapeBlock.wrap="square" — text flows beside; center floats mid-column with text on both sides (Part 4, #217; center #232)
