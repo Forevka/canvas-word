@@ -135,6 +135,38 @@ describe("tracked changes that edits don't reach", () => {
       expect([what, tag, saved.warnings, HOW.map((how) => rows(open(settle(saved.bytes, how)).doc.blocks))]).toEqual([what, tag, [], left]);
     }
   });
+  it("in a table in a row that was removed: a row added there is in neither", async () => {
+    const mark = (tag: string): string => `<w:trPr><w:${tag} ${by()}/></w:trPr>`;
+    const one = (x: string, tr = ""): string => `<w:tr>${tr}<w:tc>${x}</w:tc></w:tr>`;
+    const tbl = (...rows: string[]): string => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid>${rows.join("")}</w:tbl>`;
+    for (const [inner, left] of [[tbl(one(p(r("in"))), one(p(ins("came")), mark("ins"))), ["in"]], [tbl(one(p(ins("came")), mark("ins"))), []]] as const) {
+      const body = tbl(one(p(r("stays"))), one(inner + p(r("under")), mark("del"))) + p(r("z"));
+      const o = open(file({ body }));
+      const want = [["stays", "z"], ["stays", ...left, "under", "z"]];
+      expect(HOW.map((how) => wordText(`<x ${W}><w:body>${body}</w:body></x>`, how).filter((x) => x))).toEqual(want);
+      expect(HOW.map((how) => said(bakeReview(o.doc, o.review!, how)))).toEqual(want);
+      const { bytes } = await save(o);
+      expect(HOW.map((how) => said(open(settle(bytes, how)).doc))).toEqual(want);
+    }
+  });
+  it("in a row that was added stay when they are of formatting", async () => {
+    const bold = `<w:r><w:rPr><w:b/><w:rPrChange ${by("Bob")}><w:rPr><w:i/></w:rPr></w:rPrChange></w:rPr><w:t>bold</w:t></w:r>`;
+    const middle = p(r("a"), "", `<w:jc w:val="center"/><w:pPrChange ${by("Bob")}><w:pPr/></w:pPrChange>`);
+    const added = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:tc>${p(r("k"))}</w:tc></w:tr><w:tr><w:trPr><w:ins ${by()}/></w:trPr><w:tc>${middle}</w:tc></w:tr></w:tbl>${p(r("z"))}`;
+    const look = open(file({ body: added }));
+    expect([look.review!.suggestions.map((s) => s.author.firstName).sort(), look.warnings, (await save(look)).parts.some(([, xml]) => xml.includes("<w:pPrChange"))]).toEqual([["Ada", "Bob"], [], true]);
+    expect(HOW.map((how) => said(bakeReview(look.doc, look.review!, how)))).toEqual([["k", "a", "z"], ["k", "z"]]);
+    for (const inner of [p(r("a ") + bold), cell(p(r("a ") + bold)) + p("")]) {
+      const body = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:tc>${p(r("k"))}</w:tc></w:tr><w:tr><w:trPr><w:ins ${by()}/></w:trPr><w:tc>${inner}</w:tc></w:tr></w:tbl>${p(r("z"))}`;
+      const o = open(file({ body }));
+      expect([o.review!.suggestions.map((s) => [s.kind, s.author.firstName]).sort(), o.warnings]).toEqual([[["format", "Bob"], ["structural", "Ada"]], []]);
+      expect(HOW.map((how) => said(bakeReview(o.doc, o.review!, how)))).toEqual([["k", "a bold", "z"], ["k", "z"]]);
+      const saved = await save(o);
+      const xml = saved.parts.find(([name]) => name === "word/document.xml")![1];
+      expect([saved.warnings, /<w:rPrChange [^>]*w:author="Bob"[^>]*>(.*?)<\/w:rPrChange>/s.exec(xml)?.[1]]).toEqual([[], expect.stringMatching(/<w:i w:val="1"\/>/)]);
+      expect(HOW.map((how) => said(open(settle(saved.bytes, how)).doc))).toEqual([["k", "a bold", "z"], ["k", "z"]]);
+    }
+  });
   it("in thousands of tables within tables are accepted in the time that so many tables take", () => {
     const long = file({ body: nested(p(r("a ") + del("old") + ins("new"))).repeat(4000) });
     const from = performance.now();

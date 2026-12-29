@@ -366,7 +366,7 @@ class Rewriter {
       const common = this.anywhere(node);
       if (common) return common;
       if (node.tagName === "w:p") return [...this.objectOf(node), this.paragraph(node)];
-      if (node.tagName === "w:tbl") return [this.table(node)];
+      if (node.tagName === "w:tbl") return partsOf(this.table(node), "w:tr").length > 0 || this.row !== "went" ? [node] : [];
       if (node.tagName === "w:sectPr") this.properties(node, "section");
       else if (node.tagName === "w:sdt" || node.tagName === "w:sdtContent" || node.tagName === "w:customXml" || node.tagName === "w:ins" || node.tagName === "w:moveTo") node.children = this.blocks(node.children);
       return [node];
@@ -403,7 +403,7 @@ class Rewriter {
     const pPr = child(p, "w:pPr");
     const style = attrOf(child(pPr, "w:pStyle"), "w:val");
     if (pPr && this.row === "went") this.goBack(pPr, "w:pPrChange", ["w:rPr", "w:sectPr"]);
-    const change = this.row ? undefined : child(pPr, "w:pPrChange");
+    const change = this.row && this.row !== "came" ? undefined : child(pPr, "w:pPrChange");
     this.restyled = change && { by: change, style: attrOf(child(child(change, "w:pPr"), "w:pStyle"), "w:val"), group: freshId() };
     if (change) this.rejoin(p);
     this.lone = !has(p, "w:t", "w:delText") && elsOf(p).flatMap((c) => [c, ...elsOf(c)]).filter((c) => c.tagName === "m:oMathPara").length === 1;
@@ -570,7 +570,7 @@ class Rewriter {
 
     const { restyled } = this;
     const by = change ?? (restyled && restyled.style !== style ? restyled.by : undefined);
-    if (!by || this.row) return [...out, r];
+    if (!by || (this.row && this.row !== "came")) return [...out, r];
 
     const styled = (id: string | undefined): XmlEl | undefined => (id ? make("w:pPr", {}, [make("w:pStyle", { "w:val": id })]) : undefined);
     const [now, before] = [rPr && make("w:rPr", {}, [...rPr.children]), child(change, "w:rPr")];
@@ -588,6 +588,8 @@ class Rewriter {
       tbl.children = tbl.children.filter((c) => !isEl(c) || !child(child(c, "w:trPr"), "w:del"));
       for (const tr of elsOf(tbl)) without(child(tr, "w:trPr") ?? tr, "w:ins");
     }
+    // As text that was added there. Without any row it would be no table, and is left out.
+    if (this.row === "went") dropRows(tbl);
     const rows = partsOf(tbl, "w:tr");
     const state = rows.map((tr) => {
       const trPr = child(tr, "w:trPr");
@@ -622,6 +624,12 @@ class Rewriter {
     }
     return tbl;
   }
+}
+
+/** A table without the rows that were added, for one in a row that was removed. */
+function dropRows(n: XmlEl): void {
+  n.children = n.children.filter((c) => !isEl(c) || c.tagName !== "w:tr" || !child(child(c, "w:trPr"), "w:ins"));
+  for (const c of elsOf(n)) if (/^w:(?:sdt|sdtContent|customXml|ins|moveTo)$/.test(c.tagName)) dropRows(c);
 }
 
 /** Rows or cells, also those in content controls. */
