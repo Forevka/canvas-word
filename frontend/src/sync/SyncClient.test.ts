@@ -1096,10 +1096,10 @@ describe("comments", () => {
     const undo: ReviewOp[] = [{ type: "removeComment", threadId: "t", commentId: "mine" }, { type: "setThreadStatus", threadId: "t", status: "resolved" }];
     let layer: ReviewLayer;
     let stored: ReviewLayer;
-    const begin = async (): Promise<FakeWS> => {
+    const begin = async (seen = false): Promise<FakeWS> => {
       stored = layer = thread("first", "mine");
       start({ fetchReview: async () => ({ layer: stored, version: 0 }) }, { getReview: () => layer, seedReview: (l) => (layer = l), applyRemoteReviewOp: (op) => (layer = applyReviewOp(layer, op).layer) });
-      const ws = await admit();
+      const ws = await admit({ head: 0, seen });
       await vi.advanceTimersByTimeAsync(0);
       return ws;
     };
@@ -1162,6 +1162,39 @@ describe("comments", () => {
       expect(ops(ws)).toEqual([resolve, open]);
       expect(now()).toEqual(["open", ["first", "mine", "theirs"]]);
     });
+
+    it("goes by what the others do with a reply that we hadn't seen, as a server does that knows of it", async () => {
+      const resolve = undo[1]!;
+      const theirs = (status: "open" | "resolved", ...seen: string[]): object => ({ type: "review", review: { op: { ...resolve, status }, dependsOnSeq: 0, seen } });
+      for (const known of [0, 1]) { // whether ours is stored when the reply comes
+        const ws = await begin(true);
+        local([resolve]);
+        if (known) ack(ws, 0);
+        ws.deliver(reply("theirs"));
+        expect(now()).toEqual(["open", ["first", "mine", "theirs"]]);
+        ws.deliver(theirs("resolved", "first", "mine", "theirs"));
+        expect(now()).toEqual(["resolved", ["first", "mine", "theirs"]]);
+        ws.deliver(theirs("open"));
+        expect(now()).toEqual(["open", ["first", "mine", "theirs"]]);
+        expect(ops(ws)).toEqual([resolve]);
+        client.destroy();
+      }
+    });
+
+    it.each([["resolved", "before", true], ["resolved", "after", true], ["open", "before", true], ["open", "before", false]] as const)(
+      "stays %s if the others left it so while we were away, and ours is stored %s the comments are loaded", async (status, when, seen) => {
+        (await begin(seen)).close(1006);
+        local([undo[1]!]);
+        const answered = thread("first", "mine", "theirs");
+        stored = { ...answered, threads: answered.threads.map((t) => ({ ...t, status })) };
+        await vi.advanceTimersByTimeAsync(2000);
+        const ws = await admit({ head: 0, seen });
+        if (when === "before") ack(ws, 0);
+        await vi.advanceTimersByTimeAsync(0);
+        if (when === "after") ack(ws, 0);
+        expect(now()).toEqual([status, ["first", "mine", "theirs"]]);
+        expect(ops(ws)).toEqual(seen ? [undo[1]] : [undo[1], open]);
+      });
 
     it("stays open when the word that it was resolved comes after a later reply", async () => {
       const ws = await begin();

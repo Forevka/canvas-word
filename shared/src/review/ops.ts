@@ -38,8 +38,8 @@ export interface ReviewOpEnvelope {
   seen?: string[];
 }
 
-/** Whether `env` resolves `thread` without knowing of an answer in it. Then it stays open, or
- *  nobody would see that answer. */
+/** Whether `env` resolves `thread` without knowing of an answer in it. Then the thread stays as
+ *  it is: open, or nobody would see that answer, or resolved by somebody who has. */
 export const overlooksAnswer = ({ op, seen }: Pick<ReviewOpEnvelope, "op" | "seen">, thread: CommentThread | undefined): boolean =>
   op.type === "setThreadStatus" && op.status === "resolved" && Array.isArray(seen) && !!thread?.comments.some((c) => !seen.includes(c.id));
 

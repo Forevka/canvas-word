@@ -162,6 +162,7 @@ export type Large = { change: Change } | { review: ReviewOpEnvelope };
 interface ServerMsg {
   protocol?: number;
   maxMessage?: number;
+  seen?: boolean;
   type: string;
   change?: Change;
   review?: ReviewOpEnvelope;
@@ -254,6 +255,8 @@ export class SyncClient {
   private confirmsReview = false;
   /** What the server speaks. An older one must not be sent what it doesn't know. */
   serverProtocol = 1;
+  /** The server heeds which comments we had seen when we resolved a thread. */
+  private heedsSeen = false;
   private maxMessage = MAX_MESSAGE;
   /** The size of the largest message given to this socket. */
   private largest = 0;
@@ -451,6 +454,7 @@ export class SyncClient {
       case WS_MSG.Ready:
         this.confirmsReview = true;
         this.serverProtocol = msg.protocol ?? 1;
+        this.heedsSeen = msg.seen === true;
         if (this.serverProtocol < 2) this.continueNothing();
         if (msg.maxMessage) this.maxMessage = msg.maxMessage;
         if (msg.role) this.opts.onRole?.(msg.role, rightsIn(msg));
@@ -1011,8 +1015,10 @@ export class SyncClient {
   }
 
   /** Somebody else replied while we were resolving the thread. Whichever the server has first, it is
-   *  open: resolved, nobody would see the reply. A server up to 0.3.1 has to be told. */
+   *  open: resolved, nobody would see the reply. A server up to 0.3.1 has to be told. Others leave the
+   *  thread as it is, and somebody who has seen the reply can have resolved it. */
   private openIfAnswered(threadId: string): void {
+    if (this.heedsSeen) return;
     const last = [...this.storedWhileLoading, ...this.outboundReview.values()].filter(({ env: { op } }) => op.type === "setThreadStatus" && op.threadId === threadId).at(-1);
     if (!last || !overlooksAnswer(last.env, this.shownThread(threadId))) return;
     const op: ReviewOp = { type: "setThreadStatus", threadId, status: "open" };
@@ -1088,8 +1094,9 @@ export class SyncClient {
       editor.applyRemoteReviewOp(mapReviewOpAnchors(op, ...this.since(env.dependsOnSeq)));
       if (!("threadId" in op)) continue;
       // What we have said there and isn't stored yet comes after it for everybody else.
-      for (const { env: { op: own } } of this.outboundReview.values()) {
-        if (!("threadId" in own) || own.threadId !== op.threadId) continue;
+      for (const { env } of this.outboundReview.values()) {
+        const own = env.op;
+        if (!("threadId" in own) || own.threadId !== op.threadId || overlooksAnswer(env, this.shownThread(own.threadId))) continue;
         if (own.type === "addComment") editor.applyRemoteReviewOp({ type: "removeComment", threadId: own.threadId, commentId: own.c.id });
         editor.applyRemoteReviewOp(own);
       }
@@ -1118,6 +1125,8 @@ export class SyncClient {
       this.reviewBuffer = this.reviewBuffer.filter(({ op }, i, all) => op.type !== "setThreadStatus"
         || !all.slice(i + 1).some(({ op: later }) => later.type === "addComment" && later.threadId === op.threadId && has.has(later.c.id)));
       for (const { env, after } of [...this.storedWhileLoading, ...this.outboundReview.values()]) {
+        const { op } = env;
+        if (op.type === "setThreadStatus" && overlooksAnswer(env, layer.threads.find((t) => t.id === op.threadId))) continue;
         const since = after === "confirmed" ? this.since(env.dependsOnSeq)
           : after === "inflight" ? mappersOn(applyOps(this.confirmed, opsOf(this.inflight?.edits)), opsOf(this.buffer)).mappers : [];
         layer = applyReviewOp(layer, mapReviewOpAnchors(env.op, ...since)).layer;
