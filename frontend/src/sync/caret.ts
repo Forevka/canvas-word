@@ -44,9 +44,10 @@ export function selectionPast({ all: _, ...sel }: DocSelection, op: Op, mapPosit
   return { ...sel, anchor: backwards ? last : first, focus: backwards ? first : last };
 }
 
-/** Whether somebody else's `op` takes away the paragraph of a caret, and doesn't join it to another. */
+/** Whether somebody else's `op` takes away the paragraph of a caret, and doesn't join it to another. With an
+ *  earlier version, which replaces everything, the caret has a place: see `positionIn`. */
 export const takesPlace = (before: Document, op: Op, after: Document, { blockId }: DocPosition): boolean =>
-  takesParagraphs([op]) && blockById(before, blockId) !== undefined && blockById(after, blockId) === undefined;
+  op.type !== "setDocument" && takesParagraphs([op]) && blockById(before, blockId) !== undefined && blockById(after, blockId) === undefined;
 
 /** A position of `before` in `after`, which has replaced it as a whole: between the same words. If its
  *  paragraph isn't there, at the end of the nearest one above it that is, or before the one below. */

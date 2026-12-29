@@ -109,4 +109,6 @@ it("the place of a caret is gone with its row, column or paragraph, not when tha
   expect(taken("c2-p", { type: "removeBlock", blockId: "t" })).toBe(true);
   expect(taken("b", { type: "removeBlock", blockId: "b" })).toBe(true);
   expect(taken("b", { type: "removeBlock", blockId: "b", moved: true })).toBe(false);
+  // Of an earlier version somebody is told, and writing goes on at the nearest place.
+  expect(taken("b", { type: "setDocument", doc: doc(p("a")) } as Op)).toBe(false);
 });
