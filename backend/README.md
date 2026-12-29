@@ -161,11 +161,45 @@ In code it is `replaceWithDocx`, and `onEvent` gets `document.replaced`.
 | `GET /docs/:id/text` | `{ docId, version, text, words, truncated }`, for a search index. A line for each paragraph and table row, tabs between cells, notes at the end; no hidden text, headers or footers. Counts what is suggested as accepted, or with `?tracked=reject` as rejected. `?max=` limits the characters | `read` |
 | `GET /docs/:id/info` | Title, creator, size in bytes (snapshots, changes, images), versions, last change and who made it, open connections | an API key |
 | `POST /docs/info` | The same for up to 200 documents: `{ "ids": ["…"] }` gives `{ "documents": […] }`, without those that don't exist | an API key |
+| `GET /docs/:id/pages/:page/image` | [A page as a picture](#show-a-page-as-a-picture) | `read` |
 
 The text of a document that hasn't changed comes from memory, so asking again is cheap. An answer of 422 means that
 this version of the document has no text to give, because it takes over 20 seconds to work out or is too long: leave it
 until its version changes. 503 means that the server is busy, or that it failed once and isn't sure why: try again in a
 minute.
+
+## Show a page as a picture
+
+For a list of documents in which people see what each one looks like:
+
+```bash
+curl -D - -o page.png -H "Authorization: Bearer $TOKEN" "http://localhost:8787/docs/$ID/pages/1/image?width=480"
+# content-type: image/png
+# etag: "q0Yw7Hn1cT4mZbX2vK8sLdU3aEf"
+# x-document-version: 41
+```
+
+- **It looks like the page in `/export.pdf`**: without suggestions and comments, and with the same fonts. `width` is 64 to
+  1600 pixels (480 if you don't say), and the height follows from the page. A page that is more than four times as high as
+  wide gives a narrower picture.
+- **Keep it with its `ETag`** and send that as `If-None-Match`: the answer is 304 until somebody changes the document,
+  comments included, and costs next to nothing. A date in a header is the one of the day the picture was drawn. There is no
+  `ETag` as long as an image of the page hasn't been uploaded.
+- **Only the beginning of a long document is laid out**, as far as the page takes it, so the first page of 300 is there about as
+  soon as that of one. Where the page says "1 of 300", the picture says "1 of …". If the page has a table of
+  contents or a reference to another page, all of it is laid out, and the numbers are right. `x-page-count` is there if the
+  number of pages came to light.
+- **Pictures are drawn one after another** and share the processes for files (`EXPORT_CONCURRENCY`), so that a page full of them
+  doesn't slow down those who write. Load them as they come into view, and stop the requests that nobody needs any more:
+  they aren't drawn.
+- **503** comes with `Retry-After`, in seconds: 40 are waiting already, it would take over half a minute, or this one failed and it
+  isn't sure why. **422** means that this version of the document can't be drawn, because it takes over 15 seconds or too much
+  memory: leave it until the document changes. **404** has the `code` `no-such-page` if there is a document, but no such page.
+- **Very large images are left out**, as an empty box: more than 53 million pixels, a PNG of more than 20 million, and what goes
+  beyond 64 MB on one page.
+
+A [download link](../docs/AUTH.md) is for the files and doesn't open pictures. In a browser, `<img>` can't send a token: fetch the
+picture and use `URL.createObjectURL`, or let your backend pass it on.
 
 ## Webhooks
 

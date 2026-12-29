@@ -11,6 +11,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { CustomFontPayload } from "@forevka/wordcanvas/export";
 import type { ImportLimits, runImport } from "@forevka/wordcanvas/import";
+import type { Picture, PictureInput } from "./picture";
 import type { BakeMode, Document, LaterVersion, ReviewLayer, TocOptions } from "@cw/shared";
 
 interface Reviewed {
@@ -23,14 +24,19 @@ interface Jobs {
   export: { input: { doc: Document; format: "docx" | "pdf"; images: Record<string, Uint8Array>; fonts: CustomFontPayload | undefined; review?: ReviewLayer | undefined; /** Fold `review` in first. */ bake?: BakeMode; /** Fill the table of contents first. */ toc?: TocOptions }; output: { bytes: Uint8Array; /** Codes of what could not be written as it is. */ warnings: string[] } };
   bake: { input: { doc: Document; review: ReviewLayer; mode: BakeMode }; output: { doc: Document; review: ReviewLayer } };
   text: { input: { doc: Document; review: ReviewLayer; tracked: BakeMode }; output: { text: string; words: number } };
+  /** Null if there is no such page. */
+  picture: { input: PictureInput; output: Picture | null };
   later: { input: { now: Reviewed; file: Reviewed; own: Reviewed; siteId: string }; output: LaterVersion };
 }
 
 /** From the sources, a worker has to read TypeScript as well (later.ts). */
 const FROM_SOURCES = import.meta.url.endsWith(".ts") ? ["--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href] : [];
 
-/** Far more than any text needs. The callers of an index ask often. */
-const TEXT_TIMEOUT_MS = 20_000;
+/** Far more than these need. The callers of an index ask often, and so does a page full of pictures. */
+const SHORT_MS: { [K in keyof Jobs]?: number } = { text: 20_000, picture: 15_000 };
+
+/** Gets a worker the images that it asks for. */
+type ImagesOf = (ids: string[]) => Promise<Record<string, Uint8Array>>;
 
 /** The file is the problem, not the server. (With 503 it is neither: too much is going on.) */
 export class FileRefusedError extends Error {
@@ -78,13 +84,17 @@ export class WorkerPool {
   text(input: Jobs["text"]["input"]): Promise<Jobs["text"]["output"]> {
     return this.run("text", input);
   }
+  /** A page as a PNG. Only the images on that page are asked for. */
+  picture(input: PictureInput, imagesOf: ImagesOf): Promise<Picture | null> {
+    return this.run("picture", input, imagesOf);
+  }
   /** What a document becomes with a file in its place (laterVersion). */
   later(now: Reviewed, file: Reviewed, own: Reviewed, siteId: string): Promise<Jobs["later"]["output"]> {
     const only = ({ doc, review }: Reviewed): Reviewed => ({ doc, review });
     return this.run("later", { now: only(now), file: only(file), own: only(own), siteId });
   }
 
-  private async run<K extends keyof Jobs>(kind: K, input: Jobs[K]["input"]): Promise<Jobs[K]["output"]> {
+  private async run<K extends keyof Jobs>(kind: K, input: Jobs[K]["input"], imagesOf?: ImagesOf): Promise<Jobs[K]["output"]> {
     if (this.busy >= this.opts.size) {
       if (this.waiting.length >= this.opts.queue) throw new FileRefusedError("too many files are being worked on, try again in a minute", 503);
       await new Promise<void>((resolve) => this.waiting.push(resolve)); // keeps the place it is given
@@ -92,7 +102,7 @@ export class WorkerPool {
     const worker = this.idle.pop() ?? this.start();
     let healthy = false;
     try {
-      const output = await this.work(worker, kind, input);
+      const output = await this.work(worker, kind, input, imagesOf);
       healthy = true;
       return output;
     } catch (e) {
@@ -122,18 +132,25 @@ export class WorkerPool {
     return worker;
   }
 
-  private work<K extends keyof Jobs>(worker: ChildProcess, kind: K, input: Jobs[K]["input"]): Promise<Jobs[K]["output"]> {
+  private work<K extends keyof Jobs>(worker: ChildProcess, kind: K, input: Jobs[K]["input"], imagesOf?: ImagesOf): Promise<Jobs[K]["output"]> {
     worker.ref();
     worker.channel?.ref();
     return new Promise<Jobs[K]["output"]>((resolve, reject) => {
-      const timer = setTimeout(() => done(() => reject(new FileRefusedError("this file takes too long to process"))), kind === "text" ? Math.min(this.opts.timeoutMs, TEXT_TIMEOUT_MS) : this.opts.timeoutMs);
-      const onMessage = (m: { output?: Jobs[K]["output"]; error?: string; refused?: 400 | 422 }): void =>
+      const timer = setTimeout(() => done(() => reject(new FileRefusedError("this file takes too long to process"))), Math.min(this.opts.timeoutMs, SHORT_MS[kind] ?? Infinity));
+      const onMessage = (m: { output?: Jobs[K]["output"]; error?: string; refused?: 400 | 422; wants?: string[] }): void => {
+        if (m.wants) {
+          const send = (images: Record<string, Uint8Array>): void => void (settled || worker.send({ images }, (e) => e && onError(e)));
+          return void (imagesOf?.(m.wants) ?? Promise.resolve({})).then(send, onError);
+        }
         done(() => (m.error === undefined ? resolve(m.output!) : reject(m.refused ? new JobRefused(m.error, m.refused) : new JobError(m.error))));
+      };
       const onError = (e: Error): void => done(() => reject(e));
       // Node aborts when its memory runs out, and the system kills whoever takes too much.
       const onExit = (code: number | null, signal: string | null): void => done(() => reject(signal === "SIGABRT" || signal === "SIGKILL" || code === 134
         ? new FileRefusedError("this file needs too much memory to process") : new Error(`a file worker ended with ${signal ?? code}`)));
+      let settled = false; // the worker may be at another job by now
       const done = (settle: () => void): void => {
+        settled = true;
         clearTimeout(timer);
         worker.off("message", onMessage).off("error", onError).off("exit", onExit);
         rest(worker);

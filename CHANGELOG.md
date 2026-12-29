@@ -5,6 +5,20 @@ All notable changes to **`@forevka/wordcanvas`** are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.17.0] — 2026-12-29
+
+Pictures of pages, for lists of documents. They come from `@forevka/wordcanvas-server` 0.5.0. Nothing changes in the editor itself.
+
+### Added
+
+- **Server: `GET /docs/:id/pages/:page/image`** gives a page of a document as a PNG, so that people see in a list what each document
+  looks like before they open it. It looks like the page of the PDF, takes the right to read, and has an `ETag` that changes with the
+  document. Only as much of a long document is laid out as the page takes, and one picture is drawn at a time, in the processes
+  for files, so it doesn't hold up those who write. See [the server's README](backend/README.md#show-a-page-as-a-picture). The server package has a new dependency for it,
+  `@embedpdf/pdfium` (PDFium as WebAssembly, 7 MB, with MIT, BSD and Apache licences); nothing has to be installed on the machine.
+- **`exportPage(doc, page)`** from `@forevka/wordcanvas/export` gives one page as a PDF of its own, without laying out all of a long document.
+- Browsers can read the headers `ETag` and `Retry-After` of the server's answers from another origin.
+
 ## [0.16.0] — 2026-12-29
 
 A version history that people can read, and a clear message when tracked changes of a Word file couldn't be kept. It goes with

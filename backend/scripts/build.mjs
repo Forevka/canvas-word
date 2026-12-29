@@ -13,7 +13,7 @@ const external = Object.keys(pkg.dependencies).flatMap((d) => [d, `${d}/*`]);
 
 await rm("dist", { recursive: true, force: true });
 await build({
-  entryPoints: { index: "src/index.ts", cli: "src/cli.ts", later: "src/isolate/later.ts" }, // later.js is for worker.mjs
+  entryPoints: { index: "src/index.ts", cli: "src/cli.ts", later: "src/isolate/later.ts", picture: "src/isolate/picture.ts" }, // the last two are for worker.mjs
   outdir: "dist",
   bundle: true,
   splitting: true,

@@ -114,10 +114,10 @@ try {
     ws.close();
     const now = await (await call(`/docs/${docId}/document`, "session-of-ada")).json();
     assert.equal(now.doc.blocks[0].runs.map((r) => r.text).join(""), "hello world");
-    for (const [format, magic] of [["docx", "PK"], ["pdf", "%PDF"]]) {
-      const res = await call(`/docs/${docId}/export.${format}`, "session-of-ada");
-      assert.equal(res.status, 200);
-      assert(Buffer.from(await res.arrayBuffer()).toString("latin1").startsWith(magic), format);
+    for (const [path, magic] of [["export.docx", "PK"], ["export.pdf", "%PDF"], ["pages/1/image", "\x89PNG"]]) {
+      const res = await call(`/docs/${docId}/${path}`, "session-of-ada");
+      assert.equal(res.status, 200, path);
+      assert(Buffer.from(await res.arrayBuffer()).toString("latin1").startsWith(magic), path);
     }
   });
 
