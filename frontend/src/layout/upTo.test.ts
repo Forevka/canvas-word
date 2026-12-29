@@ -1,11 +1,13 @@
 // Only the first pages of a long document (LayoutOptions.upTo): each looks as it does when all of
 // it is laid out, except for the number of pages, which nobody knows then.
+// More documents at random: SEEDS=500 npx vitest run src/layout/upTo
 import "./test-canvas-setup";
 
 import { describe, expect, it } from "vitest";
 import { makeDefaultStylesheet, type Block, type CharStyle, type Document, type FieldDef, type Paragraph, type ParaStyle, type SectionProps, type TableBlock } from "@cw/shared";
 import { createLayoutEngine } from "./engine";
 import type { Page, PlacedBlock } from "./layoutTree";
+import { make, type Kinds } from "./test-random-documents";
 
 const CHAR: CharStyle = { fontFamily: "Georgia, serif", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000000" };
 const PARA: ParaStyle = { align: "left", lineHeight: 1, lineRule: "exact", lineHeightPx: 20, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 };
@@ -115,8 +117,13 @@ describe("the first pages only", () => {
     it("know the first one also when it begins far behind", () => {
       const late = book([...lines(2000), heading("one", "The first"), ...lines(500, 3000)]);
       expect(textOf(upTo(late, 1).pages[0]!.header)).toBe("The first");
-      const early = book([heading("one", "The first"), ...lines(2000), heading("two", "The second"), ...lines(500, 3000)]);
-      samePages(early, [1, 2]);
+    });
+
+    it("can all come later than the page", () => {
+      const later: ParaStyle["sectionBreak"] = { type: "nextPage", props: { header } };
+      const d = book([...lines(800), para("a", "end", { sectionBreak: { type: "nextPage", props: {} } }), heading("two", "Name"), ...lines(100, 1500), para("b", "end", { sectionBreak: later }), ...lines(300, 2000)]);
+      delete d.section.header;
+      expect(textOf(upTo(d, 1).pages[0]!.blocks)).toBe(textOf(whole(d).pages[0]!.blocks));
     });
 
     // Sections that go on on the same page share its header.
@@ -127,6 +134,26 @@ describe("the first pages only", () => {
       expect(whole(parts).pages[0]!.blocks[0]!.y).toBeGreaterThan(SECTION.marginPx.top);
       for (const n of [1, 2]) expect(textOf(upTo(parts, n).pages[n - 1]!.blocks), `page ${n}`).toBe(textOf(whole(parts).pages[n - 1]!.blocks));
     });
+  });
+
+  it("doesn't take the text that ends a section for the pages that follow", () => {
+    // In columns, and kept together over the part laid out.
+    const d = doc([
+      ...lines(88), ...lines(200, 100, { keepWithNext: true }),
+      para("end", "lorem ipsum dolor ".repeat(4000), { sectionBreak: { type: "nextPage", props: { columns: { count: 3, gapPx: 20 } } } }),
+      ...lines(300, 1000),
+    ]);
+    expect(textOf(upTo(d, 1).pages[0]!.blocks)).toBe(textOf(whole(d).pages[0]!.blocks));
+  });
+
+  it("lays out all of it when that goes wrong for a part", () => {
+    const d = doc([para("a", "one", { list: { listId: "l", level: 0 } }), ...lines(2000)], { lists: { l: { id: "l", levels: [{ format: "decimal", text: "%1.", indentPx: 20, hangingPx: 20 }] } } as unknown as NonNullable<Document["lists"]> });
+    const arrange = (fails: number) => ({ doc: shown }: { doc: Document }) => ({ doc: shown, isGone: () => { if (fails-- > 0) throw new Error("no"); return false; }, isNew: () => false, place: () => undefined });
+    const laid = (fails: number) => createLayoutEngine().layout(d, undefined, { upTo: 1, arrange: arrange(fails) });
+    expect(laid(0).partial).toBe(true);
+    const tree = laid(1);
+    expect([tree.partial, tree.pages.length]).toEqual([undefined, whole(d).pages.length]);
+    expect(() => laid(2)).toThrow("no");
   });
 
   it("knows after all of it that there is no such page", () => {
@@ -143,4 +170,29 @@ describe("the first pages only", () => {
     const last = whole(d).pages.length;
     expect(upTo(d, last).pages[last - 1]).toEqual(whole(d).pages[last - 1]);
   });
+});
+
+describe("the first pages of documents at random", () => {
+  const SEEDS = Number(process.env.SEEDS ?? 5);
+  const all: Kinds = { long: true, notes: true, floats: true, tables: true, unequal: true, keep: true, tabs: true };
+  it.each<[string, Kinds]>([
+    ["text", { long: true, keep: true }], ["everything", all],
+    ["headers that show chapters", { ...all, names: true }], ["contents and page numbers", { ...all, numbers: true }],
+  ])("%s", async (_, kinds) => {
+    const found: string[] = [];
+    let partial = 0;
+    const seen = (page: Page | undefined): string => JSON.stringify(page, (key, value: unknown) => (key === "sectionPages" ? undefined : value));
+    for (let seed = 1; seed <= SEEDS; seed++) {
+      await new Promise((r) => setTimeout(r)); // the runner wants to hear of a long one
+      const d = make(seed, kinds);
+      const { pages } = whole(d);
+      for (const n of [1, 2, 3]) {
+        const tree = upTo(d, n);
+        if (tree.partial) partial++;
+        if (seen(tree.pages[n - 1]) !== seen(pages[n - 1])) found.push(`${seed}: page ${n}`);
+      }
+    }
+    expect(found).toEqual([]);
+    if (!kinds.names && !kinds.numbers) expect(partial).toBeGreaterThan(SEEDS * 2);
+  }, 5000 * SEEDS);
 });

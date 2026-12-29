@@ -850,7 +850,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
           "A PNG that looks like the page in /export.pdf: without suggestions and comments. Ask with If-None-Match: 304 costs next to nothing, " +
           "and the ETag is another one after every change to the document. There is none as long as an image of the page or a font of the document is missing. X-Page-Empty: true means that nothing is to be seen on the page. " +
           "Of a long document only the beginning is laid out, as far as the page takes it. The number of pages in \"1 of 12\" is then \"…\", unless the page or one before it has " +
-          "a table of contents or a reference to another page. " +
+          "a table of contents or a reference to another page, or headers of the document show the name of the chapter. " +
           "Pictures are drawn one after another. With 503 there are too many waiting, or it failed this time: ask again after Retry-After seconds. With 422 this version of the document can't be drawn.",
         params: {
           type: "object",

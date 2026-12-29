@@ -286,9 +286,13 @@ export interface LayoutOptions {
 /** The first blocks of a document, in the sections that they have in it. */
 function beginningOf(doc: Document, count: number): Document {
   if (count >= doc.blocks.length) return doc;
-  const end = doc.blocks.slice(count).find((b) => b.kind === "paragraph" && b.style.sectionBreak);
+  const end = doc.blocks.slice(count).find((b): b is Paragraph => b.kind === "paragraph" && !!b.style.sectionBreak);
   const { endnotes: _, ...rest } = doc; // they come after the last of the text
-  return { ...rest, blocks: [...doc.blocks.slice(0, count), ...(end ? [end] : [])] };
+  // Only what it says of the section, under another name: its text can take pages, which aren't those
+  // that come next.
+  const { sectionBreak } = end?.style ?? {};
+  const ending: Paragraph[] = end && sectionBreak ? [{ kind: "paragraph", id: `${end.id} end`, revision: 0, runs: [{ text: "", style: DEFAULT_CHAR_STYLE }], style: { ...DEFAULT_PARA_STYLE, sectionBreak } }] : [];
+  return { ...rest, blocks: [...doc.blocks.slice(0, count), ...ending] };
 }
 
 /** Is there something on these pages that says which page something else is on? */
@@ -514,19 +518,25 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
         const whole = doc;
         const { upTo } = options ?? {};
         let tree: LayoutTree;
-        for (let count = upTo === undefined ? Infinity : 30 * (upTo + 2); ; count *= 4) {
+        // How tall a header with the name of a chapter is follows from all the names that it can show, and
+        // which that is before the first of them from where that one is: such a document is laid out whole.
+        for (let count = upTo === undefined || paged ? Infinity : 30 * (upTo + 2); ; count *= 4) {
           doc = beginningOf(whole, count);
-          tree = pass();
-          for (let again = 0; tocNumbers.moved && again < 2; again++) tree = pass();
+          try {
+            tree = pass();
+            for (let again = 0; tocNumbers.moved && again < 2; again++) tree = pass();
+          } catch (e) {
+            if (doc === whole) throw e;
+            count = Infinity; // it can still be fine as a whole
+            continue;
+          }
           if (doc === whole) break;
           tree.partial = true;
           tocNumbers.of.clear(); // of a contents entry whose heading wasn't there
           // What stays together with the next can take a page of its own, so one more has to follow.
           if (tree.pages.length < upTo! + 2) continue;
-          // How many lines a number takes moves what comes after it, and the height of a header follows
-          // from all the names that it can show.
-          const namesMore = paged && (!paged.found() || continuesPage(resolveSections(whole), resolveSections(doc).length));
-          if (!namesMore && !namesPages(doc, tree.pages.slice(0, upTo))) break;
+          // How many lines a number takes moves what comes after it.
+          if (!namesPages(doc, tree.pages.slice(0, upTo))) break;
           count = Infinity;
         }
         arranged?.place(tree);
