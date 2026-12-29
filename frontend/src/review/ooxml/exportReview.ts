@@ -7,10 +7,10 @@
 //  3. turn the bookmarks into w:ins, w:del, w:rPrChange and comments.
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
 import {
-  applyEdit, applyOp, applyStylePatchToRuns, BAND_CONTAINERS, blockById, byParagraph, containerBlocks, containerOf, insertRunsInRuns, isFormField, isPageLayout, isParagraphLook, locateParagraph, newestFirst, paragraphAt, rangesOf, rebaseReview, replaceParagraphAt, sliceRuns, soundDocument, soundReview, statesBefore, structuralRejectOps, textOfRuns, userDisplayName, struckText,
+  applyEdit, applyOp, applyStylePatchToRuns, BAND_CONTAINERS, blockById, byParagraph, containerBlocks, containerOf, insertRunsInRuns, isFormField, isPageLayout, isParagraphLook, locateParagraph, newestFirst, paragraphAt, rangesOf, rebaseReview, replaceParagraphAt, resolveReferences, sliceRuns, soundDocument, soundReview, statesBefore, structuralRejectOps, textOfRuns, userDisplayName, struckText,
   type Block, type BookmarkRange, type CharStyle, type CommentThread, type DocPosition, type Document, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type Suggestion, type TableRow, type UserInfo, type StruckText,
 } from "@cw/shared";
-import { CONTROL_OPENED, textControlAt } from "../../export/docx/documentXml";
+import { CONTROL_OPENED, instructionOf, textControlAt } from "../../export/docx/documentXml";
 import { runExport as exportPlain, type CjkExportConfig } from "../../export/pipeline";
 import type { ExportFormat, ExportResult, ExportWarning, ImageBytes } from "../../export/types";
 import type { CustomFontPayload } from "../../fonts/customRegistry";
@@ -85,6 +85,47 @@ const changesLink = (s: Suggestion): boolean => "link" in { ...s.patch, ...forma
 /** What is left of a stretch without others. */
 const apart = (from: number, to: number, others: (readonly [number, number])[]): [number, number][] =>
   others.reduce<[number, number][]>((left, [a, b]) => left.flatMap(([x, y]): [number, number][] => (b <= x || a >= y ? [[x, y]] : ([[x, a], [b, y]] as [number, number][]).filter(([p, q]) => q > p))), to > from ? [[from, to]] : []);
+
+/** Fields of whose text only a part changed. Where they say without the deleted text what they say
+ *  now, as after an update in Word, they are written with both, as fields that nothing works out.
+ *  Otherwise what they say now is written, and no change is about all of that: those places are `unwritten`. */
+function partlyChanged(doc: Document, review: ReviewLayer, paragraphs: readonly Paragraph[]): { fields: Document["fields"]; unwritten: Map<string, [number, number][]> } {
+  const unwritten = new Map<string, [number, number][]>();
+  const changes = changesByParagraph(review);
+  let { fields } = doc;
+  for (const p of paragraphs) {
+    const here = changes.get(p.id);
+    if (!here) continue;
+    const places = new Map<string, [number, number]>();
+    let at = 0;
+    for (const { text, style: { fieldId: id } } of p.runs) {
+      if (id !== undefined && doc.fields?.[id]?.spec) places.set(id, [places.get(id)?.[0] ?? at, at + text.length]);
+      at += text.length;
+    }
+    for (const [id, [from, to]] of places) {
+      if (!here.some((c) => c.from < to && c.to > from && (c.from > from || c.to < to))) continue;
+      const def = doc.fields![id]!;
+      const all = textOfRuns(p.runs);
+      const left = apart(from, to, here.filter((c) => c.gone).map((c) => [c.from, c.to] as const)).map(([a, b]) => all.slice(a, b)).join("");
+      // What page something is on isn't known yet, and a token stands for a number.
+      const later = def.spec!.type === "PAGEREF" || def.spec!.type === "CITATION" || all.slice(from, to).includes("{");
+      if (later || left !== (resolveReferences(doc, struckText(review)).shown.get(id) ?? left)) {
+        unwritten.set(p.id, [...(unwritten.get(p.id) ?? []), [from, to]]);
+        continue;
+      }
+      const { spec: _, ...kept } = def;
+      fields = { ...fields, [id]: { ...kept, instruction: instructionOf(def) } };
+    }
+  }
+  return { fields, unwritten };
+}
+function changesByParagraph(review: ReviewLayer): Map<string, { from: number; to: number; gone: boolean }[]> {
+  const out = new Map<string, { from: number; to: number; gone: boolean }[]>();
+  for (const s of review.suggestions) {
+    if (s.kind !== "structural") for (const { start, end } of rangesOf(s)) out.set(start.blockId, [...(out.get(start.blockId) ?? []), { from: start.offset, to: end.blockId === start.blockId ? end.offset : Infinity, gone: s.kind === "delete" }]);
+  }
+  return out;
+}
 
 type Notes = Pick<Document, "footnotes" | "endnotes">;
 /** A paragraph that looks like another. What it ends and how it begins isn't in its w:pPr alone. */
@@ -543,6 +584,8 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
     }
     return { doc: d, left };
   };
+  const { fields, unwritten } = partlyChanged(doc, review, [...paragraphs.values()].filter((p) => !inControl(p)));
+  if (fields !== doc.fields) doc = { ...doc, fields: fields! };
   const earlier: [blockId: string, from: number, to: number, look: ReturnType<typeof formatBefore>][] = [];
   for (const s of review.suggestions) {
     if (s.kind === "structural" || asText.has(s.id)) continue;
@@ -554,7 +597,7 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
         continue;
       }
       const kind = ({ insert: "ins", delete: "del", format: "format" } as const)[s.kind];
-      put({ kind, author: s.author, at: s.createdAt }, { blockId: p.id, offset: from }, { blockId: p.id, offset: to });
+      for (const [a, b] of apart(from, to, unwritten.get(p.id) ?? [])) put({ kind, author: s.author, at: s.createdAt }, { blockId: p.id, offset: a }, { blockId: p.id, offset: b });
       if (kind !== "format") continue;
       earlier.push([p.id, from, to, formatBefore(s)]);
     }

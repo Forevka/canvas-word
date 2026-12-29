@@ -309,6 +309,16 @@ function nestRunSdt(runs: Run[], depth: number, ctx: PartCtx): string {
   return out;
 }
 
+/** The instruction of a field as it is written. */
+export function instructionOf({ spec, instruction }: FieldDef): string {
+  // An older version of the editor, asked to update a field, leaves out what it shows.
+  if (spec?.type === "REF" && spec.show && !/\\[nrwp]\b/i.test(instruction)) instruction = buildInstruction(spec);
+  // Updating, Word takes the size and the colour along from the caption or heading, whose
+  // runs have them here. With this switch it goes by the first letter of the instruction.
+  const styled = spec?.type === "REF" || (spec?.type === "STYLEREF" && !spec.number);
+  return styled && !instruction.includes("\\*") ? `${instruction.trimEnd()} \\* CHARFORMAT ` : instruction;
+}
+
 /** Group runs sharing a built-in field's id into a complex field
  *  (begin/instrText/separate/result/end). PAGE/NUMPAGES emit an EMPTY cached
  *  result (their run text is our internal {page} token — Word recomputes; on
@@ -336,14 +346,10 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
       const kept = !isToken && !def.spec;
       // All of a field can be in a link. Within the field, Word would write over it.
       const { link } = seg[0]!.style;
-      const linked = kept && !foreign && link !== undefined && seg.every((r) => r.style.link === link) ? link : undefined;
+      const linked = kept && !foreign && link !== undefined && seg.every((r) => EDGES.has(r) || r.style.link === link) ? link : undefined;
       const result = seg.map((r) => (kept ? singleRun(r, ctx, linked !== undefined) : el("w:r", undefined, rPrXml(r.style, ctx) + (isToken ? "" : runContent(r.text))))).join("");
-      // An older version of the editor, asked to update a field, leaves out what it shows.
       const { spec } = def;
-      let instruction = spec?.type === "REF" && spec.show && !/\\[nrwp]\b/i.test(def.instruction) ? buildInstruction(spec) : def.instruction;
-      // Updating, Word takes the size and the colour along from the caption or heading, whose
-      // runs have them here. With this switch it goes by the first letter of the instruction.
-      if ((spec?.type === "REF" || (spec?.type === "STYLEREF" && !spec.number)) && !instruction.includes("\\*")) instruction = `${instruction.trimEnd()} \\* CHARFORMAT `;
+      const instruction = instructionOf(def);
       // What Word itself works out from the instruction has no result in the file.
       const bare = empty || /^\s*MACROBUTTON\b/i.test(instruction);
       const begin = foreign ? beginXml(def) : fldRun("begin") + (!spec ? nestedXml(instruction) : instrXml(instruction)) + (bare ? "" : fldRun("separate"));
@@ -690,7 +696,24 @@ function withBookmarks(whole: Run[], marks: readonly ExportBookmarkMark[], ctx: 
     const fid = runs[ri]!.style.fieldId;
     const def = fid ? ctx.fields?.[fid] : undefined;
     if (fid && def && def.kind === "builtin") {
-      while (ri < runs.length && runs[ri]!.style.fieldId === fid) { out.push(runs[ri]!); cum += runs[ri]!.text.length; ri++; }
+      const seg: Run[] = [];
+      while (ri < runs.length && runs[ri]!.style.fieldId === fid) seg.push(runs[ri++]!);
+      const [from, end] = [cum, cum + textOfRuns(seg).length];
+      // But of what a kept field shows, a part can have come or gone.
+      const suggested = def.spec || isForeignField(def) || isAddinField(def) ? undefined : textMarks(ctx);
+      let rest = seg;
+      for (let i = mi; suggested && sorted[i] && sorted[i]!.offset < end;) {
+        const { id, offset } = sorted[i]!;
+        if (offset <= from || !suggested.has(id)) { i++; continue; }
+        const [head, tail] = splitRunsAt(rest, offset - cum);
+        out.push(...head);
+        const edge = edgeRun(bookmarkEl(sorted.splice(i, 1)[0]!), sharedControls(out.at(-1), tail[0]));
+        edge.style.fieldId = fid;
+        out.push(edge);
+        [rest, cum] = [tail, offset];
+      }
+      out.push(...rest);
+      cum = end;
     } else {
       const run = runs[ri]!;
       const end = cum + run.text.length;
@@ -1658,11 +1681,13 @@ function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]>
 
 /** The bookmarks around added and deleted text (review/ooxml/exportReview.ts). Only their starts have a name. */
 const OURS = new WeakMap<PartCtx["bookmarksByBlock"], Set<number>>();
-function suggestedAt(p: Paragraph, { bookmarksByBlock: all }: PartCtx): number[] {
+function textMarks({ bookmarksByBlock: all }: PartCtx): Set<number> {
   let ours = OURS.get(all);
   if (!ours) OURS.set(all, (ours = new Set([...all.values()].flat().filter((m) => isTextMark(m.name)).map((m) => m.id))));
-  return (all.get(p.id) ?? []).filter((m) => ours.has(m.id)).map((m) => m.offset);
+  return ours;
 }
+const suggestedAt = (p: Paragraph, ctx: PartCtx): number[] =>
+  (ctx.bookmarksByBlock.get(p.id) ?? []).filter((m) => textMarks(ctx).has(m.id)).map((m) => m.offset);
 
 const FORMS = new WeakMap<SdtProps, { form: Form | undefined }>();
 function formById(id: string, ctx: PartCtx): Form | undefined {

@@ -9,7 +9,7 @@ import { sampleDoc } from "../../model/sampleDoc";
 import { intercept } from "../intercept";
 import { runExport } from "./exportReview";
 import { runImport } from "./importReview";
-import { by, CASES, del, ins, p, r, row, table, wordText } from "./word";
+import { by, CASES, del, ins, p, r, row, settle, table, wordText } from "./word";
 
 type Reviewed = { doc: Document; review: ReviewLayer };
 const open = (bytes: Uint8Array): Reviewed & { warnings: string[] } => {
@@ -652,6 +652,42 @@ describe("tracked changes for Word", () => {
     expect((await save({ doc, review })).warnings).toEqual(expect.arrayContaining(["review-generated", "review-in-controls"]));
   });
 
+  describe("in a part of what a field says", () => {
+    const char = (type: string): string => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+    const field = (instruction: string, result: string): string => `${char("begin")}<w:r><w:instrText xml:space="preserve"> ${instruction} </w:instrText></w:r>${char("separate")}${result}${char("end")}`;
+    const caption = (text: string): string => p(`<w:bookmarkStart w:id="90" w:name="_Ref1"/>${r(text)}<w:bookmarkEnd w:id="90"/>`);
+    const file = (body: string): Uint8Array => makeDocx({ "[Content_Types].xml": CONTENT_TYPES_XML, "word/document.xml": documentXml(body) });
+    const updated = del("Figure 1") + ins("Figure 2");
+    const line = ({ doc }: Pick<Reviewed, "doc">): string => texts(doc.blocks).at(-1)!;
+
+    it.each([["REF _Ref1 \\h", updated], ["REF _Ref1 \\h", r("Figure ") + del("1") + ins("2")], ["DATE", del("1 May") + ins("2 May")], ["IF 1 = 1 a b", r("Figure ") + del("1") + ins("2")]])("%s: are written there, and the field stays: %#", async (instruction, result) => {
+      const first = open(file(caption("Figure 2") + p(r("see ") + field(instruction, result) + r(" here"))));
+      const { bytes, warnings } = await save(first);
+      expect(warnings).toEqual([]);
+      const again = open(bytes);
+      for (const o of [first, again]) {
+        expect(o.review.suggestions.map((s) => s.kind)).toEqual(["delete", "insert"]);
+        expect(Object.values(o.doc.fields ?? {}).map((f) => f.spec?.type)).toEqual([instruction.split(" ")[0]]);
+      }
+      expect(line(again)).toBe(line(first));
+      const [now, was] = (["accept", "reject"] as const).map((how) => open(settle(bytes, how)));
+      expect([line(now!), line(was!)]).toEqual([line({ doc: bakeReview(first.doc, first.review, "accept") }), line({ doc: bakeReview(first.doc, first.review, "reject") })]);
+      expect(Object.keys(was!.doc.fields!)).toHaveLength(1);
+    });
+    it("are not about all of it once it says something else", async () => {
+      const first = open(file(caption("Figure 7") + p(del("see ") + field("REF _Ref1 \\h", updated) + r(" here"))));
+      const again = open((await save(first)).bytes);
+      expect(line(again)).toBe("see Figure 7 here");
+      expect(again.review.suggestions.map((s) => [s.kind, s.anchor.start.offset, s.anchor.end.offset])).toEqual([["delete", 0, 4]]);
+    });
+    it("are written when the one who made them began before it", async () => {
+      const first = open(file(caption("Figure 2") + p(r("see ") + field("QUOTE x", r("Figure 2")) + r(" here"))));
+      const id = first.doc.blocks[1]!.id;
+      first.review.suggestions = [{ id: "s", kind: "delete", anchor: { start: { blockId: id, offset: 2 }, end: { blockId: id, offset: 10 } }, author: { id: "ada", firstName: "Ada", lastName: "Lovelace" }, createdAt: 1772359200000 }];
+      const { bytes } = await save(first);
+      expect((["accept", "reject"] as const).map((how) => line(open(settle(bytes, how))))).toEqual(["se 2 here", "see Figure 2 here"]);
+    });
+  });
   it("are saved as accepted in paragraphs with content controls, as the warning says, and written in headers", async () => {
     const sdt = `<w:sdt><w:sdtPr><w:text/></w:sdtPr><w:sdtContent>${r("field")}</w:sdtContent></w:sdt>`;
     const NS = `xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"`;
