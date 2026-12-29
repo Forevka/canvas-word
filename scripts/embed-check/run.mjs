@@ -200,9 +200,10 @@ try {
     // By a program, or on a busy computer, the first of it comes before the caret does.
     for (const how of ["key", "paste", "composition"]) {
       await setText("a", "Start.");
-      await page.evaluate((how) => {
+      await page.evaluate(async (how) => {
+        const h = await a.whenReady();
         document.activeElement.blur();
-        a.focus();
+        h.focus();
         const at = document.activeElement;
         if (how === "key") at.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertText", data: "Now ", bubbles: true, cancelable: true }));
         if (how === "composition") for (const type of ["start", "update", "end"]) at.dispatchEvent(new CompositionEvent(`composition${type}`, { data: "Now " }));
@@ -1349,6 +1350,48 @@ try {
     assert.equal(await selected(), before);
     await page.keyboard.press("Delete");
     assert.deepEqual(await cells(), [["Set", "Words"], ["", ""]]);
+    await page.evaluate(() => b.destroy());
+  });
+
+  await step("the ribbon and Find show what is there after others' changes and a paste", async () => {
+    await page.evaluate(async () => {
+      window.b = new WordCanvas({ container: document.getElementById("b") });
+      window.h = await b.whenReady();
+      const doc = h.getDocument();
+      const p = doc.blocks.find((x) => x.kind === "paragraph" && x.runs.length > 0);
+      await b.setDocument({ ...doc, blocks: [{ ...p, id: "one", style: { ...p.style, align: "left" }, runs: [{ ...p.runs[0], text: "cat and cat" }] }] });
+      b.focus();
+    });
+    await page.waitForFunction(() => h.getSelection());
+    const theirs = (op) => page.evaluate((op) => {
+      const doc = h.getDocument();
+      const [p] = doc.blocks;
+      const next = op.type === "insertText" ? { ...p, runs: [{ ...p.runs[0], text: op.text + p.runs[0].text }] } : { ...p, style: { ...p.style, ...op.patch } };
+      __cw.editor.applyRemote({ ...doc, blocks: [next, ...doc.blocks.slice(1)] }, [op]);
+    }, op);
+    const pressed = (name) => page.evaluate((name) => [...document.querySelectorAll("#b button")].find((x) => x.title.startsWith(name)).classList.contains("active"), name);
+    assert.equal(await pressed("Center (Ctrl+E)"), false);
+    await theirs({ type: "setParaStyle", blockId: "one", patch: { align: "center" } });
+    assert.equal(await pressed("Center (Ctrl+E)"), true);
+
+    await page.keyboard.press("Control+f");
+    await page.keyboard.type("cat");
+    const found = (n) => page.waitForFunction((n) => [...document.querySelectorAll("[aria-label='Match count']")].some((x) => x.textContent.endsWith(`/${n}`)), n, { timeout: 5000 });
+    await found(2);
+    await theirs({ type: "insertText", at: { blockId: "one", offset: 0 }, text: "cat " });
+    await found(3);
+    await page.keyboard.press("Escape");
+
+    await page.evaluate(() => {
+      b.focus();
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/html", `<p style="font-family:'Segoe Script'">Said</p>`);
+      clipboardData.setData("text/plain", "Said");
+      document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    });
+    await page.waitForFunction(() => h.getDocument().blocks[0].runs.some((r) => /Segoe Script/.test(r.style.fontFamily)));
+    await page.keyboard.press("ArrowLeft");
+    assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("#b select")].map((s) => s.selectedOptions[0]?.textContent).filter((x) => /Segoe/.test(x))), ["Segoe Script"]);
     await page.evaluate(() => b.destroy());
   });
 
