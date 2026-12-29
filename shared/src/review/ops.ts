@@ -10,7 +10,7 @@
 
 import type { DocPosition } from "../model/position";
 import type { UserInfo } from "../change";
-import type { Comment, CommentThread, Fragment, ReviewLayer, Suggestion, ThreadStatus } from "./model";
+import { isCollapsedAnchor, rangesOf, type Comment, type CommentThread, type Fragment, type ReviewLayer, type Suggestion, type ThreadStatus } from "./model";
 
 export type ReviewOp =
   /** `moved`: only its places are others, so if somebody has settled it meanwhile, it stays that. */
@@ -73,11 +73,15 @@ function replaceThread(l: ReviewLayer, id: string, fn: (t: CommentThread) => Com
   return { ...l, threads };
 }
 
+/** Whether another place of a suggestion is one. Its text can have gone and come back on the way
+ *  to it: then the place it has is the right one. */
+const hasPlace = (s: Suggestion): boolean => !rangesOf(s).every(isCollapsedAnchor);
+
 export function applyReviewOp(layer: ReviewLayer, op: ReviewOp): ReviewApplyResult {
   switch (op.type) {
     case "addSuggestion": {
       const prev = findSuggestion(layer, op.s.id);
-      if (op.moved) return prev ? { layer: putSuggestion(layer, op.s), inverse: { ...op, s: prev } } : { layer, inverse: op };
+      if (op.moved) return prev && hasPlace(op.s) ? { layer: putSuggestion(layer, op.s), inverse: { ...op, s: prev } } : { layer, inverse: op };
       return {
         layer: putSuggestion(layer, op.s),
         // Re-adding over an existing record: inverse restores the prior one.
@@ -232,7 +236,7 @@ export function applyReviewOps(layer: ReviewLayer, ops: readonly ReviewOp[]): Re
   for (const op of ops) {
     switch (op.type) {
       case "addSuggestion":
-        if (!op.moved || suggestions.get(op.s.id)) suggestions.put(op.s);
+        if (!op.moved || (suggestions.get(op.s.id) && hasPlace(op.s))) suggestions.put(op.s);
         break;
       case "removeSuggestion":
         suggestions.delete(op.id);
