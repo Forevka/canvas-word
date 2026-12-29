@@ -135,7 +135,7 @@ describe("what is asked before a version is restored", () => {
   const ask = (o: Partial<Parameters<typeof restoreText>[0]>): string[] => restoreText({ suggestions: false, comments: false, others: [], ...o }).slice(1);
   it("says only what holds for this document", () => {
     expect(restoreText({ suggestions: false, comments: false, others: [] })).toHaveLength(1);
-    expect(ask({ suggestions: true })[0]).toMatch(/^Suggestions made since then go/);
+    expect(ask({ suggestions: true })[0]).toBe("The suggestions will be those you see here.");
     expect(ask({ comments: true })[0]).toMatch(/^Comments stay/);
     expect(ask({ others: ["Ada"] })).toEqual(["Ada has the document open. It changes for them too."]);
     expect(ask({ others: ["Ada", "Bob"] })).toEqual(["Ada and Bob have the document open. It changes for them too."]);

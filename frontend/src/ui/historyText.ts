@@ -117,7 +117,7 @@ export function restoreText(o: { suggestions: boolean; comments: boolean; others
   const others = more > 0 ? `${who.join(", ")} and ${more} other${more === 1 ? "" : "s"} have` : who.length > 1 ? `${who.slice(0, -1).join(", ")} and ${who.at(-1)} have` : `${who[0]} has`;
   return [
     "The document as it is now stays in the history, and you can go back to it.",
-    ...(o.suggestions ? ["Suggestions made since then go, and those that were open then are open again."] : []),
+    ...(o.suggestions ? ["The suggestions will be those you see here."] : []),
     ...(o.comments ? ["Comments stay, also those on words that this version doesn't have."] : []),
     ...(o.others.length > 0 ? [`${others} the document open. It changes for them too.`] : []),
   ];
