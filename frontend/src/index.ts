@@ -2793,7 +2793,7 @@ export function createEditor(
     const cells = restoredNow ? null : cellSelection && cellsIn(doc, before, cellSelection);
     if (cellSelection && !cells && sel) sel = { ...sel, anchor: sel.focus }; // only where the drag began
     const changed = doc !== before || via.length > 0;
-    if (placeGone && !(typedNow && sel?.focus === typedNow)) heldTyping?.placeGone();
+    if (placeGone && mode !== "view" && !(typedNow && sel?.focus === typedNow)) heldTyping?.placeGone();
     putBlank();
     if (via.length > 0) notifyReviewChanged();
     if (changed) afterMutation(fitSelection(sel) ?? (sel && endOfStory()), false, true, cells);
@@ -3212,6 +3212,7 @@ export function createEditor(
 
   const onCompositionStart = (): void => {
     homeless = heldTyping?.takes("") ?? false;
+    if (!homeless && mode === "view") return; // it isn't written here anyway, so nothing of it can be lost
     heldTyping?.composing(true);
     if (homeless) return;
     // A range selection is consumed by the composition (undoable, like typing over it).
@@ -3220,7 +3221,7 @@ export function createEditor(
   };
 
   const onCompositionUpdate = (data: string): void => {
-    composed = data;
+    if (transient || homeless) composed = data;
     if (!transient) return;
     if (transient.len === 0) {
       // Nothing was shown yet, so others' edits haven't waited.

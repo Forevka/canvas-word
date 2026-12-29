@@ -253,6 +253,15 @@ try {
     await type(ada, " more");
     await until("the edit at the reader's", async () => (await text(vi)) === (await text(ada)));
     assert(!(await text(ada)).includes("NOPE"));
+    const ime = await vi.context().newCDPSession(vi);
+    const told = (): Promise<number> => vi.locator("[role=status]").count();
+    const asked = (): Promise<boolean> => vi.evaluate(() => !dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    const before = [await text(vi), await told()];
+    await ime.send("Input.imeSetComposition", { text: "NOPE", selectionStart: 4, selectionEnd: 4 });
+    assert(!(await asked()), "a reader who composes a word is asked before the tab closes");
+    await ime.send("Input.insertText", { text: "NOPE" });
+    assert.deepEqual([await text(vi), await told()], before, "a reader who composes a word is told that its place is gone");
+    assert(!(await asked()), "a reader who composed a word is asked before the tab closes");
     await vi.context().close();
   });
 
@@ -1353,6 +1362,15 @@ try {
     await ime.send("Input.insertText", { text: "LATER" });
     await both(before);
     await until("the last word in a notice", async () => (await offered()).includes("LATER"));
+
+    // Whoever only reads has nothing to lose, whatever keys they press.
+    const known = await offered();
+    await c.keyboard.type("NO");
+    await button.click();
+    await both("Above.\nBelow.");
+    await c.keyboard.type("PE");
+    await c.waitForTimeout(2_000);
+    assert.equal(await offered(), known, "somebody who only reads is told that their place is gone");
     for (const p of [a, c]) await p.context().close();
   });
 
