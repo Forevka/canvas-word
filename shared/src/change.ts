@@ -30,6 +30,18 @@ export function userDisplayName(u: Pick<UserInfo, "firstName" | "lastName">): st
   return `${u.firstName ?? ""} ${u.lastName ?? ""}`.trim() || "Anonymous";
 }
 
+const FILE_AUTHOR = "word:";
+
+/** Somebody that a file names: "Ada King Lovelace" → a user. Word knows no more about a person than this. */
+export function fileAuthor(name: string | undefined): UserInfo {
+  const known = name?.trim() || "Unknown author";
+  const [firstName, ...others] = known.split(/\s+/);
+  return { id: `${FILE_AUTHOR}${known}`, firstName: firstName!, lastName: others.join(" ") };
+}
+
+/** Whether the name comes from a file, where anybody can write any name, and not from somebody who signed in. */
+export const isFileAuthor = (u: Pick<UserInfo, "id">): boolean => u.id.startsWith(FILE_AUTHOR);
+
 /** A stable id derived from a name (POC identity: same name → same id, so the
  *  backend recognizes a returning person). Small FNV-1a hash → short hex; not
  *  cryptographic — the embedder supplies real ids in production. */

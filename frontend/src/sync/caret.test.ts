@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { blankDocument, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, type Block, type Document, type Op, type Paragraph, type ShapeBlock, type TableBlock } from "@cw/shared";
-import { cellsIn, endOfTyped, positionIn, selectionIn } from "./caret";
+import { applyOps, blankDocument, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, type Block, type Document, type Op, type Paragraph, type ShapeBlock, type TableBlock } from "@cw/shared";
+import { cellsIn, endOfTyped, positionIn, selectionIn, takesPlace } from "./caret";
 
 const p = (id: string, text = id): Paragraph => ({ kind: "paragraph", id, revision: 0, runs: [{ text, style: DEFAULT_CHAR_STYLE }], style: DEFAULT_PARA_STYLE });
 const doc = (...blocks: Block[]): Document => ({ ...blankDocument(), blocks });
@@ -99,4 +99,16 @@ describe("selected cells when somebody else edits", () => {
     expect(cellsIn(doc(p("a"), table([["c1"], ["c3"]])), before, selected)).toBeNull();
     expect(cellsIn(doc(p("a")), before, selected)).toBeNull();
   });
+});
+
+it("the place of a caret is gone with its row, column or paragraph, not when that is joined, moved or beside it", () => {
+  const before = doc(p("a"), table([["c1", "c2"], ["c3", "c4"]]), p("b"));
+  const taken = (blockId: string, op: Op): boolean => takesPlace(before, op, applyOps(before, [op]), { blockId, offset: 1 });
+  expect(taken("c1-p", { type: "removeTableRow", tableId: "t", rowIndex: 0 })).toBe(true);
+  expect(taken("c3-p", { type: "removeTableRow", tableId: "t", rowIndex: 0 })).toBe(false);
+  expect(taken("c2-p", { type: "removeBlock", blockId: "t" })).toBe(true);
+  expect(taken("b", { type: "removeBlock", blockId: "b" })).toBe(true);
+  expect(taken("b", { type: "removeBlock", blockId: "b", moved: true })).toBe(false);
+  // Of an earlier version somebody is told, and writing goes on at the nearest place.
+  expect(taken("b", { type: "setDocument", doc: doc(p("a")) } as Op)).toBe(false);
 });

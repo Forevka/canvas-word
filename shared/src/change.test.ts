@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { colorForId, deterministicUserId, userDisplayName } from "./change";
+import { colorForId, deterministicUserId, fileAuthor, isFileAuthor, userDisplayName } from "./change";
 
 describe("identity helpers", () => {
   it("deterministicUserId is stable and name-normalized", () => {
@@ -14,6 +14,13 @@ describe("identity helpers", () => {
     expect(colorForId("u123")).toBe(colorForId("u123"));
     expect(colorForId("u123")).toMatch(/^hsl\(\d+, 70%, 45%\)$/);
     expect(colorForId("u123")).not.toBe(colorForId("u456"));
+  });
+
+  it("somebody that a file names can be told from somebody who signed in", () => {
+    expect(fileAuthor(" Ada King  Lovelace ")).toEqual({ id: "word:Ada King  Lovelace", firstName: "Ada", lastName: "King Lovelace" });
+    expect(userDisplayName(fileAuthor(undefined))).toBe("Unknown author");
+    expect(isFileAuthor(fileAuthor("Ada"))).toBe(true);
+    expect(isFileAuthor({ id: "ada" })).toBe(false);
   });
 
   it("userDisplayName handles missing parts", () => {

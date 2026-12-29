@@ -48,7 +48,7 @@ import {
   type BandScope,
   type Rect,
 } from "./layout/geometry";
-import { tokensOn } from "./layout/tokens";
+import { tokensInBoxes, tokensOn } from "./layout/tokens";
 import type { LayoutTree, Page, PlacedBlock } from "./layout/layoutTree";
 import { getPages } from "./layout/pages";
 import { computeTocEdits } from "./recalc/recalcToc";
@@ -64,6 +64,7 @@ import { nextReviewStop, reviewStops, wordAt, type ReviewKind, type ReviewStop }
 import { createObjectFrame } from "./input/objectController";
 import { bandRegionRect, createBandHoverController } from "./input/bandHoverController";
 import { clipOf, createImeProxy, type Clip } from "./input/imeProxy";
+import { createHeldTyping } from "./input/heldTyping";
 import { createKeymapHandler, inField, type StyleKey } from "./input/keymap";
 import { copyCells, copyObjects, copyRange, type DocFragment, type Flavors } from "./input/clipboard";
 import { copyIn, isLast, putOn, recall, recallCopy, remember, type Copied } from "./input/ownClipboard";
@@ -214,7 +215,7 @@ import { mathToPlainText } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import { type CellSelection, type Command, type EditMode, type EditorState, type Transaction } from "./editor/state";
 import { UndoManager, type UndoEntry } from "./editor/undo";
-import { cellsIn, endPast, peersPast, selectionIn, selectionPast, type PeerSelection } from "./sync/caret";
+import { cellsIn, endPast, peersPast, selectionIn, selectionPast, takesPlace, type PeerSelection } from "./sync/caret";
 import { ChangeRecorder, type ChangeSink } from "./sync/changeRecorder";
 import type { Change, ChangeOrigin } from "@cw/shared";
 import {
@@ -235,6 +236,7 @@ import { intercept, unsuggested } from "./review/intercept";
 import { decorate, rowPutBy } from "./review/decorate";
 import { createDeletedView } from "./review/deletedView";
 import { together } from "./review/together";
+import { fittingReview, undoingReview } from "./review/reply";
 import { resolveDecorations, type DecorationSpec } from "./decorations";
 import { acceptSuggestion, rejectSuggestion, acceptAllSuggestions, rejectAllSuggestions, settledWith, shownSuggestions, type Resolution } from "@cw/shared";
 
@@ -595,6 +597,9 @@ export interface Editor {
   seedReview(layer: ReviewLayer): void;
   /** Scroll to and select a suggestion or comment thread by id (panel "go to"). */
   revealReview(id: string): void;
+  /** Scroll to the text a comment is about, if it is still there. Neither the caret nor the
+   *  keyboard goes along. */
+  scrollToComment(threadId: string): void;
   /** Go to the next or previous open comment or suggestion, round the document. */
   goToReview(kind: ReviewKind, direction: 1 | -1): void;
   /** Accept or reject the suggestion at the caret, and go to the next one. With none at the
@@ -635,6 +640,8 @@ export interface Editor {
   openCommentDraft(draft: CommentDraft): boolean;
   /** Close the comment composer, and get what was written in it. */
   takeCommentDraft(): CommentDraft | null;
+  /** Whether something that was typed is neither in the document nor in a message yet. */
+  holdsText(): boolean;
   destroy(): void;
 }
 
@@ -712,6 +719,8 @@ export interface EditorOptions {
   isHostShortcut?: (ev: KeyboardEvent) => boolean;
   /** Alt+F10: put the keyboard focus on the toolbar. */
   onFocusToolbar?: () => void;
+  /** What the user went on typing after somebody else had deleted the place. Without this it goes where the caret is then. */
+  onUnplaced?: (text: string) => void;
   /** Fires when the mode changes (picker / setMode). */
   onModeChanged?: (mode: EditMode) => void;
   /** Whether the editor may do this by itself while somebody types; asked every time. */
@@ -1397,7 +1406,9 @@ export function createEditor(
     paint.setRemoteCarets(list);
   };
 
+  const heldTyping = options.onUnplaced && createHeldTyping(options.onUnplaced);
   const setSelection = (next: DocSelection | null): void => {
+    heldTyping?.end();
     // Word: entering a placeholder control selects its whole content, so the
     // first keystroke replaces the prompt text.
     if (next && isCollapsed(next)) {
@@ -1549,13 +1560,18 @@ export function createEditor(
   /** Whether a paragraph is on any page. */
   const isPlaced = (blockId: string): boolean => scopesOf(tree, blockId).length > 0 || caretRect(tree, { blockId, offset: 0 }) !== null;
 
+  /** Which header, footer or text box a paragraph is in: the one on the page that is being looked at
+   *  rather than on the first page that has it. */
+  const scopeAt = (blockId: string): GeoScope | undefined => {
+    const scopes = scopesOf(tree, blockId);
+    return scopes.find((sc) => "band" in sc && sc.band === activeStory?.band && sc.pageIndex === activeStory.pageIndex) ?? scopes[0];
+  };
+
   /** Select a stretch of text wherever it is, entering the header, footer or text box it is in,
    *  and scroll to it. */
   const goTo = (from: DocPosition, to: DocPosition, align?: "center", struck?: string): boolean => {
     if (!isPlaced(from.blockId)) return false;
-    const scopes = scopesOf(tree, from.blockId);
-    // The page that is being looked at rather than the first one with this header.
-    const at = scopes.find((sc) => "band" in sc && sc.band === activeStory?.band && sc.pageIndex === activeStory.pageIndex) ?? scopes[0];
+    const at = scopeAt(from.blockId);
     selectObject(null);
     setStory(at && "band" in at ? at : null);
     activeShapeText = at && "shape" in at ? at.shape : null;
@@ -2271,6 +2287,7 @@ export function createEditor(
 
   const onTab = (backward: boolean, character: boolean): boolean => {
     if (!selection) return false;
+    if (heldTyping?.takes(backward ? "" : "\t")) return true;
     if (!character && tabInTable(backward)) return true;
     if (mode === "view") return false;
     const { anchor, focus } = selection;
@@ -2568,7 +2585,8 @@ export function createEditor(
   /** Said once each time suggesting is switched on. */
   let toldUntracked = false;
   const commit = (trn: Transaction): void => {
-    if (mode === "view") return; // view-only: drop every local mutation
+    // view-only: drop every local mutation, but a preview that is still shown has to go
+    if (mode === "view" && !(previewBase && trn.origin === "transient")) return;
     if (bare && blank && trn.origin !== "transient") {
       const use = useOfBlank(trn.ops, blank);
       if (use === "look") {
@@ -2658,11 +2676,18 @@ export function createEditor(
   /** Suggestions that somebody else has accepted or rejected. */
   const decided = new Set<string>();
   /** Review ops of an undo or redo. One of the suggestions that the edit cut comes back only
-   *  as long as nobody decided on it; what the action itself made or settled always does. */
-  const replayReview = (ops: ReviewOp[] = [], opposite: ReviewOp[] = []): void => {
+   *  as long as nobody decided on it; what the action itself made or settled always does.
+   *  Gives what undoes them. */
+  const replayReview = (ops: ReviewOp[] = [], opposite: ReviewOp[] = []): ReviewOp[] => {
     const own = new Set(opposite.flatMap((op) => (op.type === "removeSuggestion" ? [op.id] : [])));
-    for (const op of ops) if (op.type !== "addSuggestion" || own.has(op.s.id) || !decided.has(op.s.id)) applyLocalReviewOp(op);
+    const inverses: ReviewOp[] = [];
+    for (const op of ops) {
+      if (op.type === "addSuggestion" && !own.has(op.s.id) && decided.has(op.s.id)) continue;
+      inverses.unshift(...undoingReview(review, op));
+      applyLocalReviewOp(op);
+    }
     if (ops.length > 0) notifyReviewChanged();
+    return inverses;
   };
 
   const undo = (): void => {
@@ -2699,7 +2724,7 @@ export function createEditor(
     // are restored (reverse application order — they were unshifted on record).
     // What somebody else deleted and brought back is theirs, and stays: still as a suggestion.
     const left = new Set(review.suggestions.flatMap((s) => (s.kind === "insert" && blockById(doc, s.anchor.start.blockId) ? [s.id] : [])));
-    replayReview(entry.reviewInverses?.filter((op) => op.type !== "removeSuggestion" || !left.has(op.id)), entry.reviewOps);
+    replayReview(fittingReview(review, entry.reviewInverses ?? []).filter((op) => op.type !== "removeSuggestion" || !left.has(op.id)), entry.reviewOps);
     putBlank(); // it can be where the caret goes
     afterMutation(fitSelection(entry.selectionBefore) ?? endOfStory());
     followCaret();
@@ -2715,7 +2740,8 @@ export function createEditor(
     const { applied, inverses } = runOps(keepingCited(before, entry.ops, entry.citing), true);
     entry.inverseOps = inverses;
     recorder.record([...definitionOps(before, [applied, entry.reviewOps]), ...applied], "redo", entry.selectionAfter, Date.now());
-    replayReview(entry.reviewOps, entry.reviewInverses);
+    const undoing = replayReview(entry.reviewOps, entry.reviewInverses);
+    if (entry.ops.length === 0) entry.reviewInverses = undoing; // others can have answered or resolved it meanwhile
     putBlank(); // it can be where the caret goes
     afterMutation(fitSelection(entry.selectionAfter) ?? endOfStory());
     followCaret();
@@ -2726,6 +2752,7 @@ export function createEditor(
     const before = doc;
     let sel = selection && allSoFar(doc, selection);
     const backwards = sel !== null && comparePositions(tree, sel.anchor, sel.focus, scope()) > 0;
+    let placeGone = false;
     const typing = sel !== null && ownEnd !== null && isCollapsed(sel) && sel.focus.blockId === ownEnd.blockId && sel.focus.offset === ownEnd.offset;
     let inBody = activeStory && savedBodySelection; // where one goes back to from a header
     const bodyBackwards = inBody !== null && comparePositions(tree, inBody.anchor, inBody.focus) > 0;
@@ -2733,6 +2760,7 @@ export function createEditor(
     for (const op of via) {
       const res = tryApplyEdit(at, op);
       if (!res) continue;
+      if (sel && takesPlace(at, op, res.doc, sel.focus)) placeGone = true;
       at = res.doc;
       peersPast(remotePeers, res.mapPosition, by); // peers' carets travel with the remote edit too
       rebaseReviewLayer(res.mapPosition); // remote insert shifts everyone's pins
@@ -2765,6 +2793,7 @@ export function createEditor(
     const cells = restoredNow ? null : cellSelection && cellsIn(doc, before, cellSelection);
     if (cellSelection && !cells && sel) sel = { ...sel, anchor: sel.focus }; // only where the drag began
     const changed = doc !== before || via.length > 0;
+    if (placeGone && mode !== "view" && !(typedNow && sel?.focus === typedNow)) heldTyping?.placeGone();
     putBlank();
     if (via.length > 0) notifyReviewChanged();
     if (changed) afterMutation(fitSelection(sel) ?? (sel && endOfStory()), false, true, cells);
@@ -2783,7 +2812,10 @@ export function createEditor(
   const recordReviewOnly = (ops: ReviewOp[]): void => {
     if ((mode === "view" && !options.commentOnly) || ops.length === 0) return;
     const reviewInverses: ReviewOp[] = [];
-    for (const op of ops) reviewInverses.unshift(applyLocalReviewOp(op));
+    for (const op of ops) {
+      reviewInverses.unshift(...undoingReview(review, op));
+      applyLocalReviewOp(op);
+    }
     undoMgr.record({
       ops: [],
       inverseOps: [],
@@ -2925,9 +2957,9 @@ export function createEditor(
   };
 
   const dropReviewOp = (op: ReviewOp): void => {
-    undoMgr.forget(op);
+    const back = undoMgr.forget(op);
     if (op.type === "addThread") applyRemoteReviewOp({ type: "removeThread", id: op.t.id });
-    else if (op.type === "addComment") applyRemoteReviewOp({ type: "removeComment", threadId: op.threadId, commentId: op.c.id });
+    else if (op.type === "addComment") fittingReview(review, back ?? [{ type: "removeComment", threadId: op.threadId, commentId: op.c.id }]).forEach(applyRemoteReviewOp);
     else if (op.type === "addSuggestion") applyRemoteReviewOp({ type: "removeSuggestion", id: op.s.id });
     notifyChange();
   };
@@ -3168,14 +3200,35 @@ export function createEditor(
     return inherited ? { ...inherited, underline: true } : undefined;
   };
 
+  /** The word that is composed has lost its place, or began without one: it isn't shown in the text. */
+  let homeless = false;
+  /** What there is of it. */
+  let composed = "";
+
+  /** Also when a click has ended the hold meanwhile. */
+  const keepUnplaced = (text: string): void => {
+    if (!heldTyping?.takes(text) && text.trim() !== "") options.onUnplaced?.(text);
+  };
+
   const onCompositionStart = (): void => {
+    homeless = heldTyping?.takes("") ?? false;
+    if (!homeless && mode === "view") return; // it isn't written here anyway, so nothing of it can be lost
+    heldTyping?.composing(true);
+    if (homeless) return;
     // A range selection is consumed by the composition (undoable, like typing over it).
     if (cellSelection || (selection && !isCollapsed(selection))) dispatch(deleteToType());
     transient = selection ? { at: selection.focus, len: 0 } : null;
   };
 
   const onCompositionUpdate = (data: string): void => {
+    if (transient || homeless) composed = data;
     if (!transient) return;
+    if (transient.len === 0) {
+      // Nothing was shown yet, so others' edits haven't waited.
+      homeless = heldTyping?.takes("") ?? false;
+      transient = homeless || !selection ? null : { at: selection.focus, len: 0 };
+      if (!transient) return;
+    }
     const ops: Op[] = [];
     if (transient.len > 0) {
       ops.push({
@@ -3200,7 +3253,16 @@ export function createEditor(
   };
 
   const onCompositionEnd = (data: string): void => {
-    if (!transient) return;
+    if (destroyed) return;
+    composed = "";
+    heldTyping?.composing(false);
+    if (!transient) {
+      if (homeless) keepUnplaced(data);
+      else if (data !== "" && !heldTyping?.takes(data)) insertWithAutoCorrect(data);
+      return;
+    }
+    const shown = transient.len > 0;
+    heldTyping?.takes(""); // others' edits have waited for this, and can take the place now
     // Remove the transient preview, then commit the final text as ONE undoable insert.
     if (transient.len > 0) {
       commit({
@@ -3217,7 +3279,10 @@ export function createEditor(
       });
     }
     transient = null;
-    if (data.length > 0) dispatch(insertText(data));
+    if (data === "" || heldTyping?.takes(data)) return;
+    const before = doc;
+    dispatch(insertText(data));
+    if (shown && doc === before) keepUnplaced(data); // nobody may write here any more
   };
 
   // ---- input layer wiring ---------------------------------------------------
@@ -3228,21 +3293,34 @@ export function createEditor(
     return !!sdt && (sdt.props.lockContent === true || sdt.props.type === "dropDown");
   };
 
+  /** At the start of the document, if there is none and nothing else is selected. */
+  const placeFirstCaret = (): void => {
+    if (selection || selectedObject || cellSelection || activeStory || clickedObject) return;
+    const edges = documentEdges(tree);
+    if (edges) setSelection({ anchor: edges.start, focus: edges.start });
+  };
+
   const proxy = createImeProxy(container, {
+    onInput: placeFirstCaret,
     readonly,
     hasToolbar: !!options.onFocusToolbar,
-    onInsertText: (text) => insertWithAutoCorrect(text),
+    onInsertText: (text) => {
+      if (!heldTyping?.takes(text)) insertWithAutoCorrect(text);
+    },
     onDeleteBackward: (by) => {
+      if (heldTyping?.takesBack()) return;
       if (sdtBlocksEdit()) return;
       dispatch(keepingFormField(deleteBackward(by), mode === "suggest"));
       followCaret(); // it may stay where it is, as after Delete
     },
     onDeleteForward: (by) => {
+      if (heldTyping?.takes("")) return;
       if (sdtBlocksEdit()) return;
       dispatch(keepingFormField(deleteForward(by), mode === "suggest"));
       followCaret();
     },
     onSplitParagraph: () => {
+      if (heldTyping?.takes("\n")) return;
       // Only INLINE controls block Enter (they can't span a paragraph break).
       // Block-level controls wrap whole paragraphs/tables and may hold several
       // paragraphs (Word's behaviour), so Enter splits and the new paragraph
@@ -3257,23 +3335,17 @@ export function createEditor(
       dispatch(splitParagraph());
       if (at) dispatch(autoformat("\n", at, isAutoformatOn));
     },
-    onPaste: (clip) => (lateCopy && !clip.own ? void lateCopy.then(() => pasteClip({ ...clip, own: recall(clip.text) })) : pasteClip(clip)),
+    onPaste: (clip) => (clip.text && heldTyping?.takes(clip.text)) || (lateCopy && !clip.own ? void lateCopy.then(() => pasteClip({ ...clip, own: recall(clip.text) })) : pasteClip(clip)),
     onCompositionStart,
     onCompositionUpdate,
     onCompositionEnd,
   });
 
   const mirror = createA11yMirror(proxy.el);
+  proxy.el.addEventListener("focus", () => void loadOwnClip(), { once: true });
   // Somebody who comes here by keyboard needs a caret to move. After a moment, because a
   // click places its own.
-  proxy.el.addEventListener("focus", () => void loadOwnClip(), { once: true });
-  proxy.el.addEventListener("focus", () =>
-    setTimeout(() => {
-      if (selection || selectedObject || cellSelection || activeStory || clickedObject || !proxy.hasFocus()) return;
-      const edges = documentEdges(tree);
-      if (edges) setSelection({ anchor: edges.start, focus: edges.start });
-    }),
-  );
+  proxy.el.addEventListener("focus", () => setTimeout(() => proxy.hasFocus() && placeFirstCaret()));
 
   const controller = createSelectionController({
     container,
@@ -3485,7 +3557,7 @@ export function createEditor(
     let copied: (Flavors & { id?: string }) | null;
     const show = tokensOn(tree, scope());
     if (selectedObject) {
-      const { html, text } = copyObjects(doc, review, new Set(allSelectedObjectIds()));
+      const { html, text } = copyObjects(doc, review, new Set(allSelectedObjectIds()), tokensInBoxes(objects(), doc, allSelectedObjectIds()));
       const id = uuid();
       copied = { html: `<div data-cw-copy="${id}">${html}</div>`, text, id };
     } else if (cellSelection) {
@@ -3590,7 +3662,7 @@ export function createEditor(
   const deleteSelected = (): void => (selectedObject ? deleteSelectedObjectInternal() : dispatch(keepingFormField(deleteBackward(), mode === "suggest")));
 
   const paste = (pasted: Pasted, plain = false): void => {
-    dispatch(insertPasted(pasted, { citations: takesCitations(), plain, maxImageWidthPx: (selection && cellRoomPx(doc, selection.focus.blockId)) ?? contentWidth() }));
+    dispatch(insertPasted(pasted, { citations: takesCitations(), plain, author: options.shared?.() ? reviewAuthor() : undefined, maxImageWidthPx: (selection && cellRoomPx(doc, selection.focus.blockId)) ?? contentWidth() }));
   };
 
   const pastePlain = (text: string): void => {
@@ -5548,6 +5620,11 @@ export function createEditor(
         if (b.struck!.id === id) return paint.ensureVisible({ pageIndex: page.index, x: b.x, y: b.y, height: placedHeight(b) }, "center");
       }
     },
+    scrollToComment: (threadId: string): void => {
+      const at = review.threads.find((t) => t.id === threadId)?.anchor.start;
+      const rect = at && caretRect(tree, at, scopeAt(at.blockId));
+      if (rect) paint.ensureVisible(rect, "center");
+    },
     goToReview,
     settleSuggestion,
     selectAll: (): void => {
@@ -5713,8 +5790,11 @@ export function createEditor(
     redo,
     canUndo: (): boolean => mayReplay(undoMgr.nextUndo) && undoMgr.canUndo,
     canRedo: (): boolean => mayReplay(undoMgr.nextRedo) && undoMgr.canRedo,
+    holdsText: () => heldTyping?.holds() ?? false,
     destroy(): void {
       destroyed = true;
+      keepUnplaced(composed);
+      heldTyping?.end();
       for (const child of children) child.destroy();
       remoteReview.stop();
       cancelFormatPainter();

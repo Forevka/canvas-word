@@ -23,6 +23,7 @@ import {
   leaderWidth,
   normalizeLinkBlue,
   resolveShapePaint,
+  star5Points,
   runPaint,
   strikeOffset,
   SUB_SUPER_SCALE,
@@ -569,18 +570,9 @@ function shapePathPdf(doc: PDFKit.PDFDocument, preset: PlacedShape["preset"], x:
     case "hexagon":
       poly([[x + w * 0.25, y], [x + w * 0.75, y], [x + w, y + h / 2], [x + w * 0.75, y + h], [x + w * 0.25, y + h], [x, y + h / 2]]);
       return;
-    case "star5": {
-      const cx = x + w / 2, cy = y + h / 2;
-      const pts: [number, number][] = [];
-      for (let i = 0; i < 10; i++) {
-        const ang = -Math.PI / 2 + (i * Math.PI) / 5;
-        const rx = (i % 2 === 0 ? 0.5 : 0.38) * w;
-        const ry = (i % 2 === 0 ? 0.5 : 0.38) * h;
-        pts.push([cx + rx * Math.cos(ang), cy + ry * Math.sin(ang)]);
-      }
-      poly(pts);
+    case "star5":
+      poly(star5Points(x, y, w, h));
       return;
-    }
     case "parallelogram":
       poly([[x + w * 0.25, y], [x + w, y], [x + w * 0.75, y + h], [x, y + h]]);
       return;

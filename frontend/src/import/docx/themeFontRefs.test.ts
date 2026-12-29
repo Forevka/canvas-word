@@ -11,9 +11,10 @@ import { CONTENT_TYPES_XML, documentXml, makeDocx } from "./fixture";
 
 const REFS = '<w:rFonts w:asciiTheme="majorEastAsia" w:eastAsiaTheme="majorEastAsia" w:hAnsiTheme="majorEastAsia" w:hint="eastAsia"/>';
 const theme = (font: string): string => `<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="t"><a:themeElements><a:fontScheme name="s"><a:majorFont><a:latin typeface="${font}"/><a:ea typeface=""/></a:majorFont><a:minorFont><a:latin typeface="${font}"/><a:ea typeface=""/></a:minorFont></a:fontScheme></a:themeElements></a:theme>`;
-const open = (rPr: string, font = "Arial"): Document => runImport(makeDocx({
-  "[Content_Types].xml": CONTENT_TYPES_XML.replace("</Types>", '<Override PartName="/word/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/></Types>'),
-  "word/_rels/document.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/></Relationships>',
+const open = (rPr: string, font = "Arial", defaults = ""): Document => runImport(makeDocx({
+  "[Content_Types].xml": CONTENT_TYPES_XML.replace("</Types>", '<Override PartName="/word/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>'),
+  "word/_rels/document.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>',
+  "word/styles.xml": `<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr>${defaults}</w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>`,
   "word/document.xml": documentXml(`<w:p><w:r><w:rPr>${rPr}</w:rPr><w:t>abc</w:t></w:r></w:p>`),
   "word/theme/theme1.xml": theme(font),
 })).doc;
@@ -68,8 +69,33 @@ describe("a run with theme fonts", () => {
     expect(runs.map((r) => [r.text, r.style.carried])).toEqual([["abcd", undefined]]);
   });
 
+  it("names a font for Hebrew and East Asian text that is the Latin one, or another document gives it its own", () => {
+    const run = open('<w:rFonts w:asciiTheme="majorHAnsi" w:hAnsiTheme="majorHAnsi"/>', "Arial", '<w:rFonts w:cs="Arial" w:eastAsia="Arial"/>').blocks[0] as Paragraph;
+    const xml = runPropsXml(run.runs[0]!.style);
+    expect(xml).toContain('<w:rFonts w:asciiTheme="majorHAnsi" w:hAnsiTheme="majorHAnsi" w:cs="Arial" w:eastAsia="Arial"/>');
+    expect(run.runs[0]!.style.fontFamilyComplexScript).toBeUndefined();
+  });
+
   it("names the fonts that it doesn't cover", () => {
     const xml = runPropsXml(styleOf('<w:rFonts w:cstheme="minorHAnsi"/>'));
     expect(/<w:rFonts[^>]*>/.exec(xml)![0]).toMatch(/^<w:rFonts w:cstheme="minorHAnsi" w:ascii="[^"]+" w:hAnsi="[^"]+"(?: w:eastAsia="[^"]+")?\/>$/);
+  });
+});
+
+describe("a run whose Latin font is that of its East Asian text too", () => {
+  const MINCHO = '<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="MS Mincho" w:cs="Times New Roman"/>';
+
+  it.each([["Arial", '<w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="Arial" w:cs="Arial"/>'], ["Times New Roman", '<w:rFonts w:eastAsia="Times New Roman"/>']])("keeps it where the styles name another, however often it is saved (%s)", async (font, rPr) => {
+    let doc = open(rPr, "Arial", MINCHO);
+    for (let i = 0; i < 3; i++) {
+      expect((doc.blocks[0] as Paragraph).runs[0]!.style.fontFamilyEastAsia).toBe(`${font}, serif`);
+      expect(await saved(doc)).toContain(`w:eastAsia="${font}"`);
+      doc = runImport((await writeDocx(doc)).bytes).doc;
+    }
+  });
+
+  it("says nothing of it where the styles name the same", () => {
+    const [run] = (open('<w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="Arial"/>', "Arial", '<w:rFonts w:eastAsia="Arial"/>').blocks[0] as Paragraph).runs;
+    expect(run!.style.fontFamilyEastAsia).toBeUndefined();
   });
 });

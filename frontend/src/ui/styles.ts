@@ -583,10 +583,12 @@ const CSS = `
 }
 .cw-thread:hover { border-color: #d2e3fc; }
 .cw-thread.resolved { opacity: .62; }
+.cw-thread.shown { border-color: #1a73e8; box-shadow: 0 0 0 1px #1a73e8; opacity: 1; }
 .cw-comment { display: flex; gap: 9px; margin-bottom: 10px; }
 .cw-comment:last-of-type { margin-bottom: 6px; }
 .cw-comment-main { min-width: 0; flex: 1 1 auto; }
 .cw-comment-who { font-weight: 600; font-size: 12.5px; color: #202124; }
+.cw-from-file { color: #5f6368; font-size: 11px; font-weight: 400; margin-left: 6px; border-bottom: 1px dotted #9aa0a6; cursor: help; }
 .cw-comment-when { color: #80868b; font-size: 11px; margin-left: 6px; font-weight: 400; }
 .cw-comment-body { color: #3c4043; font-size: 13px; line-height: 1.45; white-space: pre-wrap; word-wrap: break-word; margin-top: 2px; }
 .cw-thread-actions { display: flex; gap: 4px; align-items: center; padding-top: 6px; border-top: 1px solid #f1f3f4; }

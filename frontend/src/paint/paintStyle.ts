@@ -49,6 +49,17 @@ export function shapeDashArray(dash: ShapeDash | undefined, widthPx: number): nu
   }
 }
 
+/** The corners of a star, as Word has it: its points reach the edges of the box, and between them it
+ *  goes in to 38 % of the way. */
+export function star5Points(x: number, y: number, w: number, h: number): [number, number][] {
+  const rx = (w / 2) * 1.05146, ry = (h / 2) * 1.10557;
+  return Array.from({ length: 10 }, (_, i) => {
+    const angle = -Math.PI / 2 + (i * Math.PI) / 5;
+    const r = i % 2 === 0 ? 1 : 0.38196;
+    return [x + w / 2 + r * rx * Math.cos(angle), y + ry + r * ry * Math.sin(angle)];
+  });
+}
+
 /** Resolve a placed shape's fill + stroke into concrete paint values the canvas and
  *  PDF painters both consume (keeping them in lockstep). `fill`/`stroke` come back
  *  null when there is nothing to paint (explicit `none`, or a line's absent fill).

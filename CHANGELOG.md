@@ -5,6 +5,44 @@ All notable changes to **`@forevka/wordcanvas`** are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.0] — 2026-12-29
+
+What you type isn't lost any more when somebody deletes the place you are typing at, footnotes and comments come along when you paste
+from Word, and more of a Word file's tracked changes stays as it is. It goes with `@forevka/wordcanvas-server` 0.3.1.
+
+### Added
+
+- **`showComment(threadId)`** opens the document at a comment, for example from a link in a notification. It answers `false` if there is
+  no such comment, or if the user may not see it ([EMBEDDING.md](docs/EMBEDDING.md)).
+- **Names from a Word file say "from the file".** Anybody can write any name into a file. `isFileAuthor(author)` tells these names from
+  people who signed in, for hosts that show authors themselves.
+- The server says how long a token still lasts (`expiresIn`), so a wrong clock on the user's computer no longer matters. Tokens of a few
+  seconds are renewed in time, too.
+
+### Fixed
+
+- **Typing where somebody has just deleted the row or paragraph.** The letters went into the next row, or were gone. Now they are kept and
+  offered in a message, also for words composed with an input method (Japanese, Chinese and others). Closing the tab asks first while
+  such text is only in a message, and after closing or copying the message, typing goes on in the document.
+- The first key after the editor gets the focus is no longer lost.
+- **Pasting from Word** keeps footnotes, endnotes and comments. They became plain text, or were left out. A picture pasted into the first
+  paragraph no longer leaves an empty line above it.
+- Undoing a reply resolves the comment again if the reply had opened it, but not if somebody else has answered since.
+- A copied text box keeps the page number that it shows.
+- **Tracked changes in Word files** stay tracked in headers, footers, footnotes, endnotes and text boxes, in tables within tables, and in
+  a part of a cross-reference. They were accepted when the file was opened. Those in a table within a table stay in the file but can't be
+  accepted or rejected here yet. Some are still accepted, and the import's `warnings` say so: those in the headers of earlier sections and
+  in text boxes in tables, and paragraphs added or removed in a table within a table.
+- Files with tracked changes in tables that are nested three deep open again, and those with tracked formatting in such a table can be saved.
+  A tracked row that begins with a table, a picture, a text box or an equation is accepted, rejected and saved as that row.
+- If the tracked changes of a file can't be read at all, it opens with them accepted (`tracked-changes` in `warnings`).
+- **Vertical text** has room again after a file was saved and opened, and a height or width that somebody chose in Word stays theirs.
+- **PDF:** arrows, check marks, bullets and the like from Word's Symbol and Wingdings fonts are drawn. They were empty boxes.
+- The rows of a table in a header keep their heights, and a closed header shows its marks beside a page number.
+- Word files keep the fonts for East Asian and Hebrew text, entries for an index in more places, and controls that go away once they are filled in.
+- Shapes: colors by name and from the theme, the star, and decimal tabs are as in Word.
+- Formulas: numbers stay whole in LaTeX, and bold signs stay bold in Word files.
+
 ## [0.14.2] — 2026-12-28
 
 ### Fixed

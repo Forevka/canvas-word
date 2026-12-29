@@ -26,7 +26,7 @@ export const WS_MSG = {
   Review: "review",
   /** server → client: the connection is in the room. Carries the granted
    *  `role`, the document's `head` version and, when the token expires, `expiresAt`
-   *  (epoch ms). Also the server's `protocol`. */
+   *  (epoch ms) and `expiresIn` (ms from now, as the clock over there may be wrong). Also the server's `protocol`. */
   Ready: "ready",
   /** server → client: a review op was stored (`reviewId`). */
   ReviewAck: "reviewAck",

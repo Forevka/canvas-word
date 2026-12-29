@@ -1,4 +1,4 @@
-import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, isContentsEntry, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, resolveReferences, sliceRuns, soundDocument, toShownOffset, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
+import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, isContentsEntry, isFileAuthor, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, resolveReferences, sliceRuns, soundDocument, toShownOffset, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
 import { resolveConfig, type ChromePreset } from "./config";
 import { emptyParagraphFor } from "./builder/blockFactory";
 import { isHuge } from "./media/imageSize";
@@ -586,6 +586,7 @@ let toggleBookmarks: () => void = () => {};
 let refreshReview: () => void = () => {};
 let toggleReview: () => void = () => {};
 let showReview: (tab: "suggestions" | "comments") => void = () => {};
+let showThread: (threadId: string) => void = () => {};
 /** Put this into the reply box of a thread. False if it is gone, or a reply is being written. */
 let draftReply: (threadId: string, draft: ReplyDraft) => boolean = () => false;
 let replyTo: (threadId: string) => void = () => {};
@@ -680,6 +681,7 @@ const editorOpts = {
   autoformat: isAutoformatOn,
   isHostShortcut: (ev: KeyboardEvent) => hostShortcuts.bindings.some((b) => chordMatches(b.chord, ev, isMac)),
   ...(!readonly && (runtime.view?.toolbar ?? true) ? { onFocusToolbar: () => focusToolbar() } : {}),
+  onUnplaced: (text: string) => showNotice("The part of the document where you were typing is gone. What you typed after that isn't in the document:", "warning", 0, text),
   // Right-click "Size & Position…" on a selected shape routes here (B2).
   onEditShapeSizePosition: () => openShapeSizePosition(),
   ...(runtime.mode ? { mode: runtime.mode } : {}),
@@ -964,6 +966,7 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
       getDocument: () => editor.getDocument(),
       applyRemote: (...args) => editor.applyRemote(...args),
       applyRemoteReviewOp: (op) => editor.applyRemoteReviewOp(op),
+      getReview: () => editor.getReview(),
       seedReview: (layer) => editor.seedReview(layer),
       setPeerPresence: (siteId, user, selection) => editor.setPeerPresence(siteId, user, selection),
       removePeer: (siteId) => editor.removePeer(siteId),
@@ -971,7 +974,7 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
     startVersion,
     startDocument: shared,
     user: runtime.user,
-    ...(b.usesTokens ? { getToken: (renew: boolean) => b.token(docId, { renew }) } : {}),
+    ...(b.usesTokens ? { getToken: (renew: boolean) => b.token(docId, { renew }), tokenLeft: () => b.tokenLeft(docId) } : {}),
     fetchChanges: (since) => fetchChanges(b, docId, since, cursor),
     fetchReview: () => loadCollabReview(b, docId),
     post: (what) => postLarge(b, docId, what),
@@ -1051,11 +1054,12 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
 
 if (collabId !== null && backend) sync = connectSync(collabId, collabVersion, collabCursor);
 
-// Closing the tab with edits the server doesn't have would lose them.
+// Closing the tab with edits the server doesn't have would lose them. So would what was typed where
+// there is no place for it any more; as soon as a message says so, that asks (app/notice.ts).
 window.addEventListener(
   "beforeunload",
   (e) => {
-    if ((sync?.status().pending ?? 0) > 0) e.preventDefault();
+    if ((sync?.status().pending ?? 0) > 0 || editor.holdsText()) e.preventDefault();
   },
   { signal: teardown.signal },
 );
@@ -1255,8 +1259,8 @@ const sayWhatIsMissing = (warnings: ExportWarning[], format: ExportFormat = "pdf
   if (format === "docx") {
     const among = (...codes: string[]): boolean => warnings.some((w) => codes.includes(w.code));
     const where = [
-      ...(among("review-outside-body") ? ["in headers, footers, notes or text boxes"] : []),
       ...(among("review-in-controls") ? ["in paragraphs with fields to fill in"] : []),
+      ...(among("review-in-fields") ? ["within a page number or another field"] : []),
       ...(among("review-structure", "review-links") ? ["to tables, breaks or links"] : []),
     ];
     if (where.length > 0) showNotice(`Not every suggestion could be marked in the Word file. Those ${where.join(" and ")} look accepted there. Accept or reject them here first.`, "warning");
@@ -4861,6 +4865,16 @@ if (toolbar) {
     const reviewEl = shell.review;
     const authorName = (a: { firstName: string; lastName: string }): string => `${a.firstName} ${a.lastName}`.trim() || "Anonymous";
     const initials = (a: { firstName: string; lastName: string }): string => ((a.firstName[0] ?? "?") + (a.lastName[0] ?? "")).toUpperCase();
+    /** Anybody can write any name into a file, so nobody should take it for that of somebody who signed in. */
+    const fromFile = (a: { id: string }): HTMLElement[] => {
+      if (!isFileAuthor(a)) return [];
+      const mark = el("span", "cw-from-file");
+      mark.textContent = "from the file";
+      mark.title = "This name was in a Word file. Nobody has checked that it is right.";
+      mark.setAttribute("role", "img"); // or a screen reader says only what is in it
+      mark.setAttribute("aria-label", `from the file. ${mark.title}`);
+      return [mark];
+    };
     const timeAgo = (ms: number): string => {
       const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
       if (s < 60) return "just now";
@@ -4948,7 +4962,7 @@ if (toolbar) {
         const dot = el("span", "cw-dot");
         kind.append(dot, document.createTextNode(name));
         const meta = el("div", "cw-sug-meta");
-        meta.textContent = `${authorName(s.author)} · ${timeAgo(s.createdAt)}`;
+        meta.append(authorName(s.author), ...fromFile(s.author), ` · ${timeAgo(s.createdAt)}`);
         top.append(kind, meta);
         const actions = el("div", "cw-sug-actions");
         const settle = [
@@ -5006,6 +5020,7 @@ if (toolbar) {
       }
       for (const t of review.threads) {
         const card = el("div", t.status === "resolved" ? "cw-thread resolved" : "cw-thread");
+        card.dataset["thread"] = t.id;
         for (const c of t.comments) {
           const cm = el("div", "cw-comment");
           const main = el("div", "cw-comment-main");
@@ -5013,7 +5028,7 @@ if (toolbar) {
           who.textContent = authorName(c.author);
           const when = el("span", "cw-comment-when");
           when.textContent = timeAgo(c.createdAt);
-          who.append(when);
+          who.append(...fromFile(c.author), when);
           const text = el("div", "cw-comment-body");
           renderCommentBody(text, c.body.map((r) => r.text).join(""), c.mentions);
           main.append(who, text);
@@ -5078,6 +5093,11 @@ if (toolbar) {
       }
     };
 
+    /** The thread that the host asked to show, until somebody clicks another or closes the pane. */
+    let shown: string | null = null;
+    const markShown = (): void => {
+      for (const card of body.querySelectorAll<HTMLElement>(".cw-thread")) card.classList.toggle("shown", card.dataset["thread"] === shown);
+    };
     const build = (): void => {
       const review = editor.getReview();
       if (!rights.comments) activeTab = "suggestions";
@@ -5097,6 +5117,7 @@ if (toolbar) {
       }
       if (activeTab === "suggestions") renderSuggestions(review);
       else renderComments(review);
+      markShown();
       body.scrollTop = scrollTop;
       const again = typing && replyBoxOf(typing.dataset["thread"]!);
       if (!again?.value) return;
@@ -5116,11 +5137,27 @@ if (toolbar) {
       replies.set(threadId, draft);
       showReview("comments");
       build();
-      // Not scrollIntoView, which also scrolls what the pane is still sliding into.
-      const top = replyBoxOf(threadId)!.getBoundingClientRect().top - body.getBoundingClientRect().top;
-      if (top < 0 || top > body.clientHeight - 60) body.scrollTop += top - body.clientHeight / 2;
+      bringIntoPane(replyBoxOf(threadId)!);
       return true;
     };
+    // Not scrollIntoView, which also scrolls what the pane is still sliding into.
+    const bringIntoPane = (what: HTMLElement): void => {
+      const top = what.getBoundingClientRect().top - body.getBoundingClientRect().top;
+      if (top < 0 || top > body.clientHeight - 60) body.scrollTop += top - body.clientHeight / 2;
+    };
+    showThread = (threadId): void => {
+      shown = threadId;
+      showReview("comments");
+      markShown(); // not build(), which would take the keyboard from an empty reply
+      const card = body.querySelector<HTMLElement>(".cw-thread.shown");
+      if (card) bringIntoPane(card);
+    };
+    body.addEventListener("click", (e) => {
+      const card = (e.target as HTMLElement).closest<HTMLElement>(".cw-thread");
+      if (!card || card.dataset["thread"] === shown) return;
+      shown = null;
+      markShown();
+    });
     /** Replies that can't be sent any more. */
     const handBack = (): void => {
       const { threads } = editor.getReview();
@@ -5139,6 +5176,7 @@ if (toolbar) {
       reviewEl.classList.toggle("open", v);
       reviewBtn.classList.toggle("active", v);
       if (v) build();
+      else shown = null;
     };
     toggleReview = (): void => setOpen(!open);
     showReview = (tab): void => {
@@ -7187,6 +7225,14 @@ const handle: EditorHandle = {
   addComment: (body, mentions) => editor.addComment(body, mentions),
   replyToComment: (threadId, body, mentions) => editor.replyToComment(threadId, body, mentions),
   resolveThread: (threadId, resolved) => editor.resolveThread(threadId, resolved),
+  showComment: async (threadId) => {
+    const isThere = (): boolean => !teardown.signal.aborted && access !== "none" && rights.comments && editor.getReview().threads.some((t) => t.id === threadId);
+    if (!isThere() && rights.comments) await sync?.reviewSettled(60_000);
+    if (!isThere()) return false;
+    showThread(threadId); // first, as it takes room from the pages
+    editor.scrollToComment(threadId);
+    return true;
+  },
   runCommand: (id) => runRegisteredCommand(id),
   setCustomBlockData: (id, data) => editor.dispatch(setCustomBlockDataCmd(id, data)),
   setDecorations: (specs) => editor.setDecorations(specs),

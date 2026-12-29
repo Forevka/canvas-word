@@ -266,3 +266,8 @@ export function columnsOf(preset: ColumnPreset, g: SectionGeometry): SectionGeom
   cols[0]!.spaceAfterPx = gapPx;
   return { count: 2, gapPx, ...sep, cols };
 }
+
+/** Whether the empty line can go that is left above an object pasted at the start of `here`. `first`: the first block
+ *  there. A break before the paragraph has to stay, and above a table at the very start there has to be a line. */
+export const canGo = (here: Paragraph, first: Block | undefined, kind: string): boolean =>
+  !here.style.pageBreakBefore && !here.style.columnBreakBefore && (kind === "image" || first?.id !== here.id);

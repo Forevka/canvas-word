@@ -57,6 +57,7 @@ const start = (opts: Partial<SyncClientOptions> = {}, editor: Partial<SyncEditor
     editor: {
       getDocument: () => shown,
       applyRemote: (next) => (shown = next),
+      getReview: () => emptyReview("d"),
       seedReview: () => {},
       applyRemoteReviewOp: () => {},
       setPeerPresence: () => {},
@@ -161,6 +162,132 @@ describe("connecting", () => {
     expect(ws.of("auth")).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(2_000);
     expect(ws.of("auth")).toEqual([{ type: "auth", token: "fresh" }]);
+  });
+});
+
+describe("renewing the token of 5 minutes on a computer whose clock is wrong", () => {
+  const LIFE = 300_000;
+  const HOUR = 3_600_000;
+  /** When a new one is asked for in 20 minutes, in seconds. `off`: how far the clock is ahead. The server lets
+   *  every one in, and says when it runs out as `says` does. */
+  const asked = async (off: number, says: () => object, opts: Partial<SyncClientOptions> = {}, during?: (second: number) => void): Promise<number[]> => {
+    const times: number[] = [];
+    const start0 = performance.now();
+    vi.setSystemTime(Date.now() + off);
+    let ws: FakeWS | undefined;
+    const ready = (): void => ws?.deliver({ type: "ready", role: "write", head: 0, expiresAt: Date.now() - off + LIFE, ...says() });
+    start({ getToken: async (renew) => (renew && times.push(Math.round((performance.now() - start0) / 1000)), "t"), ...opts });
+    ws = await admit({ head: 0, expiresAt: Date.now() - off + LIFE, ...says() });
+    let answered = 0;
+    for (let s = 0; s < 1200; s++) {
+      during?.(s);
+      await vi.advanceTimersByTimeAsync(1000);
+      if (ws.of("auth").length > answered) {
+        answered = ws.of("auth").length;
+        ready();
+      }
+    }
+    return times;
+  };
+
+  it("goes by how long the server says that it lasts", async () => {
+    for (const off of [0, HOUR, -HOUR]) {
+      expect(await asked(off, () => ({ expiresIn: LIFE }))).toEqual([270, 541, 812, 1083].map((x) => expect.closeTo(x, -1)));
+      client.destroy();
+    }
+  });
+
+  it("or by what the token says, where an older server doesn't", async () => {
+    for (const off of [HOUR, -HOUR]) {
+      expect(await asked(off, () => ({}), { tokenLeft: () => LIFE })).toHaveLength(4);
+      client.destroy();
+    }
+  });
+
+  it("asks twice a minute at most when nothing says it", async () => {
+    const times = await asked(HOUR, () => ({}));
+    expect(times[0]).toBeGreaterThanOrEqual(30);
+    expect(times.length).toBeGreaterThan(20);
+    expect(times.length).toBeLessThanOrEqual(40);
+  });
+
+  it("doesn't storm a host that gives the same one again, which is about to run out", async () => {
+    let left = LIFE;
+    const times = await asked(0, () => ({ expiresIn: left }), {}, () => (left = Math.max(1, left - 1000)));
+    times.slice(1).forEach((x, i) => expect(x - times[i]!).toBeGreaterThanOrEqual(2));
+  });
+
+  /** A host that keeps a token until it has only `spare` left. The first one is `age` old. */
+  const keeping = (spare: number, age = 0) => {
+    let [n, came, ends] = [0, 0, performance.now() + LIFE - age];
+    const left = (): number => ends - performance.now();
+    return {
+      left,
+      getToken: async () => {
+        if (left() < spare) [n, ends] = [n + 1, performance.now() + LIFE];
+        came = performance.now();
+        return `t${n}`;
+      },
+      /** What an editor makes of the token, which says how long it lasts in all. */
+      tokenLeft: () => came + LIFE - performance.now(),
+    };
+  };
+
+  it("gets the next one in time from a host that keeps its tokens until shortly before they end", async () => {
+    for (const spare of [5_000, 10_000, 20_000]) for (const age of [0, 200_000, 285_000]) for (const older of [false, true]) {
+      const { left, getToken, tokenLeft } = keeping(spare, age);
+      const least: number[] = [];
+      await asked(0, () => (older ? { expiresAt: Date.now() + left() } : { expiresIn: left() }), { getToken, tokenLeft }, () => void least.push(left()));
+      expect(Math.min(...least), JSON.stringify({ spare, age, older })).toBeGreaterThan(0);
+      client.destroy();
+    }
+  });
+
+  it("renews one of 4 seconds in time, of which little more than 3 can be left when it comes", async () => {
+    const left = { head: 0, expiresAt: Date.now() + 3_050, expiresIn: 3_050 };
+    start({ getToken: async () => "t" });
+    const ws = await admit(left);
+    for (let n = 1; n <= 5; n++) {
+      await vi.advanceTimersByTimeAsync(2_100); // two thirds through: the way to the server takes some time too
+      expect(ws.of("auth")).toHaveLength(n);
+      ws.deliver({ type: "ready", role: "write", ...left });
+    }
+  });
+
+  it("isn't misled for long by a clock that is ahead by nearly as much as a token lasts", async () => {
+    for (const ahead of [LIFE - 5_000, LIFE - 40_000]) {
+      let n = 0;
+      await asked(ahead, () => ({}), { getToken: async () => `t${n++}`, tokenLeft: () => LIFE });
+      expect(n).toBeLessThanOrEqual(7);
+      client.destroy();
+    }
+  });
+
+  it("renews one that lasts only some seconds before it runs out", async () => {
+    for (const [says, opts] of [[{ expiresIn: 9000 }, {}], [{}, { tokenLeft: () => 9000 }]] as const) {
+      const times = await asked(HOUR, () => says, opts);
+      times.forEach((x, i) => expect(x - (times[i - 1] ?? 0)).toBeLessThan(9));
+      expect(times.length).toBeGreaterThan(130);
+      expect(times.length).toBeLessThan(210);
+      client.destroy();
+    }
+  });
+
+  it("isn't changed by a clock that is set while the document is open", async () => {
+    const set = (s: number): void => void ((s === 100 && vi.setSystemTime(Date.now() + HOUR)) || (s === 400 && vi.setSystemTime(Date.now() - 2 * HOUR)));
+    expect(await asked(0, () => ({ expiresIn: LIFE }), {}, set)).toHaveLength(4);
+  });
+
+  it("asks at once when the server refuses one", async () => {
+    const getToken = vi.fn(async () => "t");
+    start({ getToken });
+    const ws = await admit({ head: 0, expiresAt: Date.now() + LIFE, expiresIn: LIFE });
+    await vi.advanceTimersByTimeAsync(272_000);
+    expect(getToken).toHaveBeenCalledTimes(2);
+    ws.close(WS_CLOSE.Unauthorized);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(getToken).toHaveBeenCalledTimes(3);
+    expect(getToken).toHaveBeenLastCalledWith(true);
   });
 });
 
@@ -956,6 +1083,108 @@ describe("comments", () => {
     expect(seeded).toEqual([["t1"]]);
   });
 
+  describe("undoing a reply, which resolves the comment again,", () => {
+    const by = (id: string) => ({ id, author: { id }, createdAt: 0, body: [] }) as unknown as CommentThread["comments"][number];
+    const thread = (...ids: string[]): ReviewLayer => ({ ...emptyReview("d"), threads: [{ id: "t", status: "open", anchor: { start: { blockId: "p", offset: 0 }, end: { blockId: "p", offset: 1 } }, comments: ids.map(by) }] as unknown as CommentThread[] });
+    const undo: ReviewOp[] = [{ type: "removeComment", threadId: "t", commentId: "mine" }, { type: "setThreadStatus", threadId: "t", status: "resolved" }];
+    let layer: ReviewLayer;
+    let stored: ReviewLayer;
+    const begin = async (): Promise<FakeWS> => {
+      stored = layer = thread("first", "mine");
+      start({ fetchReview: async () => ({ layer: stored, version: 0 }) }, { getReview: () => layer, seedReview: (l) => (layer = l), applyRemoteReviewOp: (op) => (layer = applyReviewOp(layer, op).layer) });
+      const ws = await admit();
+      await vi.advanceTimersByTimeAsync(0);
+      return ws;
+    };
+    const local = (ops: ReviewOp[]): void => ops.forEach((op) => {
+      layer = applyReviewOp(layer, op).layer;
+      client.localReviewOp(op);
+    });
+    const ops = (ws: FakeWS): ReviewOp[] => ws.of("review").map((m) => (m.review as { op: ReviewOp }).op);
+    const ack = (ws: FakeWS, i: number): void => ws.deliver({ type: "reviewAck", reviewId: (ws.of("review")[i]!.review as { id: string }).id });
+    const reply = (id: string): object => ({ type: "review", review: { op: { type: "addComment", threadId: "t", c: by(id) }, dependsOnSeq: 0 } });
+    const open: ReviewOp = { type: "setThreadStatus", threadId: "t", status: "open" };
+    const now = (): unknown => [layer.threads[0]!.status, layer.threads[0]!.comments.map((c) => c.id)];
+
+    it("leaves it open for a reply that the server had before", async () => {
+      for (const known of [0, 1]) { // of the two, when the reply comes
+        const ws = await begin();
+        local(undo);
+        for (let i = 0; i < known; i++) ack(ws, i);
+        ws.deliver(reply("theirs"));
+        ws.deliver(reply("more"));
+        expect(ops(ws)).toEqual([...undo, open]);
+        expect(now()).toEqual(["open", ["first", "theirs", "more"]]);
+        client.destroy();
+      }
+    });
+
+    it("also for one that came while the connection was down", async () => {
+      const before = await begin();
+      before.close(1006);
+      local(undo);
+      stored = thread("first", "mine", "theirs");
+      await vi.advanceTimersByTimeAsync(2000);
+      const ws = await admit();
+      ack(ws, 0);
+      ack(ws, 1); // while the comments are being loaded
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ops(ws)).toEqual([...undo, open]);
+      expect(now()).toEqual(["open", ["first", "theirs"]]);
+    });
+
+    it("resolves it where nobody else replied, and where somebody chose that", async () => {
+      const before = await begin();
+      before.close(1006);
+      local(undo);
+      await vi.advanceTimersByTimeAsync(2000);
+      let ws = await admit();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ops(ws)).toEqual(undo);
+      expect(now()).toEqual(["resolved", ["first"]]);
+      client.destroy();
+
+      ws = await begin();
+      local([undo[1]!]);
+      ws.deliver(reply("theirs"));
+      expect(ops(ws)).toEqual([undo[1]]);
+    });
+  });
+
+  it("can be waited for, until they are here or won't come", async () => {
+    let answer: (r: { layer: ReviewLayer; version: number }) => void = () => {};
+    const begin = async (): Promise<string[]> => {
+      const over: string[] = [];
+      start({ fetchReview: () => new Promise((r) => (answer = r)) });
+      void client.reviewSettled(60_000).then(() => over.push("over"));
+      await vi.advanceTimersByTimeAsync(0);
+      return over;
+    };
+    let over = await begin();
+    await admit();
+    expect(over).toEqual([]);
+    answer({ layer: emptyReview("d"), version: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(over).toEqual(["over"]);
+    await client.reviewSettled(60_000); // at once from now on
+
+    over = await begin();
+    client.destroy();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(over).toEqual(["over"]);
+
+    over = await begin();
+    FakeWS.last.close(WS_CLOSE.Forbidden);
+    await vi.advanceTimersByTimeAsync(0);
+    expect([client.status().state, over]).toEqual(["failed", ["over"]]);
+
+    over = await begin();
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(over).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(over).toEqual(["over"]);
+  });
+
   it("are asked for again, with longer pauses, when they can't be loaded, and nobody is told that there are none", async () => {
     const told: boolean[] = [];
     const seeded: string[][] = [];
@@ -1153,6 +1382,18 @@ describe("text that others take away before it is saved", () => {
     expect(await lost([typed("q", 3, "xyz"), { type: "deleteRange", blockId: "q", start: 3, end: 6 }], [gone])).toEqual([]);
     expect(await lost([typed("q", 3, " mine")], [join, { type: "removeBlock", blockId: "z" }])).toEqual([]);
     expect(await lost([], [restored({ p: "one" })])).toEqual([]);
+  });
+
+  it("is told where the same change puts the paragraph back as it was", async () => {
+    const back: Op = { type: "insertBlock", index: 1, block: says({ q: "new one" }).blocks[0]! };
+    expect(await lost([typed("q", 3, " mine")], [gone, back])).toEqual([["mine", "r0", "Ann"]]);
+    expect(await lost([typed("p", 3, " mine")], [gone, back])).toEqual([]);
+    expect(await lost([typed("q", 3, " mine")], [{ ...gone, moved: true } as Op, { ...back, moved: true } as Op])).toEqual([]);
+  });
+
+  it("is nothing where it went into the paragraph that is there again", async () => {
+    expect(await lost([join, typed("p", 6, " mine")], [restored({ q: "new one" })])).toEqual([]);
+    expect(await lost([typed("p", 3, " mine")], [restored({ q: "new one" })])).toEqual([["mine", "r0", "Ann"]]);
   });
 
   it("is told of paragraphs that were pasted, and only of what is left of it", async () => {

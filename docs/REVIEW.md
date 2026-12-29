@@ -530,11 +530,13 @@ pattern. `view` reuses the existing readonly chrome-hiding path.
   writer. A plain consumer gets a plain document.
 - **Word's own markup** goes through an adapter on each side, `frontend/src/review/ooxml/`. The
   importer and the writer don't know about it.
-  - *Import* (`importReview.ts`): rewrite `document.xml` so that inserted and deleted text are both
+  - *Import* (`importReview.ts`): rewrite `document.xml` and the parts of headers, footers and notes so that inserted and deleted text are both
     ordinary text, with a bookmark around each piece; import that; turn the bookmarks, which the
     importer resolves to exact positions, into suggestions and threads. For a paragraph mark, line
     break or table row that came or went, the operation and its inverse are taken from applying
     them, as in §5.2. `structural.order` keeps the order in which those build on each other.
+    Where no edit reaches (`locateParagraph`), such as a table within a table, a paragraph or row that came
+    or went is settled as accepted, with a warning.
   - *Export* (`exportReview.ts`): put structural deletions back, since a Word file still has them;
     put bookmarks where the suggestions and comments are; write that; turn the bookmarks into
     `w:ins`, `w:del`, `w:rPrChange` and comments.
@@ -615,6 +617,7 @@ ed.acceptAllSuggestions() / rejectAllSuggestions(): void;
 ed.addComment(body: string): string;               // anchors to current selection; returns threadId
 ed.replyToComment(threadId, body): void;
 ed.resolveThread(threadId, resolved = true): void;
+ed.showComment(threadId): Promise<boolean>;        // opens the pane at it and scrolls there; false if it isn't there
 ed.exportDocx({ tracked?: "reject" | "accept" | "keep" }): Promise<Blob>; // §7; default "reject"
 ed.compareWith(other: Document | ArrayBuffer | File): Promise<CompareResult>; // §10
 //   → { changes: CompareChange[], exportDocx(): Promise<Blob>, close(): void }

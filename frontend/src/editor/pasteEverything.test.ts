@@ -119,6 +119,19 @@ describe("whatever is cut and pasted", () => {
     expect(has.blocks.map((b: Block) => b.kind)).toEqual(had.blocks.map((b: Block) => b.kind));
   });
 
+  it("brings the entries of an index, and leaves no hidden blank of a field that stays behind", () => {
+    const blank = (fieldId: string): Run => say(" ", { hidden: true, fieldId });
+    const fields: Document["fields"] = Object.fromEntries(Object.entries({ entry: ' XE "Apple" ', number: " LISTNUM " }).map(([id, instruction]) => [id, { id, instruction, name: instruction.trim().split(" ")[0]!, kind: "builtin" }]));
+    const doc = { ...around(whole(), line("p", say("An apple"), blank("entry"), blank("number"), say(" pie"))), fields };
+    const said = (d: Document): (string | undefined)[][] => d.blocks.flatMap((b) => (b.kind === "paragraph" ? [b.runs.filter((r) => r.style.hidden).map((r) => d.fields?.[r.style.fieldId ?? ""]?.instruction)] : [])).filter((x) => x.length > 0);
+    const review: ReviewLayer = { ...emptyReview("d"), suggestions: [{ id: "s", kind: "insert", anchor: { start: { blockId: "p", offset: 11 }, end: { blockId: "p", offset: 14 } }, author: { id: "a", firstName: "Ada", lastName: "" }, createdAt: 1 }] };
+    const { doc: there, trn } = intoOther(taken(doc, false, review));
+    expect(said(there)).toEqual([[' XE "Apple" ']]);
+    expect(there.blocks.map((b) => (b.kind === "paragraph" ? textOfRuns(b.runs) : ""))).toEqual(["First", "An apple  pie", "End"]);
+    expect(trn.reviewOps).toBeDefined();
+    expect(said(run(doc, ["end", 1], ["end", 1], insertExcerpt(taken(doc, false), { review: emptyReview("d"), same: true })).doc)[1]).toEqual([' XE "Apple" ', " LISTNUM "]);
+  });
+
   it("keeps saying of a note that it came from a file, whose text begins as it did there", () => {
     const { footnotes, ...doc } = whole();
     const excerpt = taken(around({ ...doc, footnotes: { fn2: footnotes!.fn! } }, line("noted", say("Text"), say("1", { footnoteRef: "fn2" }))));

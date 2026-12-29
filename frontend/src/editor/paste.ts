@@ -11,6 +11,7 @@ import {
   DEFAULT_PARA_STYLE,
   defaultListDefinition,
   defaultStylesheet,
+  fileAuthor,
   freshId,
   isAddinField,
   isCollapsed,
@@ -23,6 +24,7 @@ import {
   textOfRuns,
   type Block,
   type CharStyle,
+  type Comment,
   type Container,
   type CustomBlock,
   type DocPosition,
@@ -34,23 +36,27 @@ import {
   type Op,
   type ParaStyle,
   type Paragraph,
+  type ReviewAnchor,
+  type ReviewOp,
   type Run,
   type Stylesheet,
   type TableBlock,
   type TableCell,
   type TableGrid,
   type TableRow,
+  type UserInfo,
+  userDisplayName,
   insertedSpacing,
   withTableLines,
   pageToken,
 } from "@cw/shared";
 import { struckIn, unstruck } from "../review/struck";
 import { DEFAULT_CELL_MARGIN } from "../import/docx/tableWidth";
-import { formulaRun, readable, type Pasted, type PastedBlock, type PastedEquation, type PastedImage, type PastedLevel, type PastedTable, type PastedText } from "../input/pasteHtml";
+import { formulaRun, readable, type Pasted, type PastedBlock, type PastedEquation, type PastedImage, type PastedLevel, type PastedRun, type PastedTable, type PastedText } from "../input/pasteHtml";
 import { addSourceOps, citationDef } from "./citations";
 import { headingStyle, withSelectionDeleted } from "./commands";
 import type { Command, EditorState } from "./state";
-import { secondHalf, splitBreakOps } from "./sectionOps";
+import { canGo, secondHalf, splitBreakOps } from "./sectionOps";
 
 /** Text without formatting: every line a paragraph that looks like the one at the caret. */
 export function plainLines(text: string): PastedText[] {
@@ -79,14 +85,22 @@ const MIN_TEXT = 24;
 
 /** A table as lines with tabs, for a place that can't hold one. */
 const asLines = (t: PastedTable): PastedText[] =>
-  t.rows.map((r) => ({
-    kind: "text",
-    para: {},
-    runs: r.flatMap((c, i) => [
-      ...(i > 0 ? [{ text: "\t", style: {} }] : []),
-      ...readable(c.blocks).flatMap((b, k) => (b.kind === "text" ? [...(k > 0 ? [{ text: " ", style: {} }] : []), ...b.runs] : [])),
-    ]),
-  }));
+  t.rows.map((r) => {
+    const [runs, comments]: [PastedText["runs"], NonNullable<PastedText["comments"]>] = [[], []];
+    let length = 0;
+    const add = (more: PastedText["runs"]): void => more.forEach((run) => (runs.push(run), (length += run.text.length)));
+    r.forEach((c, i) => {
+      if (i > 0) add([{ text: "\t", style: {} }]);
+      readable(c.blocks).forEach((b, k) => {
+        if (b.kind !== "text") return;
+        if (k > 0) add([{ text: " ", style: {} }]);
+        const at = length;
+        add(b.runs);
+        for (const { key, start, end } of b.comments ?? []) comments.push({ key, start: Math.min(at + start, length), end: Math.min(at + end, length) });
+      });
+    });
+    return { kind: "text", para: {}, runs, ...(comments.length > 0 ? { comments } : {}) };
+  });
 
 /** How wide the columns are, from cells that may cover several; null if that leaves one open. */
 function columnWidths(grid: TableGrid, width: (s: GridSlot) => number | undefined): number[] | null {
@@ -164,18 +178,72 @@ function withOwnFields(pasted: Pasted, { doc, shared }: EditorState, citations =
     if (spec.type === "PAGE" || spec.type === "NUMPAGES") tokens.set(id, pageToken(spec));
     ops.push({ type: "setField", id, def });
   }
-  const own = <B extends PastedBlock>(b: B): B => {
-    if (b.kind === "table") return { ...b, rows: b.rows.map((r) => r.map((cell) => ({ ...cell, blocks: cell.blocks.map(own) }))) };
-    if (b.kind !== "text") return b;
-    const runs = b.runs.map(({ text, style: { fieldId, ...style } }) => {
-      const id = fieldId !== undefined ? ids.get(fieldId) : undefined;
-      const token = id !== undefined ? tokens.get(id) : undefined; // the number was that of the page it came from
-      return { text: token ?? text, style: id !== undefined ? { ...style, fieldId: id } : style };
-    });
-    return { ...b, runs };
+  const own = ({ text, style: { fieldId, ...style } }: PastedRun): PastedRun => {
+    const id = fieldId !== undefined ? ids.get(fieldId) : undefined;
+    const token = id !== undefined ? tokens.get(id) : undefined; // the number was that of the page it came from
+    return { text: token ?? text, style: id !== undefined ? { ...style, fieldId: id } : style };
   };
-  return { pasted: { ...pasted, blocks: pasted.blocks.map(own) }, ops };
+  return { pasted: withRuns(pasted, own), ops };
 }
+
+/** With `change` made to each piece of text, also in notes. */
+function withRuns(pasted: Pasted, change: (r: PastedRun) => PastedRun): Pasted {
+  const changed = <B extends PastedBlock>(b: B): B => {
+    if (b.kind === "table") return { ...b, rows: b.rows.map((r) => r.map((cell) => ({ ...cell, blocks: cell.blocks.map(changed) }))) };
+    return b.kind === "text" ? { ...b, runs: b.runs.map(change) } : b;
+  };
+  const { notes } = pasted;
+  return {
+    ...pasted,
+    blocks: pasted.blocks.map(changed),
+    ...(notes ? { notes: Object.fromEntries(Object.entries(notes).map(([key, n]) => [key, { ...n, blocks: n.blocks.map(changed) }])) } : {}),
+  };
+}
+
+/** The notes under ids of their own. Only the text and its tables have notes: elsewhere they are
+ *  text at the end, under a line, and what refers to them is a number. */
+function withOwnNotes(pasted: Pasted, { doc, selection }: EditorState): Pasted {
+  const { notes, ...rest } = pasted;
+  if (!notes) return pasted;
+  const loc = selection && locateParagraph(doc, selection.focus.blockId);
+  const refOf = ({ footnoteRef, endnoteRef }: PastedRun["style"]): string | undefined => footnoteRef ?? endnoteRef;
+  if (loc?.kind === "top" || (loc?.kind === "cell" && loc.where === "body")) {
+    const ids = new Map(Object.entries(notes).map(([key, { kind }]) => [key, `${kind === "footnote" ? "fn" : "en"}_${freshId()}`]));
+    const own = withRuns(pasted, (r) => {
+      const id = ids.get(refOf(r.style) ?? "");
+      return id === undefined ? r : { ...r, style: { ...r.style, [r.style.footnoteRef ? "footnoteRef" : "endnoteRef"]: id } };
+    });
+    return { ...own, notes: Object.fromEntries(Object.entries(own.notes!).map(([key, n]) => [ids.get(key)!, n])) };
+  }
+  const marks = new Map<string, string>();
+  const plain = withRuns(rest, (r) => {
+    const { footnoteRef: _f, endnoteRef: _e, noteMark: own, ...style } = r.style;
+    const key = refOf(r.style);
+    if (key === undefined) return r;
+    const text = own ? r.text : `[${r.text}]`;
+    marks.set(key, own ? "" : `${text} `); // a mark of its own is in the text of the note
+    return { text, style };
+  });
+  const atEnd = Object.entries(notes).flatMap(([key, { blocks }]) => {
+    const [first = { kind: "text", runs: [], para: {} } satisfies PastedText, ...more] = blocks;
+    return [{ ...first, runs: [{ text: marks.get(key) ?? "", style: {} }, ...first.runs] }, ...more];
+  });
+  const line: PastedText = { kind: "text", runs: [{ text: "", style: {} }], para: { borders: { bottom: { color: "#808080", widthPx: 1 } } } };
+  return { ...plain, blocks: [...plain.blocks, line, ...atEnd], inline: false };
+}
+
+/** Ops that make the notes, before the text that refers to them. */
+const noteOps = (pasted: Pasted, doc: Document, listOf?: (b: PastedText) => Pick<ParaStyle, "list">): Op[] => {
+  const { char } = resolveStyle(doc.stylesheet ?? defaultStylesheet(), (doc.stylesheet ?? defaultStylesheet()).defaultStyleId);
+  return Object.entries(pasted.notes ?? {}).map(([noteId, { kind, blocks }]) => {
+    const paras = (blocks.length > 0 ? blocks : [{ kind: "text", runs: [{ text: "", style: {} }], para: {} } satisfies PastedText]).map((b): Paragraph => ({
+      kind: "paragraph", id: freshId(), revision: 0,
+      runs: runsOf(b, { ...DEFAULT_CHAR_STYLE, ...char, fontSizePx: 12 }),
+      style: { align: "left", lineHeight: 1.4, spaceBeforePx: 0, spaceAfterPx: 2, indentFirstLinePx: 0, indentLeftPx: 0, ...b.para, ...listOf?.(b) },
+    }));
+    return { type: kind === "footnote" ? "setFootnote" : "setEndnote", noteId, paras };
+  });
+};
 
 /** Where a pasted paragraph went. */
 interface Placed {
@@ -210,14 +278,45 @@ export interface PasteOptions {
   maxImageWidthPx?: number;
   /** False: citations become mere text. */
   citations?: boolean;
+  /** Who pastes, in a document that others see: comments are under this name then, and say whose they were. */
+  author?: UserInfo | undefined;
+}
+
+/** The comments on what was pasted. */
+function commentOps({ comments = {} }: Pasted, placed: Placed[], author: UserInfo | undefined): { reviewOps?: ReviewOp[] } {
+  const anchors = new Map<string, ReviewAnchor>();
+  for (const { from, at } of placed) {
+    const { length } = textOf(from);
+    for (const { key, start, end } of from.comments ?? []) {
+      const [first, last] = [start, end].map((n) => ({ blockId: at.blockId, offset: at.offset + Math.min(n, length) })) as [DocPosition, DocPosition];
+      anchors.set(key, { start: anchors.get(key)?.start ?? first, end: last });
+    }
+  }
+  const style = DEFAULT_CHAR_STYLE;
+  const made = (key: string): Comment => {
+    const { author: name, createdAt, text } = comments[key]!;
+    const theirs = fileAuthor(name);
+    return { id: freshId(), author: author ?? theirs, body: [{ text: author ? `${userDisplayName(theirs)}: ${text}` : text, style }], createdAt };
+  };
+  const rootOf = (key: string, seen = new Set([key])): string => {
+    const { parent } = comments[key]!;
+    return parent === undefined || !anchors.has(parent) || seen.has(parent) ? key : rootOf(parent, seen.add(parent));
+  };
+  const threads = new Map<string, string[]>();
+  for (const key of anchors.keys()) if (comments[key]) threads.set(rootOf(key), [...(threads.get(rootOf(key)) ?? []), key]);
+  const reviewOps = [...threads].map(([root, keys]): ReviewOp => ({
+    type: "addThread",
+    t: { id: freshId(), anchor: anchors.get(root)!, status: "open", comments: [root, ...keys.filter((k) => k !== root)].map(made) },
+  }));
+  return reviewOps.length > 0 ? { reviewOps } : {};
 }
 
 export function insertPasted(source: Pasted, options: PasteOptions = {}): Command {
   return (state) => {
-    const { pasted, ops: fieldOps } = withOwnFields({ ...source, blocks: source.blocks.flatMap((b) => (b.kind === "table" && isSparse(b) ? asLines(b) : [b])) }, state, options.citations);
+    const { pasted, ops: fieldOps } = withOwnFields(withOwnNotes({ ...source, blocks: source.blocks.flatMap((b) => (b.kind === "table" && isSparse(b) ? asLines(b) : [b])) }, state), state, options.citations);
     const only = pasted.blocks.length === 1 ? pasted.blocks[0]! : null;
     if (only?.kind === "table") {
-      const filled = fillCells(state, only, fieldOps);
+      const filled = fillCells(state, only, [...fieldOps, ...noteOps(pasted, state.doc)], (placed) => commentOps(pasted, placed, options.author));
       if (filled) return filled;
     }
     const base = withSelectionDeleted(state);
@@ -237,6 +336,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
       ops: [...ops, ...targetOps(before, doc, placed)],
       selectionAfter: { anchor: { blockId, offset }, focus: { blockId, offset } },
       origin: "paste" as const,
+      ...commentOps(pasted, placed, options.author),
     });
 
     fieldOps.forEach(add);
@@ -244,6 +344,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
     if (pasted.inline && only?.kind === "text") {
       const runs = runsOf(only, hereStyle).filter((r) => r.text !== "");
       if (runs.length === 0) return null;
+      noteOps(pasted, doc).forEach(add);
       add({ type: "insertRuns", at, runs });
       placed.push({ from: only, at });
       return finish(at.blockId, at.offset + textOfRuns(runs).length);
@@ -385,6 +486,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
     const made = blocks.map((b): Block | null => (b.kind === "text" ? paragraph(b) : b.kind === "table" ? table(b) : b.kind === "image" ? pictureHere(b, width) : b.kind === "equation" ? equation(b) : bibliography(b.all)));
     if (sheet !== known) add({ type: "setStylesheet", stylesheet: sheet });
     for (const def of lists) if (!doc.lists?.[def.id]) add({ type: "setListDefinition", listId: def.id, def });
+    noteOps(pasted, doc, (b) => (b.list ? { list: { listId: lists[b.list.list]!.id, level: b.list.level } } : {})).forEach(add);
 
     const emptyHead = at.offset === 0;
     const emptyTail = at.offset === textOfRuns(here.runs).length;
@@ -425,7 +527,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
       if (i === lastIndex) end = { blockId: tail!, offset: 0 };
     });
     // The empty line that a table or picture was pasted into.
-    if (top && emptyHead && blocks[0]!.kind !== "text" && containerBlocks(doc, top)[0]?.id !== at.blockId) {
+    if (top && emptyHead && blocks[0]!.kind !== "text" && canGo(here, containerBlocks(doc, top)[0], blocks[0]!.kind)) {
       add({ type: "removeBlock", blockId: at.blockId });
     }
 
@@ -443,7 +545,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
 
 /** Cells of a spreadsheet pasted into a table go into its cells, from the caret on, with
  *  rows added at the end as needed. Null if they don't fit. */
-function fillCells(state: EditorState, from: PastedTable, fieldOps: Op[]): ReturnType<Command> {
+function fillCells(state: EditorState, from: PastedTable, fieldOps: Op[], commented: (placed: Placed[]) => ReturnType<typeof commentOps>): ReturnType<Command> {
   // Over selected cells, from the first of them on.
   const first = state.cellSelection && withSelectionDeleted(state)?.at;
   if (first) state = { ...state, cellSelection: null, selection: { anchor: first, focus: first } };
@@ -455,7 +557,7 @@ function fillCells(state: EditorState, from: PastedTable, fieldOps: Op[]): Retur
   if (table.rows.some((r) => r.cells.some(merged)) || from.rows.some((r) => r.some(merged))) return null;
   if (from.rows.some((r) => loc.ci + r.length > table.rows[0]!.cells.length)) return null;
 
-  if (state.review) return suggestCells(state, table, loc, from, fieldOps);
+  if (state.review) return suggestCells(state, table, loc, from, fieldOps, commented);
   const rows = table.rows.slice();
   const placed: Placed[] = [];
   let last = sel.focus;
@@ -482,7 +584,7 @@ function fillCells(state: EditorState, from: PastedTable, fieldOps: Op[]): Retur
   const op: Op = { type: "setTableStructure", tableId: table.id, rows, ...(table.colFractions ? { colFractions: table.colFractions } : {}) };
   const ops = [...fieldOps, op];
   const after = ops.reduce((d, o) => applyOp(d, o).doc, state.doc);
-  return { ops: [...ops, ...targetOps(state.doc, after, placed)], selectionAfter: { anchor: last, focus: last }, origin: "paste" };
+  return { ops: [...ops, ...targetOps(state.doc, after, placed)], selectionAfter: { anchor: last, focus: last }, origin: "paste", ...commented(placed) };
 }
 
 /** The paragraphs that a pasted cell becomes, in the look of the one it goes into. */
@@ -498,7 +600,7 @@ function cellParagraphs(pasted: PastedTable["rows"][number][number], like: Parag
 }
 
 /** The same while suggesting: what the cells hold is deleted, and what is pasted stands before it. */
-function suggestCells(state: EditorState, table: TableBlock, at: { ri: number; ci: number }, from: PastedTable, fieldOps: Op[]): ReturnType<Command> {
+function suggestCells(state: EditorState, table: TableBlock, at: { ri: number; ci: number }, from: PastedTable, fieldOps: Op[], commented: Parameters<typeof fillCells>[3]): ReturnType<Command> {
   const ops = [...fieldOps];
   const placed: Placed[] = [];
   let last = state.selection!.focus;
@@ -538,7 +640,7 @@ function suggestCells(state: EditorState, table: TableBlock, at: { ri: number; c
     if (!row) ops.push({ type: "insertTableRow", tableId: table.id, rowIndex: ri, row: { ...above, cells } });
   });
   const after = ops.reduce((d, o) => applyOp(d, o).doc, state.doc);
-  return { ops: [...ops, ...targetOps(state.doc, after, placed)], selectionAfter: { anchor: last, focus: last }, origin: "paste" };
+  return { ops: [...ops, ...targetOps(state.doc, after, placed)], selectionAfter: { anchor: last, focus: last }, origin: "paste", ...commented(placed) };
 }
 
 /** An empty paragraph that looks like the first of the cell. */

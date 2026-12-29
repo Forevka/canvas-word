@@ -67,6 +67,11 @@ A standard JWT signed with HS256, so any JWT library can make one.
 | `history` | | `false`: only the document as it is now. See [below](#without-the-history-or-the-comments) |
 | `comments` | | `false`: no comments. Only together with the role `read` |
 
+The clock of the user's computer doesn't matter. The editor renews a token half a minute before it
+runs out, or two thirds through if it lasts less than 90 seconds. With `@forevka/wordcanvas-server` up to 0.3.0, give it
+an `iat` (when it was made, in seconds) as well. Without that a wrong clock renews it too often or
+too late, and one that lasts less than a minute can run out.
+
 **Node.js**
 
 ```js

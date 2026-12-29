@@ -37,6 +37,7 @@ class Editor implements SyncEditor {
   constructor(public doc: Document, readonly released: boolean) {}
   getDocument(): Document { return this.doc; }
   applyRemote(next: Document): void { this.doc = next; }
+  getReview(): ReviewLayer { return this.review; }
   seedReview(layer: ReviewLayer): void { this.review = layer; }
   applyRemoteReviewOp(): void {}
   setPeerPresence(): void {}

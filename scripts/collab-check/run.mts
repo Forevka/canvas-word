@@ -35,7 +35,10 @@ const { appendReviewOp, appendChange } = MemoryChangeStore.prototype;
 const refuse = (what: { by: string; why: string } | undefined, by: string | undefined): void => {
   if (what?.by === by && what) throw Object.assign(new Error(what.why), { statusCode: 429 });
 };
+/** How long the server takes to store a comment. */
+let reviewSlowness = 0;
 MemoryChangeStore.prototype.appendReviewOp = async function (docId, env) {
+  if (reviewSlowness) await new Promise((r) => setTimeout(r, reviewSlowness));
   refuse(refusals.review, env.author?.id);
   return appendReviewOp.call(this, docId, env);
 };
@@ -250,6 +253,15 @@ try {
     await type(ada, " more");
     await until("the edit at the reader's", async () => (await text(vi)) === (await text(ada)));
     assert(!(await text(ada)).includes("NOPE"));
+    const ime = await vi.context().newCDPSession(vi);
+    const told = (): Promise<number> => vi.locator("[role=status]").count();
+    const asked = (): Promise<boolean> => vi.evaluate(() => !dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    const before = [await text(vi), await told()];
+    await ime.send("Input.imeSetComposition", { text: "NOPE", selectionStart: 4, selectionEnd: 4 });
+    assert(!(await asked()), "a reader who composes a word is asked before the tab closes");
+    await ime.send("Input.insertText", { text: "NOPE" });
+    assert.deepEqual([await text(vi), await told()], before, "a reader who composes a word is told that its place is gone");
+    assert(!(await asked()), "a reader who composed a word is asked before the tab closes");
     await vi.context().close();
   });
 
@@ -1240,6 +1252,276 @@ try {
       for (const { p } of each) await p.evaluate(() => (window as any).editor.setMode("edit"));
     }
     slowness = 0;
+  });
+
+  /** Ada and Cy, both in the first cell of a table with three rows. */
+  const inRows = async () => {
+    const a = await open("ada");
+    await a.evaluate(async () => {
+      const { editor } = window as any;
+      const doc = (await editor.whenReady()).getDocument();
+      const p = doc.blocks.find((b: any) => b.kind === "paragraph" && b.runs.length === 1);
+      const para = (id: string, t: string) => ({ ...p, id, style: { ...p.style, list: undefined, namedStyle: undefined }, runs: [{ text: t, style: { ...p.runs[0].style, fontSizePx: 16 } }] });
+      const rows = [1, 2, 3].map((n) => ({ id: `r${n}`, cells: [1, 2].map((m) => ({ id: `c${n}${m}`, blocks: [para(`p${n}${m}`, `Cell ${n}${m}`)] })) }));
+      const table = { kind: "table", id: "t", revision: 0, columnWidthsPx: [200, 200], rows };
+      await editor.setDocument({ section: { ...doc.section, header: undefined, footer: undefined }, stylesheet: doc.stylesheet, blocks: [para("above", "Above."), table, para("below", "Below.")] });
+      await editor.share();
+    });
+    const id = (await a.evaluate(() => (window as any).editor.getDocId())) as string;
+    const c = await open("cy", id);
+    const cells = (p: Page): Promise<string> => p.evaluate(async () =>
+      (await (window as any).editor.whenReady()).getDocument().blocks.map((b: any) => (b.kind === "table" ? b.rows : [{ cells: [{ blocks: [b] }] }])
+        .map((r: any) => r.cells.map((x: any) => x.blocks.map((y: any) => y.runs.map((z: any) => z.text).join("")).join("/")).join(",")).join("|")).join("\n"));
+    for (const p of [a, c]) {
+      await clickText(p);
+      for (const key of ["Control+Home", "ArrowDown", "End"]) await p.keyboard.press(key);
+    }
+    await a.locator("#editor [data-ribbon-tab=table]").click();
+    const button = a.locator("#editor .rib-panel.active").getByTitle("Delete row", { exact: true });
+    await button.waitFor();
+    return {
+      a, c, id, cells, button,
+      both: (want: string) => until(`${JSON.stringify(want)} for both`, async () => (await cells(a)) === want && (await cells(c)) === want).catch(async (e: Error) => {
+        throw new Error(`${e.message}; Ada has ${JSON.stringify(await cells(a))}, Cy ${JSON.stringify(await cells(c))}`);
+      }),
+      /** What the notices give Cy back. */
+      offered: (): Promise<string> => c.evaluate(() => [...document.querySelectorAll("[role=status]")].filter((x) => /where you were typing/.test(x.textContent!)).map((x) => /:([^:]+?)Copy text/.exec(x.textContent!)?.[1] ?? x.textContent).join(" + ")),
+      /** Whether Cy is asked before the tab closes. */
+      asked: (): Promise<boolean> => c.evaluate(() => !dispatchEvent(new Event("beforeunload", { cancelable: true }))),
+    };
+  };
+  const TYPED = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  /** What was stored of it before the first change by somebody else. */
+  const savedFirst = async (id: string): Promise<string> => {
+    const changes = await store.getChanges(id, 0);
+    const { siteId } = changes.find((x) => x.ops.some((op) => op.type === "insertText"))!;
+    return changes.slice(0, changes.findIndex((x) => x.siteId !== siteId)).flatMap((x) => x.ops).map((op) => (op.type === "insertText" ? op.text : "")).join("");
+  };
+
+  await step("what is typed in a table row that somebody deletes stays out of the next one, and none of it is lost", async () => {
+    const { a, c, id, cells, button, both, offered, asked } = await inRows();
+    slowness = 250; // so that some of it isn't saved yet
+    const typing = c.keyboard.type(TYPED, { delay: 60 });
+    await until("the first letters at the other end", async () => (await cells(a)).includes("Cell 11abc"));
+    await button.click();
+    await typing;
+    await both("Above.\nCell 21,Cell 22|Cell 31,Cell 32\nBelow.");
+    const saved = await savedFirst(id);
+    await until("the rest in the notice", async () => (saved + (await offered())).replaceAll(" + ", "") === TYPED).catch(async (e: Error) => {
+      throw new Error(`${e.message}; saved ${saved}, offered ${await offered()}`);
+    });
+    assert(saved.length > 2 && saved.length < TYPED.length - 10, saved);
+    await c.keyboard.type("Q");
+    await until("typing to go on in the text", async () => (await cells(a)).includes("Q") && (await cells(a)) === (await cells(c)));
+    await until("Saved", async () => (await badge(c)) === "Saved");
+    assert(await asked(), "the tab closes, though the text is only in the notices");
+    for (const close of await c.locator("[role=status]").getByRole("button", { name: "Close" }).all().then((all) => all.reverse())) await close.click();
+    assert(!(await asked()), "it asks though there is nothing to lose");
+    slowness = 0;
+    for (const p of [a, c]) await p.context().close();
+  });
+
+  await step("a word that is composed in a table row as somebody deletes it isn't lost either, and not in the next one", async () => {
+    const { a, c, cells, button, both, offered, asked } = await inRows();
+    const ime = await c.context().newCDPSession(c);
+    const compose = (text: string): Promise<unknown> => ime.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+    // Begun when the row is gone, and it takes longer than a pause does.
+    await c.keyboard.type("x");
+    await until("it at the other end", async () => (await cells(a)).includes("Cell 11x"));
+    await c.keyboard.type("y");
+    await button.click();
+    await until("the row gone", async () => !(await cells(c)).includes("Cell 11"));
+    await compose("か");
+    await c.waitForTimeout(2_000);
+    assert(await asked(), "the tab closes, though letters are held back");
+    await compose("かんじ");
+    await ime.send("Input.insertText", { text: "漢字" });
+    await both("Above.\nCell 21,Cell 22|Cell 31,Cell 32\nBelow.");
+    await until("the word in the notice", async () => (await offered()).includes("漢字"));
+
+    // Begun in the row, which goes meanwhile.
+    await compose("KANJ");
+    await until("it to be seen", async () => (await cells(c)).includes("KANJ"));
+    await button.click();
+    await until("the row gone at Ada's", async () => !(await cells(a)).includes("Cell 21"));
+    await c.waitForTimeout(2_000);
+    await ime.send("Input.insertText", { text: "KANJI" });
+    await both("Above.\nCell 31,Cell 32\nBelow.");
+    await until("that word in a notice", async () => (await offered()).includes("KANJI"));
+    await c.waitForTimeout(1_600); // Cy has seen it
+    await compose("OK");
+    await ime.send("Input.insertText", { text: "OK" });
+    await until("the next word in the text", async () => (await cells(a)).includes("OK") && (await cells(a)) === (await cells(c)));
+
+    // Nobody can write any more as it is done.
+    const mode = (to: string): Promise<unknown> => c.evaluate(async (m) => void (await (window as any).editor.whenReady()).setMode(m), to);
+    const before = await cells(c);
+    await compose("LATE");
+    await until("it to be seen", async () => (await cells(c)).includes("LATE"));
+    await mode("view");
+    await ime.send("Input.insertText", { text: "LATER" });
+    await both(before);
+    await until("the last word in a notice", async () => (await offered()).includes("LATER"));
+
+    // Whoever only reads has nothing to lose, whatever keys they press.
+    const known = await offered();
+    await c.keyboard.type("NO");
+    await button.click();
+    await both("Above.\nBelow.");
+    await c.keyboard.type("PE");
+    await c.waitForTimeout(2_000);
+    assert.equal(await offered(), known, "somebody who only reads is told that their place is gone");
+    for (const p of [a, c]) await p.context().close();
+  });
+
+  await step("a message that is copied or closed leaves the keyboard where it was", async () => {
+    const page = await open("ada");
+    const ime = await page.context().newCDPSession(page);
+    const said = page.locator("[role=status]", { hasText: "where you were typing" });
+    const press = (name: string): Promise<void> => said.getByRole("button", { name }).click();
+    const mode = (m: string): Promise<unknown> => page.evaluate(async (x) => void (await (window as any).editor.whenReady()).setMode(x), m);
+    /** Something typed that finds no place, so that a message has it. */
+    const lose = async (): Promise<void> => {
+      await ime.send("Input.imeSetComposition", { text: "LOST", selectionStart: 4, selectionEnd: 4 });
+      await until("it to be seen", async () => (await text(page)).includes("LOST"));
+      await mode("view");
+      await ime.send("Input.insertText", { text: "LOST" });
+      await mode("edit");
+      await said.waitFor();
+    };
+    const lands = async (letters: string): Promise<void> => {
+      await page.keyboard.type(letters);
+      await until(`${letters} in the text`, async () => (await text(page)).includes(letters), 3_000);
+    };
+    const selected = (): Promise<string> => page.evaluate(() => getSelection()!.toString().trim());
+    await clickText(page);
+    await page.context().grantPermissions(["clipboard-write"]);
+    await lose();
+    await press("Copy text");
+    await said.getByRole("button", { name: "Copied" }).waitFor();
+    await lands("AFTERCOPY");
+    await press("Close");
+    await lands("AFTERCLOSE");
+
+    await lose();
+    await said.getByText("LOST", { exact: true }).dblclick({ position: { x: 20, y: 15 } }); // the box is wider than the word
+    assert.equal(await selected(), "LOST", "the text of a message can't be selected");
+    await press("Close");
+    await lands("AFTERSELECTING");
+
+    // Where the page may not use the clipboard, the text is selected for Ctrl+C.
+    await page.evaluate(() => (navigator.clipboard.writeText = () => Promise.reject(new Error("no"))));
+    await lose();
+    await press("Copy text");
+    await until("it selected", async () => (await selected()) === "LOST");
+    await press("Close");
+    await lands("AFTERREFUSAL");
+
+    await lose();
+    await said.getByRole("button", { name: "Close" }).focus();
+    await page.keyboard.press("Enter");
+    await lands("AFTERENTER");
+
+    // Somewhere else in the host's page, and nowhere.
+    await lose();
+    await page.evaluate(() => document.body.prepend(Object.assign(document.createElement("input"), { id: "theirs" })));
+    const theirs = page.locator("#theirs");
+    await theirs.focus();
+    await press("Close");
+    await page.keyboard.type("title");
+    assert.equal(await theirs.inputValue(), "title");
+    await clickText(page);
+    await lose();
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    await press("Close");
+    assert(await page.evaluate(() => document.activeElement === document.body), "the focus went to the document, where it wasn't");
+    await page.context().close();
+  });
+
+  await step("letters that are held back, or being composed, survive a restored version and a file that replaces the document", async () => {
+    const server = async (path: string, init: RequestInit, token?: string): Promise<any> => {
+      const res = await fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", ...init, headers: { ...init.headers, ...(token ? { authorization: `Bearer ${token}` } : {}) } });
+      assert(res.ok, `${path}: ${res.status} ${await res.clone().text()}`);
+      return res.json();
+    };
+    const json = (body: object): RequestInit => ({ body: JSON.stringify(body), headers: { "content-type": "application/json" } });
+    const { token } = await server("/admin/login", json({ username: "admin", password: "admin" }));
+    for (const how of ["restore", "replace"]) {
+      const { a, c, id, cells, button, offered } = await inRows();
+      const all = await cells(a);
+      const file = await a.evaluate(async () => [...new Uint8Array(await (await (window as any).editor.exportDocx()).arrayBuffer())]);
+      const version = await server(`/docs/${id}/versions`, json({ name: "All rows" }), token);
+      const comes = (): Promise<unknown> => how === "restore"
+        ? server(`/docs/${id}/versions/${version.version}/restore`, json({}), token)
+        : server(`/docs/${id}/replace`, { body: new Uint8Array(file), headers: { "content-type": "application/octet-stream" } }, token);
+      const same = (): Promise<void> => until(`${how}: the same for both`, async () => (await cells(a)) === (await cells(c)) && (await cells(a)).includes("Cell 11"));
+
+      const typing = c.keyboard.type(TYPED, { delay: 60 });
+      await until("the first letters at the other end", async () => (await cells(a)).includes("Cell 11abc"));
+      await button.click();
+      await until("the row gone", async () => !(await cells(c)).includes("Cell 11"));
+      const saved = await savedFirst(id);
+      await comes();
+      await typing;
+      await same();
+      await until(`${how}: the rest in the notice`, async () => saved + (await offered()) === TYPED).catch(async (e: Error) => {
+        throw new Error(`${e.message}; saved ${saved}, offered ${await offered()}, in the document ${JSON.stringify(await cells(c))}`);
+      });
+      assert.equal(await cells(c), all);
+
+      const ime = await c.context().newCDPSession(c);
+      const compose = (text: string): Promise<unknown> => ime.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+      await compose("KANJ");
+      await until("it to be seen", async () => (await cells(c)).includes("KANJ"));
+      await button.click();
+      await until("a row gone at Ada's", async () => (await cells(a)) !== all);
+      await comes();
+      await c.waitForTimeout(2_000);
+      await ime.send("Input.insertText", { text: "KANJI" });
+      await same();
+      await c.waitForTimeout(2_000);
+      const [text, notices] = [await cells(c), await offered()];
+      assert.equal((text + notices).split("KANJI").length, 2, `${how}: ${JSON.stringify(text)}, offered ${notices}`);
+      for (const p of [a, c]) await p.context().close();
+    }
+  });
+
+  await step("a reply that comes as somebody undoes theirs isn't hidden in a resolved comment", async () => {
+    const threads = (p: Page): Promise<string> => p.evaluate(async () =>
+      (await (window as any).editor.getReview()).threads.filter((t: any) => t.comments[0].body[0].text === "Is this so?").map((t: any) => `${t.status}: ${t.comments.map((c: any) => c.body[0].text).join(", ")}`).join());
+    const both = (want: string): Promise<void> => until(want, async () => (await threads(ada)) === want && (await threads(cy)) === want);
+    await clickText(ada);
+    await ada.keyboard.press("Control+Home");
+    await ada.keyboard.press("Shift+End");
+    const thread = (await ada.evaluate(() => (window as any).editor.addComment([{ text: "Is this so?" }]))) as string;
+    await ada.evaluate((t) => (window as any).editor.resolveThread(t), thread);
+    await both("resolved: Is this so?");
+    const reply = (p: Page, says: string): Promise<unknown> => p.evaluate(([t, says]) => (window as any).editor.replyToComment(t, [{ text: says }]), [thread, says]);
+    await clickText(cy);
+    await reply(cy, "Yes");
+    await both("open: Is this so?, Yes");
+    reviewSlowness = 400; // so that the reply is there first, and not known yet
+    await reply(ada, "No");
+    await cy.keyboard.press("Control+z");
+    assert.equal(await threads(cy), "resolved: Is this so?", "the undo came after the reply");
+    await both("open: Is this so?, No");
+    await until("Saved", async () => (await badge(cy)) === "Saved");
+    reviewSlowness = 0;
+    const later = await open("cy", docId);
+    await until("the same for who opens it now", async () => (await threads(later)) === "open: Is this so?, No");
+    await later.context().close();
+    // Their next undo is of what they have done again, below the other answer.
+    await cy.keyboard.press("Control+y");
+    await both("open: Is this so?, No, Yes");
+    await cy.keyboard.press("Control+z");
+    await both("open: Is this so?, No");
+    // And one that somebody has resolved meanwhile was resolved before it.
+    await ada.evaluate((t) => (window as any).editor.resolveThread(t), thread);
+    await both("resolved: Is this so?, No");
+    await cy.keyboard.press("Control+y");
+    await both("open: Is this so?, No, Yes");
+    await cy.keyboard.press("Control+z");
+    await both("resolved: Is this so?, No");
   });
 
   assert.deepEqual(errors, []);

@@ -67,3 +67,27 @@ describe("no answer", () => {
     expect(asked).toBe(2);
   });
 });
+
+describe("how long a token still lasts", () => {
+  const jwt = (claims: object): string => ["{}", JSON.stringify(claims), "x"].map((x) => Buffer.from(x).toString("base64url")).join(".");
+  const left = async (token: string): Promise<number | undefined> => {
+    const b = new Backend(url, () => token);
+    await b.token("d");
+    return b.tokenLeft("d");
+  };
+
+  it("is counted from when it came, whatever the clock says", async () => {
+    const b = new Backend(url, () => jwt({ iat: 1000, exp: 1300, name: "Zo\u00eb \u{1F600}" }));
+    expect(b.tokenLeft("d")).toBeUndefined();
+    await b.token("d");
+    await wait(50);
+    await b.token("d"); // the same one
+    expect(b.tokenLeft("d")).toBeLessThan(299_970);
+    expect(b.tokenLeft("d")).toBeGreaterThan(299_000);
+    expect(b.tokenLeft("other")).toBeUndefined();
+  });
+
+  it("isn't known of one that doesn't say when it began, or isn't one of these", async () => {
+    for (const token of [jwt({ exp: 1300 }), jwt({ iat: "1", exp: 1300 }), jwt({ iat: 1300, exp: 1300 }), "opaque", "a.b.c", ""]) expect(await left(token)).toBeUndefined();
+  });
+});

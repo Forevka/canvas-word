@@ -73,8 +73,8 @@ export interface RunImportOpts {
   /** Collect raw image bytes (and skip blob: URL creation) for Node/backend
    *  callers that content-address media themselves. */
   collectMediaBytes?: boolean;
-  /** Change the main document part before it is read. For adapters that handle markup the
-   *  importer knows nothing about. */
+  /** Change the main document part, a header or footer, or the notes before they are read. For
+   *  adapters that handle markup the importer knows nothing about. */
   rewrite?: (part: string, xml: string) => string;
   /** Refuse files that need more than this, with the code TOO_LARGE. */
   limits?: ImportLimits;
@@ -147,6 +147,8 @@ export interface IRRunProps {
   /** w:rFonts w:eastAsia / w:eastAsiaTheme — East-Asian (CJK) slot (→ fontFamilyEastAsia). */
   fontEastAsia?: string;
   fontThemeEastAsia?: string;
+  /** The run names its Latin font for East Asian text as well, where its styles name another. */
+  ownEastAsia?: boolean;
   /** w:color w:themeColor — theme color slot ("accent1", "text1", …). */
   colorTheme?: string;
   /** w:color w:themeTint — hex byte ("00".."FF"); lightens the theme color toward white. */
@@ -679,6 +681,8 @@ export interface IRTableRow {
 }
 
 export interface IRTable {
+  /** See tablePlace. */
+  place?: string;
   /** What the model doesn't know (see carry.ts). */
   carried?: Carried;
   kind: "table";

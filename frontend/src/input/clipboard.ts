@@ -64,9 +64,10 @@ export function copyCells(model: Document, review: ReviewLayer, tableId: string,
 }
 
 /** The clipboard flavors of selected objects. What only this editor can draw is its text, or its name. */
-export function copyObjects(model: Document, review: ReviewLayer, ids: ReadonlySet<string>): Flavors {
+export function copyObjects(model: Document, review: ReviewLayer, ids: ReadonlySet<string>, show?: ShowToken): Flavors {
   const made = bakeSuggestions(model, review, "accept").doc;
-  const { doc, entries } = displayDocument(made);
+  const { doc: reads, entries } = displayDocument(made);
+  const doc = show ? withTokensShown(reads, (p, t) => show(t, p.id)).doc : reads;
   const named = (text: string): Paragraph => ({ kind: "paragraph", id: "", revision: 0, runs: [{ text, style: DEFAULT_CHAR_STYLE }], style: DEFAULT_PARA_STYLE });
   const shown = (b: Block): Block[] => {
     if (!ids.has(b.id) && !ids.has(entries.get(b.id) ?? "")) return b.kind === "table" ? b.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks.flatMap(shown))) : [];

@@ -4,8 +4,8 @@ import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { expect } from "vitest";
 import { child, elsOf, find, isEl, make, parsePart, without, writePart, type XmlChild, type XmlEl } from "./xml";
 
-/** The text of each paragraph after accepting or rejecting everything. */
-export function wordText(documentXml: string, how: "accept" | "reject"): string[] {
+/** The text of each paragraph after accepting or rejecting everything, in the body or another story. */
+export function wordText(documentXml: string, how: "accept" | "reject", where = "w:body"): string[] {
   const gone = how === "accept" ? ["w:del", "w:moveFrom"] : ["w:ins", "w:moveTo"];
   const text = (n: XmlEl): string => elsOf(n).map((c) => {
     if (gone.includes(c.tagName) || c.tagName === "w:pPr") return "";
@@ -36,7 +36,7 @@ export function wordText(documentXml: string, how: "accept" | "reject"): string[
     flush();
     return out;
   };
-  return story(find(parsePart(documentXml, "document.xml"), "w:body")!);
+  return story(find(parsePart(documentXml, "document.xml"), where)!);
 }
 
 // ---- reviewed documents, as Word writes them ----
@@ -105,7 +105,7 @@ export function settle(bytes: Uint8Array, how: "accept" | "reject"): Uint8Array 
     if (c.tagName === "w:delText") c.tagName = "w:t";
     if (c.tagName === "w:delInstrText") c.tagName = "w:instrText";
     if (c.tagName === "w:r") old(child(c, "w:rPr"), "w:rPrChange");
-    c.children = c.tagName === "w:pPr" ? c.children : inside(c.children);
+    c.children = c.tagName === "w:pPr" ? c.children : c.tagName === "w:txbxContent" ? story(c.children) : inside(c.children);
     return [c];
   });
   const story = (nodes: XmlChild[]): XmlChild[] => {

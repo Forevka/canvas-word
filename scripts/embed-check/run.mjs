@@ -197,6 +197,24 @@ try {
     await page.evaluate(() => a.focus());
     await page.keyboard.type("Now ");
     assert.equal(await text("a"), "Now Start.");
+    // By a program, or on a busy computer, the first of it comes before the caret does.
+    for (const how of ["key", "paste", "composition"]) {
+      await setText("a", "Start.");
+      await page.evaluate(async (how) => {
+        const h = await a.whenReady();
+        document.activeElement.blur();
+        h.focus();
+        const at = document.activeElement;
+        if (how === "key") at.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertText", data: "Now ", bubbles: true, cancelable: true }));
+        if (how === "composition") for (const type of ["start", "update", "end"]) at.dispatchEvent(new CompositionEvent(`composition${type}`, { data: "Now " }));
+        if (how !== "paste") return;
+        const clipboardData = new DataTransfer();
+        clipboardData.setData("text/plain", "Now ");
+        at.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+      }, how);
+      await page.waitForTimeout(100);
+      assert.equal(await text("a"), "Now Start.", how);
+    }
   });
 
   await step("typing edits the document", async () => {
@@ -1335,6 +1353,72 @@ try {
     await page.evaluate(() => b.destroy());
   });
 
+  await step("the ribbon and Find show what is there after others' changes and a paste", async () => {
+    await page.evaluate(async () => {
+      window.b = new WordCanvas({ container: document.getElementById("b") });
+      window.h = await b.whenReady();
+      const doc = h.getDocument();
+      const p = doc.blocks.find((x) => x.kind === "paragraph" && x.runs.length > 0);
+      await b.setDocument({ ...doc, blocks: [{ ...p, id: "one", style: { ...p.style, align: "left" }, runs: [{ ...p.runs[0], text: "cat and cat" }] }] });
+      b.focus();
+    });
+    await page.waitForFunction(() => h.getSelection());
+    const theirs = (op) => page.evaluate((op) => {
+      const doc = h.getDocument();
+      const [p] = doc.blocks;
+      const next = op.type === "insertText" ? { ...p, runs: [{ ...p.runs[0], text: op.text + p.runs[0].text }] } : { ...p, style: { ...p.style, ...op.patch } };
+      __cw.editor.applyRemote({ ...doc, blocks: [next, ...doc.blocks.slice(1)] }, [op]);
+    }, op);
+    const pressed = (name) => page.evaluate((name) => [...document.querySelectorAll("#b button")].find((x) => x.title.startsWith(name)).classList.contains("active"), name);
+    assert.equal(await pressed("Center (Ctrl+E)"), false);
+    await theirs({ type: "setParaStyle", blockId: "one", patch: { align: "center" } });
+    assert.equal(await pressed("Center (Ctrl+E)"), true);
+
+    await page.keyboard.press("Control+f");
+    await page.keyboard.type("cat");
+    const found = (n) => page.waitForFunction((n) => [...document.querySelectorAll("[aria-label='Match count']")].some((x) => x.textContent.endsWith(`/${n}`)), n, { timeout: 5000 });
+    await found(2);
+    await theirs({ type: "insertText", at: { blockId: "one", offset: 0 }, text: "cat " });
+    await found(3);
+    await page.keyboard.press("Escape");
+
+    await page.evaluate(() => {
+      b.focus();
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/html", `<p style="font-family:'Segoe Script'">Said</p>`);
+      clipboardData.setData("text/plain", "Said");
+      document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+    });
+    await page.waitForFunction(() => h.getDocument().blocks[0].runs.some((r) => /Segoe Script/.test(r.style.fontFamily)));
+    await page.keyboard.press("ArrowLeft");
+    assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("#b select")].map((s) => s.selectedOptions[0]?.textContent).filter((x) => /Segoe/.test(x))), ["Segoe Script"]);
+    await page.evaluate(() => b.destroy());
+  });
+
+  await step("what is typed after somebody deleted the paragraph stays out of the next one, and can be copied", async () => {
+    await page.evaluate(async () => {
+      window.b = new WordCanvas({ container: document.getElementById("b") });
+      window.h = await b.whenReady();
+      const doc = h.getDocument();
+      const p = doc.blocks.find((x) => x.kind === "paragraph" && x.runs.length > 0);
+      await b.setDocument({ ...doc, blocks: ["Mine", "Next"].map((text) => ({ ...p, id: text, runs: [{ ...p.runs[0], text }] })) });
+      h.focus();
+    });
+    await page.waitForFunction(() => h.getSelection());
+    await page.keyboard.type("a");
+    await page.evaluate(() => {
+      const doc = h.getDocument();
+      __cw.editor.applyRemote({ ...doc, blocks: doc.blocks.slice(1) }, [{ type: "removeBlock", blockId: "Mine" }]);
+    });
+    for (const k of ["b", "Enter", "c", "Tab", "d", "x", "Backspace"]) await page.keyboard.press(k);
+    const said = () => page.evaluate(() => h.getDocument().blocks.map((x) => x.runs.map((r) => r.text).join("")));
+    assert.deepEqual(await said(), ["Next"]);
+    await page.waitForFunction(() => document.body.innerText.includes("where you were typing is gone") && document.body.innerText.includes("c\td"));
+    await page.keyboard.type("e");
+    assert.deepEqual(await said(), ["eNext"]);
+    await page.evaluate(() => b.destroy());
+  });
+
   await step("the box of a comment comes with a click, and is gone while somebody types", async () => {
     await page.evaluate(async () => {
       window.b = new WordCanvas({ container: document.getElementById("b") });
@@ -1366,6 +1450,14 @@ try {
     await box.getByText("Resolve").click();
     await box.waitFor({ state: "hidden" });
     assert.equal(await page.evaluate(() => h.getReview().threads[0].status), "resolved");
+    // Whose name was only in a file, the pane says so.
+    await page.evaluate(() => {
+      const [{ anchor, comments: [c] }] = h.getReview().threads;
+      __cw.editor.applyRemoteReviewOp({ type: "addThread", t: { id: "f", anchor, status: "open", comments: [{ ...c, id: "f1", author: { id: "word:Ada King", firstName: "Ada", lastName: "King" } }] } });
+      document.querySelector("#b .cw-review-tab-comments").click();
+    });
+    const whose = await page.evaluate(() => [...document.querySelectorAll("#b .cw-comment-who")].map((x) => x.querySelector(".cw-from-file")?.getAttribute("aria-label") ?? ""));
+    assert.deepEqual(whose, ["", "from the file. This name was in a Word file. Nobody has checked that it is right."]);
     await page.evaluate(() => b.destroy());
   });
 
@@ -1681,6 +1773,99 @@ try {
       assert.equal(await online.locator(".cw-ver-foot button", { hasText: "Compare with now" }).count(), compare ? 1 : 0);
       await online.evaluate(() => v.destroy());
     }
+    await online.close();
+  });
+
+  await step("a comment can be shown from outside, wherever it is, and nobody is disturbed in typing", async () => {
+    const online = await browser.newPage();
+    askOften(online);
+    online.on("pageerror", (e) => errors.push(String(e)));
+    let [comments, opens, reviewAfter] = [true, true, 0];
+    // Before the page is there, or it would go unnoticed.
+    await online.routeWebSocket(/\/api\/ws/, (ws) => ws.onMessage((m) => {
+      if (JSON.parse(m).type === "hello") ws.send(JSON.stringify({ type: "ready", protocol: 2, role: "write", head: 0, ...(comments ? {} : { comments: false }) }));
+    }));
+    await online.goto(origin);
+    await online.waitForFunction(() => window.loaded);
+    const p = (id, ...runs) => ({ kind: "paragraph", id, revision: 0, runs: runs.map((r) => ({ text: r.text ?? `Text of ${id}`, style: {}, ...r })), style: {} });
+    const doc = await online.evaluate(async () => {
+      const w = new WordCanvas({ container: document.getElementById("a") });
+      const h = await w.whenReady();
+      const { runs: [{ style }], style: pStyle } = h.getDocument().blocks.find((b) => b.kind === "paragraph" && b.runs.length);
+      const { section, stylesheet } = h.getDocument();
+      w.destroy();
+      return { section: { pageWidthPx: section.pageWidthPx, pageHeightPx: section.pageHeightPx, marginPx: section.marginPx }, stylesheet, style, pStyle };
+    });
+    const { style, pStyle } = doc;
+    const para = (id, extra = {}) => ({ ...p(id, {}), runs: [{ text: `Text of ${id}`, style: { ...style, ...extra } }], style: pStyle });
+    const blocks = Array.from({ length: 200 }, (_, i) => para(`p${i}`, i === 100 ? { footnoteRef: "1" } : {}));
+    blocks.splice(150, 0, { kind: "table", id: "t", revision: 0, columnWidthsPx: [200], rows: [{ id: "r", cells: [{ id: "c", blocks: [para("cell")] }] }] });
+    const shared = { section: { ...doc.section, header: [para("head")] }, stylesheet: doc.stylesheet, blocks, footnotes: { 1: [para("note")] } };
+    const who = { id: "ada", firstName: "Ada", lastName: "Byron" };
+    const thread = (id, blockId, status = "open") => ({ id, status, anchor: { start: { blockId, offset: 0 }, end: { blockId, offset: 4 } }, comments: [{ id: `${id}1`, author: who, createdAt: 1, body: [{ text: `About ${id}`, style }] }] });
+    const threads = [thread("near", "p1"), thread("far", "p190"), thread("done", "p120", "resolved"), thread("header", "head"), thread("note", "note"), thread("cell", "cell"), thread("gone", "nowhere")];
+    await online.route(`${origin}/api/**`, async (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith("/document") && !opens) return route.fulfill({ status: 404, json: { error: "no such document" } });
+      if (path.endsWith("/review")) await new Promise((r) => setTimeout(r, reviewAfter));
+      return route.fulfill({ json: path.endsWith("/document") ? { doc: shared, version: 0, role: "write", ...(comments ? {} : { comments: false }) }
+        : path.endsWith("/review") ? { layer: { suggestions: [], threads: comments ? threads : [] }, version: 0 }
+        : { changes: [], activity: [] } });
+    });
+    const mount = () => online.evaluate((backendUrl) => {
+      window.v?.destroy();
+      window.v = new WordCanvas({ container: document.getElementById("a"), backendUrl, docId: "d1", manageUrl: false });
+    }, `${origin}/api`);
+    const show = (id) => online.evaluate((t) => v.showComment(t), id);
+    const card = () => online.evaluate(() => [...document.querySelectorAll("#a .cw-review.open .cw-thread.shown .cw-comment-body")].map((x) => x.textContent).join());
+    /** The pages from the top to the middle of what is seen. */
+    const place = () => online.evaluate(() => { const a = document.querySelector("#a .cw-app"); return (a.scrollTop + a.clientHeight / 2) / a.scrollHeight; });
+
+    reviewAfter = 700;
+    await mount();
+    assert.equal(await show("far"), true, "it doesn't wait for the document and its comments");
+    assert.equal(await card(), "About far");
+    assert((await place()) > 0.85, `the text far down isn't shown, but ${await place()}`);
+
+    await online.locator("#a").getByLabel("Document editor").focus();
+    await online.waitForFunction(async () => (await v.whenReady()).getSelection());
+    await online.keyboard.press("Control+Home");
+    const caret = () => online.evaluate(() => [v.getSelection(), document.activeElement.getAttribute("aria-label")]);
+    const before = await caret();
+    const seen = {};
+    for (const { id } of threads.slice(1)) {
+      assert.equal(await show(id), true, id);
+      assert.equal(await card(), `About ${id}`);
+      assert.deepEqual(await caret(), before, `${id} moved the caret or the keyboard`);
+      seen[id] = await place();
+    }
+    assert(seen.header < 0.2 && seen.note > 0.4 && seen.note < seen.done && seen.done < seen.cell && seen.cell < seen.far && seen.gone === seen.cell, JSON.stringify(seen));
+    await online.keyboard.type("Q");
+    assert.match(await online.evaluate(async () => (await v.whenReady()).getDocument().blocks[0].runs[0].text), /^QText/, "typing didn't go on where it was");
+    await online.locator("#a .cw-thread", { hasText: "About near" }).locator(".cw-thread-actions").getByText("Reply").click();
+    await show("far");
+    await online.keyboard.type("Mine");
+    assert.equal(await online.evaluate(() => document.activeElement.value), "Mine", "the reply lost the keyboard");
+    assert.equal(await show("nobody's"), false);
+
+    comments = false;
+    await mount();
+    assert.equal(await show("far"), false, "it shows a comment that isn't for this user");
+    comments = true;
+    opens = false;
+    await mount();
+    assert.equal(await show("far"), false, "a document that can't be opened");
+    opens = true;
+    reviewAfter = 60_000;
+    await mount();
+    assert.equal(await online.evaluate(async () => {
+      const [early, late] = [v.showComment("far"), v.whenReady().then(() => v.showComment("far"))];
+      await v.whenReady();
+      setTimeout(() => v.destroy(), 300);
+      return `${await early} ${await late} ${await v.showComment("far")}`;
+    }), "false false false", "destroy() leaves somebody waiting");
+    await mount();
+    assert.equal(await online.evaluate(() => { const shown = v.showComment("far"); v.destroy(); return shown; }), false, "destroy() before the editor is there leaves somebody waiting");
     await online.close();
   });
 

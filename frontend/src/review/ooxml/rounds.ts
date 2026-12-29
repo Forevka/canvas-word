@@ -2,6 +2,7 @@
 import { bakeReview, shownSuggestions, textOfRuns, type Block, type Document, type Paragraph, type ReviewLayer } from "@cw/shared";
 import { runExport } from "./exportReview";
 import { runImport } from "./importReview";
+import { storiesOf } from "./stories";
 
 function* paragraphs(blocks: readonly Block[]): Generator<Paragraph> {
   for (const b of blocks) {
@@ -9,12 +10,12 @@ function* paragraphs(blocks: readonly Block[]): Generator<Paragraph> {
     else if (b.kind === "table") for (const r of b.rows) for (const c of r.cells) yield* paragraphs(c.blocks);
   }
 }
-const read = (doc: Document): string[] => [...paragraphs(doc.blocks)].map((p) => `${p.style.namedStyle ?? ""}|${p.runs.map((r) => (r.style.bold ? `*${r.text}*` : r.text)).join("").replace(/\*\*/g, "")}`);
+const read = (blocks: readonly Block[]): string[] => [...paragraphs(blocks)].map((p) => `${p.style.namedStyle ?? ""}|${p.runs.map((r) => (r.style.bold ? `*${r.text}*` : r.text)).join("").replace(/\*\*/g, "")}`);
 
 /** What a reader sees of the changes, without ids: who changed what and when, what the document
  *  says with and without all of it, and what comments and bookmarks are about. */
 export function content(doc: Document, review: ReviewLayer): Record<string, string[]> {
-  const order = [...paragraphs(doc.blocks)];
+  const order = [...paragraphs(storiesOf(doc).flat())];
   const between = (a: { blockId: string; offset: number }, b: { blockId: string; offset: number }): string => {
     const [i, j] = [a, b].map((x) => order.findIndex((p) => p.id === x.blockId)) as [number, number];
     return i < 0 || j < 0 ? "?" : order.slice(i, j + 1).map((p, k) => textOfRuns(p.runs).slice(k === 0 ? a.offset : 0, i + k === j ? b.offset : undefined)).join("/");
@@ -29,7 +30,8 @@ export function content(doc: Document, review: ReviewLayer): Record<string, stri
   const structure = [...groups.values()].map((g) => [...g].filter((x) => g.size === 2 || x !== "setParaStyle").sort().join(" "));
   return {
     text: text.sort(), structure: structure.sort(), shown: [String(new Set(shownSuggestions(doc, review).map((s) => s.groupId ?? s.id)).size)],
-    accepted: read(bakeReview(doc, review, "accept")), rejected: read(bakeReview(doc, review, "reject")),
+    accepted: read(bakeReview(doc, review, "accept").blocks), rejected: read(bakeReview(doc, review, "reject").blocks),
+    elsewhere: (["accept", "reject"] as const).flatMap((how) => read(storiesOf(bakeReview(doc, review, how)).slice(1).flat())),
     comments: review.threads.map((t) => `${between(t.anchor.start, t.anchor.end)}: ${t.comments.map((c) => c.author.firstName).join()} ${t.status}`).sort(),
     bookmarks: Object.entries(doc.bookmarks ?? {}).map(([name, b]) => `${name}: ${between(b.start, b.end)}`).sort(),
   };

@@ -77,6 +77,19 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
   `pending` above 0. The document stays on the page. The editor offers a copy, and to undo that edit and
   save the rest, after which it says `online` again. If you offer a copy yourself, use
   `exportDocx({ tracked: "keep" })`; without `tracked`, comments and suggestions are left out.
+- **A link to a comment**, for example in a notification: `showComment(threadId)` waits for the
+  document and its comments, opens the review pane at that thread and scrolls to its text. It finds
+  resolved threads too, and those whose text is gone. The caret and the keyboard stay where they
+  are. It answers `false` if there is no such thread, if the user may not see comments, or if the
+  document or its comments can't be loaded. You get the ids from `commentAdded` and `getReview()`.
+
+  ```js
+  const editor = new WordCanvas({ container, backendUrl, docId });
+  if (!(await editor.showComment(threadId))) tellTheUser("This comment is no longer there.");
+  ```
+- **Names from a Word file** aren't checked: anybody can write any name into a file. Comments and
+  suggestions that came with one say "from the file" next to the name. Where you show or use
+  authors yourself, `isFileAuthor(comment.author)` tells them from people who signed in.
 - **A document that can't be opened** leaves an empty, view-only page and emits
   `loadError`, also when the server sends nothing for 60 seconds. A slow line is no
   problem as long as something arrives.
@@ -96,6 +109,8 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
   [`fonts/LICENSES.md`](../frontend/src/export/shared/fonts/LICENSES.md) before
   redistributing them.
 
+- **Focus.** The editor doesn't take it when it or a document opens, since the user may be typing elsewhere on your page.
+  To let them write at once, call `focus()` after `whenReady()`, `openDocx()` or `setDocument()`.
 - **Keyboard.** With the focus in the document, the editor uses the shortcuts that Ctrl+/ lists, some of which are
   the browser's (Ctrl+K, Ctrl+R, Ctrl+P). Bind one in `commands` to have it for yourself. Alt+F10 goes from the document to the toolbar, Escape goes back. Tab
   belongs to the text: it puts in a tab, indents at the start of a paragraph and goes from cell to cell. Escape and

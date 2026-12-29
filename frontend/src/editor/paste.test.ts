@@ -253,3 +253,97 @@ describe("in the paragraph that ends a section", () => {
     expect(breaks(s)).toEqual([undefined, undefined]);
   });
 });
+
+describe("notes that are pasted", () => {
+  const html = '<p>One<a href="#_ftn1" name="_ftnref1">[1]</a> two<a href="#_edn1" name="_ednref1">[i]</a></p><p>End</p><div style="mso-element:footnote-list"><hr><div style="mso-element:footnote" id="ftn1"><p><a href="#_ftnref1" name="_ftn1">[1]</a> A <b>note</b></p><p>Its second line</p></div></div><div style="mso-element:endnote-list"><hr><div style="mso-element:endnote" id="edn1"><p><a href="#_ednref1" name="_edn1">[i]</a> At the end</p></div></div>';
+  const read = (from = html): Pasted => readPasted(dom(from), from)!;
+  const noted = (doc: Document): unknown => [doc.footnotes, doc.endnotes].map((all) => Object.values(all ?? {}).map((paras) => paras.map(text)));
+
+  it("are notes of the document, with ids of their own each time", () => {
+    const once = run(start("ab", 1), insertPasted(read()));
+    expect(outline(once.doc)).toEqual(["aOne1 twoi", "Endb"]);
+    expect(noted(once.doc)).toEqual([[["A note", "Its second line"]], [["At the end"]]]);
+    const twice = run(once, insertPasted(read()));
+    expect(noted(twice.doc)).toEqual([[["A note", "Its second line"], ["A note", "Its second line"]], [["At the end"], ["At the end"]]]);
+    const refs = paragraphsOf(twice.doc).flatMap((p) => p.runs.flatMap((r) => r.style.footnoteRef ?? []));
+    expect(new Set(refs)).toEqual(new Set(Object.keys(twice.doc.footnotes!)));
+    expect(refs).toHaveLength(2);
+  });
+
+  it("also in a table and in the cells of one", () => {
+    const grid = '<table><tr><td>x<a href="#_ftn1">[1]</a></td><td>y</td></tr></table><div id="ftn1"><p><a href="#_ftnref1">[1]</a> Of a cell</p></div>';
+    const s = run(start(""), insertPasted(read(grid)));
+    expect(noted(s.doc)).toEqual([[["Of a cell"]], []]);
+    const first = (s.doc.blocks.find((b) => b.kind === "table") as TableBlock).rows[0]!.cells[0]!.blocks[0] as Paragraph;
+    const again = run({ ...s, selection: caret(first.id, 0) }, insertPasted(read(grid)));
+    expect(Object.values(again.doc.footnotes!)).toHaveLength(2);
+    expect(((again.doc.blocks.find((b) => b.kind === "table") as TableBlock).rows[0]!.cells[0]!.blocks[0] as Paragraph).runs.some((r) => r.style.footnoteRef)).toBe(true);
+  });
+
+  it("are text at the end where there can be none", () => {
+    const s = start("");
+    const p = para(s, 0);
+    const doc: Document = { ...s.doc, section: { ...s.doc.section, header: [{ ...p, id: "h" }] } };
+    const after = run({ doc, selection: caret("h", 0) }, insertPasted(read())).doc;
+    expect(after.section.header!.map((b) => text(b as Paragraph))).toEqual(["One[1] two[i]", "End", "", "[1] A note", "Its second line", "[i] At the end"]);
+    expect(noted(after)).toEqual([[], []]);
+    expect(JSON.stringify(after)).not.toContain("noteRef");
+  });
+});
+
+describe("comments that are pasted", () => {
+  const comments = { 1: { author: "Ada King", createdAt: 5, text: "Really?" }, 2: { author: "Bob", createdAt: 6, text: "Yes", parent: "1" }, 3: { author: "", createdAt: 0, text: "Nowhere" } };
+  const blocks: PastedBlock[] = [t("One two", { comments: [{ key: "1", start: 4, end: 7 }] }), t("three", { comments: [{ key: "1", start: 0, end: 3 }, { key: "2", start: 5, end: 99 }] })];
+  const threads = (s: State, b: PastedBlock[], options: PasteOptions = {}) =>
+    (insertPasted(pasted(b, { comments }), options)(s)?.reviewOps ?? []).map((op) => (op.type === "addThread" ? op.t : null)!);
+
+  it("are about the same words, with their answers", () => {
+    const s = start("ab", 1);
+    const all = threads(s, blocks);
+    expect(all).toHaveLength(1);
+    expect(all[0]!.anchor.start).toEqual({ blockId: para(s, 0).id, offset: 5 });
+    expect(all[0]!.anchor.end).toMatchObject({ offset: 3 });
+    expect(all[0]!.comments.map((c) => [c.author.id, c.body[0]!.text, c.createdAt])).toEqual([["word:Ada King", "Really?", 5], ["word:Bob", "Yes", 6]]);
+  });
+
+  it("are under the name of whoever pastes them where others see them, and say whose they were", () => {
+    const me = { id: "me", firstName: "Me", lastName: "" };
+    const [thread] = threads(start(""), blocks, { author: me });
+    expect(thread!.comments.map((c) => [c.author, c.body[0]!.text])).toEqual([[me, "Ada King: Really?"], [me, "Bob: Yes"]]);
+  });
+
+  it("also of a table that becomes lines, where there can't be one", () => {
+    const s = start("");
+    const table = run(s, insertTable(1, 1));
+    const cell = (table.doc.blocks.find((b) => b.kind === "table") as TableBlock).rows[0]!.cells[0]!.blocks[0] as Paragraph;
+    const [thread] = threads({ ...table, selection: caret(cell.id, 0) }, [{ kind: "table", rows: [[{ blocks: [t("ab "), t("cd")] }, { blocks: [blocks[0]! as PastedText] }]] }]);
+    expect([thread!.anchor.start.offset, thread!.anchor.end.offset]).toEqual([11, 14]);
+  });
+
+  it("also in a cell", () => {
+    const s = start("");
+    const table = run(s, insertTable(1, 2));
+    const cell = (table.doc.blocks.find((b) => b.kind === "table") as TableBlock).rows[0]!.cells[0]!.blocks[0] as Paragraph;
+    const [thread] = threads({ ...table, selection: caret(cell.id, 0) }, [{ kind: "table", rows: [[{ blocks: [blocks[0]! as PastedText] }, { blocks: [t("x")] }]] }]);
+    expect([thread!.anchor.start.offset, thread!.anchor.end.offset]).toEqual([4, 7]);
+  });
+});
+
+describe("a picture that is pasted at the start of a paragraph", () => {
+  const picture: PastedBlock = { kind: "image", src: "blob:1", mediaId: "m", widthPx: 100, heightPx: 50 };
+
+  it("has no empty line above it, also at the very start", () => {
+    expect(outline(paste(start(""), [picture]).doc)).toEqual(["[image]", ""]);
+    expect(outline(paste(start("text", 0), [picture]).doc)).toEqual(["[image]", "text"]);
+    expect(outline(paste(start("text", 2), [picture]).doc)).toEqual(["te", "[image]", "xt"]);
+    expect(outline(paste(start(""), [{ kind: "table", rows: [[{ blocks: [t("a")] }]] }]).doc)).toEqual(["", "[table]", ""]);
+  });
+
+  it("stays behind a page break before the paragraph", () => {
+    const s = start("text", 0);
+    const broken = { ...s, doc: { ...s.doc, blocks: [para(paste(start("above"), [t("x")]), 0), { ...para(s, 0), style: { ...para(s, 0).style, pageBreakBefore: true } }] } };
+    const { doc } = paste(broken, [picture]);
+    expect(doc.blocks.findIndex((b) => b.kind === "paragraph" && b.style.pageBreakBefore)).toBe(1);
+    expect(doc.blocks[2]!.kind).toBe("image");
+  });
+});

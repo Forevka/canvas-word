@@ -9,7 +9,7 @@ import {
 } from "@cw/shared";
 import { addSourceOps } from "./citations";
 import { withSelectionDeleted } from "./commands";
-import { secondHalf, splitBreakOps } from "./sectionOps";
+import { canGo, secondHalf, splitBreakOps } from "./sectionOps";
 import type { Command } from "./state";
 
 export interface ExcerptOptions {
@@ -124,7 +124,7 @@ export function insertExcerpt(source: Excerpt, options: ExcerptOptions): Command
         }
       });
       // The empty line that a table or picture was pasted into.
-      if (top && emptyHead && blocks[0]!.kind !== "paragraph" && containerBlocks(doc, top)[0]?.id !== at.blockId) add({ type: "removeBlock", blockId: at.blockId });
+      if (top && emptyHead && blocks[0]!.kind !== "paragraph" && canGo(here, containerBlocks(doc, top)[0], blocks[0]!.kind)) add({ type: "removeBlock", blockId: at.blockId });
     }
 
     const place = ({ blockId, offset }: DocPosition): DocPosition => {
@@ -211,6 +211,9 @@ function embeddedHere(from: Excerpt, to: Document): Excerpt {
   const isHere = (id: string): boolean => !!to.sdts?.[id]?.object && JSON.stringify(to.sdts[id].object) === JSON.stringify(sdts[id]?.object);
   const named = (run: Run): Run => {
     const { equation, ...style } = run.style;
+    const field = style.fieldId !== undefined ? from.doc.fields?.[style.fieldId] : undefined;
+    // The hidden blank in the place of a field that shows nothing goes with the field.
+    if (field && run.text === " " && style.hidden && !style.sdtPath?.length && !fieldHere(field, to)) return { text: "", style };
     return !equation?.object || isHere(equation.object.objectRef) ? run : { text: mathToPlainText(equation.root), style };
   };
   let { doc, review } = from;
@@ -247,7 +250,7 @@ function objectHere(b: Block): Block {
 }
 
 /** A field as it may come from a clipboard, which any page can write: one of those that the
- *  editor makes itself, one of an add-in, or one that the document has. Null for any other,
+ *  editor makes itself, one of an add-in, an entry for an index or a list, or one that the document has. Null for any other,
  *  which becomes mere text: Word carries out what it says. */
 function fieldHere(def: FieldDef, to: Document): FieldDef | null {
   const { instruction, spec } = def;
@@ -255,7 +258,7 @@ function fieldHere(def: FieldDef, to: Document): FieldDef | null {
   if (known?.instruction === instruction && known.kind === def.kind && !spec && !actsOnOpening(instruction)) return def;
   if (reachesOut(instruction)) return null;
   if (spec) return { ...def, kind: "builtin", instruction: parseFieldSpec(parseFieldInstruction(instruction), DEFAULT_CHAR_STYLE)?.type === spec.type ? instruction : buildInstruction(spec) };
-  return isAddinField(def) ? def : null;
+  return isAddinField(def) || /^\s*(?:XE|TC|TA)\s[^{}]*$/i.test(instruction) ? def : null;
 }
 
 

@@ -37,6 +37,7 @@ import { BEHIND_THIS, withoutPlaces } from "./noteNumber";
 import { HOLDS, indentXml, listPlace, LOOSE, PIECE, PLAIN, xmlOf, LINES_READ } from "../../import/docx/carry";
 import { CITED_ONLY } from "../../import/docx/sources";
 import { round2, twipsToPx } from "../../import/docx/units";
+import { rowPlace, sayRoom, tablePlace } from "../../import/docx/verticalRoom";
 import { children, el as childOf, els, numAttr, parseXml, rootEl, type XmlNode } from "../../import/docx/xml";
 import { pxToEighthPoints, pxToEmu, pxToHalfPoints, pxToTwips } from "../units";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
@@ -158,6 +159,8 @@ export interface PartCtx {
   tableRoom?: ReadonlyMap<string, number>;
   /** By the id of a table, the room that its vertical text has. */
   verticalRoom?: ReadonlyMap<string, VerticalRoom>;
+  /** The part, how many tables are written in it, and what is said of the rows that have such room: see sayRoom. */
+  tables?: { part: string; count: number; rooms: string[] };
 }
 
 /** What Word is told of vertical text on our page. By itself it would give a row the height of one
@@ -298,7 +301,7 @@ function nestRunSdt(runs: Run[], depth: number, ctx: PartCtx): string {
       const id = path[depth]!;
       const seg: Run[] = [];
       while (i < runs.length && runs[i]!.style.sdtPath?.[depth] === id) seg.push(runs[i++]!);
-      const empty = seg.length === 1 && path.length === depth + 1 && holdsEmptySdt(seg[0]!.text, seg[0]!.style);
+      const empty = seg.length === 1 && path.length === depth + 1 && holdsEmptySdt(seg[0]!.text, seg[0]!.style) && !ctx.fields?.[seg[0]!.style.fieldId ?? ""]; // an index entry says nothing here
       const inner = empty ? "" : nestRunSdt(seg, depth + 1, ctx);
       // The number of a note goes behind a control for text, if nothing in it comes after the number.
       const number = inner.includes(BEHIND_THIS);
@@ -307,6 +310,16 @@ function nestRunSdt(runs: Run[], depth: number, ctx: PartCtx): string {
     }
   }
   return out;
+}
+
+/** The instruction of a field as it is written. */
+export function instructionOf({ spec, instruction }: FieldDef): string {
+  // An older version of the editor, asked to update a field, leaves out what it shows.
+  if (spec?.type === "REF" && spec.show && !/\\[nrwp]\b/i.test(instruction)) instruction = buildInstruction(spec);
+  // Updating, Word takes the size and the colour along from the caption or heading, whose
+  // runs have them here. With this switch it goes by the first letter of the instruction.
+  const styled = spec?.type === "REF" || (spec?.type === "STYLEREF" && !spec.number);
+  return styled && !instruction.includes("\\*") ? `${instruction.trimEnd()} \\* CHARFORMAT ` : instruction;
 }
 
 /** Group runs sharing a built-in field's id into a complex field
@@ -336,14 +349,10 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
       const kept = !isToken && !def.spec;
       // All of a field can be in a link. Within the field, Word would write over it.
       const { link } = seg[0]!.style;
-      const linked = kept && !foreign && link !== undefined && seg.every((r) => r.style.link === link) ? link : undefined;
+      const linked = kept && !foreign && link !== undefined && seg.every((r) => EDGES.has(r) || r.style.link === link) ? link : undefined;
       const result = seg.map((r) => (kept ? singleRun(r, ctx, linked !== undefined) : el("w:r", undefined, rPrXml(r.style, ctx) + (isToken ? "" : runContent(r.text))))).join("");
-      // An older version of the editor, asked to update a field, leaves out what it shows.
       const { spec } = def;
-      let instruction = spec?.type === "REF" && spec.show && !/\\[nrwp]\b/i.test(def.instruction) ? buildInstruction(spec) : def.instruction;
-      // Updating, Word takes the size and the colour along from the caption or heading, whose
-      // runs have them here. With this switch it goes by the first letter of the instruction.
-      if ((spec?.type === "REF" || (spec?.type === "STYLEREF" && !spec.number)) && !instruction.includes("\\*")) instruction = `${instruction.trimEnd()} \\* CHARFORMAT `;
+      const instruction = instructionOf(def);
       // What Word itself works out from the instruction has no result in the file.
       const bare = empty || /^\s*MACROBUTTON\b/i.test(instruction);
       const begin = foreign ? beginXml(def) : fldRun("begin") + (!spec ? nestedXml(instruction) : instrXml(instruction)) + (bare ? "" : fldRun("separate"));
@@ -444,7 +453,9 @@ function sdtPrXml(props: SdtProps | undefined, ctx: PartCtx): string {
       : "sdtLocked";
     c.push(el("w:lock", { "w:val": v }));
   }
-  if (props.temporary) c.push(el("w:temporary"));
+  // Version 0.13 didn't know it yet, and stored it with what it carries.
+  const { "w:temporary": stored } = props.carried ?? {};
+  if (props.temporary ?? (typeof stored === "string" && !/w:val="(?:0|false|off)"/.test(stored))) c.push(el("w:temporary"));
   if (props.placeholder) c.push(el("w:showingPlcHdr"));
   c.push(...kept.filter((x) => !x.startsWith("<w:id")));
   if (props.type === "plainText") c.push(el("w:text"));
@@ -647,8 +658,20 @@ export function textControlAt(runs: readonly Run[], offset: number, sdts: Record
   return id && from < offset && offset < at ? { from, to: at } : undefined;
 }
 
+/** The runs with each page number apart from the text around it, in which a bookmark can begin and end. */
+function tokensApart(runs: Run[], ctx: PartCtx): Run[] {
+  if (!ctx.fieldTokens) return runs;
+  return runs.flatMap((run) => {
+    if (EDGES.has(run) || run.style.fieldId || !PAGE_TOKEN_TEST.test(run.text)) return [run];
+    const tokens = [...run.text.matchAll(PAGE_TOKEN_RE)];
+    const cuts = [0, ...tokens.flatMap((m) => [m.index, m.index + m[0].length]), run.text.length];
+    return cuts.slice(1).flatMap((to, i) => (to > cuts[i]! ? [{ ...run, text: run.text.slice(cuts[i], to) }] : []));
+  });
+}
+
 /** The runs with the bookmark markers between them, inside the content controls that go on across them. */
-function withBookmarks(runs: Run[], marks: readonly ExportBookmarkMark[], ctx: PartCtx): Run[] {
+function withBookmarks(whole: Run[], marks: readonly ExportBookmarkMark[], ctx: PartCtx): Run[] {
+  const runs = tokensApart(whole, ctx);
   // At a shared offset what began earlier ends first, and a point bookmark ends last: Word
   // drops one that ends before it starts.
   const rank = (m: ExportBookmarkMark): number => (m.kind === "start" ? 1 : m.point ? 2 : 0);
@@ -678,7 +701,24 @@ function withBookmarks(runs: Run[], marks: readonly ExportBookmarkMark[], ctx: P
     const fid = runs[ri]!.style.fieldId;
     const def = fid ? ctx.fields?.[fid] : undefined;
     if (fid && def && def.kind === "builtin") {
-      while (ri < runs.length && runs[ri]!.style.fieldId === fid) { out.push(runs[ri]!); cum += runs[ri]!.text.length; ri++; }
+      const seg: Run[] = [];
+      while (ri < runs.length && runs[ri]!.style.fieldId === fid) seg.push(runs[ri++]!);
+      const [from, end] = [cum, cum + textOfRuns(seg).length];
+      // But of what a kept field shows, a part can have come or gone.
+      const suggested = def.spec || isForeignField(def) || isAddinField(def) ? undefined : textMarks(ctx);
+      let rest = seg;
+      for (let i = mi; suggested && sorted[i] && sorted[i]!.offset < end;) {
+        const { id, offset } = sorted[i]!;
+        if (offset <= from || !suggested.has(id)) { i++; continue; }
+        const [head, tail] = splitRunsAt(rest, offset - cum);
+        out.push(...head);
+        const edge = edgeRun(bookmarkEl(sorted.splice(i, 1)[0]!), sharedControls(out.at(-1), tail[0]));
+        edge.style.fieldId = fid;
+        out.push(edge);
+        [rest, cum] = [tail, offset];
+      }
+      out.push(...rest);
+      cum = end;
     } else {
       const run = runs[ri]!;
       const end = cum + run.text.length;
@@ -928,6 +968,7 @@ function linesOfStyle(styles: Record<string, TableStyle> | undefined, id: string
 }
 
 function tableXml(source: TableBlock, ctx: PartCtx): string {
+  const place = ctx.tables && tablePlace(ctx.tables.part, ctx.tables.count++);
   const table = withTableLines(source);
   const colCount = gridColumnCount(table);
   const mode = table.widthMode ?? "fixed";
@@ -986,11 +1027,13 @@ function tableXml(source: TableBlock, ctx: PartCtx): string {
     let col = 0;
     const out: string[] = [];
     const gaps = gapsOf(row, pending);
+    const wider = new Map<number, string>();
     for (const given of row.cells) {
       // Continue cells for merges still spanning down from a row above.
       col = emitContinues(col, out);
       const wide = mode === "fixed" || given.preferredWidth ? undefined : room?.widths.get(`${at},${col}`);
       const cell: TableCell = !wide ? given : { ...given, preferredWidth: mode === "autofitWindow" ? { type: "pct", px: wide.share } : { type: "abs", px: wide.px } };
+      if (wide) wider.set(col, mode === "autofitWindow" ? `p${Math.round(wide.share * 5000)}` : `d${pxToTwips(wide.px)}`);
       const span = cell.colSpan ?? 1;
       if (col < gaps.before || col >= colCount - gaps.after) {
         col += span;
@@ -1007,6 +1050,8 @@ function tableXml(source: TableBlock, ctx: PartCtx): string {
     }
     // Trailing columns still under a span.
     col = emitContinues(col, out);
+    const own = row.props?.height;
+    if (room && place && vertical[at] !== undefined) ctx.tables!.rooms.push(sayRoom(rowPlace(place, at, table.rows.length, row.cells), { height: pxToTwips(vertical[at]), own: own && pxToTwips(own.value), widths: wider }));
     rowsXml.push(el("w:tr", undefined, carriedXml(row.props?.carried, "exceptions").join("") + rowPrXml(vertical[at] === undefined ? row.props : { ...row.props, height: { value: vertical[at], rule: "atLeast" } }, gaps) + out.join("")));
   }
 
@@ -1646,11 +1691,13 @@ function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]>
 
 /** The bookmarks around added and deleted text (review/ooxml/exportReview.ts). Only their starts have a name. */
 const OURS = new WeakMap<PartCtx["bookmarksByBlock"], Set<number>>();
-function suggestedAt(p: Paragraph, { bookmarksByBlock: all }: PartCtx): number[] {
+function textMarks({ bookmarksByBlock: all }: PartCtx): Set<number> {
   let ours = OURS.get(all);
   if (!ours) OURS.set(all, (ours = new Set([...all.values()].flat().filter((m) => isTextMark(m.name)).map((m) => m.id))));
-  return (all.get(p.id) ?? []).filter((m) => ours.has(m.id)).map((m) => m.offset);
+  return ours;
 }
+const suggestedAt = (p: Paragraph, ctx: PartCtx): number[] =>
+  (ctx.bookmarksByBlock.get(p.id) ?? []).filter((m) => textMarks(ctx).has(m.id)).map((m) => m.offset);
 
 const FORMS = new WeakMap<SdtProps, { form: Form | undefined }>();
 function formById(id: string, ctx: PartCtx): Form | undefined {

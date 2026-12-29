@@ -1,6 +1,8 @@
 // Headers and footers where a document has none: begun with a double-click in the margin, the
 // ribbon or the menu, with pictures and tables in them, and gone again when nothing was put in.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { strFromU8, unzipSync } from "fflate";
 
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC", "base64");
 
@@ -186,9 +188,10 @@ export async function checkHeaders(page, step) {
     const [above, below] = await colored();
     assert.equal(below, marks, "the marks in the text are gone after a header");
     assert(above > 20, "the suggestion in the header has no mark");
-    // Word's file can't say yet that it is one, so we do.
-    await Promise.all([page.waitForEvent("download"), page.evaluate(() => document.querySelector("#c [title^='Export to .docx']").click())]);
-    await page.getByText("Those in headers, footers, notes or text boxes look accepted there.").first().waitFor();
+    // In Word's file it is one, too.
+    const [download] = await Promise.all([page.waitForEvent("download"), page.evaluate(() => document.querySelector("#c [title^='Export to .docx']").click())]);
+    const headers = Object.entries(unzipSync(readFileSync(await download.path()))).filter(([name]) => /^word\/header\d+\.xml$/.test(name)).map(([, data]) => strFromU8(data));
+    assert(headers.some((xml) => /<w:ins [^>]*>(?:(?!<\/w:ins>).)*Ref/s.test(xml)), `the suggestion in the header isn't one in the Word file: ${headers.join("\n")}`);
     await page.evaluate(() => (h.rejectAllSuggestions(), h.setMode("edit")));
   });
 

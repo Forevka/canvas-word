@@ -136,6 +136,9 @@ class HeadlessEditor implements SyncEditor {
     if (res) this.review = mapReviewAnchors(this.review, res.mapPosition);
     return res?.doc ?? d;
   }
+  getReview(): ReviewLayer {
+    return this.review;
+  }
   seedReview(layer: ReviewLayer): void {
     this.review = layer;
   }

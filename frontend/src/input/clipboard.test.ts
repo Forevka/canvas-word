@@ -213,7 +213,8 @@ describe("what others read", () => {
     const heads = [title("One", 0), refers(title("One one", 1), { footnoteRef: "f" }), item("a", "letters"), para("End")];
     const { html } = copy(docOf(heads, { footnotes: { f: [para("A note")] } }), heads[0]!, heads[3]!);
     const read = readPasted(dom(html), html)!;
-    expect(read.blocks.map((b) => (b.kind === "text" ? b.runs.map((r) => r.text).join("") : b.kind))).toEqual(["One", "One one1", "a", "End", "", "1 A note"]);
+    expect(read.blocks.map((b) => (b.kind === "text" ? b.runs.map((r) => r.text).join("") : b.kind))).toEqual(["One", "One one1", "a", "End"]);
+    expect(Object.values(read.notes!).map((n) => [n.kind, n.blocks.map((b) => b.runs.map((r) => r.text).join(""))])).toEqual([["footnote", ["A note"]]]);
     expect(read.blocks.slice(0, 3).map((b) => b.kind === "text" && (b.named ?? b.list))).toEqual(["heading 1", "heading 2", { list: 0, level: 0 }]);
     expect(read.lists).toEqual([[{ format: "lowerLetter", text: "%1)" }]]);
     expect(read.blocks.flatMap((b) => (b.kind === "text" ? b.runs.flatMap((r) => r.style.link ?? []) : []))).toEqual([]);

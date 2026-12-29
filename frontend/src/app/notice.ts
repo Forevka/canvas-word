@@ -11,6 +11,8 @@ const COLORS: Record<NoticeKind, { bar: string; icon: string }> = {
 };
 
 let host: HTMLDivElement | undefined;
+/** Where the keyboard was before it went to a message. */
+let before: EventTarget | null = null;
 
 /** What closes the messages that no editor in particular has shown. */
 const ofNobody = new Set<() => void>();
@@ -47,6 +49,13 @@ function ensureHost(): HTMLDivElement {
     maxWidth: "min(420px, calc(100vw - 32px))",
     pointerEvents: "none",
   } satisfies Partial<CSSStyleDeclaration>);
+  host.addEventListener("focusin", (e) => {
+    if (e.relatedTarget && !host?.contains(e.relatedTarget as Node)) before = e.relatedTarget;
+  });
+  host.addEventListener("focusout", (e) => {
+    // Another window leaves the focus where it is, and coming back from there doesn't say where it was before.
+    if (document.activeElement !== e.target && !host?.contains(e.relatedTarget as Node | null)) before = null;
+  });
   document.body.appendChild(host);
   return host;
 }
@@ -90,14 +99,29 @@ function show(open: Set<() => void>, message: string, kind: NoticeKind = "warnin
   text.textContent = message;
   text.style.flex = "1 1 auto";
 
+  // A click leaves the keyboard where it is, or the next keys would go nowhere. Only to select the text it takes it.
+  card.addEventListener("mousedown", (e) => {
+    if (!(e.target as HTMLElement).hasAttribute("tabindex")) e.preventDefault();
+  });
   card.append(icon, text);
   ensureHost().appendChild(card);
+
+  // Closing the tab would lose what is only here.
+  const ask = (e: Event): void => e.preventDefault();
+  const isSafe = (): void => window.removeEventListener("beforeunload", ask);
+  if (typeof keep === "string") window.addEventListener("beforeunload", ask);
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   const dismiss = (): void => {
     if (!open.delete(dismiss)) return;
     clearTimeout(timer);
+    isSafe();
+    const back = card.contains(document.activeElement) ? (before as HTMLElement | null) : null;
     card.remove();
+    if (back) {
+      before = null;
+      back.focus({ preventScroll: true });
+    }
     if (host && host.childElementCount === 0) {
       host.remove();
       host = undefined;
@@ -105,7 +129,7 @@ function show(open: Set<() => void>, message: string, kind: NoticeKind = "warnin
   };
   open.add(dismiss);
   if (keep === undefined) card.addEventListener("click", dismiss);
-  else if (typeof keep === "string") text.append(...keptText(keep, () => (onSettled?.(), dismiss()), onSettled));
+  else if (typeof keep === "string") text.append(...keptText(keep, () => (onSettled?.(), dismiss()), () => (onSettled?.(), isSafe())));
   else {
     const row = document.createElement("div");
     row.style.marginTop = "8px";
@@ -128,6 +152,7 @@ const button = (label: string, onClick: () => void): HTMLButtonElement => {
 function keptText(kept: string, close: () => void, onCopied?: () => void): HTMLElement[] {
   const quote = document.createElement("div");
   quote.textContent = kept;
+  quote.setAttribute("tabindex", "-1");
   Object.assign(quote.style, {
     margin: "8px 0",
     padding: "6px 8px",
@@ -136,12 +161,13 @@ function keptText(kept: string, close: () => void, onCopied?: () => void): HTMLE
     whiteSpace: "pre-wrap",
     overflowWrap: "anywhere",
     userSelect: "text",
+    outline: "none",
     background: "rgba(255,255,255,0.08)",
     borderRadius: "4px",
   } satisfies Partial<CSSStyleDeclaration>);
   const copy = button("Copy text", () => {
     // Not every page may use the clipboard; selected, the text is one key away.
-    const select = (): void => getSelection()?.selectAllChildren(quote);
+    const select = (): void => (quote.focus(), getSelection()?.selectAllChildren(quote));
     if (!navigator.clipboard) return select();
     navigator.clipboard.writeText(kept).then(() => {
       copy.textContent = "Copied";

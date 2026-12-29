@@ -69,6 +69,8 @@ export interface SyncEditor {
    *  terms of the current document, for moving carets and anchors along. `typedNow`: where in
    *  `next` ends what was typed and isn't saved yet. */
   applyRemote(next: Document, via: Op[], ownEnd?: DocPosition | null, by?: string, typedNow?: DocPosition | null): void;
+  /** The review overlay as shown. */
+  getReview(): ReviewLayer;
   /** Replace the review overlay with the server's. */
   seedReview(layer: ReviewLayer): void;
   /** Apply a review op (suggestion/comment) from a collaborator. */
@@ -109,6 +111,8 @@ export interface SyncClientOptions {
   user?: UserInfo | undefined;
   /** The credential to present; `renew` asks for a fresh one. */
   getToken?: ((renew: boolean) => Promise<string | undefined>) | undefined;
+  /** How many ms that one still lasts, if it says so itself, and if it was new when it came. */
+  tokenLeft?: (() => number | undefined) | undefined;
   /** Changes with seq >= since, in order. Without it a reconnect cannot catch up. */
   fetchChanges?: ((since: number) => Promise<Change[]>) | undefined;
   /** The review overlay, and the version its anchors refer to. */
@@ -167,6 +171,7 @@ interface ServerMsg {
   history?: boolean;
   comments?: boolean;
   expiresAt?: number;
+  expiresIn?: number;
   head?: number;
   code?: number;
   message?: string;
@@ -183,6 +188,8 @@ interface OutboundReview {
   /** The number of that edit. */
   edit: number;
   sentOn?: WebSocket;
+  /** It resolves a thread again, since the reply that had opened it was undone. */
+  undoesReply?: boolean;
 }
 
 /** Changes kept for moving late review ops past them. */
@@ -210,6 +217,12 @@ const LONG_UNSAVED = 12;
 const OLD_SERVER_TRIES = 90;
 /** Renew a token this long before it expires. */
 const RENEW_MARGIN_MS = 30_000;
+/** Unless the server refused one, a new token isn't asked for sooner after the last if nothing says how long
+ *  they last. */
+const RENEW_PAUSE_MS = 30_000;
+/** Nor sooner than this if something does. Tokens can last as little as 4 seconds, and lose up to one of
+ *  them, as they end at a whole second. */
+const RENEW_FLOOR_MS = 2_000;
 
 /** An HTTP request that failed, as the socket would say it. No answer, a token that has run
  *  out and a limit say nothing about what was sent. */
@@ -253,6 +266,10 @@ export class SyncClient {
   private destroyed = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private renewTimer: ReturnType<typeof setTimeout> | null = null;
+  private renewedAt = -Infinity;
+  private token: string | undefined;
+  /** It isn't the one before, and was asked for because that ran out. */
+  private isNew = false;
   private ackTimer: ReturnType<typeof setTimeout> | null = null;
   private readyTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly listeners = new AbortController();
@@ -275,6 +292,7 @@ export class SyncClient {
    *  to reach the version their anchor was made against. */
   private reviewBuffer: ReviewOpEnvelope[] = [];
   private reviewReady: boolean;
+  private reviewWaits: Array<() => void> = [];
   private loadingReview = false;
   private reviewTimer: ReturnType<typeof setTimeout> | null = null;
   /** How often in a row the overlay couldn't be loaded. */
@@ -311,6 +329,19 @@ export class SyncClient {
     this.connect();
   }
 
+  /** Resolves when the comments are here, when they won't come, or after `limit` ms. */
+  reviewSettled(limit: number): Promise<void> {
+    if (this.reviewReady || this.destroyed || this.state === "failed") return Promise.resolve();
+    return new Promise((resolve) => {
+      this.reviewWaits.push(resolve);
+      setTimeout(resolve, limit);
+    });
+  }
+
+  private endReviewWaits(): void {
+    for (const resolve of this.reviewWaits.splice(0)) resolve();
+  }
+
   status(): ConnectionStatus {
     const tries = this.state === "failed" ? 0 : Math.max(0, ...this.failures.values());
     // Later it may not even let us in, so the tries to connect count as well. They begin anew
@@ -342,7 +373,7 @@ export class SyncClient {
     let token: string | undefined;
     if (this.opts.getToken) {
       try {
-        token = await this.opts.getToken(renewToken);
+        token = await this.askToken(renewToken);
       } catch (e) {
         // The host's own endpoint failed, most likely for the same reason we are offline.
         console.warn("[collab] getAuthToken failed", e);
@@ -401,6 +432,7 @@ export class SyncClient {
   private fail(code: number, reason: string): void {
     this.setState("failed");
     this.opts.onRefused?.(code, reason || "the server refused the connection");
+    this.endReviewWaits();
   }
 
   private scheduleRetry(renewToken: boolean, pause?: number): void {
@@ -422,7 +454,7 @@ export class SyncClient {
         if (this.serverProtocol < 2) this.continueNothing();
         if (msg.maxMessage) this.maxMessage = msg.maxMessage;
         if (msg.role) this.opts.onRole?.(msg.role, rightsIn(msg));
-        this.scheduleRenewal(msg.expiresAt);
+        this.scheduleRenewal(msg);
         this.onAdmitted(msg.head);
         this.onComments(rightsIn(msg).comments);
         break;
@@ -559,16 +591,35 @@ export class SyncClient {
     if (this.failures.delete(id) && this.failures.size === 0) this.attempts = 0;
   }
 
-  private scheduleRenewal(expiresAt: number | undefined): void {
+  private async askToken(renew: boolean): Promise<string | undefined> {
+    if (renew) this.renewedAt = performance.now();
+    const token = await this.opts.getToken!(renew);
+    this.isNew = renew && token !== this.token;
+    return (this.token = token);
+  }
+
+  /** The clock of this computer can be an hour off, or be set meanwhile. So what counts is how long
+   *  the token still lasts, and only where nobody says that, the time at which it ends. An older server
+   *  doesn't say it, and the token only says how long it lasts in all: the host can have kept it for a while,
+   *  which the clock shows. But if a new one seems to be as near its end, it is the clock that is wrong. */
+  private scheduleRenewal({ expiresAt, expiresIn }: ServerMsg): void {
     if (this.renewTimer) clearTimeout(this.renewTimer);
     this.renewTimer = null;
     if (expiresAt === undefined || !this.opts.getToken) return;
-    const left = expiresAt - Date.now();
-    // Short-lived tokens are renewed two thirds through rather than immediately.
-    const wait = Math.max(left - RENEW_MARGIN_MS, (left * 2) / 3);
+    const byClock = expiresAt - Date.now();
+    const inAll = this.opts.tokenLeft?.();
+    const isOff = byClock <= 0 || (this.isNew && (byClock * 2) / 3 < RENEW_PAUSE_MS);
+    const known = expiresIn ?? (inAll === undefined || isOff ? inAll : Math.min(inAll, byClock));
+    const left = known ?? byClock;
+    // Short-lived tokens are renewed two thirds through rather than immediately. The server has just
+    // taken this one, so if it seems to have ended, it is the clock that is wrong.
+    const due = left > 0 ? Math.max(left - RENEW_MARGIN_MS, (left * 2) / 3) : RENEW_PAUSE_MS;
+    // A host can give the same one until shortly before it ends, so it is asked again before that.
+    const pause = known === undefined ? RENEW_PAUSE_MS : RENEW_FLOOR_MS;
+    const wait = Math.max(due, this.renewedAt + pause - performance.now());
     const ws = this.ws;
     this.renewTimer = setTimeout(() => {
-      this.opts.getToken!(true).then(
+      this.askToken(true).then(
         (token) => {
           if (this.ws === ws) this.sendMsg({ type: WS_MSG.Auth, token });
         },
@@ -752,7 +803,7 @@ export class SyncClient {
     this.show(via, change.siteId);
     this.shareConfirmed();
     this.opts.onRemote?.(change);
-    const lost = mine && lostText(saved, mine, undoing(saved, pending), via, applyOps(this.confirmed, this.pendingOps()));
+    const lost = mine && lostText(saved, mine, undoing(saved, pending), via, this.confirmed, applyOps(this.confirmed, this.pendingOps()));
     if (lost) this.opts.onLost!(lost, change, [...this.peers.values()].find((u) => u && u.id === change.userId) ?? this.peers.get(change.siteId));
     this.takeBack(undecided);
   }
@@ -947,9 +998,23 @@ export class SyncClient {
     const id = freshId();
     const env: ReviewOpEnvelope = { id, op, dependsOnSeq: this.version, ...(this.opts.user ? { author: this.opts.user } : {}) };
     const o: OutboundReview = { env, edit: this.lastEdit, after: this.buffer.length > 0 ? "buffer" : this.inflight ? "inflight" : "confirmed" };
+    if (op.type === "setThreadStatus" && op.status === "resolved") {
+      const before = [...this.outboundReview.values()].at(-1)?.env.op;
+      if (before?.type === "removeComment" && before.threadId === op.threadId) o.undoesReply = true;
+    }
     this.outboundReview.set(id, o);
     this.transmitReview(o);
     this.notify();
+  }
+
+  /** Somebody else replied before that was stored. Their reply had opened the thread, and resolved
+   *  again nobody would see it. */
+  private openIfAnswered(threadId: string): void {
+    const last = [...this.storedWhileLoading, ...this.outboundReview.values()].filter(({ env: { op } }) => op.type === "setThreadStatus" && op.threadId === threadId).at(-1);
+    if (!last?.undoesReply) return;
+    const op: ReviewOp = { type: "setThreadStatus", threadId, status: "open" };
+    this.opts.editor.applyRemoteReviewOp(op);
+    this.localReviewOp(op);
   }
 
   private transmitReview(o: OutboundReview): void {
@@ -1023,6 +1088,7 @@ export class SyncClient {
         if (own.type === "addComment") editor.applyRemoteReviewOp({ type: "removeComment", threadId: own.threadId, commentId: own.c.id });
         editor.applyRemoteReviewOp(own);
       }
+      if (op.type === "addComment") this.openIfAnswered(op.threadId);
     }
   }
 
@@ -1051,7 +1117,9 @@ export class SyncClient {
           : after === "inflight" ? mappersOn(applyOps(this.confirmed, opsOf(this.inflight?.edits)), opsOf(this.buffer)).mappers : [];
         layer = applyReviewOp(layer, mapReviewOpAnchors(env.op, ...since)).layer;
       }
+      const known = new Set(this.opts.editor.getReview().threads.flatMap((t) => t.comments.map((c) => c.id)));
       this.opts.editor.seedReview(layer);
+      for (const t of layer.threads) if (t.comments.some((c) => !known.has(c.id))) this.openIfAnswered(t.id);
       loaded = true;
     } catch (e) {
       console.error("[collab] comments could not be loaded", e);
@@ -1072,6 +1140,7 @@ export class SyncClient {
     this.reviewTries = 0;
     this.reviewReady = true;
     this.drainReview();
+    this.endReviewWaits();
   }
 
   // ---- presence ---------------------------------------------------------------
@@ -1108,5 +1177,6 @@ export class SyncClient {
     const ws = this.ws;
     this.ws = null;
     ws?.close();
+    this.endReviewWaits();
   }
 }

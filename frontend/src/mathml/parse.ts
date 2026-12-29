@@ -85,11 +85,13 @@ function nodeFrom(n: TNode): MathNode {
     case "mo": {
       const stretchy = attr(n, "stretchy");
       const form = attr(n, "form");
+      const v = attr(n, "mathvariant");
       return {
         type: "op",
         text: text(n),
         ...(stretchy !== undefined ? { stretchy: stretchy !== "false" } : {}),
         ...(form === "prefix" || form === "infix" || form === "postfix" ? { form } : {}),
+        ...(v === "bold" || v === "bold-italic" ? { variant: v } : {}),
       };
     }
     case "mtext":

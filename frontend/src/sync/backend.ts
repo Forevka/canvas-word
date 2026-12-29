@@ -1,6 +1,6 @@
 // Every request to the collaboration backend goes through here, so the host's
-// credential is attached (and renewed) in one place. The editor never interprets a
-// token: the host's `getAuthToken` supplies it and the server judges it.
+// credential is attached (and renewed) in one place. The host's `getAuthToken` supplies a
+// token and the server judges it. The editor only looks how long one lasts, to renew it in time.
 
 /** What a token is needed for. */
 export interface AuthTokenRequest {
@@ -68,8 +68,18 @@ async function fetchUnlessSilent(url: string, init: RequestInit, ms: number): Pr
   return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
 }
 
+/** How long a JWT lasts from its beginning, if it says both ends. */
+function lifetimeOf(token: string): number | undefined {
+  try {
+    const { iat, exp } = JSON.parse(atob(token.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/"))) as { iat?: unknown; exp?: unknown };
+    return typeof iat === "number" && typeof exp === "number" && exp > iat ? (exp - iat) * 1000 : undefined;
+  } catch {
+    return undefined; // something else, which only the server can read
+  }
+}
+
 export class Backend {
-  private cached: { docId: string; token: Promise<string> } | null = null;
+  private cached: { docId: string; token: Promise<string>; endsAt?: number | undefined } | null = null;
   readonly url: string;
 
   constructor(
@@ -98,14 +108,25 @@ export class Backend {
         const timer = setTimeout(() => reject(new Error("getAuthToken does not answer")), limits.answer);
         Promise.resolve(getAuthToken({ docId, create: opts.create ?? false })).then(resolve, reject).finally(() => clearTimeout(timer));
       });
-      const entry = { docId, token };
+      const entry: NonNullable<typeof this.cached> = { docId, token };
       this.cached = entry;
+      token.then((text) => {
+        const life = lifetimeOf(text);
+        if (life !== undefined) entry.endsAt = performance.now() + life;
+      }, () => {});
       // A failed call must not be remembered.
       token.catch(() => {
         if (this.cached === entry) this.cached = null;
       });
     }
     return this.cached!.token;
+  }
+
+  /** How many ms the token still lasts, going by when it came: the clock of this computer can be
+   *  wrong. Undefined if the token doesn't say. */
+  tokenLeft(docId: string): number | undefined {
+    const endsAt = this.cached?.docId === docId ? this.cached.endsAt : undefined;
+    return endsAt === undefined ? undefined : endsAt - performance.now();
   }
 
   /** Request `path` with the document's token, renewing it once if it was refused.

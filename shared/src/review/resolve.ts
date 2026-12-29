@@ -10,6 +10,7 @@
 // stay valid as later ranges collapse — one Transaction, one undo step.
 
 import { applyOp, applyStylePatchToRuns, containerOf, neighbours, tableById, type Op } from "../model/ops";
+import { isFileAuthor } from "../change";
 import { completeOp, wireOps } from "../shareOps";
 import type { Block, Document, Paragraph, TableBlock, TableRow } from "../model/document";
 import { renumberedNotes } from "../model/notes";
@@ -223,7 +224,7 @@ function isRemoval({ structural }: Suggestion): boolean {
 
 /** The step that a suggestion was made in. Those of one step used to have only the time in common,
  *  which says nothing for what comes from Word: there it is the same for a whole minute. */
-const stepOf = (s: Suggestion): string => s.groupId ?? (s.author.id.startsWith("word:") ? s.id : `${s.author.id} ${s.createdAt}`);
+const stepOf = (s: Suggestion): string => s.groupId ?? (isFileAuthor(s.author) ? s.id : `${s.author.id} ${s.createdAt}`);
 
 /** What is accepted or rejected together has the same name. A change of sections or page setup, or
  *  a move, is only whole with everything that was done to the structure in the same step, and a
