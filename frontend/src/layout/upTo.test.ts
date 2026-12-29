@@ -4,9 +4,9 @@
 import "./test-canvas-setup";
 
 import { describe, expect, it } from "vitest";
-import { makeDefaultStylesheet, type Block, type CharStyle, type Document, type FieldDef, type Paragraph, type ParaStyle, type SectionProps, type TableBlock } from "@cw/shared";
+import { makeDefaultStylesheet, type Block, type CharStyle, type Document, type FieldDef, type Paragraph, type ParaStyle, type SectionProps, type ShapeBlock, type TableBlock } from "@cw/shared";
 import { createLayoutEngine } from "./engine";
-import type { Page, PlacedBlock } from "./layoutTree";
+import type { Page, PlacedBlock, PlacedShape } from "./layoutTree";
 import { make, type Kinds } from "./test-random-documents";
 
 const CHAR: CharStyle = { fontFamily: "Georgia, serif", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000000" };
@@ -116,6 +116,30 @@ describe("the first pages only", () => {
     expect(upTo(cross, 1).partial).toBeUndefined();
   });
 
+  it("lays out all for a reference to a page wherever it stands", () => {
+    const def = { id: "pr", kind: "builtin", spec: { type: "PAGEREF", bookmark: "b" } } as FieldDef;
+    const more = { fields: { pr: def }, bookmarks: { b: { start: { blockId: "p1500", offset: 0 } } } as unknown as NonNullable<Document["bookmarks"]> };
+    const reference = para("r", "stored", {}, { fieldId: "pr" });
+    const shape = (id: string, inside: Partial<ShapeBlock>): ShapeBlock => ({ kind: "shape", id, revision: 0, geometry: { preset: "rect" }, widthPx: 200, heightPx: 60, align: "left", ...inside });
+    const box = shape("box", { text: { blocks: [reference] } });
+    const group = (id: string, member: ShapeBlock): ShapeBlock => shape(id, { group: { childOffsetXPx: 0, childOffsetYPx: 0, childExtentXPx: 200, childExtentYPx: 60, children: [{ xPx: 0, yPx: 0, shape: member }] } });
+    const inCell = (...blocks: Block[]): TableBlock => ({ ...table("t", 1), rows: [{ cells: [{ id: "c1", blocks }, { id: "c2", blocks: [para("c2p", "x")] }] }] });
+    const note = para("a", "see");
+    note.runs.push({ text: "1", style: { ...CHAR, footnoteRef: "n" } });
+    const allText = (blocks: readonly PlacedBlock[]): string[] => blocks.flatMap((b) => [textOf([b]), ...(b.table?.rows.flatMap((row) => row.cells.flatMap((c) => allText(c.blocks))) ?? []), ...(b.shape ? shapeText(b.shape) : [])]);
+    const shapeText = (s: PlacedShape): string[] => [...allText(s.text?.blocks ?? []), ...(s.children?.flatMap((c) => shapeText(c.shape)) ?? [])];
+    const places: Record<string, Document> = {
+      "a text box": doc([box]), "a cell": doc([inCell(reference)]), "a text box in a cell": doc([inCell(box)]),
+      "a group": doc([group("g", box)]), "a group in a group": doc([group("g", group("h", box))]), "a group in a cell": doc([inCell(group("g", box))]),
+      "a footnote": doc([note], { footnotes: { n: [reference] } }),
+    };
+    const shown = Object.entries(places).map(([place, d]) => {
+      const tree = upTo({ ...d, ...more, blocks: [...d.blocks, ...lines(2000)] }, 1);
+      return [place, tree.partial, allText(tree.pages[0]!.blocks).filter((text) => /^(stored|\d+)$/.test(text))];
+    });
+    expect(shown).toEqual(Object.keys(places).map((place) => [place, undefined, [expect.stringMatching(/^3\d$/)]]));
+  });
+
   it("has the lines that the numbers of a table of contents take, on that page and on those after it", () => {
     // Only where the text leaves no room for the number does that take a line.
     const contents = (width: number): Document => doc([
@@ -198,6 +222,7 @@ describe("the first pages of documents at random", () => {
   it.each<[string, Kinds]>([
     ["text", { long: true, keep: true }], ["everything", all],
     ["headers that show chapters", { ...all, names: true }], ["contents and page numbers", { ...all, numbers: true }],
+    ["text boxes", { ...all, boxes: true }],
   ])("%s", async (_, kinds) => {
     const found: string[] = [];
     let partial = 0;
@@ -213,6 +238,6 @@ describe("the first pages of documents at random", () => {
       }
     }
     expect(found).toEqual([]);
-    if (!kinds.names && !kinds.numbers) expect(partial).toBeGreaterThan(SEEDS * 2);
+    if (!kinds.names && !kinds.numbers) expect(partial).toBeGreaterThan(kinds.boxes ? SEEDS / 2 : SEEDS * 2);
   }, 5000 * SEEDS);
 });

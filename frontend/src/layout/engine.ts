@@ -13,7 +13,7 @@ import {
 } from "@chenglou/pretext/rich-inline";
 import type { Block, CellBorder, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, ObjectSpacing, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop, Token } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
-import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, paragraphsOf, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, isPageStart, resolveSections, sameSheet, sliceRuns, turnedBox } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, isPageStart, resolveSections, sameSheet, sliceRuns, turnedBox } from "@cw/shared";
 import { displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type DisplayDocument, type References, type ShownRange, type StruckText, noteFromFile, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, resolveStyle, textOfRuns, makesRoom, verticalRowHeights, withTableLines, numberedParagraph, TOKEN } from "@cw/shared";
 import { pagedBands, type PagedBands } from "./pageReferences";
 import { placeLists } from "./derivedText";
@@ -297,11 +297,12 @@ function beginningOf(doc: Document, count: number): Document {
 
 /** Is there something on these pages that says which page something else is on? */
 function namesPages(doc: Document, pages: readonly Page[]): boolean {
-  const naming = new Set(paragraphsOf(doc).filter((p) => p.style.tocEntry || p.runs.some((r) => r.style.fieldId && doc.fields?.[r.style.fieldId]?.spec?.type === "PAGEREF")).map((p) => p.id));
+  const entries = new Set(doc.blocks.filter((b) => b.kind === "paragraph" && b.style.tocEntry).map((b) => b.id));
+  const isReference = ({ style }: InlineFragment): boolean => style.fieldId !== undefined && doc.fields?.[style.fieldId]?.spec?.type === "PAGEREF";
   const inBlocks = (blocks: readonly PlacedBlock[]): boolean =>
-    blocks.some((b) => naming.has(b.blockId) || b.table?.rows.some((r) => r.cells.some((c) => inBlocks(c.blocks))) || (b.shape && inShape(b.shape)));
+    blocks.some((b) => entries.has(b.blockId) || b.lines.some((l) => l.fragments.some(isReference)) || b.table?.rows.some((r) => r.cells.some((c) => inBlocks(c.blocks))) || (b.shape && inShape(b.shape)));
   const inShape = (s: PlacedShape): boolean => inBlocks(s.text?.blocks ?? []) || !!s.children?.some((c) => inShape(c.shape));
-  return naming.size > 0 && pages.some((page) => inBlocks(page.blocks));
+  return pages.some((page) => inBlocks(page.blocks));
 }
 
 /** Gives a document to lay out for the one that is shown. */

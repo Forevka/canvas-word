@@ -1,13 +1,14 @@
 // Documents at random, with whatever makes laying out pages hard. The same seed gives the same one.
-import type { Block, CharStyle, Document, FieldDef, FieldSpec, ImageBlock, Paragraph, ParaStyle, SectionBreakType, SectionPatch, TableBlock, TableRow } from "@cw/shared";
+import type { Block, CharStyle, Document, FieldDef, FieldSpec, ImageBlock, Paragraph, ParaStyle, SectionBreakType, SectionPatch, ShapeBlock, TableBlock, TableRow } from "@cw/shared";
 import { makeDefaultStylesheet } from "@cw/shared";
 
 export const CHAR: CharStyle = { fontFamily: "Georgia, serif", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000000" };
 export const PARA: ParaStyle = { align: "left", lineHeight: 1, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 };
 
 /** `long` is a document of many pages. `names` has headings and headers that show them; `numbers` contents
- *  and references that say which page something is on. */
-export interface Kinds { notes?: boolean; floats?: boolean; tables?: boolean; tall?: boolean; unequal?: boolean; keep?: boolean; tabs?: boolean; long?: boolean; names?: boolean; numbers?: boolean }
+ *  and references that say which page something is on. `boxes` has text boxes, alone, in groups
+ *  and in cells, with headings and such references in them. */
+export interface Kinds { notes?: boolean; floats?: boolean; tables?: boolean; tall?: boolean; unequal?: boolean; keep?: boolean; tabs?: boolean; long?: boolean; names?: boolean; numbers?: boolean; boxes?: boolean }
 
 function random(seed: number) {
   let s = (seed * 2654435761) >>> 0;
@@ -44,8 +45,19 @@ export function make(seed: number, kinds: Kinds): Document {
   const heading = (): Paragraph => ({ ...plain(words(1 + r.int(r.chance(0.3) ? 120 : 6))), style: { ...PARA, namedStyle: "Heading1", ...(r.chance(0.5) ? { keepWithNext: true } : {}) } });
   const header = (): Paragraph => {
     const p = plain("H {page} ");
-    if (kinds.names && r.chance(0.8)) p.runs.push({ text: "stored", style: field({ type: "STYLEREF", level: 1 }) });
+    if ((kinds.names && r.chance(0.8)) || (kinds.boxes && r.chance(0.2))) p.runs.push({ text: "stored", style: field({ type: "STYLEREF", level: 1 }) });
     if (kinds.numbers && r.chance(0.1)) p.runs.push(numberRun());
+    return p;
+  };
+  const boxed = (inside: () => Paragraph, depth = 0): ShapeBlock => {
+    const shape: ShapeBlock = { kind: "shape", id: id(), revision: 0, geometry: { preset: "rect" }, widthPx: 200, heightPx: 60, align: "left" };
+    if (depth === 2 || r.chance(0.5)) return { ...shape, text: { blocks: [inside()] } };
+    return { ...shape, group: { childOffsetXPx: 0, childOffsetYPx: 0, childExtentXPx: 200, childExtentYPx: 60, children: [0, 30].map((yPx) => ({ xPx: 0, yPx, shape: boxed(inside, depth + 1) })) } };
+  };
+  const inBox = (): Paragraph => {
+    if (r.chance(0.2)) return heading();
+    const p = plain(words(1 + r.int(4)));
+    if (r.chance(0.3)) p.runs.push(numberRun());
     return p;
   };
   /** How many of the next paragraphs stay with the one after them. */
@@ -85,7 +97,7 @@ export function make(seed: number, kinds: Kinds): Document {
     const rows: TableRow[] = Array.from({ length: 1 + r.int(r.chance(0.2) && depth === 0 ? 60 : 8) }, (_, i) => ({
       cells: Array.from({ length: cols }, () => ({
         id: id(),
-        blocks: Array.from({ length: 1 + r.int(kinds.tall && r.chance(0.04) ? 60 : 2) }, () => (kinds.tall && depth === 0 && r.chance(0.03) ? table(1) : kinds.tall && r.chance(0.04) ? image(100, 300) : para(true))),
+        blocks: Array.from({ length: 1 + r.int(kinds.tall && r.chance(0.04) ? 60 : 2) }, () => (kinds.boxes && r.chance(0.1) ? boxed(inBox) : kinds.tall && depth === 0 && r.chance(0.03) ? table(1) : kinds.tall && r.chance(0.04) ? image(100, 300) : para(true))),
         ...(kinds.tall && r.chance(0.2) ? { vAlign: r.pick(["center", "bottom"] as const) } : {}),
       })),
       ...(head && i === 0 ? { props: { repeatHeader: true } } : kinds.tall && r.chance(0.05) ? { props: r.chance(0.5) ? { cantSplit: true } : { height: { value: r.int(1500), rule: "atLeast" as const } } } : {}),
@@ -104,6 +116,7 @@ export function make(seed: number, kinds: Kinds): Document {
     if (kinds.long && kinds.keep && chain === 0 && r.chance(0.02)) chain = r.int(80);
     if (chain > 0) return chain--, para(false, { keepWithNext: true });
     if (kinds.tables && r.chance(kinds.long ? 0.04 * rare : 0.12)) return table();
+    if (kinds.boxes && r.chance(0.05)) return boxed(inBox);
     if (kinds.floats && r.chance(0.1 * rare)) return { ...image(200, 400), ...(r.chance(0.6) ? { wrap: "square" as const } : {}) };
     return para();
   };
@@ -118,7 +131,7 @@ export function make(seed: number, kinds: Kinds): Document {
       columns: r.chance(0.5) ? columns : null,
       ...(r.chance(0.1) ? { pageWidthPx: 1056, pageHeightPx: 816 } : {}),
       ...(r.chance(0.15) ? { marginPx: { top: 50 + r.int(100), right: 96, bottom: 50 + r.int(100), left: 96 } } : {}),
-      ...(r.chance(kinds.names ? 0.5 : 0.2) ? { header: [kinds.long ? header() : plain("H {page}")] } : {}),
+      ...(r.chance(kinds.names ? 0.5 : 0.2) ? { header: [kinds.boxes ? boxed(header) : kinds.long ? header() : plain("H {page}")] } : {}),
     };
   };
   const type = (): SectionBreakType => r.pick(["continuous", "continuous", "continuous", "nextPage", "oddPage"]);
@@ -138,7 +151,7 @@ export function make(seed: number, kinds: Kinds): Document {
   if (kinds.long) for (let i = 90 + r.int(200); i > 0; i--) blocks.push(block());
   const targets = blocks.filter((b): b is Paragraph => b.kind === "paragraph");
   for (const e of entries) e.style = { ...PARA, tocEntry: { targetId: r.pick(r.chance(0.5) ? targets : targets.slice(-90)).id, level: 1 } };
-  const bookmarks = Object.fromEntries([0, 1, 2, 3, 4].map((i) => [`to${i}`, { start: { blockId: (kinds.numbers ? r.pick(targets) : targets[0])?.id ?? "", offset: 0 } }])) as unknown as NonNullable<Document["bookmarks"]>;
+  const bookmarks = Object.fromEntries([0, 1, 2, 3, 4].map((i) => [`to${i}`, { start: { blockId: (kinds.numbers || kinds.boxes ? r.pick(targets) : targets[0])?.id ?? "", offset: 0 } }])) as unknown as NonNullable<Document["bookmarks"]>;
   const { columns, pageWidthPx: _w, pageHeightPx: _h, ...last } = section();
   return { section: { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 }, ...(last as object), ...(columns ? { columns } : {}), breakType: type() }, blocks, footnotes, ...(kinds.long ? { endnotes, fields, bookmarks, stylesheet: makeDefaultStylesheet() } : {}) };
 }
