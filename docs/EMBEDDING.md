@@ -80,7 +80,8 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
 - **A link to a comment**, for example in a notification: `showComment(threadId)` waits for the
   document and its comments, opens the review pane at that thread and scrolls to its text. It finds
   resolved threads too, and those whose text is gone. The caret and the keyboard stay where they
-  are. It answers `false` if there is no such thread, if the user may not see comments, or if the
+  are. If you want people to type there next, call `showComment(threadId, { caret: true })` and then
+  `focus()`. It answers `false` if there is no such thread, if the user may not see comments, or if the
   document or its comments can't be loaded. You get the ids from `commentAdded` and `getReview()`.
 
   ```js

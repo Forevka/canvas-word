@@ -597,9 +597,9 @@ export interface Editor {
   seedReview(layer: ReviewLayer): void;
   /** Scroll to and select a suggestion or comment thread by id (panel "go to"). */
   revealReview(id: string): void;
-  /** Scroll to the text a comment is about, if it is still there. Neither the caret nor the
-   *  keyboard goes along. */
-  scrollToComment(threadId: string): void;
+  /** Scroll to the text a comment is about, if it is still there. The keyboard doesn't go along,
+   *  and the caret only with `caret`. */
+  scrollToComment(threadId: string, caret?: boolean): void;
   /** Go to the next or previous open comment or suggestion, round the document. */
   goToReview(kind: ReviewKind, direction: 1 | -1): void;
   /** Accept or reject the suggestion at the caret, and go to the next one. With none at the
@@ -5620,8 +5620,9 @@ export function createEditor(
         if (b.struck!.id === id) return paint.ensureVisible({ pageIndex: page.index, x: b.x, y: b.y, height: placedHeight(b) }, "center");
       }
     },
-    scrollToComment: (threadId: string): void => {
+    scrollToComment: (threadId: string, caret = false): void => {
       const at = review.threads.find((t) => t.id === threadId)?.anchor.start;
+      if (caret && at && blockById(doc, at.blockId) && goTo(at, at, "center")) return;
       const rect = at && caretRect(tree, at, scopeAt(at.blockId));
       if (rect) paint.ensureVisible(rect, "center");
     },

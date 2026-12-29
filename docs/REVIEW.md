@@ -617,7 +617,7 @@ ed.acceptAllSuggestions() / rejectAllSuggestions(): void;
 ed.addComment(body: string): string;               // anchors to current selection; returns threadId
 ed.replyToComment(threadId, body): void;
 ed.resolveThread(threadId, resolved = true): void;
-ed.showComment(threadId): Promise<boolean>;        // opens the pane at it and scrolls there; false if it isn't there
+ed.showComment(threadId, { caret? }): Promise<boolean>;        // opens the pane at it and scrolls there; false if it isn't there
 ed.exportDocx({ tracked?: "reject" | "accept" | "keep" }): Promise<Blob>; // §7; default "reject"
 ed.compareWith(other: Document | ArrayBuffer | File): Promise<CompareResult>; // §10
 //   → { changes: CompareChange[], exportDocx(): Promise<Blob>, close(): void }

@@ -1848,6 +1848,24 @@ try {
     assert.equal(await online.evaluate(() => document.activeElement.value), "Mine", "the reply lost the keyboard");
     assert.equal(await show("nobody's"), false);
 
+    // With the caret, for a host that has people go on typing there.
+    const showWithCaret = (id) => online.evaluate(async (t) => {
+      const shown = await v.showComment(t, { caret: true });
+      await v.focus();
+      return shown;
+    }, id);
+    for (const { id, anchor } of threads.slice(1, -1)) {
+      assert.equal(await showWithCaret(id), true, id);
+      assert.deepEqual((await caret())[0], { anchor: anchor.start, focus: anchor.start }, `the caret isn't at ${id}`);
+      assert(Math.abs((await place()) - seen[id]) < 0.02, `${id}: scrolled to ${await place()} and not to ${seen[id]}`);
+    }
+    await showWithCaret("far");
+    await online.keyboard.type("Z");
+    assert.match(await online.evaluate(async () => (await v.whenReady()).getDocument().blocks.find((b) => b.id === "p190").runs[0].text), /^ZText/, "typing didn't go to the comment");
+    const [there] = await caret();
+    assert.equal(await showWithCaret("gone"), true);
+    assert.deepEqual((await caret())[0], there, "the caret went away for a comment without a text");
+
     comments = false;
     await mount();
     assert.equal(await show("far"), false, "it shows a comment that isn't for this user");

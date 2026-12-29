@@ -7225,12 +7225,12 @@ const handle: EditorHandle = {
   addComment: (body, mentions) => editor.addComment(body, mentions),
   replyToComment: (threadId, body, mentions) => editor.replyToComment(threadId, body, mentions),
   resolveThread: (threadId, resolved) => editor.resolveThread(threadId, resolved),
-  showComment: async (threadId) => {
+  showComment: async (threadId, options) => {
     const isThere = (): boolean => !teardown.signal.aborted && access !== "none" && rights.comments && editor.getReview().threads.some((t) => t.id === threadId);
     if (!isThere() && rights.comments) await sync?.reviewSettled(60_000);
     if (!isThere()) return false;
     showThread(threadId); // first, as it takes room from the pages
-    editor.scrollToComment(threadId);
+    editor.scrollToComment(threadId, options?.caret);
     return true;
   },
   runCommand: (id) => runRegisteredCommand(id),
