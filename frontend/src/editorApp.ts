@@ -1054,11 +1054,12 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
 
 if (collabId !== null && backend) sync = connectSync(collabId, collabVersion, collabCursor);
 
-// Closing the tab with edits the server doesn't have would lose them.
+// Closing the tab with edits the server doesn't have would lose them. So would what was typed where
+// there is no place for it any more; as soon as a message says so, that asks (app/notice.ts).
 window.addEventListener(
   "beforeunload",
   (e) => {
-    if ((sync?.status().pending ?? 0) > 0) e.preventDefault();
+    if ((sync?.status().pending ?? 0) > 0 || editor.holdsText()) e.preventDefault();
   },
   { signal: teardown.signal },
 );

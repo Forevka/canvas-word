@@ -1277,6 +1277,8 @@ try {
       }),
       /** What the notices give Cy back. */
       offered: (): Promise<string> => c.evaluate(() => [...document.querySelectorAll("[role=status]")].filter((x) => /where you were typing/.test(x.textContent!)).map((x) => /:([^:]+?)Copy text/.exec(x.textContent!)?.[1] ?? x.textContent).join(" + ")),
+      /** Whether Cy is asked before the tab closes. */
+      asked: (): Promise<boolean> => c.evaluate(() => !dispatchEvent(new Event("beforeunload", { cancelable: true }))),
     };
   };
   const TYPED = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
@@ -1288,7 +1290,7 @@ try {
   };
 
   await step("what is typed in a table row that somebody deletes stays out of the next one, and none of it is lost", async () => {
-    const { a, c, id, cells, button, both, offered } = await inRows();
+    const { a, c, id, cells, button, both, offered, asked } = await inRows();
     slowness = 250; // so that some of it isn't saved yet
     const typing = c.keyboard.type(TYPED, { delay: 60 });
     await until("the first letters at the other end", async () => (await cells(a)).includes("Cell 11abc"));
@@ -1302,12 +1304,16 @@ try {
     assert(saved.length > 2 && saved.length < TYPED.length - 10, saved);
     await c.keyboard.type("Q");
     await until("typing to go on in the text", async () => (await cells(a)).includes("Q") && (await cells(a)) === (await cells(c)));
+    await until("Saved", async () => (await badge(c)) === "Saved");
+    assert(await asked(), "the tab closes, though the text is only in the notices");
+    for (const close of await c.locator("[role=status]").getByRole("button", { name: "Close" }).all().then((all) => all.reverse())) await close.click();
+    assert(!(await asked()), "it asks though there is nothing to lose");
     slowness = 0;
     for (const p of [a, c]) await p.context().close();
   });
 
   await step("a word that is composed in a table row as somebody deletes it isn't lost either, and not in the next one", async () => {
-    const { a, c, cells, button, both, offered } = await inRows();
+    const { a, c, cells, button, both, offered, asked } = await inRows();
     const ime = await c.context().newCDPSession(c);
     const compose = (text: string): Promise<unknown> => ime.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
     // Begun when the row is gone, and it takes longer than a pause does.
@@ -1318,6 +1324,7 @@ try {
     await until("the row gone", async () => !(await cells(c)).includes("Cell 11"));
     await compose("か");
     await c.waitForTimeout(2_000);
+    assert(await asked(), "the tab closes, though letters are held back");
     await compose("かんじ");
     await ime.send("Input.insertText", { text: "漢字" });
     await both("Above.\nCell 21,Cell 22|Cell 31,Cell 32\nBelow.");

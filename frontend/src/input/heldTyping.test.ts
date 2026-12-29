@@ -61,11 +61,11 @@ it("a word that is composed can take as long as it does", () => {
   expect(typing.takes("")).toBe(true);
   typing.composing(true);
   vi.advanceTimersByTime(10 * PAUSE);
-  expect(told).toEqual([]);
+  expect([told, typing.holds()]).toEqual([[], true]);
   typing.composing(false);
   expect(typing.takes("word")).toBe(true);
   vi.advanceTimersByTime(PAUSE);
-  expect(told).toEqual(["word"]);
+  expect([told, typing.holds()]).toEqual([["word"], false]);
 
   typing.takes("");
   typing.composing(true);

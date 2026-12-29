@@ -30,10 +30,15 @@ class El {
 const all = (el: El): El[] => [el, ...el.children.flatMap(all)];
 
 let body: El;
+let page: EventTarget;
+/** Whether the browser asks before it closes the tab. */
+const asks = (): boolean => !page.dispatchEvent(new Event("beforeunload", { cancelable: true }));
 const texts = (): string[] => all(body).map((el) => el.textContent);
 
 beforeEach(() => {
   body = new El();
+  page = new EventTarget();
+  vi.stubGlobal("window", page);
   vi.stubGlobal("document", { body, createElement: () => new El() });
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -56,4 +61,25 @@ it("takes an editor's messages away with it, but not a comment that couldn't be 
   all(body).find((el) => el.textContent === "Close")!.onClick!();
   expect(settled).toHaveBeenCalledOnce();
   expect(texts()).not.toContain("What I wrote");
+});
+
+it("asks before the tab closes, until what was written is copied or closed", async () => {
+  vi.stubGlobal("navigator", { clipboard: { writeText: async () => {} } });
+  vi.resetModules(); // a message of the last test is still open
+  const { noticesOf } = await import("./notice");
+  const editor = new AbortController();
+  const notice = noticesOf(editor.signal);
+  notice("Exported", "info", 0);
+  notice("Not saved", "warning", 0, { "Download a copy": () => {} });
+  expect(asks()).toBe(false);
+  notice("Gone", "warning", 0, "one");
+  notice("Gone", "warning", 0, "two");
+  const press = (label: string): void => all(body).find((el) => el.textContent === label)!.onClick!();
+  press("Close");
+  expect(asks()).toBe(true);
+  editor.abort(); // the text is still there
+  expect(asks()).toBe(true);
+  press("Copy text");
+  await Promise.resolve();
+  expect(asks()).toBe(false);
 });

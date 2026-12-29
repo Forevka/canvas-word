@@ -640,6 +640,8 @@ export interface Editor {
   openCommentDraft(draft: CommentDraft): boolean;
   /** Close the comment composer, and get what was written in it. */
   takeCommentDraft(): CommentDraft | null;
+  /** Whether something that was typed is neither in the document nor in a message yet. */
+  holdsText(): boolean;
   destroy(): void;
 }
 
@@ -5779,6 +5781,7 @@ export function createEditor(
     redo,
     canUndo: (): boolean => mayReplay(undoMgr.nextUndo) && undoMgr.canUndo,
     canRedo: (): boolean => mayReplay(undoMgr.nextRedo) && undoMgr.canRedo,
+    holdsText: () => heldTyping?.holds() ?? false,
     destroy(): void {
       destroyed = true;
       keepUnplaced(composed);

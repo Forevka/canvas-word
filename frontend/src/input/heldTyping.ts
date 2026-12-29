@@ -11,6 +11,8 @@ export interface HeldTyping {
   takesBack(): boolean;
   /** A word is being composed, which can take longer than a pause does, or that is over. */
   composing(now: boolean): void;
+  /** Whether there is text that nobody was told of yet. */
+  holds(): boolean;
   /** The place of the caret is gone. */
   placeGone(): void;
   /** The user has chosen another place. */
@@ -47,6 +49,7 @@ export function createHeldTyping(told: (text: string) => void): HeldTyping {
       composing = now;
       if (held !== null) wait();
     },
+    holds: () => composing || !!held?.trim(),
     placeGone: () => {
       if (!composing && Date.now() - typedAt >= PAUSE) return;
       held ??= "";

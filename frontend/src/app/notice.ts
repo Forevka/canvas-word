@@ -93,10 +93,16 @@ function show(open: Set<() => void>, message: string, kind: NoticeKind = "warnin
   card.append(icon, text);
   ensureHost().appendChild(card);
 
+  // Closing the tab would lose what is only here.
+  const ask = (e: Event): void => e.preventDefault();
+  const isSafe = (): void => window.removeEventListener("beforeunload", ask);
+  if (typeof keep === "string") window.addEventListener("beforeunload", ask);
+
   let timer: ReturnType<typeof setTimeout> | undefined;
   const dismiss = (): void => {
     if (!open.delete(dismiss)) return;
     clearTimeout(timer);
+    isSafe();
     card.remove();
     if (host && host.childElementCount === 0) {
       host.remove();
@@ -105,7 +111,7 @@ function show(open: Set<() => void>, message: string, kind: NoticeKind = "warnin
   };
   open.add(dismiss);
   if (keep === undefined) card.addEventListener("click", dismiss);
-  else if (typeof keep === "string") text.append(...keptText(keep, () => (onSettled?.(), dismiss()), onSettled));
+  else if (typeof keep === "string") text.append(...keptText(keep, () => (onSettled?.(), dismiss()), () => (onSettled?.(), isSafe())));
   else {
     const row = document.createElement("div");
     row.style.marginTop = "8px";
