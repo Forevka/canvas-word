@@ -58,6 +58,7 @@ export function suggestionEvents(first: ReviewLayer | undefined, log: readonly S
     if (env.serial > batch.upTo) break;
     const by = actorOf(env)?.id ?? "";
     if (env.op.type === "addSuggestion") {
+      if (env.op.moved) continue; // it says where one is, not that there is one
       const { s } = env.op;
       if (!made.has(s.id)) made.set(s.id, { s, serial: env.serial, by });
       present.add(s.id);

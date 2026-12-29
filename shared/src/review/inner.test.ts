@@ -127,6 +127,19 @@ describe("what two people decide in the same table within a table", () => {
     expect(now.suggestions.map((s) => s.id)).toEqual(["gone"]);
   });
 
+  it("one that was decided and taken back meanwhile stays open where its text is", () => {
+    const rejected = step(body(), review(), rejectSuggestion(body(), review(), "ins")!);
+    const back = step(rejected.doc, rejected.now, rejected.back);
+    const theirs = past(acceptSuggestion(body(), review(), "del")!, [...rejectSuggestion(body(), review(), "ins")!.ops, ...rejected.back.ops], "right");
+    const moved = theirs.reviewOps.filter((op) => op.type === "addSuggestion");
+    expect(moved.map((op) => op.s.id)).toEqual(["ins"]);
+    const after = step(back.doc, back.now, theirs);
+    expect(inner(after.doc)).toEqual(["The new text", "deep gone"]);
+    const open = ["ins", [{ start: { blockId: "x", offset: 4 }, end: { blockId: "x", offset: 8 } }]];
+    expect(placed(after.now)).toContainEqual(open);
+    expect(placed(applyReviewOps(after.now, moved))).toContainEqual(open);
+  });
+
   it("the server takes nothing that says what it can't carry out", () => {
     const [row] = acceptSuggestion(body(), review(), "del")!.ops as [Extract<Op, { type: "setTableRow" }>];
     expect(isPossibleOp(row)).toBe(true);
