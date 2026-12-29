@@ -9,7 +9,7 @@ import { intercept } from "../review/intercept";
 import { computePageGroups } from "../layout/pageGroups";
 import {
   deleteBackward, deleteTableColumnCmd, deleteTableRowCmd, insertImageInCell, insertTableColumnCmd, insertTableRowCmd, insertText, mergeCellsCmd, setCellsBordersCmd, setCellsShadingCmd, setCellVAlignCmd,
-  reorderPageGroupCmd, setRowPropsCmd, splitParagraph, unmergeCellCmd,
+  reorderPageGroupCmd, setRowPropsCmd, splitParagraph, toggleCharStyle, unmergeCellCmd,
 } from "./commands";
 import { insertPasted } from "./paste";
 import type { Command, EditorState } from "./state";
@@ -480,4 +480,27 @@ describe("three people who move pages", () => {
 
   it("have every word once, whoever moves the page that it is typed on", () => expect(seeds.flatMap((s) => movingSession(s, false))).toEqual([]), 60_000);
   it("have every word when the moves were suggested and are rejected", () => expect(seeds.flatMap((s) => movingSession(s, true))).toEqual([]), 60_000);
+});
+
+describe("two people who format words of one paragraph at the same moment", () => {
+  const on = (from: number, to: number, cmd: Command): Command => (state) => cmd({ ...state, selection: { anchor: { blockId: "a", offset: from }, focus: { blockId: "a", offset: to } } });
+  const doc = (): Document => ({ ...start(), blocks: [para("a", "one two three"), para("z", "After.")] });
+  const looks = (d: Document): string => (d.blocks[0] as Paragraph).runs.map((r) => `${r.style.bold ? "b" : ""}${r.style.italic ? "i" : ""}[${r.text}]`).join("");
+
+  it("both keep what they did, and undo takes back only one's own", () => {
+    for (const names of [["x", "y"], ["y", "x"]]) for (const [from, to, both, left] of [[8, 13, "b[one][ two ]i[three]", "[one two ]i[three]"], [3, 7, "b[one]i[ two][ three]", "[one]i[ two][ three]"]] as const) {
+      const { log, people, settle } = meet(names, doc());
+      const [x, y] = ["x", "y"].map((n) => people.find((p) => p.name === n)!);
+      x!.does(on(0, 3, toggleCharStyle("bold")), "a");
+      y!.does(on(from, to, toggleCharStyle("italic")), "a");
+      settle();
+      expect(looks(log.doc)).toBe(both);
+      x!.undoes();
+      settle();
+      expect(looks(log.doc)).toBe(left);
+      x!.redoes();
+      settle();
+      expect(looks(log.doc)).toBe(both);
+    }
+  });
 });
