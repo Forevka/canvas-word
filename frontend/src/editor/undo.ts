@@ -100,17 +100,21 @@ export class UndoManager {
     this.undoStack.push(entry);
   }
 
-  /** The server refused this comment or its like: there is nothing to undo or do again. */
-  forget(op: ReviewOp): void {
+  /** The server refused this comment or its like: there is nothing to undo or do again. Returns
+   *  what would have undone it. */
+  forget(op: ReviewOp): ReviewOp[] | undefined {
     this.closeRun();
     const what = recordOf(op);
+    let back: ReviewOp[] | undefined;
     for (const stack of [this.undoStack, this.redoStack]) {
       const at = stack.map((e) => e.ops.length === 0 && e.reviewOps?.length === 1 && recordOf(e.reviewOps[0]!) === what).lastIndexOf(true);
       if (at < 0) continue;
-      const [{ foreign = [] }] = stack.splice(at, 1) as [UndoEntry];
+      const [{ foreign = [], reviewInverses }] = stack.splice(at, 1) as [UndoEntry];
+      back = reviewInverses;
       const below = stack[at - 1];
       if (below) below.foreign = [...(below.foreign ?? []), ...foreign];
     }
+    return back;
   }
 
   /** A collaborator's edit was applied. Entries hold ops for the document as it was;

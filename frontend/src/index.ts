@@ -236,6 +236,7 @@ import { intercept, unsuggested } from "./review/intercept";
 import { decorate, rowPutBy } from "./review/decorate";
 import { createDeletedView } from "./review/deletedView";
 import { together } from "./review/together";
+import { fittingReview, undoingReview } from "./review/reply";
 import { resolveDecorations, type DecorationSpec } from "./decorations";
 import { acceptSuggestion, rejectSuggestion, acceptAllSuggestions, rejectAllSuggestions, settledWith, shownSuggestions, type Resolution } from "@cw/shared";
 
@@ -2705,7 +2706,7 @@ export function createEditor(
     // are restored (reverse application order — they were unshifted on record).
     // What somebody else deleted and brought back is theirs, and stays: still as a suggestion.
     const left = new Set(review.suggestions.flatMap((s) => (s.kind === "insert" && blockById(doc, s.anchor.start.blockId) ? [s.id] : [])));
-    replayReview(entry.reviewInverses?.filter((op) => op.type !== "removeSuggestion" || !left.has(op.id)), entry.reviewOps);
+    replayReview(fittingReview(review, entry.reviewInverses ?? []).filter((op) => op.type !== "removeSuggestion" || !left.has(op.id)), entry.reviewOps);
     putBlank(); // it can be where the caret goes
     afterMutation(fitSelection(entry.selectionBefore) ?? endOfStory());
     followCaret();
@@ -2792,7 +2793,10 @@ export function createEditor(
   const recordReviewOnly = (ops: ReviewOp[]): void => {
     if ((mode === "view" && !options.commentOnly) || ops.length === 0) return;
     const reviewInverses: ReviewOp[] = [];
-    for (const op of ops) reviewInverses.unshift(applyLocalReviewOp(op));
+    for (const op of ops) {
+      reviewInverses.unshift(...undoingReview(review, op));
+      applyLocalReviewOp(op);
+    }
     undoMgr.record({
       ops: [],
       inverseOps: [],
@@ -2934,9 +2938,9 @@ export function createEditor(
   };
 
   const dropReviewOp = (op: ReviewOp): void => {
-    undoMgr.forget(op);
+    const back = undoMgr.forget(op);
     if (op.type === "addThread") applyRemoteReviewOp({ type: "removeThread", id: op.t.id });
-    else if (op.type === "addComment") applyRemoteReviewOp({ type: "removeComment", threadId: op.threadId, commentId: op.c.id });
+    else if (op.type === "addComment") fittingReview(review, back ?? [{ type: "removeComment", threadId: op.threadId, commentId: op.c.id }]).forEach(applyRemoteReviewOp);
     else if (op.type === "addSuggestion") applyRemoteReviewOp({ type: "removeSuggestion", id: op.s.id });
     notifyChange();
   };
