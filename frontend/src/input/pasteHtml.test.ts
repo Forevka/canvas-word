@@ -526,6 +526,100 @@ describe("Word's comments", () => {
     expect(about(`<p>${on(1, picture)}</p>`)).toEqual(["image", " 0-0"]);
   });
 
+  describe("as Word 16 writes them", () => {
+    const body = `<div class=WordSection1>
+
+<p class=MsoNormal>A note <a style='mso-footnote-id:ftn1'
+href="#_ftn1" name="_ftnref1" title=""><span class=MsoFootnoteReference><span
+style='mso-special-character:footnote'><![if !supportFootnotes]><span
+class=MsoFootnoteReference><span style='font-size:12.0pt'>[a]</span></span><![endif]></span></span></a>and
+a <a style='mso-comment-reference:f_1;mso-comment-date:20261229T1348'>remark</a><span
+class=MsoCommentReference><span style='mso-ansi-font-size:12.0pt'><![if !supportAnnotations]><a class=msocomanchor
+id="_anchor_1" href="#_msocom_1" language=JavaScript
+name="_msoanchor_1">[f1]</a><![endif]><span style='mso-special-character:comment'>&nbsp;</span></span></span>.</p>
+
+<p class=MsoNormal><a style='mso-comment-reference:f_2;mso-comment-date:20261229T1348'>Last
+</a><a style='mso-footnote-id:ftn2' href="#_ftn2" name="_ftnref2" title=""><span
+style='mso-comment-continuation:2'><span class=MsoFootnoteReference><span
+style='mso-special-character:footnote'><![if !supportFootnotes]><span
+class=MsoFootnoteReference><span style='font-size:12.0pt'>[b]</span></span><![endif]></span></span></span></a><a
+style='mso-footnote-id:ftn3' href="#_ftn3" name="_ftnref3" title=""><span
+style='mso-comment-continuation:2'><span class=MsoFootnoteReference><span
+style='mso-special-character:footnote'><![if !supportFootnotes]><span
+class=MsoFootnoteReference><span style='font-size:12.0pt'>[c]</span></span><![endif]></span></span></span></a><span
+style='mso-comment-continuation:2'>line.</span><span class=MsoCommentReference><span
+style='mso-ansi-font-size:12.0pt'><![if !supportAnnotations]><a
+class=msocomanchor id="_anchor_2" href="#_msocom_2" language=JavaScript
+name="_msoanchor_2">[f2]</a><![endif]><span style='mso-special-character:comment'>&nbsp;</span></span></span></p>
+
+</div>
+
+<div style='mso-element:footnote-list'><![if !supportFootnotes]><br clear=all>
+
+<hr align=left size=1 width="33%">
+
+<![endif]>
+${["The first", "More 2", "More 1"].map((said, i) => `
+<div style='mso-element:footnote' id=ftn${i + 1}>
+
+<p class=MsoFootnoteText><a style='mso-footnote-id:ftn${i + 1}' href="#_ftnref${i + 1}"
+name="_ftn${i + 1}" title=""><span class=MsoFootnoteReference><span style='mso-special-character:
+footnote'><![if !supportFootnotes]><span class=MsoFootnoteReference><span
+style='font-size:10.0pt'>[${"abc"[i]}]</span></span><![endif]></span></span></a> ${said}.</p>
+
+</div>
+`).join("")}
+</div>
+
+<div style='mso-element:comment-list'><![if !supportAnnotations]>
+
+<hr class=msocomoff align=left size=1 width="33%">
+
+<![endif]>
+${["Is\nthis right?", "And\nthis?"].map((said, i) => `
+<div style='mso-element:comment'><![if !supportAnnotations]>
+
+<div id="_com_${i + 1}" class=msocomtxt language=JavaScript><![endif]><span style='mso-comment-author:
+Jane Sample;mso-comment-providerid:None;mso-comment-userid:Jane Sample'><![if !supportAnnotations]><a
+name="_msocom_${i + 1}"></a><![endif]></span>
+
+<p class=MsoCommentText><span class=MsoCommentReference><span style='font-size:
+8.0pt'><span style='mso-special-character:comment'>&nbsp;<![if !supportAnnotations]><a
+href="#_msoanchor_${i + 1}" class=msocomoff>[f${i + 1}]</a><![endif]></span></span></span>${said}</p>
+
+<![if !supportAnnotations]></div>
+
+<![endif]></div>
+`).join("")}
+</div>`;
+    /** What a comment is about, from its first piece to its last. */
+    const whole = (p: Pasted, i: number, key: string): string => {
+      const mine = at(p, i).comments!.filter((c) => c.key === key);
+      return texts(p)[i]!.slice(mine[0]!.start, mine.at(-1)!.end);
+    };
+
+    it("go on after the notes that are in them, and nothing of Word's own marks is left", () => {
+      const p = read(body);
+      expect(texts(p)).toEqual(["A note aand a remark.", "Last bcline."]);
+      expect(p.blocks.flatMap((b) => (b as PastedText).runs.filter((r) => r.style.footnoteRef).map((r) => [r.text, r.style.footnoteRef, r.style.noteMark]))).toEqual([["a", "f1", undefined], ["b", "f2", undefined], ["c", "f3", undefined]]);
+      expect(Object.values(p.notes!).map((n) => texts({ ...p, blocks: n.blocks }))).toEqual([["The first."], ["More 2."], ["More 1."]]);
+      expect(Object.values(p.comments!).map((c) => [c.author, c.text])).toEqual([["Jane Sample", "Is this right?"], ["Jane Sample", "And this?"]]);
+      expect([whole(p, 0, "1"), whole(p, 1, "2")]).toEqual(["remark", "Last bcline."]);
+    });
+
+    it("can end with a note, and go on in the next paragraph", () => {
+      const goesOn = "<span\nstyle='mso-comment-continuation:2'>line.</span>";
+      expect(whole(read(body.replace(goesOn, "")), 1, "2")).toBe("Last bc");
+      const p = read(body.replace(goesOn, `${goesOn}</p>\n\n<p class=MsoNormal><span style='mso-comment-continuation:2'>More</span> of it`));
+      expect(at(p, 2).comments).toEqual([{ key: "2", start: 0, end: 4 }]);
+    });
+
+    it("aren't lost when only the later part of what they are about is copied", () => {
+      const p = read(body.replace(/<a style='mso-comment-reference:f_2[^>]*>Last\n<\/a>/, ""));
+      expect([whole(p, 1, "2"), p.comments!["2"]]).toEqual(["bcline.", { author: "Jane Sample", createdAt: 0, text: "And this?" }]);
+    });
+  });
+
   it("don't get mixed up with the note that is in them", () => {
     const p = read(`<p>One ${on(1, 'two<a href="#_ftn1" name="_ftnref1">[1]</a> three')}</p><div id="ftn1"><p><a href="#_ftnref1">[1]</a> A note</p></div><div style="mso-element:comment-list">${comment(1, "Ada", "This")}</div>`);
     expect(at(p, 0).comments).toEqual([{ key: "1", start: 4, end: 14 }]);

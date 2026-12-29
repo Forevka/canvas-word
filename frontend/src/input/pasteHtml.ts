@@ -583,21 +583,26 @@ class Reader {
     if (!this.notes[key]) this.notes[key] = { kind, blocks: this.textIn(this.noteAt.get(key)!, !!text && !number) };
   }
 
-  /** What a comment is about: all in `node`. */
-  private commented(node: HtmlNode, css: Css, style: Partial<CharStyle>, pre: boolean): void {
-    const key = /_(\d+)$/.exec(css.get("mso-comment-reference") ?? "")?.[1];
-    const comment = key === undefined ? undefined : this.commentAt.get(key);
-    if (key === undefined || !comment) return this.children(node, style, pre);
-    this.about.push({ key, start: this.length() });
-    this.children(node, style, pre);
-    this.pieces();
-    this.about.pop();
+  /** Reads what a comment is about, if `css` says so: where it begins, or a later piece, which can also be the
+   *  number of a note. Only the first one says when it was written. */
+  private commented(css: Css, read: () => void): void {
+    const begins = /_(\d+)$/.exec(css.get("mso-comment-reference") ?? "")?.[1];
+    const keys = [begins, ...(css.get("mso-comment-continuation")?.match(/\d+/g) ?? [])].filter((k): k is string => k !== undefined && this.commentAt.has(k));
+    if (keys.length === 0 || this.inNote) return read();
+    const about = keys.map((key) => ({ key, start: this.length() }));
+    this.about.push(...about);
+    read();
+    this.pieces(about);
+    this.about.splice(-about.length);
     const parent = css.get("mso-comment-parent");
-    this.comments[key] ??= {
-      author: comment.author, createdAt: commentTime(css.get("mso-comment-date")),
-      text: this.textIn(comment.node).map((b) => b.runs.map((r) => r.text).join("")).join("\n").trim(),
-      ...(parent && parent !== key && this.commentAt.has(parent) ? { parent } : {}),
-    };
+    for (const key of keys) {
+      const { author, node } = this.commentAt.get(key)!;
+      this.comments[key] ??= {
+        author, createdAt: commentTime(css.get("mso-comment-date")),
+        text: this.textIn(node).map((b) => b.runs.map((r) => r.text).join("")).join("\n").trim(),
+        ...(parent && parent !== key && this.commentAt.has(parent) ? { parent } : {}),
+      };
+    }
   }
   private length = (): number => this.runs.reduce((n, r) => n + r.text.length, 0);
   /** The comments that are about what is read now, and where that begins in the paragraph. */
@@ -605,9 +610,9 @@ class Reader {
   /** Comments that no text was there for yet. */
   private homeless = new Set<string>();
   /** What the comments are about of the paragraph so far. A picture can end it in the middle. */
-  private pieces(): void {
+  private pieces(about = this.about): void {
     const end = this.length();
-    for (const a of this.about) {
+    for (const a of about) {
       (this.next.comments ??= []).push({ ...a, end });
       a.start = 0;
     }
@@ -733,7 +738,10 @@ class Reader {
     }
     if (tag === "A" && !this.inNote) {
       const key = noteKey(TO_NOTE.exec(attr("href").trim()));
-      if (key !== null && this.noteAt.has(key)) return this.noteRef(node, key, charOf(tag, css, style, null));
+      if (key !== null && this.noteAt.has(key)) {
+        const [inside] = this.commentAt.size > 0 ? findAll(node, "SPAN", (n) => /mso-comment-/.test(attribute(n, "style"))) : [];
+        return this.commented(inside ? this.css(inside) : css, () => this.noteRef(node, key, charOf(tag, css, style, null)));
+      }
     }
     if (tag === "A" && this.numberFollows && TO_TEXT.test(attr("href").trim())) {
       this.numberFollows = false;
@@ -782,9 +790,8 @@ class Reader {
     }
     const keep = css.has("white-space") ? /^pre|break-spaces/.test(css.get("white-space")!) : pre || tag === "PRE";
 
-    if (tag === "A" && !this.inNote && css.has("mso-comment-reference")) return this.commented(node, css, inner, keep);
     if (tag === "UL" || tag === "OL") return this.list(node, tag, inner, attr, css);
-    if (!BLOCKS.has(tag)) return this.children(node, inner, keep);
+    if (!BLOCKS.has(tag)) return this.commented(css, () => this.children(node, inner, keep));
 
     this.end();
     const { around } = this;
