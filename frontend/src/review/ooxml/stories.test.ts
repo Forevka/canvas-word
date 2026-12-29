@@ -58,7 +58,7 @@ describe.each(Object.entries(PLACES))("tracked changes in a %s", (_place, { put,
     expect(opened.warnings.filter((w) => /lost|outside|marks/.test(w))).toEqual([]);
     for (const how of HOW) expect(texts(at(bakeReview(opened.doc, opened.review!, how))), how).toEqual(wordText(xml, how, tag));
     expect(texts(at(open(bytes, false).doc)), "opened without them").toEqual(wordText(xml, "accept", tag));
-    expect(JSON.stringify(opened.doc)).not.toContain("_cwrev_");
+    expect(JSON.stringify(opened.doc)).not.toContain("_cwrev:");
 
     const saved = await save(opened);
     expect(saved.warnings).toEqual([]);

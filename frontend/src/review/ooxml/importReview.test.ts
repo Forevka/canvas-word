@@ -31,7 +31,7 @@ describe("tracked changes from Word", () => {
     expect(texts(plain.doc.blocks)).toEqual(wordText(xml, "accept"));
     expect(plain.review).toBeUndefined();
     expect(plain.warnings.map((w) => w.code)).toContain("tracked-changes");
-    expect(JSON.stringify(opened.doc)).not.toContain("_cwrev_");
+    expect(JSON.stringify(opened.doc)).not.toContain("_cwrev:");
   });
 
   it("take a line break for text", () => {

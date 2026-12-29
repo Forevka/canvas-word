@@ -410,12 +410,12 @@ export const CONTROL_OPENED = ["control-as-rich-text", "Content controls that ho
 export const holdsOnlyText = (props: SdtProps | undefined): boolean => !!props && (props.type !== "richText" || !!props.carried?.["w:dataBinding"]) && !props.placeholder;
 
 /** Whether a bookmark ends behind some of the text of `content`, wherever it began. One that only
- *  starts there, or ends before all the text, is fine (measured in Word). Those of _cwrev are ours
+ *  starts there, or ends before all the text, is fine (measured in Word). Those of _cwrev: are ours
  *  alone: they stand for changes, and go again. */
 function endsBookmarkBehindText(content: string): boolean {
   const text = content.search(/<w:r[ >/]/);
   if (text < 0) return false;
-  const standIns = new Set([...content.matchAll(/<w:bookmarkStart w:id="(\d+)" w:name="_cwrev/g)].map((m) => m[1]));
+  const standIns = new Set([...content.matchAll(/<w:bookmarkStart w:id="(\d+)" w:name="_cwrev\d*:/g)].map((m) => m[1]));
   return [...content.slice(text).matchAll(/<w:bookmarkEnd w:id="(\d+)"/g)].some((m) => !standIns.has(m[1]));
 }
 
