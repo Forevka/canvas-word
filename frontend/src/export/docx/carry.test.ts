@@ -293,3 +293,15 @@ it("a file with defaults but no style keeps them, and has the headings that ever
     expect(styles).toContain('<w:spacing w:after="200"/>');
   }
 });
+
+it("a file without styles gets none by being saved, and looks the same each time it is opened", async () => {
+  let bytes = simpleDocx(`<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>a</w:t></w:r></w:p>`);
+  const looks: string[] = [];
+  for (let i = 0; i < 4; i++) {
+    const { doc } = runImport(bytes);
+    expect(doc.stylesheet).toBeUndefined();
+    looks.push(JSON.stringify((doc.blocks[0] as Paragraph).style));
+    bytes = (await runExport(doc, "docx")).bytes;
+  }
+  expect(new Set(looks).size).toBe(1);
+});
