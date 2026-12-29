@@ -19,6 +19,7 @@ import {
 } from "@cw/shared";
 import type { ResolvedFontsConfig } from "@forevka/wordcanvas/export";
 import type { AppContext } from "../context";
+import { readSittings } from "../store/activity";
 import { copyDocument, type CopyOptions } from "../store/copyDocument";
 import { loadDocument, loadWithReview } from "../store/history";
 import { cut, DocumentTexts } from "../export/plainText";
@@ -555,7 +556,20 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       schema: {
         tags: ["docs"],
         summary: "Edit history with author names (attribution)",
+        description:
+          "Every edit, newest first. With `sittings`, what people did in one go instead: `sittings` in place of `entries`, each with the edits " +
+          "it goes `from` and `to`, who, from when to when, and about how many characters were written and deleted. With `entries`, a page of the " +
+          "single edits. `next` is the `before` of the page that follows, or null.",
         params: docIdParam,
+        querystring: {
+          type: "object",
+          properties: {
+            sittings: { type: "integer", minimum: 1, maximum: 100, description: "at most so many; fewer if they are very long" },
+            entries: { type: "integer", minimum: 1, maximum: 1000, description: "at most so many edits" },
+            before: { type: "integer", minimum: 0, description: "only what lies before this edit" },
+            from: { type: "integer", minimum: 0, description: "with `entries`: only this edit and later ones" },
+          },
+        },
         response: {
           200: {
             type: "object",
@@ -566,6 +580,8 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
               creatorLastName: { type: "string" },
               createdAt: { type: "integer" },
               entries: { type: "array", items: freeObject },
+              sittings: { type: "array", items: freeObject },
+              next: { type: ["integer", "null"] },
             },
             additionalProperties: true,
           },
@@ -575,10 +591,15 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
+      const { sittings, entries, before, from } = req.query as { sittings?: number; entries?: number; before?: number; from?: number };
       const store = rootStore.scoped(req.principal.namespace);
-      const activity = await store.getActivity(id);
+      const activity = sittings !== undefined
+        ? await readSittings(store, id, sittings, before)
+        : await store.getActivity(id, entries === undefined ? undefined : { limit: entries, ...(before === undefined ? {} : { before }), ...(from === undefined ? {} : { from }) });
       if (!activity) return reply.code(404).send({ error: "document not found" });
-      return activity;
+      if (entries === undefined || !("entries" in activity)) return activity;
+      const last = activity.entries.at(-1);
+      return { ...activity, next: last && activity.entries.length === entries && last.seq > (from ?? 0) ? last.seq : null };
     },
   );
 
@@ -608,10 +629,17 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       onRequest: access.guard("write", { past: true }),
       schema: {
         tags: ["docs"],
-        summary: "Name the document as it is now",
+        summary: "Name the document as it is now, or as it was at a version",
         params: docIdParam,
-        body: { type: "object", properties: { name: { type: "string", minLength: 1, maxLength: 200 } }, required: ["name"] },
-        response: { 201: freeObject, 400: { $ref: "Error#" } },
+        body: {
+          type: "object",
+          properties: {
+            name: { type: "string", minLength: 1, maxLength: 200 },
+            version: { type: "integer", minimum: 0, description: "the one that is meant (default: the newest)" },
+          },
+          required: ["name"],
+        },
+        response: { 201: freeObject, 400: { $ref: "Error#" }, 404: { $ref: "Error#" } },
       },
     },
     async (req, reply) => {
@@ -619,11 +647,14 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       const name = cleanTitle((req.body as { name: string }).name);
       if (!name) return reply.code(400).send({ error: "name required" });
       const store = rootStore.scoped(req.principal.namespace);
+      const head = (await store.getHead(id))!;
+      const { version = head } = req.body as { version?: number };
+      if (version > head) return reply.code(404).send({ error: "no such version" });
       const user = req.principal.user;
       if (user) await store.upsertUser(user);
       return reply.code(201).send(
         await store.createVersion(id, {
-          version: (await store.getHead(id))!,
+          version,
           name,
           ...(user ? { createdBy: user.id } : {}),
         }),

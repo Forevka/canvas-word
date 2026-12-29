@@ -76,9 +76,12 @@ describe("`history: false`", () => {
     ["GET", "/changes"],
     ["GET", "/changes?since=1"],
     ["GET", "/activity"],
+    ["GET", "/activity?sittings=5"],
+    ["GET", "/activity?entries=5"],
     ["GET", "/versions"],
     ["GET", "/versions/0/document"],
     ["POST", "/versions", { name: "v" }],
+    ["POST", "/versions", { name: "v", version: 0 }],
     ["POST", "/versions/0/restore"],
   ];
   it.each(past)("closes %s /docs/:id%s", async (method, path, body) => {
