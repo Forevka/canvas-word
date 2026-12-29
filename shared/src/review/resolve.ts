@@ -387,28 +387,27 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
     if (r.ops.length > 0 && now && !isLeftOf(anchoredText(runDoc, now), about)) r.ops = [];
     for (const op of r.ops) {
       const within = innerOps(runDoc, op);
-      if (within && "blockId" in op) {
-        for (const o of within.ops) runDoc = applyOp(runDoc, o).doc;
-        runReview = rebaseReview(runReview, within.mapPosition);
-        addInnerOps(ops, within.ops);
-        inner.add(op.blockId);
-        continue;
+      for (const o of within ?? [op]) {
+        const res = applyOp(runDoc, o);
+        runDoc = res.doc;
+        runReview = rebaseReview(runReview, res.mapPosition); // remaining anchors travel
       }
-      const res = applyOp(runDoc, op);
-      runDoc = res.doc;
-      runReview = rebaseReview(runReview, res.mapPosition); // remaining anchors travel
-      ops.push(op);
+      if (!within) ops.push(op);
+      else {
+        addInnerOps(ops, within);
+        if ("blockId" in op) inner.add(op.blockId);
+      }
     }
     for (const rop of r.reviewOps) runReview = applyReviewOp(runReview, rop).layer;
     reviewOps.push(...r.reviewOps);
     after?.(id, runDoc, runReview);
   }
-  // Whoever gets these ops can't tell from them where the others in such a paragraph are now.
+  // Older editors can't tell from these ops where the others in such a paragraph are now.
   if (inner.size > 0) {
     const were = new Map(review.suggestions.map((s) => [s.id, s]));
     for (const s of runReview.suggestions) {
       const was = were.get(s.id);
-      if (was && rangesOf(s).some((r) => inner.has(r.start.blockId)) && JSON.stringify(rangesOf(was)) !== JSON.stringify(rangesOf(s))) reviewOps.push({ type: "addSuggestion", s });
+      if (was && rangesOf(s).some((r) => inner.has(r.start.blockId)) && JSON.stringify(rangesOf(was)) !== JSON.stringify(rangesOf(s))) reviewOps.push({ type: "addSuggestion", s, moved: true });
     }
   }
   for (const op of toShow ? [] : renumberedNotes(doc, runDoc)) {

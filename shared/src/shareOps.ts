@@ -41,7 +41,9 @@ function withChange<T extends Extract<Op, { type: "setTableRow" | "setTableStruc
   const row = op.type === "setTableRow" ? rows[op.rowIndex] : undefined;
   const change: TableChange | undefined = op.type === "setTableStructure" ? tableChange(rows, op.rows) : row && rowChange(row, op.row);
   const { change: _, ...rest } = op;
-  return { ...rest, ...(change ? { change } : {}) } as T;
+  // What was done to the text in them only whoever did it can tell.
+  const texts = change?.blocks && op.change?.texts;
+  return { ...rest, ...(change ? { change: { ...change, ...(texts ? { texts } : {}) } } : {}) } as T;
 }
 
 type InsertBlock = Extract<Op, { type: "insertBlock" }>;

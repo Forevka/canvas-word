@@ -7,7 +7,8 @@
 // get the text of both.
 
 import type { Block, Document, Paragraph, TableBlock, TableCell, TableRow } from "./model/document";
-import { applyOp, effectiveFractions, gridColumnCount, type CellPatch, type Op, type TableChange } from "./model/ops";
+import { editTexts, innerParagraphs, withInner } from "./model/innerText";
+import { applyOp, effectiveFractions, gridColumnCount, type CellPatch, type Op, type TableChange, type TextEdit } from "./model/ops";
 import { joinOf, missingCell, rowChange, tableChange } from "./model/tableChange";
 import { buildTableGrid, type TableGrid } from "./model/tableGrid";
 import { emptyLike, linesOf, withLine, withoutLine, type Axis, type Line } from "./model/tableLines";
@@ -187,16 +188,25 @@ function changeAfter(change: TableChange, tableId: string, by: Op, side: Side): 
 /** Can what is new be put into other rows? */
 const isPart = (change: TableChange | undefined): boolean => !!change && !change.into && !change.column && !change.row;
 
-/** What `change` has besides what `other` changes too. */
+/** What was done to the text in tables of a cell, after what somebody else did there. */
+const textsAfter = (texts: readonly TextEdit[], theirs: readonly TextEdit[], side: Side): TextEdit[] =>
+  transformOps(texts, theirs, side).filter((o): o is TextEdit => o.type === "insertRuns" || o.type === "deleteRange" || o.type === "setRuns");
+
+/** `change` once what `other` did to the text in the same tables is done. */
+const pastTexts = (change: TableChange, other: TableChange | undefined, side: Side): TableChange =>
+  change.texts && other?.texts ? { ...change, texts: textsAfter(change.texts, other.texts, side) } : change;
+
+/** What `change` has besides what `other` changes too. Of a table in a cell there can be more: `texts`
+ *  of both. */
 function without(change: TableChange, other: TableChange | undefined): TableChange {
   const cells = Object.entries(change.cells ?? {}).flatMap(([id, patch]): [string, CellPatch][] => {
     const left = Object.entries(patch).filter(([k]) => !(k in (other?.cells?.[id] ?? {})));
     return left.length > 0 ? [[id, Object.fromEntries(left)]] : [];
   });
   const props = Object.entries(change.props ?? {}).filter(([k]) => !(k in (other?.props ?? {})));
-  const { cells: _c, blocks, props: _p, ...rest } = change;
-  const own = blocks?.filter((id) => !other?.blocks?.includes(id)) ?? [];
-  return { ...rest, ...(cells.length > 0 ? { cells: Object.fromEntries(cells) } : {}), ...(own.length > 0 ? { blocks: own } : {}), ...(props.length > 0 ? { props: Object.fromEntries(props) } : {}) };
+  const { cells: _c, blocks, props: _p, texts, ...rest } = change;
+  const own = blocks?.filter((id) => (texts && other?.texts) || !other?.blocks?.includes(id)) ?? [];
+  return { ...rest, ...(cells.length > 0 ? { cells: Object.fromEntries(cells) } : {}), ...(own.length > 0 ? { blocks: own, ...(texts ? { texts } : {}) } : {}), ...(props.length > 0 ? { props: Object.fromEntries(props) } : {}) };
 }
 
 const patched = <T extends object>(it: T, patch: object): T =>
@@ -218,6 +228,14 @@ function put(change: TableChange, from: readonly TableRow[], target: readonly Ta
   const mine = new Set(change.blocks);
   const sources = mine.size > 0 ? cellsOf(from).filter((c) => c.blocks.some((b) => mine.has(b.id))) : [];
   const kept = new Set(sources.flatMap((c) => c.blocks.map((b) => b.id)));
+  const texts = change.texts && theirs?.texts && textsAfter(change.texts, theirs.texts, after ? "right" : "left");
+  /** `block`, where `there` has what they did to the text in it. */
+  const withTheirs = (block: Block, there: Block): Block => {
+    if (!texts || block.kind !== "table" || !theirs?.blocks?.includes(block.id)) return block;
+    const now = innerParagraphs([there]);
+    editTexts(now, texts);
+    return withInner([there], now)[0]!;
+  };
   for (const id of mine) {
     const at = kept.has(id) ? null : where(id);
     if (at) replace(at, 1);
@@ -226,7 +244,10 @@ function put(change: TableChange, from: readonly TableRow[], target: readonly Ta
     blocks.forEach((block, i) => {
       if (!mine.has(block.id)) return;
       const there = where(block.id);
-      if (there) return lists.get(there[0])![there[1]] === block ? undefined : replace(there, 1, block);
+      if (there) {
+        const was = lists.get(there[0])![there[1]]!;
+        return was === block ? undefined : replace(there, 1, withTheirs(block, was));
+      }
       const before = blocks.slice(0, i).reverse().map((b) => where(b.id)).find((at) => at);
       const place = before ?? (lists.has(cellId) ? [cellId, -1] : lists.has(theirs?.into?.[cellId] ?? "") ? [theirs!.into![cellId]!, lists.get(theirs!.into![cellId]!)!.length - 1] : null);
       if (!place) return; // its cell is gone
@@ -388,7 +409,7 @@ function bothRows(a: Row, b: Row, side: Side): Op[] {
   if (isPart(last.change)) row = withRow({ ...last, rowIndex: 0 }, table(first), true)[0]!;
   else if (isPart(first.change)) row = withRow({ ...first, rowIndex: 0 }, table(last), false)[0]!;
   else return side === "right" ? [a] : [];
-  return [{ ...a, row, ...(a.change && side === "left" ? { change: without(a.change, b.change) } : {}) }];
+  return [{ ...a, row, ...(a.change ? { change: pastTexts(side === "left" ? without(a.change, b.change) : a.change, b.change, side) } : {}) }];
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

@@ -30,6 +30,7 @@ import { own } from "../citations/clean";
 import { BAND_CONTAINERS } from "./document";
 import type { MathEquation } from "./math";
 import { sdtPathEq } from "./sdt";
+import { editTexts, innerParagraphs, stepOf, throughSteps } from "./innerText";
 import { missingCell, rowChange, tableChange } from "./tableChange";
 import { applyStyleOp } from "./styleOps";
 import { DEFAULT_CHAR_STYLE } from "./defaults";
@@ -228,7 +229,11 @@ export interface TableChange {
   column?: { index: number; id: string; back: boolean };
   /** A row went or came, where a merged cell had to change with it. */
   row?: { index: number; back: boolean };
+  /** What was done, in this order, to the text of tables that are in these cells (setTableRow).
+   *  `blocks` names such a table as a whole, and two people can settle suggestions in it. */
+  texts?: TextEdit[];
 }
+export type TextEdit = Extract<Op, { type: "insertRuns" | "deleteRange" | "setRuns" }>;
 
 /** The paragraph a merge does away with. Edits made to it meanwhile can only follow
  *  its text if the op says where that went. */
@@ -285,8 +290,9 @@ export interface Inserted {
 }
 /** Where positions go. Of inserted text a suggestion has to know more: whether it is part of it.
  *  And a comment, what went or came back; without the inverse, only where. */
-/** `still`: it leaves every position where it is. */
-export type MapPosition = ((pos: DocPosition) => DocPosition) & { still?: boolean; inserted?: Inserted; edit?: { op: Op; inverse?: Op } };
+/** `still`: it leaves every position where it is. `steps`: what it does one after another, each of
+ *  which such things have to go through by itself. */
+export type MapPosition = ((pos: DocPosition) => DocPosition) & { still?: boolean; inserted?: Inserted; edit?: { op: Op; inverse?: Op }; steps?: MapPosition[] };
 
 export function insertedBy(op: Op): Inserted | null {
   if (op.type !== "insertText" && op.type !== "insertRuns") return null;
@@ -1352,15 +1358,18 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       const rows = block.rows.slice();
       rows[op.rowIndex] = op.row;
       const fallback = firstParagraphInRows([op.row]);
+      const inRow = (p: DocPosition): DocPosition => {
+        if (!removedIds.has(p.blockId)) return p;
+        // position survives if its paragraph still exists in the new row
+        const kept = op.row.cells.some((c) => c.blocks.some((b) => b.id === p.blockId));
+        return kept || !fallback ? p : { blockId: fallback.id, offset: 0 };
+      };
+      const texts = op.change?.texts && editTexts(innerParagraphs(old.cells.flatMap((c) => c.blocks)), op.change.texts);
+      const back = rowChange(op.row, old);
       return {
         doc: replaceTable(doc, where, bi, { ...block, rows }),
-        inverse: { type: "setTableRow", tableId: op.tableId, rowIndex: op.rowIndex, row: old, ...withChange(rowChange(op.row, old)) },
-        mapPosition: (p) => {
-          if (!removedIds.has(p.blockId)) return p;
-          // position survives if its paragraph still exists in the new row
-          const kept = op.row.cells.some((c) => c.blocks.some((b) => b.id === p.blockId));
-          return kept || !fallback ? p : { blockId: fallback.id, offset: 0 };
-        },
+        inverse: { type: "setTableRow", tableId: op.tableId, rowIndex: op.rowIndex, row: old, ...withChange(back && texts ? { ...back, texts: texts.map(({ res }) => res.inverse as TextEdit).reverse() } : back) },
+        mapPosition: texts ? throughSteps([...texts.map(stepOf), inRow]) : inRow,
         dirtyBlockIds: [op.tableId],
       };
     }

@@ -80,6 +80,7 @@ const isGone = (r: ReviewAnchor, now: readonly ReviewAnchor[]): boolean =>
 /** Through ONE op. What is typed within a suggestion or right behind it is part of it only if the
  *  op says so: accepting a deletion must not take what somebody wrote instead. */
 export function mapSuggestion(s: Suggestion, mapPosition: MapPosition): Suggestion {
+  if (mapPosition.steps) return mapPosition.steps.reduce(mapSuggestion, s);
   if (s.kind === "structural") {
     const anchor = mapReviewAnchor(s.anchor, mapPosition);
     return anchor === s.anchor ? s : { ...s, anchor, ...(s.structural ? { structural: withItsEnd(s, anchor, mapPosition)! } : {}) };

@@ -156,7 +156,7 @@ through **core** ops (§5).
 
 ```ts
 export type ReviewOp =
-  | { type: "addSuggestion"; s: Suggestion }
+  | { type: "addSuggestion"; s: Suggestion; moved?: true }   // moved: only if it is still open
   | { type: "removeSuggestion"; id: string }
   | { type: "growSuggestion"; id: string; end: DocPosition }   // typing extends an insert run
   | { type: "addThread"; t: CommentThread }

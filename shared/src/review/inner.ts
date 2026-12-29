@@ -3,7 +3,8 @@
 // then on. So the row of the outermost table is put in with that text changed, which all know.
 
 import { BAND_CONTAINERS, type Block, type Document, type Paragraph, type TableRow } from "../model/document";
-import { applyOp, containerBlocks, type MapPosition, type Op } from "../model/ops";
+import { withInner } from "../model/innerText";
+import { applyOp, containerBlocks, type Op, type TextEdit } from "../model/ops";
 import { locateParagraph } from "../model/text";
 import { completeOp } from "../shareOps";
 
@@ -39,41 +40,26 @@ export function innerPlaces(doc: Document): ReadonlyMap<string, InnerPlace> {
   return places;
 }
 
-function withParagraph(row: TableRow, p: Paragraph): TableRow {
-  const inBlocks = (blocks: Block[]): Block[] => {
-    const now = blocks.map((b): Block => {
-      if (b.id === p.id) return p;
-      if (b.kind !== "table") return b;
-      const rows = b.rows.map((r) => inRow(r));
-      return rows.some((r, i) => r !== b.rows[i]) ? { ...b, rows, revision: b.revision + 1 } : b;
-    });
-    return now.some((b, i) => b !== blocks[i]) ? now : blocks;
-  };
-  const inRow = (r: TableRow): TableRow => {
-    const cells = r.cells.map((c) => {
-      const blocks = inBlocks(c.blocks);
-      return blocks === c.blocks ? c : { ...c, blocks };
-    });
-    return cells.some((c, i) => c !== r.cells[i]) ? { ...r, cells } : r;
-  };
-  return inRow(row);
-}
-
-/** What does `op` to a paragraph in a table within a table, and where that leads places in it.
- *  Undefined for one that ops reach by themselves. */
-export function innerOps(doc: Document, op: Op): { ops: Op[]; mapPosition: MapPosition } | undefined {
+/** What does `op` to a paragraph in a table within a table. Undefined for one that ops reach by
+ *  themselves. */
+export function innerOps(doc: Document, op: Op): Op[] | undefined {
   if ((op.type !== "deleteRange" && op.type !== "setRuns") || locateParagraph(doc, op.blockId)) return undefined;
   const place = innerPlaces(doc).get(op.blockId);
   const p = place?.around.find((b) => b.id === op.blockId);
   if (!place || !p) return undefined;
   const { doc: alone, mapPosition } = applyOp({ ...doc, blocks: [p] }, op);
-  const row = completeOp(doc, { type: "setTableRow", tableId: place.tableId, rowIndex: place.rowIndex, row: withParagraph(place.row, alone.blocks[0] as Paragraph) });
-  // That op says nothing about the places in the text.
+  const now = new Map([[p.id, alone.blocks[0] as Paragraph]]);
+  const cells = place.row.cells.map((c) => {
+    const blocks = withInner(c.blocks, now);
+    return blocks === c.blocks ? c : { ...c, blocks };
+  });
+  const row = completeOp(doc, { type: "setTableRow", tableId: place.tableId, rowIndex: place.rowIndex, row: { ...place.row, cells }, change: { texts: [op] } });
+  // To older editors that op says nothing about the places in the text.
   const marks = Object.entries(doc.bookmarks ?? {}).flatMap(([name, range]): Op[] => {
     const [start, end] = [mapPosition(range.start), mapPosition(range.end)];
     return start.offset === range.start.offset && end.offset === range.end.offset ? [] : [{ type: "setBookmark", name, range: { ...range, start, end } }];
   });
-  return { ops: [row, ...marks], mapPosition };
+  return [row, ...marks];
 }
 
 /** Adds ops of `innerOps` to those before them. One that puts in the same row as the last takes its
@@ -84,7 +70,8 @@ export function addInnerOps(ops: Op[], more: readonly Op[]): void {
     while (ops[at]?.type === "setBookmark") at--;
     const last = ops[at];
     if (op.type === "setTableRow" && last?.type === "setTableRow" && last.tableId === op.tableId && last.rowIndex === op.rowIndex && last.change && op.change) {
-      ops[at] = { ...op, change: { ...last.change, ...op.change, blocks: [...new Set([...(last.change.blocks ?? []), ...(op.change.blocks ?? [])])] } };
+      const both = <K extends "blocks" | "texts">(key: K) => [...(last.change![key] ?? []), ...(op.change![key] ?? [])];
+      ops[at] = { ...op, change: { ...last.change, ...op.change, blocks: [...new Set(both("blocks") as string[])], texts: both("texts") as TextEdit[] } };
       continue;
     }
     const same = op.type === "setBookmark" ? ops.findIndex((o, i) => i > at && o.type === "setBookmark" && o.name === op.name) : -1;

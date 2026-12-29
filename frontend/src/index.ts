@@ -2556,7 +2556,7 @@ export function createEditor(
       const id = rop.type === "removeSuggestion" ? rop.id : rop.type === "addSuggestion" ? rop.s.id : undefined;
       const s = id === undefined ? undefined : suggestionsBefore.find((x) => x.id === id);
       const t = rop.type === "addThread" ? threadsBefore.find((x) => x.id === rop.t.id) : undefined; // it was cut, and is moved here
-      reviewInverses.unshift(s ? { type: "addSuggestion", s } : t ? { type: "addThread", t } : inverse);
+      reviewInverses.unshift(s ? { ...(rop.type === "addSuggestion" ? rop : { type: "addSuggestion" }), s } : t ? { type: "addThread", t } : inverse);
     }
     if (trn.origin !== "transient" && (trn.ops.length > 0 || reviewOps.length > 0)) {
       undoMgr.record({
