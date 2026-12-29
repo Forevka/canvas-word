@@ -23,6 +23,9 @@ class El {
     if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this);
   }
   setAttribute(): void {}
+  contains(): boolean {
+    return false;
+  }
   addEventListener(_: string, run: () => void): void {
     this.onClick = run;
   }

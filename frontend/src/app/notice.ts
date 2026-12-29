@@ -11,6 +11,8 @@ const COLORS: Record<NoticeKind, { bar: string; icon: string }> = {
 };
 
 let host: HTMLDivElement | undefined;
+/** Where the keyboard was before it went to a message. */
+let before: EventTarget | null = null;
 
 /** What closes the messages that no editor in particular has shown. */
 const ofNobody = new Set<() => void>();
@@ -47,6 +49,9 @@ function ensureHost(): HTMLDivElement {
     maxWidth: "min(420px, calc(100vw - 32px))",
     pointerEvents: "none",
   } satisfies Partial<CSSStyleDeclaration>);
+  host.addEventListener("focusin", (e) => {
+    if (!host?.contains(e.relatedTarget as Node | null)) before = e.relatedTarget;
+  });
   document.body.appendChild(host);
   return host;
 }
@@ -90,6 +95,10 @@ function show(open: Set<() => void>, message: string, kind: NoticeKind = "warnin
   text.textContent = message;
   text.style.flex = "1 1 auto";
 
+  // A click leaves the keyboard where it is, or the next keys would go nowhere. Only to select the text it takes it.
+  card.addEventListener("mousedown", (e) => {
+    if (!(e.target as HTMLElement).hasAttribute("tabindex")) e.preventDefault();
+  });
   card.append(icon, text);
   ensureHost().appendChild(card);
 
@@ -103,7 +112,9 @@ function show(open: Set<() => void>, message: string, kind: NoticeKind = "warnin
     if (!open.delete(dismiss)) return;
     clearTimeout(timer);
     isSafe();
+    const hadFocus = card.contains(document.activeElement);
     card.remove();
+    if (hadFocus) (before as HTMLElement | null)?.focus({ preventScroll: true });
     if (host && host.childElementCount === 0) {
       host.remove();
       host = undefined;
@@ -134,6 +145,7 @@ const button = (label: string, onClick: () => void): HTMLButtonElement => {
 function keptText(kept: string, close: () => void, onCopied?: () => void): HTMLElement[] {
   const quote = document.createElement("div");
   quote.textContent = kept;
+  quote.setAttribute("tabindex", "-1");
   Object.assign(quote.style, {
     margin: "8px 0",
     padding: "6px 8px",
@@ -142,12 +154,13 @@ function keptText(kept: string, close: () => void, onCopied?: () => void): HTMLE
     whiteSpace: "pre-wrap",
     overflowWrap: "anywhere",
     userSelect: "text",
+    outline: "none",
     background: "rgba(255,255,255,0.08)",
     borderRadius: "4px",
   } satisfies Partial<CSSStyleDeclaration>);
   const copy = button("Copy text", () => {
     // Not every page may use the clipboard; selected, the text is one key away.
-    const select = (): void => getSelection()?.selectAllChildren(quote);
+    const select = (): void => (quote.focus(), getSelection()?.selectAllChildren(quote));
     if (!navigator.clipboard) return select();
     navigator.clipboard.writeText(kept).then(() => {
       copy.textContent = "Copied";

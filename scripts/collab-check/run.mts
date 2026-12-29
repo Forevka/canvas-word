@@ -1356,6 +1356,70 @@ try {
     for (const p of [a, c]) await p.context().close();
   });
 
+  await step("a message that is copied or closed leaves the keyboard where it was", async () => {
+    const page = await open("ada");
+    const ime = await page.context().newCDPSession(page);
+    const said = page.locator("[role=status]", { hasText: "where you were typing" });
+    const press = (name: string): Promise<void> => said.getByRole("button", { name }).click();
+    const mode = (m: string): Promise<unknown> => page.evaluate(async (x) => void (await (window as any).editor.whenReady()).setMode(x), m);
+    /** Something typed that finds no place, so that a message has it. */
+    const lose = async (): Promise<void> => {
+      await ime.send("Input.imeSetComposition", { text: "LOST", selectionStart: 4, selectionEnd: 4 });
+      await until("it to be seen", async () => (await text(page)).includes("LOST"));
+      await mode("view");
+      await ime.send("Input.insertText", { text: "LOST" });
+      await mode("edit");
+      await said.waitFor();
+    };
+    const lands = async (letters: string): Promise<void> => {
+      await page.keyboard.type(letters);
+      await until(`${letters} in the text`, async () => (await text(page)).includes(letters), 3_000);
+    };
+    const selected = (): Promise<string> => page.evaluate(() => getSelection()!.toString().trim());
+    await clickText(page);
+    await page.context().grantPermissions(["clipboard-write"]);
+    await lose();
+    await press("Copy text");
+    await said.getByRole("button", { name: "Copied" }).waitFor();
+    await lands("AFTERCOPY");
+    await press("Close");
+    await lands("AFTERCLOSE");
+
+    await lose();
+    await said.getByText("LOST", { exact: true }).dblclick({ position: { x: 20, y: 15 } }); // the box is wider than the word
+    assert.equal(await selected(), "LOST", "the text of a message can't be selected");
+    await press("Close");
+    await lands("AFTERSELECTING");
+
+    // Where the page may not use the clipboard, the text is selected for Ctrl+C.
+    await page.evaluate(() => (navigator.clipboard.writeText = () => Promise.reject(new Error("no"))));
+    await lose();
+    await press("Copy text");
+    await until("it selected", async () => (await selected()) === "LOST");
+    await press("Close");
+    await lands("AFTERREFUSAL");
+
+    await lose();
+    await said.getByRole("button", { name: "Close" }).focus();
+    await page.keyboard.press("Enter");
+    await lands("AFTERENTER");
+
+    // Somewhere else in the host's page, and nowhere.
+    await lose();
+    await page.evaluate(() => document.body.prepend(Object.assign(document.createElement("input"), { id: "theirs" })));
+    const theirs = page.locator("#theirs");
+    await theirs.focus();
+    await press("Close");
+    await page.keyboard.type("title");
+    assert.equal(await theirs.inputValue(), "title");
+    await clickText(page);
+    await lose();
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    await press("Close");
+    assert(await page.evaluate(() => document.activeElement === document.body), "the focus went to the document, where it wasn't");
+    await page.context().close();
+  });
+
   await step("letters that are held back, or being composed, survive a restored version and a file that replaces the document", async () => {
     const server = async (path: string, init: RequestInit, token?: string): Promise<any> => {
       const res = await fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", ...init, headers: { ...init.headers, ...(token ? { authorization: `Bearer ${token}` } : {}) } });
