@@ -1026,6 +1026,40 @@ describe("comments", () => {
     expect(seeded).toEqual([["t1"]]);
   });
 
+  it("can be waited for, until they are here or won't come", async () => {
+    let answer: (r: { layer: ReviewLayer; version: number }) => void = () => {};
+    const begin = async (): Promise<string[]> => {
+      const over: string[] = [];
+      start({ fetchReview: () => new Promise((r) => (answer = r)) });
+      void client.reviewSettled(60_000).then(() => over.push("over"));
+      await vi.advanceTimersByTimeAsync(0);
+      return over;
+    };
+    let over = await begin();
+    await admit();
+    expect(over).toEqual([]);
+    answer({ layer: emptyReview("d"), version: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(over).toEqual(["over"]);
+    await client.reviewSettled(60_000); // at once from now on
+
+    over = await begin();
+    client.destroy();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(over).toEqual(["over"]);
+
+    over = await begin();
+    FakeWS.last.close(WS_CLOSE.Forbidden);
+    await vi.advanceTimersByTimeAsync(0);
+    expect([client.status().state, over]).toEqual(["failed", ["over"]]);
+
+    over = await begin();
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(over).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(over).toEqual(["over"]);
+  });
+
   it("are asked for again, with longer pauses, when they can't be loaded, and nobody is told that there are none", async () => {
     const told: boolean[] = [];
     const seeded: string[][] = [];

@@ -597,6 +597,9 @@ export interface Editor {
   seedReview(layer: ReviewLayer): void;
   /** Scroll to and select a suggestion or comment thread by id (panel "go to"). */
   revealReview(id: string): void;
+  /** Scroll to the text a comment is about, if it is still there. Neither the caret nor the
+   *  keyboard goes along. */
+  scrollToComment(threadId: string): void;
   /** Go to the next or previous open comment or suggestion, round the document. */
   goToReview(kind: ReviewKind, direction: 1 | -1): void;
   /** Accept or reject the suggestion at the caret, and go to the next one. With none at the
@@ -1555,13 +1558,18 @@ export function createEditor(
   /** Whether a paragraph is on any page. */
   const isPlaced = (blockId: string): boolean => scopesOf(tree, blockId).length > 0 || caretRect(tree, { blockId, offset: 0 }) !== null;
 
+  /** Which header, footer or text box a paragraph is in: the one on the page that is being looked at
+   *  rather than on the first page that has it. */
+  const scopeAt = (blockId: string): GeoScope | undefined => {
+    const scopes = scopesOf(tree, blockId);
+    return scopes.find((sc) => "band" in sc && sc.band === activeStory?.band && sc.pageIndex === activeStory.pageIndex) ?? scopes[0];
+  };
+
   /** Select a stretch of text wherever it is, entering the header, footer or text box it is in,
    *  and scroll to it. */
   const goTo = (from: DocPosition, to: DocPosition, align?: "center", struck?: string): boolean => {
     if (!isPlaced(from.blockId)) return false;
-    const scopes = scopesOf(tree, from.blockId);
-    // The page that is being looked at rather than the first one with this header.
-    const at = scopes.find((sc) => "band" in sc && sc.band === activeStory?.band && sc.pageIndex === activeStory.pageIndex) ?? scopes[0];
+    const at = scopeAt(from.blockId);
     selectObject(null);
     setStory(at && "band" in at ? at : null);
     activeShapeText = at && "shape" in at ? at.shape : null;
@@ -5569,6 +5577,11 @@ export function createEditor(
       for (const page of tree.pages) for (const b of page.struck ?? []) {
         if (b.struck!.id === id) return paint.ensureVisible({ pageIndex: page.index, x: b.x, y: b.y, height: placedHeight(b) }, "center");
       }
+    },
+    scrollToComment: (threadId: string): void => {
+      const at = review.threads.find((t) => t.id === threadId)?.anchor.start;
+      const rect = at && caretRect(tree, at, scopeAt(at.blockId));
+      if (rect) paint.ensureVisible(rect, "center");
     },
     goToReview,
     settleSuggestion,

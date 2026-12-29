@@ -586,6 +586,7 @@ let toggleBookmarks: () => void = () => {};
 let refreshReview: () => void = () => {};
 let toggleReview: () => void = () => {};
 let showReview: (tab: "suggestions" | "comments") => void = () => {};
+let showThread: (threadId: string) => void = () => {};
 /** Put this into the reply box of a thread. False if it is gone, or a reply is being written. */
 let draftReply: (threadId: string, draft: ReplyDraft) => boolean = () => false;
 let replyTo: (threadId: string) => void = () => {};
@@ -5017,6 +5018,7 @@ if (toolbar) {
       }
       for (const t of review.threads) {
         const card = el("div", t.status === "resolved" ? "cw-thread resolved" : "cw-thread");
+        card.dataset["thread"] = t.id;
         for (const c of t.comments) {
           const cm = el("div", "cw-comment");
           const main = el("div", "cw-comment-main");
@@ -5089,6 +5091,11 @@ if (toolbar) {
       }
     };
 
+    /** The thread that the host asked to show, until somebody clicks another or closes the pane. */
+    let shown: string | null = null;
+    const markShown = (): void => {
+      for (const card of body.querySelectorAll<HTMLElement>(".cw-thread")) card.classList.toggle("shown", card.dataset["thread"] === shown);
+    };
     const build = (): void => {
       const review = editor.getReview();
       if (!rights.comments) activeTab = "suggestions";
@@ -5108,6 +5115,7 @@ if (toolbar) {
       }
       if (activeTab === "suggestions") renderSuggestions(review);
       else renderComments(review);
+      markShown();
       body.scrollTop = scrollTop;
       const again = typing && replyBoxOf(typing.dataset["thread"]!);
       if (!again?.value) return;
@@ -5127,11 +5135,27 @@ if (toolbar) {
       replies.set(threadId, draft);
       showReview("comments");
       build();
-      // Not scrollIntoView, which also scrolls what the pane is still sliding into.
-      const top = replyBoxOf(threadId)!.getBoundingClientRect().top - body.getBoundingClientRect().top;
-      if (top < 0 || top > body.clientHeight - 60) body.scrollTop += top - body.clientHeight / 2;
+      bringIntoPane(replyBoxOf(threadId)!);
       return true;
     };
+    // Not scrollIntoView, which also scrolls what the pane is still sliding into.
+    const bringIntoPane = (what: HTMLElement): void => {
+      const top = what.getBoundingClientRect().top - body.getBoundingClientRect().top;
+      if (top < 0 || top > body.clientHeight - 60) body.scrollTop += top - body.clientHeight / 2;
+    };
+    showThread = (threadId): void => {
+      shown = threadId;
+      showReview("comments");
+      markShown(); // not build(), which would take the keyboard from an empty reply
+      const card = body.querySelector<HTMLElement>(".cw-thread.shown");
+      if (card) bringIntoPane(card);
+    };
+    body.addEventListener("click", (e) => {
+      const card = (e.target as HTMLElement).closest<HTMLElement>(".cw-thread");
+      if (!card || card.dataset["thread"] === shown) return;
+      shown = null;
+      markShown();
+    });
     /** Replies that can't be sent any more. */
     const handBack = (): void => {
       const { threads } = editor.getReview();
@@ -5150,6 +5174,7 @@ if (toolbar) {
       reviewEl.classList.toggle("open", v);
       reviewBtn.classList.toggle("active", v);
       if (v) build();
+      else shown = null;
     };
     toggleReview = (): void => setOpen(!open);
     showReview = (tab): void => {
@@ -7198,6 +7223,14 @@ const handle: EditorHandle = {
   addComment: (body, mentions) => editor.addComment(body, mentions),
   replyToComment: (threadId, body, mentions) => editor.replyToComment(threadId, body, mentions),
   resolveThread: (threadId, resolved) => editor.resolveThread(threadId, resolved),
+  showComment: async (threadId) => {
+    const isThere = (): boolean => !teardown.signal.aborted && access !== "none" && rights.comments && editor.getReview().threads.some((t) => t.id === threadId);
+    if (!isThere() && rights.comments) await sync?.reviewSettled(60_000);
+    if (!isThere()) return false;
+    showThread(threadId); // first, as it takes room from the pages
+    editor.scrollToComment(threadId);
+    return true;
+  },
   runCommand: (id) => runRegisteredCommand(id),
   setCustomBlockData: (id, data) => editor.dispatch(setCustomBlockDataCmd(id, data)),
   setDecorations: (specs) => editor.setDecorations(specs),

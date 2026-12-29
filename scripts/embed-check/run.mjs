@@ -1776,6 +1776,99 @@ try {
     await online.close();
   });
 
+  await step("a comment can be shown from outside, wherever it is, and nobody is disturbed in typing", async () => {
+    const online = await browser.newPage();
+    askOften(online);
+    online.on("pageerror", (e) => errors.push(String(e)));
+    let [comments, opens, reviewAfter] = [true, true, 0];
+    // Before the page is there, or it would go unnoticed.
+    await online.routeWebSocket(/\/api\/ws/, (ws) => ws.onMessage((m) => {
+      if (JSON.parse(m).type === "hello") ws.send(JSON.stringify({ type: "ready", protocol: 2, role: "write", head: 0, ...(comments ? {} : { comments: false }) }));
+    }));
+    await online.goto(origin);
+    await online.waitForFunction(() => window.loaded);
+    const p = (id, ...runs) => ({ kind: "paragraph", id, revision: 0, runs: runs.map((r) => ({ text: r.text ?? `Text of ${id}`, style: {}, ...r })), style: {} });
+    const doc = await online.evaluate(async () => {
+      const w = new WordCanvas({ container: document.getElementById("a") });
+      const h = await w.whenReady();
+      const { runs: [{ style }], style: pStyle } = h.getDocument().blocks.find((b) => b.kind === "paragraph" && b.runs.length);
+      const { section, stylesheet } = h.getDocument();
+      w.destroy();
+      return { section: { pageWidthPx: section.pageWidthPx, pageHeightPx: section.pageHeightPx, marginPx: section.marginPx }, stylesheet, style, pStyle };
+    });
+    const { style, pStyle } = doc;
+    const para = (id, extra = {}) => ({ ...p(id, {}), runs: [{ text: `Text of ${id}`, style: { ...style, ...extra } }], style: pStyle });
+    const blocks = Array.from({ length: 200 }, (_, i) => para(`p${i}`, i === 100 ? { footnoteRef: "1" } : {}));
+    blocks.splice(150, 0, { kind: "table", id: "t", revision: 0, columnWidthsPx: [200], rows: [{ id: "r", cells: [{ id: "c", blocks: [para("cell")] }] }] });
+    const shared = { section: { ...doc.section, header: [para("head")] }, stylesheet: doc.stylesheet, blocks, footnotes: { 1: [para("note")] } };
+    const who = { id: "ada", firstName: "Ada", lastName: "Byron" };
+    const thread = (id, blockId, status = "open") => ({ id, status, anchor: { start: { blockId, offset: 0 }, end: { blockId, offset: 4 } }, comments: [{ id: `${id}1`, author: who, createdAt: 1, body: [{ text: `About ${id}`, style }] }] });
+    const threads = [thread("near", "p1"), thread("far", "p190"), thread("done", "p120", "resolved"), thread("header", "head"), thread("note", "note"), thread("cell", "cell"), thread("gone", "nowhere")];
+    await online.route(`${origin}/api/**`, async (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith("/document") && !opens) return route.fulfill({ status: 404, json: { error: "no such document" } });
+      if (path.endsWith("/review")) await new Promise((r) => setTimeout(r, reviewAfter));
+      return route.fulfill({ json: path.endsWith("/document") ? { doc: shared, version: 0, role: "write", ...(comments ? {} : { comments: false }) }
+        : path.endsWith("/review") ? { layer: { suggestions: [], threads: comments ? threads : [] }, version: 0 }
+        : { changes: [], activity: [] } });
+    });
+    const mount = () => online.evaluate((backendUrl) => {
+      window.v?.destroy();
+      window.v = new WordCanvas({ container: document.getElementById("a"), backendUrl, docId: "d1", manageUrl: false });
+    }, `${origin}/api`);
+    const show = (id) => online.evaluate((t) => v.showComment(t), id);
+    const card = () => online.evaluate(() => [...document.querySelectorAll("#a .cw-review.open .cw-thread.shown .cw-comment-body")].map((x) => x.textContent).join());
+    /** The pages from the top to the middle of what is seen. */
+    const place = () => online.evaluate(() => { const a = document.querySelector("#a .cw-app"); return (a.scrollTop + a.clientHeight / 2) / a.scrollHeight; });
+
+    reviewAfter = 700;
+    await mount();
+    assert.equal(await show("far"), true, "it doesn't wait for the document and its comments");
+    assert.equal(await card(), "About far");
+    assert((await place()) > 0.85, `the text far down isn't shown, but ${await place()}`);
+
+    await online.locator("#a").getByLabel("Document editor").focus();
+    await online.waitForFunction(async () => (await v.whenReady()).getSelection());
+    await online.keyboard.press("Control+Home");
+    const caret = () => online.evaluate(() => [v.getSelection(), document.activeElement.getAttribute("aria-label")]);
+    const before = await caret();
+    const seen = {};
+    for (const { id } of threads.slice(1)) {
+      assert.equal(await show(id), true, id);
+      assert.equal(await card(), `About ${id}`);
+      assert.deepEqual(await caret(), before, `${id} moved the caret or the keyboard`);
+      seen[id] = await place();
+    }
+    assert(seen.header < 0.2 && seen.note > 0.4 && seen.note < seen.done && seen.done < seen.cell && seen.cell < seen.far && seen.gone === seen.cell, JSON.stringify(seen));
+    await online.keyboard.type("Q");
+    assert.match(await online.evaluate(async () => (await v.whenReady()).getDocument().blocks[0].runs[0].text), /^QText/, "typing didn't go on where it was");
+    await online.locator("#a .cw-thread", { hasText: "About near" }).locator(".cw-thread-actions").getByText("Reply").click();
+    await show("far");
+    await online.keyboard.type("Mine");
+    assert.equal(await online.evaluate(() => document.activeElement.value), "Mine", "the reply lost the keyboard");
+    assert.equal(await show("nobody's"), false);
+
+    comments = false;
+    await mount();
+    assert.equal(await show("far"), false, "it shows a comment that isn't for this user");
+    comments = true;
+    opens = false;
+    await mount();
+    assert.equal(await show("far"), false, "a document that can't be opened");
+    opens = true;
+    reviewAfter = 60_000;
+    await mount();
+    assert.equal(await online.evaluate(async () => {
+      const [early, late] = [v.showComment("far"), v.whenReady().then(() => v.showComment("far"))];
+      await v.whenReady();
+      setTimeout(() => v.destroy(), 300);
+      return `${await early} ${await late} ${await v.showComment("far")}`;
+    }), "false false false", "destroy() leaves somebody waiting");
+    await mount();
+    assert.equal(await online.evaluate(() => { const shown = v.showComment("far"); v.destroy(); return shown; }), false, "destroy() before the editor is there leaves somebody waiting");
+    await online.close();
+  });
+
   await step("destroy before ready cancels the mount (React StrictMode)", async () => {
     await page.evaluate(async () => {
       const w = new WordCanvas({ container: document.getElementById("b") });

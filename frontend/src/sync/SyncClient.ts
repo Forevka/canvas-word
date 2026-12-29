@@ -281,6 +281,7 @@ export class SyncClient {
    *  to reach the version their anchor was made against. */
   private reviewBuffer: ReviewOpEnvelope[] = [];
   private reviewReady: boolean;
+  private reviewWaits: Array<() => void> = [];
   private loadingReview = false;
   private reviewTimer: ReturnType<typeof setTimeout> | null = null;
   /** How often in a row the overlay couldn't be loaded. */
@@ -315,6 +316,19 @@ export class SyncClient {
   retryNow(): void {
     if (this.ws || this.destroyed || this.state === "failed") return;
     this.connect();
+  }
+
+  /** Resolves when the comments are here, when they won't come, or after `limit` ms. */
+  reviewSettled(limit: number): Promise<void> {
+    if (this.reviewReady || this.destroyed || this.state === "failed") return Promise.resolve();
+    return new Promise((resolve) => {
+      this.reviewWaits.push(resolve);
+      setTimeout(resolve, limit);
+    });
+  }
+
+  private endReviewWaits(): void {
+    for (const resolve of this.reviewWaits.splice(0)) resolve();
   }
 
   status(): ConnectionStatus {
@@ -407,6 +421,7 @@ export class SyncClient {
   private fail(code: number, reason: string): void {
     this.setState("failed");
     this.opts.onRefused?.(code, reason || "the server refused the connection");
+    this.endReviewWaits();
   }
 
   private scheduleRetry(renewToken: boolean, pause?: number): void {
@@ -1087,6 +1102,7 @@ export class SyncClient {
     this.reviewTries = 0;
     this.reviewReady = true;
     this.drainReview();
+    this.endReviewWaits();
   }
 
   // ---- presence ---------------------------------------------------------------
@@ -1123,5 +1139,6 @@ export class SyncClient {
     const ws = this.ws;
     this.ws = null;
     ws?.close();
+    this.endReviewWaits();
   }
 }

@@ -217,6 +217,7 @@
 . interface EditorHandle.setMode
 . interface EditorHandle.setSpellcheck
 . interface EditorHandle.share
+. interface EditorHandle.showComment
 . interface EditorHandle.showHistory
 . interface EditorTheme
 . interface EditorTheme.accent?
@@ -339,6 +340,7 @@
 . interface RibbonActionContext.setMode
 . interface RibbonActionContext.setSpellcheck
 . interface RibbonActionContext.share
+. interface RibbonActionContext.showComment
 . interface RibbonActionContext.showHistory
 . interface RibbonAnchor
 . interface RibbonAnchor.after?
@@ -484,6 +486,7 @@
 . class WordCanvas.setMode
 . class WordCanvas.setSpellcheck
 . class WordCanvas.share
+. class WordCanvas.showComment
 . class WordCanvas.showHistory
 . class WordCanvas.whenReady
 . interface WordCanvasEventMap

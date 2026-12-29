@@ -583,6 +583,7 @@ const CSS = `
 }
 .cw-thread:hover { border-color: #d2e3fc; }
 .cw-thread.resolved { opacity: .62; }
+.cw-thread.shown { border-color: #1a73e8; box-shadow: 0 0 0 1px #1a73e8; opacity: 1; }
 .cw-comment { display: flex; gap: 9px; margin-bottom: 10px; }
 .cw-comment:last-of-type { margin-bottom: 6px; }
 .cw-comment-main { min-width: 0; flex: 1 1 auto; }
