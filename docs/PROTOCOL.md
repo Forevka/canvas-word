@@ -164,7 +164,7 @@ know.
 | `ready` | `protocol`, `role`, `head`, `maxMessage`, `seen?`, `history?`, `comments?`, `expiresAt?`, `expiresIn?` | You are in. `expiresIn` is how many ms your token still lasts: go by that and not by `expiresAt`, since the clock of a computer can be wrong. `@forevka/wordcanvas-server` up to 0.3.0 doesn't say it. `maxMessage` is how many bytes a message may have; servers before 0.14 don't say it, and take 16 MiB. `seen` is `true` if the server heeds the `seen` of a review op; one that doesn't say so stores `resolved` all the same, and you have to open the thread again. Sent again after `auth`, and when your `role`, `history` or `comments` changes. The latter two are only there when `false`. |
 | `roster` | `entries` | Who else is here, in answer to `hello`. |
 | `change` | `change` | Accepted, with its `seq`. Your own come back too, which is the confirmation. |
-| `review` | `review` | Somebody else's. Ignore one that resolves a thread and has a `seen` in which a comment is missing that you have: it was stored before that comment, which has opened the thread again. |
+| `review` | `review` | Somebody else's. Ignore one that resolves a thread and has a `seen` in which a comment is missing that you have: either it was stored before that comment, which has opened the thread again, or the thread was already resolved and it changed nothing. |
 | `reviewAck` | `reviewId` | Yours is stored. |
 | `presence` | `siteId`, `user`, `selection` | Move it along with the changes that come later, but one with `ahead` not with those of the same `siteId`: it counts them already. |
 | `leave` | `siteId` | |
