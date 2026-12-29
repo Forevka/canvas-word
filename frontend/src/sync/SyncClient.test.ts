@@ -1415,6 +1415,20 @@ describe("text that others take away before it is saved", () => {
     expect(await lost([typed("p", 3, " mine")], [restored({ q: "new one" })])).toEqual([["mine", "r0", "Ann"]]);
   });
 
+  it("is told where it was in a paragraph that we had joined to one that is still there", async () => {
+    const joined: Op = { type: "mergeParagraphs", firstBlockId: "p", second: { blockId: "q", offset: 3, length: 12, style: {} as never } };
+    expect(await lost([typed("q", 7, " mine"), joined], [restored({ p: "one" })])).toEqual([["mine", "r0", "Ann"]]);
+    expect(await lost([typed("q", 7, " mine"), joined], [gone])).toEqual([["mine", "r0", "Ann"]]);
+    expect(await lost([join, typed("p", 10, " mine")], [restored({ p: "one" })])).toEqual([["mine", "r0", "Ann"]]);
+  });
+
+  it("is nothing where it is in another place now", async () => {
+    const without: Op = { type: "setDocument", doc: says({ p: "one" }), replaced: [] };
+    expect(await lost([join, typed("p", 10, " mine")], [without])).toEqual([]);
+    expect(await lost([join, typed("p", 7, " mine")], [without])).toEqual([]);
+    expect(await lost([typed("p", 3, " mine"), split, { type: "deleteRange", blockId: "n", start: 0, end: 2 }, typed("n", 2, "!")], [restored({ p: "1", q: "new" })])).toEqual([]);
+  });
+
   it("is told of paragraphs that were pasted, and only of what is left of it", async () => {
     const block = { ...says({ n: "Pasted" }).blocks[0]! };
     expect(await lost([{ type: "insertBlock", index: 2, block }], [restored({ p: "one" })])).toEqual([]);
