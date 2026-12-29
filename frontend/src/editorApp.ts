@@ -1167,6 +1167,8 @@ const replaceDocument = (next: typeof doc): void => {
   window.__cw = { doc, tree: undefined, engine, editor, createLayoutEngine, sampleDoc, stressDoc, persist };
 };
 
+/** Closes the message about the changes that the file opened last couldn't keep. */
+let acceptedNotice = (): void => {};
 // A freshly opened/set document is a NEW document: drop any live collab session
 // so the next Share publishes a fresh doc/link (fork), and clear ?collab.
 // Publishing is lazy — it happens on the first Share click, not on open.
@@ -1174,6 +1176,7 @@ const detachCollabSession = (): void => {
   sync?.destroy();
   sync = null;
   closeUnsavedNotice();
+  acceptedNotice(); // it was about the file before
   access = "write"; // a copy of their own
   rights = { history: true, comments: true };
   collabId = null;
@@ -1203,8 +1206,6 @@ const setDocumentFromApi = (next: Document): void => {
   });
 };
 
-/** Closes the message about the changes that the file opened last couldn't keep. */
-let acceptedNotice = (): void => {};
 /** `chosen` by the user, on their computer: a host may write its own back by itself. */
 const openDocxFile = async (file: File | ArrayBuffer, chosen = false): Promise<void> => {
   const i0 = performance.now();
@@ -1221,7 +1222,6 @@ const openDocxFile = async (file: File | ArrayBuffer, chosen = false): Promise<v
     importWarnings = result.warnings; // drive the fidelity badge (Move 3)
     refreshFidelity();
     setDocTitleFromFile(file instanceof File ? file.name : null); // reflect the opened file's name
-    acceptedNotice();
     const accepted = result.warnings.find((w) => w.code === "changes-accepted");
     acceptedNotice = accepted ? showNotice(accepted.message + (chosen ? " The file itself is unchanged until it is saved over." : ""), "warning", 0) : () => {}; // until closed: saving over the file would lose them
     runtime.onEvent?.({ type: "imported", warnings: result.warnings });
