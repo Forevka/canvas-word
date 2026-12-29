@@ -116,8 +116,10 @@ let pending: ReturnType<typeof setTimeout> | undefined;
 /** Counts the documents given up, so that nothing is fetched for one of them. */
 let dropped = 0;
 
-/** The document is replaced: what was about to be fetched for it isn't, unless the next needs it too. */
+/** The document is replaced: what was about to be fetched for it isn't, unless the next needs it too.
+ *  With another editor on the page it may be for that one, whose text isn't looked at again. */
 export function dropPendingCjk(): void {
+  if (moreArrived.size > 1) return;
   clearTimeout(pending);
   pending = undefined;
   dropped++;
