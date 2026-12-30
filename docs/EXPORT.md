@@ -195,3 +195,9 @@ Node-only dependency, so the browser worker never touches `fs`.
 - **Browser PDF runtime** is verified end-to-end via Playwright (loads the editor,
   exports, checks page count & image colorspaces); the Node path is fully
   test-covered. DOCX is pure-JS and identical in both.
+
+### One page
+
+`exportPage(doc, page, { images })` gives one page as a PDF of its own, looking as it does in the whole one. The
+layout stops after that page (`LayoutOptions.upTo`), so "of N" can say "…", and only the pictures on the page are asked
+for. The server draws its pictures of pages from it (`backend/src/isolate/picture.ts`).

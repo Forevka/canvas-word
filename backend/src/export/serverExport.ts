@@ -36,15 +36,38 @@ export async function exportDoc(
   /** What whoever asks may not have (see Principal). */
   without: { history?: false; comments?: false } = {},
 ): Promise<ExportedDoc | null> {
+  const now = await loadFor(store, docId, without);
+  if (!now) return null;
+  return { ...(await writeDoc(docId, now, format, store, tracked, fetcher)), version: now.version, tag: now.tag, title: await store.getDocumentTitle(docId) };
+}
+
+/** The document as it may be written for somebody. */
+export async function loadFor(store: ChangeStore, docId: string, without: { history?: false; comments?: false }): Promise<{ doc: Document; review: ReviewLayer; version: number; tag: string } | null> {
   const stored = await loadTagged(store, docId);
   if (!stored) return null;
-  const about = { version: stored.version, tag: stored.tag };
-  const now = { doc: soundDocument(stored.doc), review: soundReview(stored.review) };
+  const now = { doc: soundDocument(stored.doc), review: soundReview(stored.review), version: stored.version, tag: stored.tag };
   if (without.comments === false) now.review = { ...now.review, threads: [] };
   if (without.history === false) now.doc = withoutLeftovers(now.doc, now.review.suggestions);
-
-  return { ...(await writeDoc(docId, now, format, store, tracked, fetcher)), ...about, title: await store.getDocumentTitle(docId) };
+  return now;
 }
+
+/** Has every image of the document say its media id as its source, and gives those ids. */
+export function imageIds({ doc, review }: { doc: Document; review: ReviewLayer }): Set<string> {
+  const ids = new Set<string>();
+  const hydrate = (img: ImageSource): void => {
+    if (!img.mediaId) return;
+    img.src = img.mediaId;
+    ids.add(img.mediaId);
+  };
+  forEachImage(doc, hydrate);
+  forEachReviewImage(review, hydrate);
+  return ids;
+}
+
+/** The bytes of an image of the document. A media id in the content is only a claim: the image must
+ *  have been stored for this document, as when it is fetched directly. */
+export const imageBytes = async (store: ChangeStore, docId: string, id: string): Promise<Uint8Array | undefined> =>
+  (await store.documentHasMedia(docId, id)) ? (await store.getMedia(id))?.bytes : undefined;
 
 /** `now`, a version of the document, as a file. */
 export async function writeDoc(
@@ -63,22 +86,11 @@ export async function writeDoc(
   // Hydrate media: src = mediaId (stable key), bytes pulled from the store.
   // Including those in what was deleted, which rejecting brings back and a .docx with
   // tracked changes still has.
-  const mediaIds = new Set<string>();
-  const hydrate = (img: ImageSource): void => {
-    if (!img.mediaId) return;
-    img.src = img.mediaId;
-    mediaIds.add(img.mediaId);
-  };
-  forEachImage(doc, hydrate);
-  forEachReviewImage(review, hydrate);
   const images: Record<string, Uint8Array> = {};
   await Promise.all(
-    [...mediaIds].map(async (id) => {
-      // A mediaId in the content is only a claim. The image must have been stored for
-      // this document, as when it is fetched directly.
-      if (!(await store.documentHasMedia(docId, id))) return;
-      const rec = await store.getMedia(id);
-      if (rec) images[id] = rec.bytes;
+    [...imageIds({ doc, review })].map(async (id) => {
+      const bytes = await imageBytes(store, docId, id);
+      if (bytes) images[id] = bytes;
     }),
   );
 

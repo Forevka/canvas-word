@@ -278,6 +278,31 @@ export interface LayoutOptions {
   arrange?: Arrange | undefined;
   /** What is suggested to go. It is laid out, but what refers to it leaves it out. */
   struck?: StruckText | undefined;
+  /** Only this many pages are wanted: of a long document no more is laid out than they need, and
+   *  the tree is `partial`. "of N" then says "…". */
+  upTo?: number | undefined;
+}
+
+/** The first blocks of a document, in the sections that they have in it. */
+function beginningOf(doc: Document, count: number): Document {
+  if (count >= doc.blocks.length) return doc;
+  const end = doc.blocks.slice(count).find((b): b is Paragraph => b.kind === "paragraph" && !!b.style.sectionBreak);
+  const { endnotes: _, ...rest } = doc; // they come after the last of the text
+  // Only what it says of the section, under another name: its text can take pages, which aren't those
+  // that come next.
+  const { sectionBreak } = end?.style ?? {};
+  const ending: Paragraph[] = end && sectionBreak ? [{ kind: "paragraph", id: `${end.id} end`, revision: 0, runs: [{ text: "", style: DEFAULT_CHAR_STYLE }], style: { ...DEFAULT_PARA_STYLE, sectionBreak } }] : [];
+  return { ...rest, blocks: [...doc.blocks.slice(0, count), ...ending] };
+}
+
+/** Is there something on these pages that says which page something else is on? */
+function namesPages(doc: Document, pages: readonly Page[]): boolean {
+  const entries = new Set(doc.blocks.filter((b) => b.kind === "paragraph" && b.style.tocEntry).map((b) => b.id));
+  const isReference = ({ style }: InlineFragment): boolean => style.fieldId !== undefined && doc.fields?.[style.fieldId]?.spec?.type === "PAGEREF";
+  const inBlocks = (blocks: readonly PlacedBlock[]): boolean =>
+    blocks.some((b) => entries.has(b.blockId) || b.lines.some((l) => l.fragments.some(isReference)) || b.table?.rows.some((r) => r.cells.some((c) => inBlocks(c.blocks))) || (b.shape && inShape(b.shape)));
+  const inShape = (s: PlacedShape): boolean => inBlocks(s.text?.blocks ?? []) || !!s.children?.some((c) => inShape(c.shape));
+  return pages.some((page) => inBlocks(page.blocks));
 }
 
 /** Gives a document to lay out for the one that is shown. */
@@ -489,10 +514,33 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
           return layoutDocument(doc, getLines, (p) => {
             touched?.add(p.id);
             return prepCache.get(p);
-          }, rawBand, getMeasuredTable, getBandLayout, paged, arranged, tocNumbers);
+          }, rawBand, getMeasuredTable, getBandLayout, paged, arranged, tocNumbers, doc !== whole);
         };
-        let tree = pass();
-        for (let again = 0; tocNumbers.moved && again < 2; again++) tree = pass();
+        const whole = doc;
+        const { upTo } = options ?? {};
+        let tree: LayoutTree;
+        // How tall a header with the name of a chapter is follows from all the names that it can show, and
+        // which that is before the first of them from where that one is: such a document is laid out whole.
+        for (let count = upTo === undefined || paged ? Infinity : 30 * (upTo + 2); ; count *= 4) {
+          doc = beginningOf(whole, count);
+          try {
+            tree = pass();
+            for (let again = 0; tocNumbers.moved && again < 2; again++) tree = pass();
+          } catch (e) {
+            if (doc === whole) throw e;
+            count = Infinity; // it can still be fine as a whole
+            continue;
+          } finally {
+            if (doc !== whole) tocNumbers.of.clear(); // of a contents entry whose heading wasn't there
+          }
+          if (doc === whole) break;
+          tree.partial = true;
+          // What stays together with the next can take a page of its own, so one more has to follow.
+          if (tree.pages.length < upTo! + 2) continue;
+          // How many lines a number takes moves what comes after it.
+          if (!namesPages(doc, tree.pages.slice(0, upTo))) break;
+          count = Infinity;
+        }
         arranged?.place(tree);
         if (touched) {
           for (const id of tocNumbers.of.keys()) if (!touched.has(id)) tocNumbers.of.delete(id);
@@ -1630,6 +1678,8 @@ function layoutDocument(
   paged?: PagedBands,
   arranged?: ReturnType<Arrange>,
   tocNumbers: TocNumbers = { of: new Map(), moved: false },
+  /** There is more of the document than this. */
+  partial = false,
 ): LayoutTree {
   // Tall bands PUSH the content box (Word): a header taller than its margin
   // moves contentTop down; a tall footer raises contentBottom. Heights are
@@ -1875,6 +1925,8 @@ function layoutDocument(
     return 1 + (restarted?.sec.pageNumberStart ?? pages[index - 1]?.number ?? 0);
   };
   const pages: Page[] = [];
+  /** How many there are, for "of N". */
+  const total = (): number => (partial ? UNKNOWN : pages.length);
   /** Is it the first page of the section it has, which can have a header of its own? */
   const isFirstOf = (s: SectionProps, index: number): boolean => (index === 0 || pageSections[index - 1] !== s) && !startedMidPage.has(s);
   const shownOn = (s: SectionProps, index: number, number: number): Shown =>
@@ -3591,7 +3643,7 @@ function layoutDocument(
     };
     const pageFieldText = (frag: InlineFragment, page: PageNumber): string => {
       const spec = fieldDefs[frag.style.fieldId!]!.spec!;
-      if (spec.type !== "PAGEREF") return substituteTokens(fullPageToken(frag.text, spec), page, pages.length);
+      if (spec.type !== "PAGEREF") return substituteTokens(fullPageToken(frag.text, spec), page, total());
       const at = pageOfPlace(doc.bookmarks![spec.bookmark]!.start);
       return at ?? frag.text;
     };
@@ -3698,7 +3750,7 @@ function layoutDocument(
   if (pageSections.some((s) => BAND_KEYS.some((k) => s[k]))) {
     const bandCache = new PrepareCache();
     const sectionPages = new Map<SectionProps, number>();
-    for (const s of pageSections) sectionPages.set(s, (sectionPages.get(s) ?? 0) + 1);
+    for (const s of pageSections) sectionPages.set(s, partial ? UNKNOWN : (sectionPages.get(s) ?? 0) + 1);
     paged?.place(pages);
     /** A band on its page. While it is edited it is there in full. */
     const placeBand = (band: BandLayout, topOf: typeof headerBandTop, ps: SectionProps, pg: Page, raw: boolean): PlacedBlock[] => {
@@ -3722,14 +3774,14 @@ function layoutDocument(
       const header = pickBand(ps, "header", firstOfSection, even);
       if (header) {
         const raw = rawBand === "header";
-        const band = layoutBandCached(paged?.on(pg, "header", header.blocks) ?? header.blocks, cw, cx, pg, pages.length, bandCache, raw, sectionPages.get(ps)!, doc.fields, headerSheet(ps));
+        const band = layoutBandCached(paged?.on(pg, "header", header.blocks) ?? header.blocks, cw, cx, pg, total(), bandCache, raw, sectionPages.get(ps)!, doc.fields, headerSheet(ps));
         pg.header = placeBand(band, headerBandTop, ps, pg, raw);
         pg.headerSource = header.source;
       }
       const footer = pickBand(ps, "footer", firstOfSection, even);
       if (footer) {
         const raw = rawBand === "footer";
-        const band = layoutBandCached(paged?.on(pg, "footer", footer.blocks) ?? footer.blocks, cw, cx, pg, pages.length, bandCache, raw, sectionPages.get(ps)!, doc.fields, { s: ps });
+        const band = layoutBandCached(paged?.on(pg, "footer", footer.blocks) ?? footer.blocks, cw, cx, pg, total(), bandCache, raw, sectionPages.get(ps)!, doc.fields, { s: ps });
         pg.footer = placeBand(band, footerBandTop, ps, pg, raw);
         pg.footerSource = footer.source;
       }
@@ -3799,11 +3851,15 @@ const PROBE_PAGE: PageNumber = { number: 999, label: "999" };
 /** What stands on a page for a token. */
 export const tokenShown = ({ text, spec }: Token, page: Page, pages: number): string => substituteTokens(fullPageToken(text, spec), page, pages, page.sectionPages);
 
+/** A number of pages that isn't known, as only the first ones were laid out. */
+const UNKNOWN = NaN;
+const pagesText = (n: number): string => (Number.isNaN(n) ? "…" : String(n));
+
 function substituteTokens(s: string, page: PageNumber, pages: number, sectionPages = pages): string {
   return s
     .replace(/\{page(?::(arabic|roman|Roman|alpha|Alpha))?\}/g, (_, fmt: PageNumFmt | undefined) => (fmt ? pageNumberText(page.number, fmt) : page.label))
-    .replace(/\{pages\}/g, String(pages))
-    .replace(/\{sectionpages\}/g, String(sectionPages))
+    .replace(/\{pages\}/g, pagesText(pages))
+    .replace(/\{sectionpages\}/g, pagesText(sectionPages))
     .replace(/\{date\}/g, () => new Date().toLocaleDateString())
     .replace(/\{time\}/g, () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
 }

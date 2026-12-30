@@ -8,9 +8,11 @@
 // a thread could read the server's secrets.
 import { fork, type ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
+import type { Socket } from "node:net";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { CustomFontPayload } from "@forevka/wordcanvas/export";
 import type { ImportLimits, runImport } from "@forevka/wordcanvas/import";
+import type { Picture, PictureInput } from "./picture";
 import type { BakeMode, Document, LaterVersion, ReviewLayer, TocOptions } from "@cw/shared";
 
 interface Reviewed {
@@ -23,14 +25,34 @@ interface Jobs {
   export: { input: { doc: Document; format: "docx" | "pdf"; images: Record<string, Uint8Array>; fonts: CustomFontPayload | undefined; review?: ReviewLayer | undefined; /** Fold `review` in first. */ bake?: BakeMode; /** Fill the table of contents first. */ toc?: TocOptions }; output: { bytes: Uint8Array; /** Codes of what could not be written as it is. */ warnings: string[] } };
   bake: { input: { doc: Document; review: ReviewLayer; mode: BakeMode }; output: { doc: Document; review: ReviewLayer } };
   text: { input: { doc: Document; review: ReviewLayer; tracked: BakeMode }; output: { text: string; words: number } };
+  /** Null if there is no such page. */
+  picture: { input: PictureInput; output: Picture | null };
   later: { input: { now: Reviewed; file: Reviewed; own: Reviewed; siteId: string }; output: LaterVersion };
 }
 
 /** From the sources, a worker has to read TypeScript as well (later.ts). */
 const FROM_SOURCES = import.meta.url.endsWith(".ts") ? ["--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href] : [];
 
-/** Far more than any text needs. The callers of an index ask often. */
-const TEXT_TIMEOUT_MS = 20_000;
+/** Far more than these need. The callers of an index ask often, and so does a page full of pictures. */
+const SHORT_MS: { [K in keyof Jobs]?: number } = { text: 20_000, picture: 15_000 };
+
+/** Pictures have a process of their own, with less memory: PDFium takes some besides, and nobody waits
+ *  for one as for a file. */
+const PICTURE_MB = 512;
+
+/** Whoever wants a file waits as long as it takes. Whoever only looks had better come again. */
+const PATIENCE_MS: { [K in keyof Jobs]?: number } = { picture: 10_000 };
+
+/** Gets a worker the images that it asks for. */
+type ImagesOf = (ids: string[]) => Promise<Record<string, Uint8Array>>;
+
+/** What the workers wrote to stderr in their last job, or the end of it. What comes late counts for
+ *  the next one: only the log is wrong then. */
+const lastWords = new WeakMap<ChildProcess, string>();
+/** The kind of the last error in that, which is the one that ended it. Nothing else goes into the log: the
+ *  message can quote the document, also with lines that look like Node's. */
+export const errorIn = (stderr: string): string | undefined =>
+  stderr.match(/^(?:Aggregate|Compile|Eval|Link|Range|Reference|Runtime|Syntax|Type|URI)?Error(?: \[ERR_[A-Z0-9_]+\])?(?=:|\r?$)/gm)?.at(-1);
 
 /** The file is the problem, not the server. (With 503 it is neither: too much is going on.) */
 export class FileRefusedError extends Error {
@@ -46,7 +68,7 @@ const number = (name: string, fallback: number): number => {
 const MB = 1024 * 1024;
 
 export class WorkerPool {
-  private readonly idle: ChildProcess[] = [];
+  private readonly idle: Record<"files" | "pictures", ChildProcess[]> = { files: [], pictures: [] };
   private busy = 0;
   private readonly waiting: (() => void)[] = [];
 
@@ -78,21 +100,27 @@ export class WorkerPool {
   text(input: Jobs["text"]["input"]): Promise<Jobs["text"]["output"]> {
     return this.run("text", input);
   }
+  /** A page as a PNG. Only the images on that page are asked for. */
+  picture(input: PictureInput, imagesOf: ImagesOf): Promise<Picture | null> {
+    return this.run("picture", input, imagesOf);
+  }
   /** What a document becomes with a file in its place (laterVersion). */
   later(now: Reviewed, file: Reviewed, own: Reviewed, siteId: string): Promise<Jobs["later"]["output"]> {
     const only = ({ doc, review }: Reviewed): Reviewed => ({ doc, review });
     return this.run("later", { now: only(now), file: only(file), own: only(own), siteId });
   }
 
-  private async run<K extends keyof Jobs>(kind: K, input: Jobs[K]["input"]): Promise<Jobs[K]["output"]> {
+  private async run<K extends keyof Jobs>(kind: K, input: Jobs[K]["input"], imagesOf?: ImagesOf): Promise<Jobs[K]["output"]> {
     if (this.busy >= this.opts.size) {
       if (this.waiting.length >= this.opts.queue) throw new FileRefusedError("too many files are being worked on, try again in a minute", 503);
-      await new Promise<void>((resolve) => this.waiting.push(resolve)); // keeps the place it is given
+      await this.turn(PATIENCE_MS[kind]); // keeps the place it is given
     } else this.busy++;
-    const worker = this.idle.pop() ?? this.start();
+    const idle = this.idle[kind === "picture" ? "pictures" : "files"];
+    let worker: ChildProcess | undefined;
     let healthy = false;
     try {
-      const output = await this.work(worker, kind, input);
+      worker = idle.pop() ?? this.start(idle); // which can fail, as when the machine has no memory left
+      const output = await this.work(worker, kind, input, imagesOf);
       healthy = true;
       return output;
     } catch (e) {
@@ -100,52 +128,74 @@ export class WorkerPool {
       healthy = e instanceof JobError || e instanceof JobRefused;
       throw e;
     } finally {
-      if (healthy) this.idle.push(worker);
-      else worker.kill("SIGKILL");
+      if (worker && healthy) idle.push(worker);
+      else worker?.kill("SIGKILL");
       const next = this.waiting.shift();
       if (next) next();
       else this.busy--;
     }
   }
 
-  private start(): ChildProcess {
+  private turn(patience?: number): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const go = (): void => (clearTimeout(timer), resolve());
+      const timer = patience && setTimeout(() => {
+        this.waiting.splice(this.waiting.indexOf(go), 1);
+        reject(new FileRefusedError("large files are being worked on, try again in a few seconds", 503));
+      }, patience);
+      this.waiting.push(go);
+    });
+  }
+
+  private start(idle: ChildProcess[]): ChildProcess {
+    const memoryMb = idle === this.idle.pictures ? Math.min(PICTURE_MB, this.opts.memoryMb) : this.opts.memoryMb;
     const worker = fork(fileURLToPath(new URL("./worker.mjs", import.meta.url)), {
-      execArgv: [`--max-old-space-size=${this.opts.memoryMb}`, ...FROM_SOURCES],
+      execArgv: [`--max-old-space-size=${memoryMb}`, ...FROM_SOURCES],
       env: {}, // nothing here is any of its business
       serialization: "advanced", // like postMessage: byte arrays stay byte arrays
-      stdio: ["ignore", "inherit", "ignore", "ipc"], // Node's account of running out of memory is long
+      stdio: ["ignore", "inherit", "pipe", "ipc"],
     });
+    worker.stderr?.setEncoding("utf8").on("data", (s: string) => lastWords.set(worker, `${lastWords.get(worker) ?? ""}${s}`.slice(-4000)));
     rest(worker);
     worker.on("error", () => undefined); // told to whoever waits for it, below
     // If it dies between two jobs, forget it.
-    worker.on("exit", () => { const i = this.idle.indexOf(worker); if (i >= 0) this.idle.splice(i, 1); });
+    worker.on("exit", () => { const i = idle.indexOf(worker); if (i >= 0) idle.splice(i, 1); });
     return worker;
   }
 
-  private work<K extends keyof Jobs>(worker: ChildProcess, kind: K, input: Jobs[K]["input"]): Promise<Jobs[K]["output"]> {
+  private work<K extends keyof Jobs>(worker: ChildProcess, kind: K, input: Jobs[K]["input"], imagesOf?: ImagesOf): Promise<Jobs[K]["output"]> {
     worker.ref();
     worker.channel?.ref();
+    (worker.stderr as Socket | null)?.ref();
+    lastWords.delete(worker);
     return new Promise<Jobs[K]["output"]>((resolve, reject) => {
-      const timer = setTimeout(() => done(() => reject(new FileRefusedError("this file takes too long to process"))), kind === "text" ? Math.min(this.opts.timeoutMs, TEXT_TIMEOUT_MS) : this.opts.timeoutMs);
-      const onMessage = (m: { output?: Jobs[K]["output"]; error?: string; refused?: 400 | 422 }): void =>
+      const timer = setTimeout(() => done(() => reject(new FileRefusedError("this file takes too long to process"))), Math.min(this.opts.timeoutMs, SHORT_MS[kind] ?? Infinity));
+      const onMessage = (m: { output?: Jobs[K]["output"]; error?: string; refused?: 400 | 422; wants?: string[] }): void => {
+        if (m.wants) {
+          const send = (images: Record<string, Uint8Array>): void => void (settled || worker.send({ images }, (e) => e && onError(e)));
+          return void (imagesOf?.(m.wants) ?? Promise.resolve({})).then(send, onError);
+        }
         done(() => (m.error === undefined ? resolve(m.output!) : reject(m.refused ? new JobRefused(m.error, m.refused) : new JobError(m.error))));
+      };
       const onError = (e: Error): void => done(() => reject(e));
       // Node aborts when its memory runs out, and the system kills whoever takes too much.
       const onExit = (code: number | null, signal: string | null): void => done(() => reject(signal === "SIGABRT" || signal === "SIGKILL" || code === 134
-        ? new FileRefusedError("this file needs too much memory to process") : new Error(`a file worker ended with ${signal ?? code}`)));
+        ? new FileRefusedError("this file needs too much memory to process") : new Error([`a file worker ended with ${signal ?? code}`, errorIn(lastWords.get(worker) ?? "")].filter(Boolean).join(": "))));
+      let settled = false; // the worker may be at another job by now
       const done = (settle: () => void): void => {
+        settled = true;
         clearTimeout(timer);
-        worker.off("message", onMessage).off("error", onError).off("exit", onExit);
+        worker.off("message", onMessage).off("error", onError).off("close", onExit);
         rest(worker);
         settle();
       };
-      worker.on("message", onMessage).on("error", onError).on("exit", onExit);
+      worker.on("message", onMessage).on("error", onError).on("close", onExit); // when all it wrote is here
       worker.send({ kind, input }, (e) => e && onError(e));
     });
   }
 
   async close(): Promise<void> {
-    for (const w of this.idle.splice(0)) w.kill();
+    for (const idle of Object.values(this.idle)) for (const w of idle.splice(0)) w.kill();
   }
 }
 
@@ -153,6 +203,7 @@ export class WorkerPool {
 function rest(worker: ChildProcess): void {
   worker.unref();
   worker.channel?.unref();
+  (worker.stderr as Socket | null)?.unref();
 }
 
 /** The job failed, in an orderly way. That is a fault of ours, and it would fail again. */

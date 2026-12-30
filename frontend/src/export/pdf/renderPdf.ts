@@ -10,10 +10,11 @@
 import PDFDocument from "pdfkit";
 import type { Document } from "@cw/shared";
 import { detectTocHeadings, soundDocument, saidByRuns } from "@cw/shared";
-import type { LayoutTree, PlacedBlock } from "../../layout/layoutTree";
+import type { LayoutTree, Page, PlacedBlock, PlacedShape } from "../../layout/layoutTree";
 import type { LayoutEngineOptions } from "../../layout/engine";
-import type { ExportResult, ImageBytes } from "../types";
+import type { ExportResult, ImageBytes, PageResult } from "../types";
 import { WarningSink } from "../warnings";
+import { isHuge } from "../../media/imageSize";
 import { installMeasureHost, loadCjkFor } from "../shared/measureHost";
 import { languageOf } from "../shared/language";
 import { headlineOf, propertiesOf, type DocumentProperties } from "../shared/properties";
@@ -71,21 +72,103 @@ export async function renderPdf(model: Document, opts: RenderPdfOptions = {}): P
 }
 
 /** Several documents one after the other in one file, each with its own page numbers. */
-export async function renderPdfOf(docs: Iterable<Document>, opts: RenderPdfOptions = {}): Promise<ExportResult> {
+export const renderPdfOf = (docs: Iterable<Document>, opts: RenderPdfOptions = {}): Promise<ExportResult> =>
+  withFonts(opts.fonts, (fontReg) => renderPdfInner(docs, opts, fontReg));
+
+async function withFonts<T>(fonts: CustomFontPayload | undefined, work: (fontReg: CustomFontRegistry) => Promise<T>): Promise<T> {
   const fontReg = createFontRegistry();
   try {
     // Inside the try so the finally still restores the active registry and clears
     // this job's bytes if registerCustomFontBytes throws on an invalid face.
     setActiveFontRegistry(fontReg);
-    if (opts.fonts) {
-      fontReg.register(opts.fonts.defs);
-      registerCustomFontBytes(opts.fonts.faces);
+    if (fonts) {
+      fontReg.register(fonts.defs);
+      registerCustomFontBytes(fonts.faces);
     }
-    return await renderPdfInner(docs, opts, fontReg);
+    return await work(fontReg);
   } finally {
     clearCustomFontBytes(fontReg);
     setActiveFontRegistry(defaultFontRegistry());
   }
+}
+
+/** One page is for a look at it, so it doesn't get the memory for the largest pictures. 53 million
+ *  pixels are enough for a photograph. A PNG is taken apart here, all of it at once: 20 million. */
+const tooLarge = (picture: Uint8Array): boolean => isHuge(picture, picture[0] === 0x89 ? 52 : 20);
+
+export interface RenderPageOptions extends Pick<RenderPdfOptions, "fonts" | "cjk"> {
+  /** Asked once for the pictures on the page, by their `src`. What it leaves out is drawn as an empty box. */
+  images?: (srcs: string[]) => ImageBytes | Promise<ImageBytes>;
+}
+
+/** One page by itself, looking as it does in the whole PDF, or null if there is no such page. Pages
+ *  count from 1. No more is laid out than that takes (see LayoutOptions.upTo). */
+export async function renderPdfPage(model: Document, number: number, opts: RenderPageOptions = {}): Promise<PageResult | null> {
+  const doc = soundDocument(model);
+  return withFonts(opts.fonts, async (fontReg) => {
+    await installMeasureHost();
+    const { createLayoutEngine } = await import("../../layout/engine");
+    if (opts.cjk?.cjkFallback !== "") await loadCjkFor(doc);
+    const engine = createLayoutEngine(fontReg, opts.cjk);
+    const layout = (): LayoutTree => engine.layout(doc, undefined, { upTo: number });
+    let tree = layout();
+    const wanted = tree.pages[number - 1] && picturesOn(tree.pages[number - 1]!);
+    if (!wanted) return null;
+    const images = wanted.size > 0 ? { ...(await opts.images?.([...wanted])) } : {};
+    for (const [src, picture] of Object.entries(images)) if (tooLarge(picture)) delete images[src];
+    if (wanted.size > 0) tree = layout(); // meanwhile another job can have set its own fonts
+    const page = tree.pages[number - 1]!;
+    const warnings = new WarningSink();
+    const pdf = new PDFDocument({ autoFirstPage: false, compress: false, font: false } as unknown as ConstructorParameters<typeof PDFDocument>[0]);
+    const bytes = collect(pdf);
+    const { fontName, textSegments } = fontsOf(pdf, warnings);
+    paintPage({ doc: pdf, font: fontName, textSegments, image: (src) => images[src], warn: (code, detail) => warnings.warn(code, detail), destName: () => undefined }, page);
+    pdf.end();
+    return { bytes: await bytes, warnings: warnings.list(), widthPx: page.widthPx, heightPx: page.heightPx, ...(tree.partial ? {} : { pages: tree.pages.length }) };
+  });
+}
+
+/** The pictures that a page is drawn with. */
+function picturesOn({ blocks, header, footer, watermark }: Page): Set<string> {
+  const out = new Set<string>();
+  const inBlocks = (all: readonly PlacedBlock[] = []): void => {
+    for (const b of all) {
+      if (b.image) out.add(b.image.src);
+      if (b.shape) inShape(b.shape);
+      for (const row of b.table?.rows ?? []) for (const cell of row.cells) inBlocks(cell.blocks);
+    }
+  };
+  const inShape = (s: PlacedShape): void => {
+    inBlocks(s.text?.blocks);
+    for (const child of s.children ?? []) inShape(child.shape);
+  };
+  for (const all of [blocks, header, footer]) inBlocks(all);
+  if (watermark?.src) out.add(watermark.src);
+  return out;
+}
+
+/** Puts the fonts into the file that its text needs. */
+function fontsOf(pdf: PDFKit.PDFDocument, warnings: WarningSink): { fontName: PaintCtx["font"]; textSegments: DrawTo["textSegments"]; missing: Set<string> } {
+  const registered = new Set<string>();
+  const register = (r: ResolvedFont, family: string): string => {
+    if (!registered.has(r.file)) {
+      pdf.registerFont(r.file, toBuffer(r.bytes));
+      registered.add(r.file);
+      if (r.substituted) warnings.warn("font-substituted", family);
+    }
+    return r.file;
+  };
+  const fontName: PaintCtx["font"] = (family, bold, italic) => register(resolveFont(family, bold, italic), family);
+  const missing = new Set<string>();
+  const textSegments: DrawTo["textSegments"] = (text, family, bold, italic) => {
+    const primary = resolveFont(family, bold, italic);
+    register(primary, family);
+    return segmentByFace(text, primary).flatMap(dividedAtKerns).map((seg) => {
+      if (seg.missing) missing.add(seg.missing);
+      return { text: seg.text, pdfkitName: register(seg.face, family), widthAt: (sizePx) => segmentWidth(seg, sizePx) };
+    });
+  };
+  return { fontName, textSegments, missing };
 }
 
 async function renderPdfInner(docs: Iterable<Document>, opts: RenderPdfOptions, fontReg: CustomFontRegistry): Promise<ExportResult> {
@@ -114,25 +197,7 @@ async function renderPdfInner(docs: Iterable<Document>, opts: RenderPdfOptions, 
   >[0]);
   const bytesPromise = collect(pdf);
 
-  const registered = new Set<string>();
-  const register = (r: ResolvedFont, family: string): string => {
-    if (!registered.has(r.file)) {
-      pdf.registerFont(r.file, toBuffer(r.bytes));
-      registered.add(r.file);
-      if (r.substituted) warnings.warn("font-substituted", family);
-    }
-    return r.file;
-  };
-  const fontName: PaintCtx["font"] = (family, bold, italic) => register(resolveFont(family, bold, italic), family);
-  const missing = new Set<string>();
-  const textSegments: DrawTo["textSegments"] = (text, family, bold, italic) => {
-    const primary = resolveFont(family, bold, italic);
-    register(primary, family);
-    return segmentByFace(text, primary).flatMap(dividedAtKerns).map((seg) => {
-      if (seg.missing) missing.add(seg.missing);
-      return { text: seg.text, pdfkitName: register(seg.face, family), widthAt: (sizePx) => segmentWidth(seg, sizePx) };
-    });
-  };
+  const { fontName, textSegments, missing } = fontsOf(pdf, warnings);
 
   let pages = 0;
   let done = 0;
@@ -208,58 +273,62 @@ function drawDocument(pdf: PDFKit.PDFDocument, doc: Document, tree: LayoutTree, 
     },
   };
 
-  for (const page of tree.pages) {
-    pdf.addPage({ size: [page.widthPx * PT, page.heightPx * PT], margin: 0 });
-    // Register this page's named destinations (points; pdfkit flips y by page height).
-    for (const d of destsByPage.get(page.index) ?? []) {
-      pdf.addNamedDestination(d.name, "XYZ", null, d.y * PT, null);
-    }
-    pdf.save();
-    pdf.scale(PT); // every subsequent draw is in document px
-
-    pdf.rect(0, 0, page.widthPx, page.heightPx).fill(page.pageColorHex ?? "#ffffff");
-
-    // page borders (w:pgBorders) — behind content, identical geometry to canvas.
-    if (page.pageBorders) {
-      for (const s of pageBorderSegments(page.pageBorders, page.widthPx, page.heightPx, page.marginPx)) {
-        pdf.lineWidth(s.widthPx).strokeColor(s.color);
-        if (s.dash.length) pdf.dash(s.dash[0]!, { space: s.dash[1] ?? s.dash[0]! });
-        else pdf.undash();
-        pdf.moveTo(s.x1, s.y1).lineTo(s.x2, s.y2).stroke();
-      }
-      pdf.undash();
-    }
-
-    if (page.watermark) paintWatermark(ctx, page.watermark);
-
-    // Word has headers and footers under the text of the page.
-    for (const b of [...(page.header ?? []), ...(page.footer ?? [])]) paintBlock(ctx, b);
-
-    for (const block of page.blocks) paintBlock(ctx, block);
-
-    // column separator rules (w:cols/@w:sep).
-    for (const rule of page.columnRules ?? []) {
-      pdf.undash().lineWidth(1).strokeColor(COLUMN_SEPARATOR_COLOR);
-      pdf.moveTo(rule.x + 0.5, rule.top).lineTo(rule.x + 0.5, rule.bottom).stroke();
-    }
-
-    for (const ruleY of [page.footnoteRuleY, page.endnoteRuleY]) {
-      if (ruleY === undefined) continue;
-      const cw = page.widthPx - page.marginPx.left - page.marginPx.right;
-      pdf.undash().lineWidth(1).strokeColor(FOOTNOTE_RULE_COLOR);
-      pdf
-        .moveTo(page.marginPx.left, ruleY + 0.5)
-        .lineTo(page.marginPx.left + cw * FOOTNOTE_RULE_WIDTH_FRACTION, ruleY + 0.5)
-        .stroke();
-    }
-
-    if (page.lineNumbers) paintLineNumbers(ctx, page.lineNumbers);
-
-    pdf.restore();
-  }
+  for (const page of tree.pages) paintPage(ctx, page, destsByPage.get(page.index));
 
   addOutline(pdf, doc, pos, before);
   return tree.pages.length;
+}
+
+/** Adds a page to the file. `dests`: the places on it that links lead to. */
+function paintPage(ctx: PaintCtx, page: Page, dests: readonly { name: string; y: number }[] = []): void {
+  const pdf = ctx.doc;
+  pdf.addPage({ size: [page.widthPx * PT, page.heightPx * PT], margin: 0 });
+  // Register this page's named destinations (points; pdfkit flips y by page height).
+  for (const d of dests) {
+    pdf.addNamedDestination(d.name, "XYZ", null, d.y * PT, null);
+  }
+  pdf.save();
+  pdf.scale(PT); // every subsequent draw is in document px
+
+  pdf.rect(0, 0, page.widthPx, page.heightPx).fill(page.pageColorHex ?? "#ffffff");
+
+  // page borders (w:pgBorders) — behind content, identical geometry to canvas.
+  if (page.pageBorders) {
+    for (const s of pageBorderSegments(page.pageBorders, page.widthPx, page.heightPx, page.marginPx)) {
+      pdf.lineWidth(s.widthPx).strokeColor(s.color);
+      if (s.dash.length) pdf.dash(s.dash[0]!, { space: s.dash[1] ?? s.dash[0]! });
+      else pdf.undash();
+      pdf.moveTo(s.x1, s.y1).lineTo(s.x2, s.y2).stroke();
+    }
+    pdf.undash();
+  }
+
+  if (page.watermark) paintWatermark(ctx, page.watermark);
+
+  // Word has headers and footers under the text of the page.
+  for (const b of [...(page.header ?? []), ...(page.footer ?? [])]) paintBlock(ctx, b);
+
+  for (const block of page.blocks) paintBlock(ctx, block);
+
+  // column separator rules (w:cols/@w:sep).
+  for (const rule of page.columnRules ?? []) {
+    pdf.undash().lineWidth(1).strokeColor(COLUMN_SEPARATOR_COLOR);
+    pdf.moveTo(rule.x + 0.5, rule.top).lineTo(rule.x + 0.5, rule.bottom).stroke();
+  }
+
+  for (const ruleY of [page.footnoteRuleY, page.endnoteRuleY]) {
+    if (ruleY === undefined) continue;
+    const cw = page.widthPx - page.marginPx.left - page.marginPx.right;
+    pdf.undash().lineWidth(1).strokeColor(FOOTNOTE_RULE_COLOR);
+    pdf
+      .moveTo(page.marginPx.left, ruleY + 0.5)
+      .lineTo(page.marginPx.left + cw * FOOTNOTE_RULE_WIDTH_FRACTION, ruleY + 0.5)
+      .stroke();
+  }
+
+  if (page.lineNumbers) paintLineNumbers(ctx, page.lineNumbers);
+
+  pdf.restore();
 }
 
 /** Build the PDF document outline (bookmarks panel) from the document's headings,

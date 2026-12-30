@@ -18,5 +18,5 @@ export const corsOptions: FastifyCorsOptions = {
   origin: resolveOrigin(),
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   allowedHeaders: ["content-type", "content-encoding", "authorization", "x-filename", "x-user", "x-api-key", "x-cw-namespace"],
-  exposedHeaders: ["content-disposition", "x-export-warnings", "x-document-version", "x-document-tag"],
+  exposedHeaders: ["content-disposition", "x-export-warnings", "x-document-version", "x-document-tag", "x-page-count", "x-page-empty", "etag", "retry-after"],
 };

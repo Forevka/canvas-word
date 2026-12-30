@@ -18,6 +18,14 @@ export interface ExportResult {
   warnings: ExportWarning[];
 }
 
+/** One page as a PDF of its own. */
+export interface PageResult extends ExportResult {
+  widthPx: number;
+  heightPx: number;
+  /** How many pages the document has, if that came to light. */
+  pages?: number;
+}
+
 export type ExportPhase = "measure" | "layout" | "render" | "zip";
 
 /** src -> bytes for embedded images, resolved on the main thread (blob: URLs are

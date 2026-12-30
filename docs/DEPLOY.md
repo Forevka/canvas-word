@@ -98,14 +98,21 @@ good, along with images no other document uses. Contents of webhook deliveries a
 
 ## Files from strangers
 
-Importing, exporting, working out a document's text and accepting or rejecting all suggestions for a copy happen in
+Importing, exporting, drawing pictures of pages, working out a document's text and accepting or rejecting all
+suggestions for a copy happen in
 separate processes, `EXPORT_CONCURRENCY` (2) at a time, so that a damaged or malicious file can't hold up or bring down
-the server. A text may take 20 seconds. A file is refused when it takes longer than `FILE_JOB_TIMEOUT_MS`
+the server. A text may take 20 seconds, a picture 15, and only one picture is drawn at a time, so with an
+`EXPORT_CONCURRENCY` of 2 or more a picture never takes the last process. A file is refused
+when it takes longer than `FILE_JOB_TIMEOUT_MS`
 (60000), needs more memory than `FILE_JOB_MEMORY_MB` (1024), or unpacks to more than `FILE_MAX_UNPACKED_MB`
 (300). The answer is 422 then, with the reason. For a very long text the memory is what counts: 1024 MB are enough for about 66 MB
 of text and formatting (`word/document.xml` in the file, unpacked), and a higher `FILE_JOB_MEMORY_MB` allows more. It limits JavaScript's heap. Images and unpacked files are held outside of it, so a process can
 take that much more: count on `FILE_JOB_MEMORY_MB` plus twice `FILE_MAX_UNPACKED_MB` for each, next to the server. Where
 the machine can't have that, set a memory limit on the container too.
+
+Pictures of pages have one more process, which counts for `EXPORT_CONCURRENCY` while it works and stays when it doesn't, like
+the others. Its heap is limited to 512 MB, or to `FILE_JOB_MEMORY_MB` if that is less. Outside of it are the images of the
+page, up to 64 MB, and what draws, up to 384 MB. A document that needs more has no pictures, but can still be exported.
 
 Embedded objects of a .docx (a MathType formula, a spreadsheet, any other file) are kept as they are, up to 2 MB for each
 document, and go back into the .docx that is saved. The server never runs, unpacks or serves them on their own, but a

@@ -88,6 +88,7 @@ const ROUTES: Array<[string, () => string, "read" | "comment" | "write", (() => 
   ["GET", () => `/docs/${docId}/activity`, "read"],
   ["GET", () => `/docs/${docId}/export.docx`, "read"],
   ["GET", () => `/docs/${docId}/export.pdf`, "read"],
+  ["GET", () => `/docs/${docId}/pages/1/image`, "read"],
   ["GET", () => `/docs/${docId}/media/${imageHash}`, "read"],
   ["POST", () => `/docs/${docId}/review/ops`, "comment", () => thread()],
   ["POST", () => `/docs/${docId}/changes`, "write", () => edit()],
@@ -223,6 +224,7 @@ describe("export links", () => {
       link.replace("ns=default", "ns=elsewhere"),
       link.replace(/expires=\d+/, `expires=${Date.now() + 1e9}`),
       link.replace("/export.docx", "/document"),
+      link.replace("/export.docx", "/pages/1/image"),
     ]) {
       expect((await fetch(bad)).status, bad).toBe(401);
     }

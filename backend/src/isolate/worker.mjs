@@ -28,10 +28,19 @@ const jobs = {
     const said = documentText(doc, review, tracked);
     return said.text.length > MAX_TEXT ? refuse(422, "this document has too much text") : said;
   },
+  picture: async (input) => (await import("./picture.js")).picture(input, imagesOf),
   later: async ({ now, file, own, siteId }) => (await import("./later.js")).laterVersion(now, file, own, siteId),
 };
 
-process.on("message", async ({ kind, input }) => {
+/** Pictures of the document, by their ids. Asked for in the middle of a job. */
+let supplied;
+const imagesOf = (ids) => new Promise((resolve) => {
+  supplied = resolve;
+  process.send({ wants: ids });
+});
+
+process.on("message", async ({ kind, input, images }) => {
+  if (images) return supplied(images);
   let answer;
   try {
     answer = { output: await jobs[kind](input) };

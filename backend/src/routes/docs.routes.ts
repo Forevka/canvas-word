@@ -23,6 +23,7 @@ import { readSittings } from "../store/activity";
 import { copyDocument, type CopyOptions } from "../store/copyDocument";
 import { loadDocument, loadWithReview } from "../store/history";
 import { cut, DocumentTexts } from "../export/plainText";
+import { PagePictures, TryLater } from "../export/pagePictures";
 import { exportDoc } from "../export/serverExport";
 import { normalizeFontsConfig } from "../export/fontsConfig";
 import { attachment, cleanTitle, fileIn, headerStr, safeParseUser, sanitizeFilename } from "../http/headers";
@@ -835,4 +836,67 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
   };
   app.get("/docs/:id/export.docx", { onRequest: access.guard("read", { signedLink: true }), schema: exportSchema("docx") }, exportHandler("docx"));
   app.get("/docs/:id/export.pdf", { onRequest: access.guard("read", { signedLink: true }), schema: exportSchema("pdf") }, exportHandler("pdf"));
+
+  // GET /docs/:id/pages/:page/image — what a page looks like, for a list of documents.
+  const pictures = new PagePictures(report, undefined, fetcher);
+  app.get(
+    "/docs/:id/pages/:page/image",
+    {
+      onRequest: access.guard("read"),
+      schema: {
+        tags: ["docs"],
+        summary: "A page of the document as a picture",
+        description:
+          "A PNG that looks like the page in /export.pdf: without suggestions and comments. Ask with If-None-Match: 304 costs next to nothing, " +
+          "and the ETag is another one after every change to the document. There is none as long as an image of the page or a font of the document is missing. X-Page-Empty: true means that nothing is to be seen on the page. " +
+          "Of a long document only the beginning is laid out, as far as the page takes it. The number of pages in \"1 of 12\" is then \"…\", unless the page or one before it has " +
+          "a table of contents or a reference to another page, or headers of the document show the name of the chapter. " +
+          "Pictures are drawn one after another. With 503 there are too many waiting, or it failed this time: ask again after Retry-After seconds. With 422 this version of the document can't be drawn.",
+        params: {
+          type: "object",
+          properties: { id: docIdParam.properties.id, page: { type: "integer", minimum: 1, maximum: 100_000, description: "the first is 1" } },
+          required: ["id", "page"],
+        },
+        querystring: {
+          type: "object",
+          properties: { width: { type: "integer", minimum: 64, maximum: 1600, default: 480, description: "in pixels. The height follows from the page; one more than four times as high as wide gives a narrower picture" } },
+        },
+        produces: ["image/png"],
+        response: {
+          200: { type: "string", format: "binary" },
+          304: { type: "null", description: "It is still the picture with the ETag in If-None-Match" },
+          401: { $ref: "Error#" }, 403: { $ref: "Error#" },
+          404: { type: "object", properties: { error: { type: "string" }, code: { type: "string", description: "no-such-page: there is a document, but it has fewer pages" } } },
+          422: { $ref: "Error#" }, 503: { $ref: "Error#" },
+        },
+      },
+    },
+    async (req, reply) => {
+      const { id: docId, page } = req.params as { id: string; page: number };
+      const { width } = req.query as { width: number };
+      const store = rootStore.scoped(req.principal.namespace);
+      const wanted = { docId, page, width };
+      const version = await pictures.version(store, docId);
+      if (version === null) return reply.code(404).send({ error: "document not found" });
+      const etag = `"${version}-${page}-${width}"`;
+      // It may be kept, but not shown without asking: the document can have changed, and so can who may see it.
+      const kept = { etag, "cache-control": "private, no-cache" };
+      if (headerStr(req.headers["if-none-match"])?.split(",").some((t) => t.trim().replace(/^W\//, "") === etag)) return reply.code(304).headers(kept).send();
+      try {
+        const drawn = await pictures.get(store, wanted, version, lacks(req.principal), () => reply.raw.destroyed);
+        if (drawn === undefined) return reply.code(503).send({ error: "nobody waits for it any more" });
+        if (drawn === null) return reply.code(404).send({ error: "document not found" });
+        const { picture, lacking } = drawn;
+        if (!picture) return reply.code(404).send({ error: "the document has fewer pages", code: "no-such-page" });
+        return reply
+          .headers({ ...(lacking ? { "cache-control": "no-store" } : kept), "x-document-version": drawn.version, ...(picture.pages === undefined ? {} : { "x-page-count": picture.pages }), ...(picture.empty ? { "x-page-empty": "true" } : {}) })
+          .type("image/png")
+          .send(Buffer.from(picture.png.buffer, picture.png.byteOffset, picture.png.byteLength));
+      } catch (e) {
+        if (!(e instanceof FileRefusedError)) throw e;
+        if (e.statusCode === 503) return reply.code(503).header("retry-after", e instanceof TryLater ? e.seconds : 60).send({ error: e.message });
+        return reply.code(422).send({ error: e.message });
+      }
+    },
+  );
 }

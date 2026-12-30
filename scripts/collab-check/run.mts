@@ -58,8 +58,11 @@ const serve = async () => {
   return app;
 };
 let app = await serve();
+/** When it was stopped. */
+const stops: number[] = [];
 /** Chromium opens connections in advance, and Node waits for those that were never used. */
 const stop = async (): Promise<void> => {
+  stops.push(Date.now());
   const { server } = app;
   const closed = app.close();
   const rest = setTimeout(() => server.closeAllConnections(), 500);
@@ -74,7 +77,6 @@ const origin = `http://127.0.0.1:${(host.address() as AddressInfo).port}`;
 const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
 
 const errors: string[] = [];
-let started = 0;
 const step = async (name: string, fn: () => Promise<void>): Promise<void> => {
   const t = Date.now();
   await within(90_000, name, fn()).catch((e: unknown) => {
@@ -111,6 +113,7 @@ const open = async (who: string, doc?: string, before?: (page: Page) => Promise<
   await page.addInitScript(`
     globalThis.__name = (f) => f;
     globalThis.events = [];
+    globalThis.states = [];
     let editor;
     Object.defineProperty(globalThis, "editor", {
       get: () => editor,
@@ -118,6 +121,7 @@ const open = async (who: string, doc?: string, before?: (page: Page) => Promise<
         editor = made;
         for (const event of ["connectionChanged", "authError", "loadError", "refused"]) editor.on(event, ({ settled, ...d }) => {
           events.push({ event, ...d });
+          if (event === "connectionChanged") states.push({ state: d.state, at: Date.now() });
           settled?.then(() => events.push({ event: "settled", ...d }));
         });
         editor.whenReady().then(() => (globalThis.mounted = true));
@@ -191,7 +195,6 @@ try {
     assert.equal(await badge(ada), "Not saved");
     await ada.evaluate(() => (window as any).editor.share());
     docId = await ada.evaluate(() => (window as any).editor.getDocId());
-    started = Date.now();
     assert.match(docId, /^[0-9a-f-]{36}$/);
     assert.equal(new URL(ada.url()).search, "?as=ada");
     await until("Saved", async () => (await badge(ada)) === "Saved");
@@ -1213,14 +1216,18 @@ try {
   });
 
   await step("the session outlives its tokens", async () => {
-    await new Promise((r) => setTimeout(r, Math.max(0, started + 2.5 * TOKEN_SECONDS * 1000 - Date.now())));
+    const life = TOKEN_SECONDS * 1000;
+    await new Promise((r) => setTimeout(r, Math.max(0, stops.at(-1)! + 3.5 * life - Date.now())));
     await type(cy, " STILL HERE");
     await until("an edit", async () => (await text(ada)).includes("STILL HERE"));
     const seen = (await events(ada)).filter((e) => e.event === "authError");
     assert.deepEqual(seen, []);
-    const states = (await events(ada)).filter((e) => e.event === "connectionChanged").map((e) => e.state);
-    // Three planned restarts: a lapse would show as more reconnects.
-    assert.equal(states.filter((s, i) => s === "reconnecting" && states[i - 1] !== "reconnecting" && states[i - 1] !== "offline").length, 3);
+    const states = await ada.evaluate(() => (window as any).states as { state: string; at: number }[]);
+    const lost = states.filter(({ state }, i) => state === "reconnecting" && !["reconnecting", "offline"].includes(states[i - 1]?.state ?? "")).map(({ at }) => at);
+    // A new token goes over the connection there is. That is lost only when the server stops, and at times
+    // once more when it is back: when the token from before the stop ends before a new one is there.
+    assert(lost.length > 0, "the stops are noticed");
+    assert.deepEqual(lost.filter((at) => !stops.some((stopped) => at >= stopped && at <= stopped + life)).map((at) => `${at - stops.at(-1)!} ms after the last stop`), []);
   });
 
   await step("what somebody deletes in many paragraphs is shown to others in one go", async () => {

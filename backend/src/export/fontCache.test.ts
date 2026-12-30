@@ -4,6 +4,8 @@
 // dynamic import.
 
 import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -31,12 +33,7 @@ function mockFetch(impl: (url: string) => Response): void {
 }
 
 function okResponse(bytes: Uint8Array): Response {
-  return {
-    ok: true,
-    status: 200,
-    headers: new Headers(),
-    arrayBuffer: async () => bytes.buffer,
-  } as unknown as Response;
+  return new Response(bytes as Uint8Array<ArrayBuffer>);
 }
 
 describe("fontCache", () => {
@@ -66,6 +63,16 @@ describe("fontCache", () => {
     await expect(mod.fetchAndCache("https://x/missing.ttf")).rejects.toBeInstanceOf(mod.FontFetchError);
   });
 
+  it("doesn't keep an answer without anything in it", async () => {
+    const url = "https://x/empty.ttf";
+    for (const empty of [new Response(null), okResponse(new Uint8Array())]) {
+      mockFetch(() => empty);
+      await expect(mod.fetchAndCache(url)).rejects.toThrow("empty");
+    }
+    mockFetch(() => okResponse(new Uint8Array([6])));
+    expect([...(await mod.fetchAndCache(url))]).toEqual([6]);
+  });
+
   it("resolveCustomFontBytes fetches one face per style (regular fallback)", async () => {
     const fetchSpy = vi.fn(() => Promise.resolve(okResponse(new Uint8Array([7]))));
     vi.stubGlobal("fetch", fetchSpy);
@@ -82,6 +89,73 @@ describe("fontCache", () => {
     expect(await mod.resolveCustomFontBytes(undefined)).toBeUndefined();
     expect(await mod.resolveCustomFontBytes({ disableBuiltin: [], fonts: [] })).toBeUndefined();
   });
+});
+
+describe("a font server that doesn't answer", () => {
+  const config = (urls: string[]) => ({ disableBuiltin: [], fonts: urls.map((regular, i) => ({ family: `F${i}`, faces: { regular }, sizing: { ascent: 0.9, descent: 0.2 } })) });
+
+  it("takes no longer than whoever asks can wait, and nobody else's turn after that", async () => {
+    const warned = vi.spyOn(console, "warn").mockReturnValue(undefined);
+    const asked: string[] = [];
+    const fetcher = vi.fn((url: string, { signal }: { signal: AbortSignal }) => {
+      asked.push(url);
+      return url.includes("good") ? Promise.resolve(okResponse(new Uint8Array([5]))) : new Promise((_, stop) => signal.addEventListener("abort", () => stop(signal.reason)));
+    }) as unknown as typeof fetch;
+    await mod.fetchAndCache("https://x/good-kept", fetcher);
+    const dead = Array.from({ length: 20 }, (_, i) => `https://x/dead${i}`);
+    const stop = new AbortController();
+    const slow = mod.resolveCustomFontBytes(config(dead), fetcher, stop.signal);
+    await vi.waitFor(() => expect(asked).toHaveLength(9));
+    // One that is on the disk needs no turn. One that isn't gets it when the others are over.
+    expect((await mod.resolveCustomFontBytes(config(["https://x/good-kept"]), fetcher))!.faces).toHaveLength(mod.FACES);
+    const next = mod.resolveCustomFontBytes(config(["https://x/good-new"]), fetcher);
+    stop.abort();
+    expect((await slow)!.faces).toEqual([]);
+    expect((await next)!.faces).toHaveLength(mod.FACES);
+    expect(asked).toHaveLength(10);
+
+    // For a minute, whoever can't wait does without those that failed.
+    warned.mockClear();
+    const again = await mod.resolveCustomFontBytes(config(dead.slice(0, 8)), fetcher, new AbortController().signal);
+    expect([again!.faces, asked.length, warned.mock.calls.length]).toEqual([[], 10, 0]);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
+    const later = new AbortController();
+    const tried = mod.resolveCustomFontBytes(config(dead.slice(0, 1)), fetcher, later.signal);
+    await vi.waitFor(() => expect(asked).toHaveLength(11));
+    later.abort();
+    await tried;
+    clock.mockRestore();
+    warned.mockRestore();
+  });
+});
+
+describe("a font server that never ends", () => {
+  it("has no more time for the font than for the headers, and can't send more than a font may have", async () => {
+    let every = 20; // ms
+    let open = 0;
+    const server = createServer((_req, res) => {
+      open++;
+      res.writeHead(200); // says no length
+      const drip = setInterval(() => res.write(Buffer.alloc(100)), every);
+      res.on("close", () => (open--, clearInterval(drip)));
+    });
+    await new Promise<void>((go) => server.listen(0, "127.0.0.1", go));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    vi.unstubAllGlobals();
+    vi.stubEnv("FONT_FETCH_TIMEOUT_MS", "400");
+    try {
+      await expect(mod.fetchAndCache(`${base}/slow`)).rejects.toThrow("timeout");
+      vi.stubEnv("FONT_FETCH_TIMEOUT_MS", "20000");
+      vi.stubEnv("FONT_FETCH_MAX_BYTES", "1000");
+      every = 1;
+      await expect(mod.fetchAndCache(`${base}/large`)).rejects.toThrow("font too large");
+      await vi.waitFor(() => expect(open).toBe(0)); // neither goes on
+    } finally {
+      vi.unstubAllEnvs();
+      server.closeAllConnections();
+      server.close();
+    }
+  }, 10_000);
 });
 
 describe("two apps in one place", () => {

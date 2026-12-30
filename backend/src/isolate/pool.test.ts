@@ -1,7 +1,8 @@
+import type { ChildProcess } from "node:child_process";
 import { blankDocument, type Document } from "@cw/shared";
 import { strToU8, zipSync } from "fflate";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { FileRefusedError, WorkerPool } from "./pool";
+import { errorIn, FileRefusedError, WorkerPool } from "./pool";
 
 vi.setConfig({ testTimeout: 300_000 }); // to start a worker takes a while on a busy computer
 const pools: WorkerPool[] = [];
@@ -11,6 +12,18 @@ const make = (over: Partial<{ size: number; timeoutMs: number; memoryMb: number;
   return p;
 };
 afterAll(() => Promise.all(pools.map((p) => p.close())));
+
+/** The processes that a pool starts from now on. */
+const started = (pool: WorkerPool): ChildProcess[] => {
+  const inside = pool as unknown as { start(idle: ChildProcess[]): ChildProcess };
+  const start = inside.start.bind(pool);
+  const all: ChildProcess[] = [];
+  inside.start = (idle) => {
+    all.push(start(idle));
+    return all.at(-1)!;
+  };
+  return all;
+};
 
 const doc = (paragraphs = 1): Document => {
   const d = blankDocument();
@@ -96,8 +109,103 @@ describe("the file workers", () => {
     expect(ticks, "this thread kept running").toBeGreaterThan(0); // how often depends on what else is running
     expect(magic(await next)).toBe("PK");
 
-    const small = make({ memoryMb: 24 });
-    await expect(small.export(job(doc(60_000), "pdf"))).rejects.toMatchObject({ statusCode: 422, message: expect.stringContaining("memory") });
+    // Less, and it couldn't start here: from the sources a worker has tsx, whose thread has the same limit.
+    const small = make({ memoryMb: 256 });
+    await small.export(job(doc()));
+    await expect(small.export(job(doc(120_000), "pdf"))).rejects.toMatchObject({ statusCode: 422, message: expect.stringContaining("memory") });
+  });
+
+  it("say why one ended, if it wasn't for the document, and go on", async () => {
+    const pool = make();
+    const workers = started(pool);
+    await pool.export(job(doc()));
+    workers[0]!.send({ images: {} }); // nobody asked for them
+    const e = await pool.export(job(doc(3))).then(() => undefined, (e: Error) => e);
+    expect(e).not.toBeInstanceOf(FileRefusedError);
+    expect(e!.message).toBe("a file worker ended with 1: TypeError");
+    expect(magic(await pool.export(job(doc())))).toBe("PK");
+  });
+
+  it("say of an error only its kind, not what it quotes from a document", () => {
+    const said = (message: string): string => `file:///app/worker.mjs:64\n  if (images) return supplied(images);\n              ^\n\n${message}\n    at process.<anonymous> (file:///app/worker.mjs:64:22)\n\nNode.js v22.16.0\n`;
+    const quoted = ["Anna", "", "at dinner with Anna 10:30:00", "    at file:///Anna's-secret:1:2", "    at Anna (/home/anna.js:1:2)", "AnnaError: Anna", "Error [Anna]: Anna", "TypeErrorAnna", " TypeError: Anna"].join("\n");
+    expect(errorIn(said(`RangeError: ${quoted}`))).toBe("RangeError");
+    expect(errorIn(said(`Error [ERR_WORKER_OUT_OF_MEMORY]: ${quoted}`).replaceAll("\n", "\r\n"))).toBe("Error [ERR_WORKER_OUT_OF_MEMORY]");
+    // One that was only told of comes before the one that ended it.
+    expect(errorIn(`Error: Anna\n    at x (file:///app/a.js:1:2)\n${said("TypeError: Anna")}`)).toBe("TypeError");
+    expect(errorIn(said(`RuntimeError: ${quoted}`))).toBe("RuntimeError"); // of WebAssembly
+    expect(errorIn(said(`Error [ERR_HTTP2_ERROR]: ${quoted}`))).toBe("Error [ERR_HTTP2_ERROR]");
+    expect(errorIn(quoted)).toBeUndefined();
+  });
+
+  it("go on with exports while a picture hangs, and stop that one", async () => {
+    const pool = make({ size: 2, timeoutMs: 6_000 });
+    const workers = started(pool);
+    await Promise.all([pool.export(job(doc())), pool.export(job(doc()))]); // both have started
+    const d = doc();
+    d.blocks.push({ kind: "image", id: "i", revision: 0, src: "x", widthPx: 10, heightPx: 10, align: "left" } as Document["blocks"][number]);
+    const input = { doc: d, review: { docId: "", baseVersion: 0, suggestions: [], threads: [] }, fonts: undefined, page: 1, width: 100 };
+    let over = false;
+    const picture = pool.picture(input, () => new Promise(() => undefined)).finally(() => (over = true)); // its image never comes
+    const refused = expect(picture).rejects.toMatchObject({ statusCode: 422, message: expect.stringContaining("too long") });
+    for (let i = 0; i < 3; i++) expect(magic(await pool.export(job(doc(), "pdf")))).toBe("%P");
+    expect(over).toBe(false);
+    await refused;
+    expect(workers.map((w) => w.killed)).toEqual([false, false, true]);
+    expect((await pool.picture({ ...input, doc: doc() }, async () => ({})))!.width).toBe(100);
+  });
+
+  it("draw pictures in a process with less memory, one of those that may work at a time", async () => {
+    const pool = make({ size: 1, memoryMb: 700 });
+    const workers = started(pool);
+    const input = { doc: doc(), review: { docId: "", baseVersion: 0, suggestions: [], threads: [] }, fonts: undefined, page: 1, width: 100 };
+    const order: string[] = [];
+    const pictured = { ...input, doc: { ...doc(), blocks: [{ kind: "image", id: "i", revision: 0, src: "x", widthPx: 10, heightPx: 10, align: "left" }] } as Document };
+    const picture = pool.picture(pictured, async () => (order.push(`${workers.length} at work`), {})).then(() => order.push("picture"));
+    const file = pool.export(job(doc())).then(() => order.push("file"));
+    await Promise.all([picture, file]);
+    expect(order).toEqual(["1 at work", "picture", "file"]);
+    // Both are kept.
+    await pool.picture(input, async () => ({}));
+    await pool.export(job(doc()));
+    expect(workers.map((w) => w.spawnargs.find((a) => a.startsWith("--max-old-space-size")))).toEqual(["--max-old-space-size=512", "--max-old-space-size=700"]);
+  });
+
+  it("don't let a picture wait long for large files, while a file waits as long as it takes", async () => {
+    const pool = make();
+    const inner = pool as unknown as { busy: number; waiting: unknown[]; run: (kind: string, input: unknown) => Promise<unknown> };
+    await pool.export(job(doc()));
+    vi.useFakeTimers();
+    try {
+      inner.busy = 1; // somebody else's
+      const picture = inner.run("picture", {});
+      const file = pool.export(job(doc()));
+      const refused = expect(picture).rejects.toMatchObject({ statusCode: 503 });
+      expect(inner.waiting).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(inner.waiting).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      await refused;
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(inner.waiting).toHaveLength(1);
+      vi.useRealTimers();
+      (inner.waiting.shift() as () => void)();
+      expect(magic(await file)).toBe("PK");
+      expect(inner.busy).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("go on when one couldn't be started", async () => {
+    const pool = make();
+    const start = vi.spyOn(pool as unknown as { start: () => unknown }, "start").mockImplementationOnce(() => { throw Object.assign(new Error("spawn ENOMEM"), { code: "ENOMEM" }); });
+    const first = pool.export(job(doc()));
+    const second = pool.export(job(doc())); // waits for the only place
+    await expect(first).rejects.toMatchObject({ code: "ENOMEM" });
+    expect(magic(await second)).toBe("PK");
+    expect((pool as unknown as { busy: number }).busy).toBe(0);
+    expect(start).toHaveBeenCalledTimes(2);
   });
 
   it("refuse work when too much is waiting", async () => {
