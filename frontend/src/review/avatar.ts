@@ -28,7 +28,10 @@ export function avatarOf(user: UserInfo, className: string, size: number, draw: 
   let drawn: ReturnType<AvatarRenderer>;
   try {
     drawn = draw?.({ ...user }, { size, fromFile: isFileAuthor(user) });
+    // Not instanceof: the element may come from another window.
+    if (drawn && typeof drawn !== "string" && !("nodeType" in drawn)) throw new TypeError("it gave neither an address nor an element. A promise can't be waited for here.");
   } catch (e) {
+    drawn = null;
     console.error("WordCanvas: `avatar` failed, initials are shown", e); // comments matter more
   }
   if (!drawn) initials();

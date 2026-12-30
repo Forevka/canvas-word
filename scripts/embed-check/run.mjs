@@ -1499,6 +1499,7 @@ try {
           if (u.id === "gone") return "/no-such-picture.png";
           if (u.id === "html") return "<b>not markup</b>";
           if (u.id === "bad") throw new Error("the host's");
+          if (u.id === "late") return Promise.resolve("/x.png");
           if (u.id !== "el") return undefined;
           return Object.assign(document.createElement("i"), { className: "mine" });
         },
@@ -1519,13 +1520,13 @@ try {
     await page.waitForFunction(() => h.getReview().threads.length === 1);
     await page.evaluate(() => {
       const [{ anchor, comments: [c] }] = h.getReview().threads;
-      const people = [["el", "Eli", ""], ["gone", "Gus", "Orr"], ["html", "Hal", "Tim"], ["bad", "Bo", "Day"], ["word:Ada King", "Ada", "King"]];
+      const people = [["el", "Eli", ""], ["gone", "Gus", "Orr"], ["html", "Hal", "Tim"], ["bad", "Bo", "Day"], ["late", "Lea", "Ito"], ["word:Ada King", "Ada", "King"]];
       __cw.editor.applyRemoteReviewOp({ type: "addThread", t: { id: "f", anchor, status: "open", comments: people.map(([id, firstName, lastName]) => ({ ...c, id: `f-${id}`, author: { id, firstName, lastName } })) } });
       document.querySelector("#b .cw-review-tab-comments").click();
     });
     const shown = () => page.evaluate(() => [...document.querySelectorAll("#b .cw-comment > .cw-avatar")].map((x) => (x.querySelector("img") ? "picture" : x.querySelector(".mine") ? "element" : x.textContent)));
     await page.waitForFunction(() => document.querySelectorAll("#b .cw-comment > .cw-avatar img").length === 1); // the others don't load
-    assert.deepEqual(await shown(), ["picture", "element", "GO", "HT", "BD", "AK"]);
+    assert.deepEqual(await shown(), ["picture", "element", "GO", "HT", "BD", "LI", "AK"]);
     assert.deepEqual(await page.evaluate(() => asked.findLast(([id]) => id.startsWith("word:"))), ["word:Ada King", 28, true]);
     assert.deepEqual(await page.evaluate(() => asked.findLast(([id]) => id === "el")), ["el", 28, false]);
     assert.equal(await page.evaluate(() => document.querySelectorAll("#b .cw-avatar b").length), 0);

@@ -579,7 +579,7 @@ const CSS = `
 }
 /* What the host draws fills the circle. */
 .cw-avatar, .cw-mention-av { overflow: hidden; }
-.cw-avatar > *, .cw-mention-av > * { display: block; width: 100%; height: 100%; object-fit: cover; }
+.cw-avatar > *, .cw-mention-av > * { width: 100%; height: 100%; object-fit: cover; }
 .cw-thread {
   background: #fff; border: 1px solid #e8eaed; border-radius: 8px;
   padding: 12px; margin-bottom: 10px; box-shadow: 0 1px 2px rgba(60,64,67,.06);

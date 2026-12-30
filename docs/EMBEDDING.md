@@ -167,13 +167,15 @@ new WordCanvas({
 });
 ```
 
-- Return the address of a picture or a DOM element. With an element, make a new one each time: a component of
-  React or another framework can be rendered into it, also later. A text is always taken for an address, never for HTML.
-- Return nothing for the initials. They are also shown if the picture doesn't load, or if your function throws an error.
+- Return the address of a picture or a DOM element, and a new element each time. A text is always taken for an address, never for
+  HTML. A promise can't be waited for: load what you need before.
+- The editor throws an element away without telling when it draws again. So give it what a React component looks like, for instance
+  with `renderToStaticMarkup` as such an address, and not a root of its own in every element.
+- Return nothing for the initials. They are also shown if the picture at your address doesn't load, or if your function throws an error.
 - It fills a circle of `size` pixels.
 - `fromFile` says that the name was in a Word file. Anybody can write any name there, so don't look up a photo by it.
 - Comments are drawn again with every change to them. Look things up once and keep them; don't make a request each time.
-- Pictures are fetched without a referrer, so their server doesn't learn on which page they are.
+- A picture that you give by its address is fetched without a referrer, so its server doesn't learn on which page it is.
 
 ## Leaving features out
 
