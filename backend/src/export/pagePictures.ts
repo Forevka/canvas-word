@@ -182,7 +182,8 @@ export class PagePictures {
       return { picture, version: now.version, lacking };
     } catch (e) {
       const ours = e instanceof JobError;
-      if (!ours && !(e instanceof FileRefusedError && e.statusCode !== 503)) throw e;
+      if (e instanceof FileRefusedError && e.statusCode === 503) throw busy(); // it is about other files, not this one
+      if (!ours && !(e instanceof FileRefusedError)) throw e;
       if (ours) this.report("could not draw a page of a document", e);
       // The worker refuses a page for what is on it. What else fails is likely to while the document is
       // laid out, and that takes no less for the pages after this one.

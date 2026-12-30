@@ -331,4 +331,11 @@ describe("the queue for pictures", () => {
     for (let i = 0; i < 2; i++) await expect(ask(broken.pictures, id)).rejects.toMatchObject({ statusCode: 422, message: expect.not.stringContaining("not a function") });
     expect([broken.asked.length, broken.report.mock.calls.length]).toEqual([1, 1]);
   });
+
+  it("doesn't put it down to a document when large files are being worked on", async () => {
+    const id = await create([para("a", "x")]);
+    const { asked, report, pictures } = make(async () => { throw new FileRefusedError("large files are being worked on", 503); });
+    for (let i = 0; i < 3; i++) await expect(ask(pictures, id)).rejects.toMatchObject({ statusCode: 503, seconds: 5 });
+    expect([asked.length, report.mock.calls.length]).toEqual([3, 0]);
+  });
 });

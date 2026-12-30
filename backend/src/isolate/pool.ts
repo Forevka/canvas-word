@@ -40,6 +40,9 @@ const SHORT_MS: { [K in keyof Jobs]?: number } = { text: 20_000, picture: 15_000
  *  for one as for a file. */
 const PICTURE_MB = 512;
 
+/** Whoever wants a file waits as long as it takes. Whoever only looks had better come again. */
+const PATIENCE_MS: { [K in keyof Jobs]?: number } = { picture: 10_000 };
+
 /** Gets a worker the images that it asks for. */
 type ImagesOf = (ids: string[]) => Promise<Record<string, Uint8Array>>;
 
@@ -49,7 +52,7 @@ const lastWords = new WeakMap<ChildProcess, string>();
 /** The kind of the last error in that, which is the one that ended it. Nothing else goes into the log: the
  *  message can quote the document, also with lines that look like Node's. */
 export const errorIn = (stderr: string): string | undefined =>
-  stderr.match(/^(?:Aggregate|Eval|Range|Reference|Syntax|Type|URI)?Error(?: \[ERR_[A-Z_]+\])?(?=:|\r?$)/gm)?.at(-1);
+  stderr.match(/^(?:Aggregate|Compile|Eval|Link|Range|Reference|Runtime|Syntax|Type|URI)?Error(?: \[ERR_[A-Z0-9_]+\])?(?=:|\r?$)/gm)?.at(-1);
 
 /** The file is the problem, not the server. (With 503 it is neither: too much is going on.) */
 export class FileRefusedError extends Error {
@@ -110,7 +113,7 @@ export class WorkerPool {
   private async run<K extends keyof Jobs>(kind: K, input: Jobs[K]["input"], imagesOf?: ImagesOf): Promise<Jobs[K]["output"]> {
     if (this.busy >= this.opts.size) {
       if (this.waiting.length >= this.opts.queue) throw new FileRefusedError("too many files are being worked on, try again in a minute", 503);
-      await new Promise<void>((resolve) => this.waiting.push(resolve)); // keeps the place it is given
+      await this.turn(PATIENCE_MS[kind]); // keeps the place it is given
     } else this.busy++;
     const idle = this.idle[kind === "picture" ? "pictures" : "files"];
     const worker = idle.pop() ?? this.start(idle);
@@ -130,6 +133,17 @@ export class WorkerPool {
       if (next) next();
       else this.busy--;
     }
+  }
+
+  private turn(patience?: number): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const go = (): void => (clearTimeout(timer), resolve());
+      const timer = patience && setTimeout(() => {
+        this.waiting.splice(this.waiting.indexOf(go), 1);
+        reject(new FileRefusedError("large files are being worked on, try again in a few seconds", 503));
+      }, patience);
+      this.waiting.push(go);
+    });
   }
 
   private start(idle: ChildProcess[]): ChildProcess {

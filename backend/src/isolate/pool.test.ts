@@ -133,6 +133,8 @@ describe("the file workers", () => {
     expect(errorIn(said(`Error [ERR_WORKER_OUT_OF_MEMORY]: ${quoted}`).replaceAll("\n", "\r\n"))).toBe("Error [ERR_WORKER_OUT_OF_MEMORY]");
     // One that was only told of comes before the one that ended it.
     expect(errorIn(`Error: Anna\n    at x (file:///app/a.js:1:2)\n${said("TypeError: Anna")}`)).toBe("TypeError");
+    expect(errorIn(said(`RuntimeError: ${quoted}`))).toBe("RuntimeError"); // of WebAssembly
+    expect(errorIn(said(`Error [ERR_HTTP2_ERROR]: ${quoted}`))).toBe("Error [ERR_HTTP2_ERROR]");
     expect(errorIn(quoted)).toBeUndefined();
   });
 
@@ -167,6 +169,32 @@ describe("the file workers", () => {
     await pool.picture(input, async () => ({}));
     await pool.export(job(doc()));
     expect(workers.map((w) => w.spawnargs.find((a) => a.startsWith("--max-old-space-size")))).toEqual(["--max-old-space-size=512", "--max-old-space-size=700"]);
+  });
+
+  it("don't let a picture wait long for large files, while a file waits as long as it takes", async () => {
+    const pool = make();
+    const inner = pool as unknown as { busy: number; waiting: unknown[]; run: (kind: string, input: unknown) => Promise<unknown> };
+    await pool.export(job(doc()));
+    vi.useFakeTimers();
+    try {
+      inner.busy = 1; // somebody else's
+      const picture = inner.run("picture", {});
+      const file = pool.export(job(doc()));
+      const refused = expect(picture).rejects.toMatchObject({ statusCode: 503 });
+      expect(inner.waiting).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(inner.waiting).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      await refused;
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(inner.waiting).toHaveLength(1);
+      vi.useRealTimers();
+      (inner.waiting.shift() as () => void)();
+      expect(magic(await file)).toBe("PK");
+      expect(inner.busy).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("refuse work when too much is waiting", async () => {
