@@ -664,6 +664,16 @@ export interface SpellcheckOptions {
   language?: string;
 }
 
+/** Draws a person: the address of a picture (also a `data:` or `blob:` one), or an element made for this call. With nothing,
+ *  the editor shows initials, as it does when the picture doesn't load. */
+export type AvatarRenderer = (user: UserInfo, about: AvatarContext) => string | Element | null | undefined;
+export interface AvatarContext {
+  /** Width and height in CSS pixels. It is cut to a circle. */
+  size: number;
+  /** The name was in a Word file, where anybody can write any name. Don't show the photo of one of your users for it. */
+  fromFile: boolean;
+}
+
 export interface WordCanvasOptions {
   /** Element to mount the editor into. */
   container: HTMLElement;
@@ -722,6 +732,10 @@ export interface WordCanvasOptions {
   /** Users that can be @-mentioned in comments. The embedder owns this roster;
    *  update it later with `setKnownUsers`. */
   knownUsers?: UserInfo[];
+  /** Draw people your way in comments and in the @-mention list: with their photo, or with an avatar library.
+   *  Return the address of a picture (also a `data:` or `blob:` one) or a new element, or nothing for the initials that are shown
+   *  without this. It is asked again whenever a comment is drawn, so keep what takes long. See docs/EMBEDDING.md. */
+  avatar?: AvatarRenderer;
   /** Underline misspelled words, and offer corrections when one is right-clicked. You supply
    *  the spelling: `check` gets the words of the pages on screen, or all when
    *  somebody goes through them with F7, and returns the wrong ones.

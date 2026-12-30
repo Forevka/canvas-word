@@ -151,6 +151,32 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
   many word forms, such as those of Italian, Portuguese, Hungarian or Turkish, take it too
   long to read. Use a service for those.
 
+## Showing people your way
+
+Beside a comment, where one is written and in the list of people to @-mention, the editor shows initials on a colour. `avatar` draws
+something else there: a photo, or what an avatar library makes.
+
+```ts
+new WordCanvas({
+  container,
+  avatar: (user, { size, fromFile }) => {
+    if (fromFile) return undefined; // initials
+    const photo = photos.get(user.id);
+    return photo ?? `data:image/svg+xml,${encodeURIComponent(drawAvatar(user.id, size))}`; // the SVG of a library
+  },
+});
+```
+
+- Return the address of a picture or a DOM element, and a new element each time. A text is always taken for an address, never for
+  HTML. A promise can't be waited for: load what you need before.
+- The editor throws an element away without telling when it draws again. So give it what a React component looks like, for instance
+  with `renderToStaticMarkup` as such an address, and not a root of its own in every element.
+- Return nothing for the initials. They are also shown if the picture at your address doesn't load, or if your function throws an error.
+- It fills a circle of `size` pixels.
+- `fromFile` says that the name was in a Word file. Anybody can write any name there, so don't look up a photo by it.
+- Comments are drawn again with every change to them. Look things up once and keep them; don't make a request each time.
+- A picture that you give by its address is fetched without a referrer, so its server doesn't learn on which page it is.
+
 ## Leaving features out
 
 `features` takes whole features out of the editor, wherever it offers them: ribbon, minimal bar, "/" and "+" menus,

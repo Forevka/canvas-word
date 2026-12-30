@@ -1485,6 +1485,54 @@ try {
     await page.evaluate(() => b.destroy());
   });
 
+  await step("the host draws people, and initials are there for whom it doesn't", async () => {
+    await page.evaluate(async () => {
+      const dot = (fill) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><rect width="9" height="9" fill="${fill}"/></svg>`)}`;
+      window.asked = [];
+      window.b = new WordCanvas({
+        container: document.getElementById("b"),
+        user: { id: "me", firstName: "Mia", lastName: "Berg" },
+        knownUsers: [{ id: "el", firstName: "Eli", lastName: "" }, { id: "none", firstName: "🦊 Fox", lastName: "Team" }],
+        avatar: (u, about) => {
+          asked.push([u.id, about.size, about.fromFile]);
+          if (u.id === "me") return dot("red");
+          if (u.id === "gone") return "/no-such-picture.png";
+          if (u.id === "html") return "<b>not markup</b>";
+          if (u.id === "bad") throw new Error("the host's");
+          if (u.id === "late") return Promise.resolve("/x.png");
+          if (u.id !== "el") return undefined;
+          return Object.assign(document.createElement("i"), { className: "mine" });
+        },
+      });
+      window.h = await b.whenReady();
+    });
+    await page.locator("#b").getByLabel("Document editor").focus();
+    await page.waitForFunction(() => h.getSelection());
+    await page.keyboard.type("Hello");
+    for (const k of ["Control+Home", "Shift+End", "Control+Alt+m"]) await page.keyboard.press(k);
+    await page.waitForFunction(() => document.activeElement?.tagName === "TEXTAREA");
+    await page.waitForFunction(() => document.querySelector("#b .cw-comment-bubble .cw-avatar img")?.naturalWidth > 0);
+    await page.keyboard.type("@");
+    const inMenu = await page.evaluate(() => [...document.querySelectorAll(".cw-mention-item")].map((x) => [x.querySelector(".cw-mention-av > .mine")?.getBoundingClientRect().width ?? x.querySelector(".cw-mention-av").textContent, x.lastChild.textContent]));
+    assert.deepEqual(inMenu.filter(([, name]) => name !== "Mia Berg"), [[24, "Eli"], ["🦊T", "🦊 Fox Team"]]);
+    await page.keyboard.press("Backspace");
+    for (const k of [..."Why", "Control+Enter"]) await page.keyboard.press(k);
+    await page.waitForFunction(() => h.getReview().threads.length === 1);
+    await page.evaluate(() => {
+      const [{ anchor, comments: [c] }] = h.getReview().threads;
+      const people = [["el", "Eli", ""], ["gone", "Gus", "Orr"], ["html", "Hal", "Tim"], ["bad", "Bo", "Day"], ["late", "Lea", "Ito"], ["word:Ada King", "Ada", "King"]];
+      __cw.editor.applyRemoteReviewOp({ type: "addThread", t: { id: "f", anchor, status: "open", comments: people.map(([id, firstName, lastName]) => ({ ...c, id: `f-${id}`, author: { id, firstName, lastName } })) } });
+      document.querySelector("#b .cw-review-tab-comments").click();
+    });
+    const shown = () => page.evaluate(() => [...document.querySelectorAll("#b .cw-comment > .cw-avatar")].map((x) => (x.querySelector("img") ? "picture" : x.querySelector(".mine") ? "element" : x.textContent)));
+    await page.waitForFunction(() => document.querySelectorAll("#b .cw-comment > .cw-avatar img").length === 1); // the others don't load
+    assert.deepEqual(await shown(), ["picture", "element", "GO", "HT", "BD", "LI", "AK"]);
+    assert.deepEqual(await page.evaluate(() => asked.findLast(([id]) => id.startsWith("word:"))), ["word:Ada King", 28, true]);
+    assert.deepEqual(await page.evaluate(() => asked.findLast(([id]) => id === "el")), ["el", 28, false]);
+    assert.equal(await page.evaluate(() => document.querySelectorAll("#b .cw-avatar b").length), 0);
+    await page.evaluate(() => b.destroy());
+  });
+
   await step("features that the host leaves out are offered nowhere, and the others everywhere", async () => {
     // All that is offered for making one of these, by where it is found. Whoever adds a way adds it here.
     const REMOVABLE = [

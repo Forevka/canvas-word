@@ -19,6 +19,10 @@
 . interface AutoformatConfig.ordinals?
 . interface AutoformatConfig.quotes?
 . interface AutoformatConfig.symbols?
+. interface AvatarContext
+. interface AvatarContext.fromFile
+. interface AvatarContext.size
+. type AvatarRenderer
 . interface BadgeDecoration
 . interface BadgeDecoration.at
 . interface BadgeDecoration.color
@@ -506,6 +510,7 @@
 . interface WordCanvasOptions
 . interface WordCanvasOptions.agentTools?
 . interface WordCanvasOptions.allowedModes?
+. interface WordCanvasOptions.avatar?
 . interface WordCanvasOptions.backendUrl?
 . interface WordCanvasOptions.behavior?
 . interface WordCanvasOptions.chrome?
