@@ -118,9 +118,10 @@ describe("the file workers", () => {
   it("say why one ended, if it wasn't for the document, and go on", async () => {
     const pool = make();
     const workers = started(pool);
-    await pool.export(job(doc()));
+    // While it loads what it needs for its first job, so that it ends in the middle of that one.
+    const failed = pool.export(job(doc(3))).then(() => undefined, (e: Error) => e);
     workers[0]!.send({ images: {} }); // nobody asked for them
-    const e = await pool.export(job(doc(3))).then(() => undefined, (e: Error) => e);
+    const e = await failed;
     expect(e).not.toBeInstanceOf(FileRefusedError);
     expect(e!.message).toBe("a file worker ended with 1: TypeError");
     expect(magic(await pool.export(job(doc())))).toBe("PK");
