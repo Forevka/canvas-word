@@ -77,12 +77,12 @@ describe.runIf(dbUp)("PgChangeStore (integration)", () => {
     docIds.push(docId);
     expect(await store.getReviewSnapshot(docId)).toEqual({ version: 0, lastOp: 0, layer: { ...review, docId } });
 
-    const count = async (): Promise<string> => (await pool.query("SELECT count(*) AS n FROM documents")).rows[0].n;
-    const before = await count();
+    // In a namespace of its own: other test files make and delete documents meanwhile.
+    const namespace = `half-${docId}`;
     const loop: Record<string, unknown> = { ...review };
     loop.self = loop; // can't be written
-    await expect(store.createDocument(serializeDocument(doc("half")), { review: loop as never })).rejects.toThrow();
-    expect(await count()).toBe(before);
+    await expect(store.scoped(namespace).createDocument(serializeDocument(doc("half")), { review: loop as never })).rejects.toThrow();
+    expect((await pool.query("SELECT 1 FROM documents WHERE namespace = $1", [namespace])).rowCount).toBe(0);
   });
 
   it("stores a change and what it does to suggestions together, and only on what the caller has seen", async () => {
