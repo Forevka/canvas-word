@@ -116,9 +116,10 @@ export class WorkerPool {
       await this.turn(PATIENCE_MS[kind]); // keeps the place it is given
     } else this.busy++;
     const idle = this.idle[kind === "picture" ? "pictures" : "files"];
-    const worker = idle.pop() ?? this.start(idle);
+    let worker: ChildProcess | undefined;
     let healthy = false;
     try {
+      worker = idle.pop() ?? this.start(idle); // which can fail, as when the machine has no memory left
       const output = await this.work(worker, kind, input, imagesOf);
       healthy = true;
       return output;
@@ -127,8 +128,8 @@ export class WorkerPool {
       healthy = e instanceof JobError || e instanceof JobRefused;
       throw e;
     } finally {
-      if (healthy) idle.push(worker);
-      else worker.kill("SIGKILL");
+      if (worker && healthy) idle.push(worker);
+      else worker?.kill("SIGKILL");
       const next = this.waiting.shift();
       if (next) next();
       else this.busy--;

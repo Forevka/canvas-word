@@ -197,6 +197,17 @@ describe("the file workers", () => {
     }
   });
 
+  it("go on when one couldn't be started", async () => {
+    const pool = make();
+    const start = vi.spyOn(pool as unknown as { start: () => unknown }, "start").mockImplementationOnce(() => { throw Object.assign(new Error("spawn ENOMEM"), { code: "ENOMEM" }); });
+    const first = pool.export(job(doc()));
+    const second = pool.export(job(doc())); // waits for the only place
+    await expect(first).rejects.toMatchObject({ code: "ENOMEM" });
+    expect(magic(await second)).toBe("PK");
+    expect((pool as unknown as { busy: number }).busy).toBe(0);
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
   it("refuse work when too much is waiting", async () => {
     const pool = make({ queue: 1 });
     const [a, b, c] = [pool.export(job(doc())), pool.export(job(doc())), pool.export(job(doc()))];

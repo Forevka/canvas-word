@@ -24,6 +24,8 @@ Pictures of pages, for lists of documents. They come from `@forevka/wordcanvas-s
 - **Server: a font server that sends a font very slowly, or without end, no longer holds up exports.** The whole font has to be there
   within `FONT_FETCH_TIMEOUT_MS` (10000), which used to count for the headers only, and `FONT_FETCH_MAX_BYTES` (10 MB) also ends
   the download of one that doesn't say how large it is.
+- **Server: a process for files that couldn't be started, as when the machine has no memory left, no longer takes its place with it.** After two
+  of them no file was opened or exported until a restart.
 
 ## [0.16.0] — 2026-12-29
 
