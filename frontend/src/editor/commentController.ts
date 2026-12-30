@@ -4,7 +4,8 @@
 // the host injects live selection/doc/layout/mode getters and the addComment sink.
 
 import type { CharStyle, DocPosition, Document, DocSelection, Fragment, UserInfo } from "@cw/shared";
-import { blockById, colorForId, isCollapsed, mapReviewAnchor, styleAtRuns } from "@cw/shared";
+import { blockById, isCollapsed, mapReviewAnchor, styleAtRuns } from "@cw/shared";
+import { avatarOf, type AvatarRenderer } from "../review/avatar";
 import { attachMentionAutocomplete, type MentionAutocomplete } from "../review/mentions";
 import { selectionRects, type CaretRect, type GeoScope } from "../layout/geometry";
 import type { LayoutTree } from "../layout/layoutTree";
@@ -37,6 +38,7 @@ export interface CommentControllerDeps {
   scope: () => GeoScope | undefined;
   reviewAuthor: () => UserInfo;
   mentionableUsers: () => UserInfo[];
+  avatar: AvatarRenderer | undefined;
   addComment: (body: Fragment, mentions: UserInfo[], range: CommentDraft["range"]) => string | null;
   focusProxy: () => void;
 }
@@ -61,7 +63,7 @@ export interface CommentController {
 export function createCommentController(deps: CommentControllerDeps): CommentController {
   const {
     container, caretToContainer, getSelection, selectedRange, getCellSelection, getTree, getDoc, getMode, commentOnly,
-    scope, reviewAuthor, mentionableUsers, addComment, focusProxy,
+    scope, reviewAuthor, mentionableUsers, avatar, addComment, focusProxy,
   } = deps;
 
   let bubble: HTMLDivElement | null = null;
@@ -131,18 +133,13 @@ export function createCommentController(deps: CommentControllerDeps): CommentCon
     el.style.top = `${anchor.top + anchor.lineH + 8}px`;
     el.addEventListener("mousedown", (e) => e.stopPropagation());
 
-    const who = reviewAuthor();
     const row = document.createElement("div");
     row.className = "cw-bubble-row";
-    const av = document.createElement("div");
-    av.className = "cw-avatar";
-    av.style.background = colorForId(who.id);
-    av.textContent = (who.firstName[0] ?? "?") + (who.lastName[0] ?? "");
     const ta = document.createElement("textarea");
     ta.placeholder = "Add a comment…  (@ to mention)";
     ta.value = d.text;
-    row.append(av, ta);
-    const mentions = attachMentionAutocomplete(ta, mentionableUsers, d.mentions);
+    row.append(avatarOf(reviewAuthor(), "cw-avatar", 28, avatar), ta);
+    const mentions = attachMentionAutocomplete(ta, mentionableUsers, d.mentions, avatar);
 
     const actions = document.createElement("div");
     actions.className = "cw-bubble-actions";

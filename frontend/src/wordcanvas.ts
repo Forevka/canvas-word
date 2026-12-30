@@ -11,6 +11,7 @@
 
 import type { SpellcheckOptions } from "./spellcheck/spellcheck";
 import type { CitationsOptions } from "./ui/citations/host";
+import type { AvatarContext, AvatarRenderer } from "./review/avatar";
 import type { AgentToolsOptions, CompareResult, EditMode, EditorHandle, ExportDocxOptions, FieldResolver, Participant, SaveEvent, SaveFormat, SaveHandler, TextFormat, TrackedExport, WordCanvasEvent, WordCanvasRuntime, WordCanvasViewOptions } from "./app/runtime";
 import type { ChildContent, ChildDocument, ChildEditorHandle, ChildRenderOptions, FieldResolveRequest, FieldResult } from "./index";
 import type { CompareChange, Document, Fragment, ReviewLayer, UserInfo } from "@cw/shared";
@@ -40,6 +41,7 @@ export type { EditorCommand, CommandContext };
 export type { DecorationSpec, RangeDecoration, BadgeDecoration };
 export type { CustomBlockType, CustomBlockBox, CustomBlockMeasureCtx, CustomBlockSize };
 export type { SpellcheckOptions };
+export type { AvatarRenderer, AvatarContext };
 export type { Feature, FeatureOptions };
 export type { AuthTokenRequest, GetAuthToken, ConnectionState };
 export { darkCanvasTheme, isFileAuthor, makeFloatingDialog, registerBlockType };
@@ -99,6 +101,10 @@ export interface WordCanvasOptions {
   /** Users that can be @-mentioned in comments. The embedder owns this roster;
    *  update it later with `setKnownUsers`. */
   knownUsers?: UserInfo[];
+  /** Draw people your way in comments and in the @-mention list: with their photo, or with an avatar library.
+   *  Return the address of a picture (also a `data:` or `blob:` one) or a new element, or nothing for the initials that are shown
+   *  without this. It is asked again whenever a comment is drawn, so keep what takes long. See docs/EMBEDDING.md. */
+  avatar?: AvatarRenderer;
   /** Underline misspelled words, and offer corrections when one is right-clicked. You supply
    *  the spelling: `check` gets the words of the pages on screen, or all when
    *  somebody goes through them with F7, and returns the wrong ones.
@@ -300,6 +306,7 @@ export class WordCanvas {
         mode: opts.mode,
         allowedModes: opts.allowedModes,
         knownUsers: opts.knownUsers,
+        avatar: opts.avatar,
         spellcheck: opts.spellcheck,
         citations: opts.citations,
         resolveField: opts.resolveField,

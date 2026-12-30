@@ -73,6 +73,7 @@ import type { ParagraphDialogHandle } from "./ui/paragraphDialog";
 // runtime, so the type-only import below costs nothing.
 import type { SymbolPickerHandle } from "./ui/symbolPicker";
 import { downloadMedia, fetchChanges, loadCollabDocument, loadCollabReview, localiseOps, mediaIdsInOps, portableOps, postLarge, publishDocument, uploadMedia, type DocumentRights, type DocumentRole } from "./sync/collab";
+import { avatarOf } from "./review/avatar";
 import { attachMentionAutocomplete } from "./review/mentions";
 import { struckIn, unstruck } from "./review/struck";
 import { showBusy } from "./app/busyOverlay";
@@ -655,7 +656,7 @@ let showFeatures: () => void = () => {};
 // start with what was set last.
 const features = createFeatures(runtime.features, runtime.onFeatureUsed);
 const fromHost = { knownUsers: runtime.knownUsers ?? [], spellcheck: runtime.spellcheck ?? null };
-const hostOpts = () => ({ knownUsers: fromHost.knownUsers, ...(fromHost.spellcheck ? { spellcheck: fromHost.spellcheck } : {}) });
+const hostOpts = () => ({ knownUsers: fromHost.knownUsers, ...(runtime.avatar ? { avatar: runtime.avatar } : {}), ...(fromHost.spellcheck ? { spellcheck: fromHost.spellcheck } : {}) });
 // The host says what is on; what the user chose in Settings counts more.
 const autoformatPref = (rule: AutoformatRule): string => `cw:pref:autoformat.${rule}`;
 const isAutoformatOn = (rule: AutoformatRule): boolean => {
@@ -4876,7 +4877,6 @@ if (toolbar) {
   {
     const reviewEl = shell.review;
     const authorName = (a: { firstName: string; lastName: string }): string => `${a.firstName} ${a.lastName}`.trim() || "Anonymous";
-    const initials = (a: { firstName: string; lastName: string }): string => ((a.firstName[0] ?? "?") + (a.lastName[0] ?? "")).toUpperCase();
     /** Anybody can write any name into a file, so nobody should take it for that of somebody who signed in. */
     const fromFile = (a: { id: string }): HTMLElement[] => {
       if (!isFileAuthor(a)) return [];
@@ -4903,12 +4903,6 @@ if (toolbar) {
       b.addEventListener("mousedown", (e) => e.preventDefault());
       b.addEventListener("click", onClick);
       return b;
-    };
-    const avatar = (a: { id: string; firstName: string; lastName: string }): HTMLElement => {
-      const av = el("div", "cw-avatar");
-      av.style.background = colorForId(a.id);
-      av.textContent = initials(a);
-      return av;
     };
 
     // header
@@ -5044,7 +5038,7 @@ if (toolbar) {
           const text = el("div", "cw-comment-body");
           renderCommentBody(text, c.body.map((r) => r.text).join(""), c.mentions);
           main.append(who, text);
-          cm.append(avatar(c.author), main);
+          cm.append(avatarOf(c.author, "cw-avatar", 28, runtime.avatar), main);
           card.append(cm);
         }
         // inline reply editor (Google-Docs-style, no prompt)
@@ -5056,7 +5050,7 @@ if (toolbar) {
         replyTa.dataset["thread"] = t.id;
         replyTa.value = draft?.text ?? "";
         replyBox.classList.toggle("open", draft !== undefined);
-        const replyMentions = attachMentionAutocomplete(replyTa, () => editor.getKnownUsers(), draft?.mentions);
+        const replyMentions = attachMentionAutocomplete(replyTa, () => editor.getKnownUsers(), draft?.mentions, runtime.avatar);
         replyTa.addEventListener("input", () => {
           if (replyTa.value.trim()) replies.set(t.id, { text: replyTa.value, mentions: replyMentions.getMentions(), why: draft?.why, onSettled: draft?.onSettled });
           else dropReply(t.id);

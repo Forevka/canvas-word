@@ -232,6 +232,7 @@ import {
   type ReviewOpEnvelope,
 } from "@cw/shared";
 import { forgetWidths } from "./layout/prepareCache";
+import type { AvatarRenderer } from "./review/avatar";
 import { intercept, unsuggested } from "./review/intercept";
 import { decorate, rowPutBy } from "./review/decorate";
 import { createDeletedView } from "./review/deletedView";
@@ -686,6 +687,8 @@ export interface EditorOptions {
   /** Users that can be @-mentioned in comments (the embedder owns the roster).
    *  Updatable at runtime via setKnownUsers. */
   knownUsers?: UserInfo[];
+  /** Draws a person in the comment composer and the @-mention list; initials without it. */
+  avatar?: AvatarRenderer;
   /** Where spelling is checked. Without it there is no spellcheck. */
   spellcheck?: SpellcheckOptions;
   /** Where sources come from besides the document, and the styles to cite them in. */
@@ -2919,6 +2922,7 @@ export function createEditor(
     scope,
     reviewAuthor,
     mentionableUsers,
+    avatar: options.avatar,
     addComment,
     focusProxy: () => proxy.focus(),
   });

@@ -5,7 +5,8 @@
 // carries the "@Name" spans; getMentions() returns the structured UserInfo list
 // (filtered to mentions still present in the text) for Comment.mentions.
 
-import { colorForId, userDisplayName, type UserInfo } from "@cw/shared";
+import { userDisplayName, type UserInfo } from "@cw/shared";
+import { avatarOf, type AvatarRenderer } from "./avatar";
 
 export interface MentionAutocomplete {
   /** Users currently @-mentioned in the textarea (resolved identities). */
@@ -13,9 +14,7 @@ export interface MentionAutocomplete {
   destroy(): void;
 }
 
-const initials = (u: UserInfo): string => ((u.firstName[0] ?? "?") + (u.lastName[0] ?? "")).toUpperCase();
-
-export function attachMentionAutocomplete(ta: HTMLTextAreaElement, getUsers: () => UserInfo[], picked: UserInfo[] = []): MentionAutocomplete {
+export function attachMentionAutocomplete(ta: HTMLTextAreaElement, getUsers: () => UserInfo[], picked: UserInfo[] = [], avatar?: AvatarRenderer): MentionAutocomplete {
   const chosen = new Map(picked.map((u) => [u.id, u])); // everyone ever picked (id → user)
   let menu: HTMLDivElement | null = null;
   let items: UserInfo[] = [];
@@ -52,13 +51,9 @@ export function attachMentionAutocomplete(ta: HTMLTextAreaElement, getUsers: () 
     items.forEach((u, idx) => {
       const row = document.createElement("div");
       row.className = "cw-mention-item" + (idx === active ? " active" : "");
-      const av = document.createElement("span");
-      av.className = "cw-mention-av";
-      av.style.background = colorForId(u.id);
-      av.textContent = initials(u);
       const name = document.createElement("span");
       name.textContent = userDisplayName(u);
-      row.append(av, name);
+      row.append(avatarOf(u, "cw-mention-av", 24, avatar), name);
       row.addEventListener("click", () => pick(u));
       menu!.appendChild(row);
     });

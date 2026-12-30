@@ -5,6 +5,24 @@ All notable changes to **`@forevka/wordcanvas`** are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.17.1] — 2026-12-30
+
+Your own avatars for people in the editor.
+
+### Added
+
+- **`avatar`** draws people in comments, where a comment is written and in the @-mention list: with their photo, or with any avatar library.
+  It returns the address of a picture or an element, or nothing for the initials that are shown without it. See
+  [Showing people your way](docs/EMBEDDING.md#showing-people-your-way). New types: `AvatarRenderer`, `AvatarContext`.
+
+### Changed
+
+- Screen readers no longer read the initials beside a name.
+
+### Fixed
+
+- The initials of a name that starts with an emoji or another character of two parts are no longer a broken character.
+
 ## [0.17.0] — 2026-12-30
 
 Pictures of pages, for lists of documents. They come from `@forevka/wordcanvas-server` 0.5.0. Nothing changes in the editor itself.

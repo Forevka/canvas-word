@@ -5,6 +5,7 @@
 
 import type { SpellcheckOptions } from "../spellcheck/spellcheck";
 import type { CitationsOptions } from "../ui/citations/host";
+import type { AvatarRenderer } from "../review/avatar";
 import type { GetAuthToken } from "../sync/backend";
 import type { ConnectionState } from "../sync/SyncClient";
 import type { ImportWarning } from "../import/docx/types";
@@ -276,6 +277,8 @@ export interface WordCanvasRuntime {
   allowedModes?: EditMode[] | undefined;
   /** Users that can be @-mentioned in comments (embedder-supplied roster). */
   knownUsers?: UserInfo[] | undefined;
+  /** Draws a person in comments and mentions. */
+  avatar?: AvatarRenderer | undefined;
   spellcheck?: SpellcheckOptions | undefined;
   citations?: CitationsOptions | undefined;
   /** Called once the editor is mounted and ready. */
