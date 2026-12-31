@@ -13,6 +13,7 @@ export function amountBefore(doc: Document): Map<string, number> {
   const walk = (blocks: readonly Block[]): void => {
     for (const b of blocks) {
       out.set(b.id, at);
+      if (b.kind === "shape") for (const p of b.text?.blocks ?? []) out.set(p.id, at);
       if (b.kind === "paragraph") at += 60 + b.runs.reduce((n, r) => n + r.text.length, 0);
       else if (b.kind === "table") for (const row of b.rows) for (const c of row.cells) walk(c.blocks);
       else if (b.kind === "image" || b.kind === "shape") at += Math.round(b.heightPx * 3);
@@ -28,7 +29,17 @@ const NEARLY = 400;
 
 /** On which page a block is in Word, as far as can be told: what the file said if hardly
  *  anything has changed before it, or else as many pages after such a place as here. */
-export function pagesInWord(doc: Document, ours: ReadonlyMap<string, string> | undefined): (blockId: string) => string | undefined {
+export function pagesInWord(doc: Document, pages: ReadonlyMap<string, string> | undefined): (blockId: string) => string | undefined {
+  // Text in a text box is on the page of the box.
+  const ours = pages && new Map(pages);
+  const boxes = (blocks: readonly Block[], around?: string): void => {
+    for (const b of blocks) {
+      const page = ours!.get(b.id) ?? around;
+      if (b.kind === "table") for (const row of b.rows) for (const c of row.cells) boxes(c.blocks, page);
+      else if (b.kind === "shape" && page !== undefined) for (const p of b.text?.blocks ?? []) ours!.set(p.id, page);
+    }
+  };
+  if (ours) boxes(doc.blocks);
   const before = amountBefore(doc);
   const known = doc.blocks.flatMap((b) => {
     if (b.kind !== "paragraph" || !b.style.tocEntry) return [];

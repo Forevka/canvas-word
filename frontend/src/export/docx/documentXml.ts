@@ -1507,6 +1507,13 @@ function pagerefFieldXml(anchor: string, numText: string, rPr: string): string {
   );
 }
 
+/** A run without its link to a bookmark of the document. */
+function withoutPlace(r: Run): Run {
+  if (!r.style.link?.startsWith("#")) return r;
+  const { link: _, ...style } = r.style;
+  return { ...r, style };
+}
+
 const isTocEntry = (b: Block): b is Paragraph => b.kind === "paragraph" && !!b.style.tocEntry;
 
 /** Emit a contiguous run of tocEntry paragraphs as one block-level `TOC` field.
@@ -1530,13 +1537,9 @@ function tocFieldXml(entries: Paragraph[], ctx: PartCtx): string {
       const anchor = wantNumber || hyperlink ? ctx.ensureTocBookmark?.(targetId) : undefined;
       let inner = "";
       if (i === 0) inner += fldRun("begin") + instrRun(instr) + fldRun("separate");
-      let entry = runsXml(p.runs, ctx); // the entry label
-      if (anchor && wantNumber) {
-        const numText = ctx.pageOf?.(targetId) ?? "";
-        entry += el("w:r", undefined, rPr + el("w:tab")) + pagerefFieldXml(anchor, numText, rPr);
-      }
-      if (hyperlink && anchor) entry = el("w:hyperlink", { "w:anchor": anchor, "w:history": "1" }, entry);
-      inner += entry;
+      const number = anchor && wantNumber ? el("w:r", undefined, rPr + el("w:tab")) + pagerefFieldXml(anchor, ctx.pageOf?.(targetId) ?? "", rPr) : "";
+      // Its link goes around all of the entry. What it was read with is the same, or a second one, which can't be in it.
+      inner += hyperlink && anchor ? el("w:hyperlink", { "w:anchor": anchor, "w:history": "1" }, runsXml(p.runs.map(withoutPlace), ctx) + number) : runsXml(p.runs, ctx) + number;
       if (i === entries.length - 1) inner += fldRun("end");
       return el("w:p", undefined, pPrXml(p.style, ctx) + marksLike(rPr, inner));
     })

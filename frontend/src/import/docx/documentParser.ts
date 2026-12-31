@@ -37,6 +37,7 @@ import { attr, children, el, els, findDeep, isOff, numAttr, onOff, parseXml, roo
 import { CITED_ONLY } from "./sources";
 import { carriedGrid, tableSize } from "./tableWidth";
 import { ommlToMathml } from "../../mathml/fromOmml";
+import { isTocBookmark } from "../../export/docx/tocBookmarks";
 
 type Namespaces = ReadonlyMap<string, string>;
 /** What a part's first element declares, by prefix. */
@@ -542,13 +543,11 @@ function keptField(instr: string, begin: XmlNode | undefined, ctx: ParseCtx, bra
   if (lock !== undefined && !isOff(lock)) return undefined;
   // `MACROBUTTON None {Name}`: here braces mean a field in the instruction, and it would be saved as one.
   if (braces) return undefined;
-  if (!ctx.fieldTokens) return /^(?:PAGE)?REF$/.test(name) && TOC_MARK.test(args[0] ?? "") ? undefined : addField(instr, name, undefined, ctx);
+  if (!ctx.fieldTokens) return /^(?:PAGE)?REF$/.test(name) && isTocBookmark(args[0] ?? "") ? undefined : addField(instr, name, undefined, ctx);
   // The numbers of captions are those of the text. What has other fields in it isn't worked out.
   const spec = name === "SEQ" || instr.includes("{") ? undefined : parseFieldSpec(parseFieldInstruction(instr), FIELD_SPEC_STYLE);
   return addField(instr, name, spec, ctx);
 }
-
-const TOC_MARK = /^_Toc\d+$/i;
 
 /** The end of such a field, whose result is `out` from `start` on. */
 function closeKept(def: FieldDef, out: IRInline[], start: number, props: IRRunProps, ctx: ParseCtx): void {
@@ -1081,7 +1080,7 @@ function inlineField(instr: string, ctx: ParseCtx, before?: IRInline): FieldDef 
   // swallow a hand-made bookmark like `_TocNotes` and strip its editable field. An entry
   // with the number of the chapter before that of the page (2-12) isn't one that we make.
   const numbered = spec.type === "PAGEREF" && before?.kind === "run" && /\S$/.test(before.text);
-  if ((spec.type === "REF" || spec.type === "PAGEREF") && TOC_MARK.test(spec.bookmark) && !numbered) return undefined;
+  if ((spec.type === "REF" || spec.type === "PAGEREF") && isTocBookmark(spec.bookmark) && !numbered) return undefined;
   return addField(instr, parsed.name, spec, ctx);
 }
 

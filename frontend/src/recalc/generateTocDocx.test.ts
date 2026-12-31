@@ -4,6 +4,7 @@
 import { strFromU8, unzipSync } from "fflate";
 import { beforeAll, describe, expect, it } from "vitest";
 import { simpleDocx } from "../import/docx/fixture";
+import { runImport } from "../import/docx/pipeline";
 import { installMeasureHost } from "../export/shared/measureHost";
 import { generateTocInDocx } from "./generateTocDocx";
 
@@ -89,7 +90,52 @@ describe("generateTocInDocx", () => {
     expect(out.generated).toBe(1);
     expect(out.bookmarksSynthesized).toBe(1);
     const xml = strFromU8(unzipSync(out.bytes)["word/document.xml"]!);
-    expect(xml).toMatch(/<w:bookmarkStart[^>]*w:name="_CwToc0"/);
-    expect(xml).toContain("PAGEREF _CwToc0");
+    expect(xml).toMatch(/<w:bookmarkStart[^>]*w:name="_Toc900000000"/);
+    expect(xml).toContain("PAGEREF _Toc900000000");
+  });
+
+  // Word deletes what the entries point to when it makes the table anew.
+  it("leaves a bookmark that somebody named alone, and puts one of its own beside it, once", () => {
+    const body = strFromU8(unzipSync(emptyTocDocx())["word/document.xml"]!);
+    const field = /<w:body>(<w:p>.*?<\/w:p>)/s.exec(body)![1]!;
+    const id = 900000; // as in files that had their entries made before
+    const named = heading("bridge", "Chapter One").replace(/w:id="1"/g, `w:id="${id}"`);
+    const once = generateTocInDocx(simpleDocx(field + named + heading("_CwToc0", "Chapter Two", true) + heading("_Toc7", "Chapter Three")));
+    expect([once.generated, once.bookmarksSynthesized]).toEqual([3, 2]);
+    const xml = strFromU8(unzipSync(once.bytes)["word/document.xml"]!);
+    expect([...xml.matchAll(/PAGEREF (\S+)/g)].map((m) => m[1])).toEqual(["_Toc900000000", "_Toc900000001", "_Toc7"]);
+    expect([...xml.matchAll(/w:anchor="([^"]*)"/g)].map((m) => m[1])).toEqual(["_Toc900000000", "_Toc900000001", "_Toc7"]);
+    expect(cachedNum(xml, "_Toc900000001")).toBe("2");
+    const marks = [...xml.matchAll(/<w:bookmarkStart w:id="(\d+)" w:name="([^"]*)"/g)];
+    expect(marks.map((m) => m[2])).toEqual(["_Toc900000000", "bridge", "_Toc900000001", "_CwToc0", "_Toc7"]);
+    expect(new Set(marks.map((m) => m[1])).size).toBe(5);
+    const twice = generateTocInDocx(once.bytes);
+    expect(twice.bookmarksSynthesized).toBe(0);
+    expect(strFromU8(unzipSync(twice.bytes)["word/document.xml"]!)).toBe(xml);
+  });
+
+  it("finds the heading by the bookmark that it has, however its name is written", () => {
+    const body = strFromU8(unzipSync(emptyTocDocx())["word/document.xml"]!);
+    const field = /<w:body>(<w:p>.*?<\/w:p>)/s.exec(body)![1]!;
+    // Has no style, so it isn't found by counting those that have.
+    const first = `<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:bookmarkStart w:id="2147483647" w:name='one'/><w:r><w:t>One</w:t></w:r><w:bookmarkEnd w:id="2147483647"/></w:p>`;
+    const xml = strFromU8(unzipSync(generateTocInDocx(simpleDocx(field + first + heading("a&amp;b2", "Two", true))).bytes)["word/document.xml"]!);
+    expect([...xml.matchAll(/<w:bookmarkStart w:id="(\d+)" w:name=["']([^"']*)/g)].map((m) => [m[1], m[2]])).toEqual([
+      ["900000", "_Toc900000000"], ["2147483647", "one"], ["900001", "_Toc900000001"], ["2", "a&amp;b2"],
+    ]);
+    expect([cachedNum(xml, "_Toc900000000"), cachedNum(xml, "_Toc900000001")]).toEqual(["1", "2"]);
+  });
+
+  it("finds a heading in a text box, which the file has once more for older programs", () => {
+    const body = strFromU8(unzipSync(emptyTocDocx())["word/document.xml"]!);
+    const field = /<w:body>(<w:p>.*?<\/w:p>)/s.exec(body)![1]!;
+    const inside = `<w:txbxContent>${heading("bridge1", "In a box")}</w:txbxContent>`;
+    const wps = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
+    const box = `<w:p><w:r><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="wps" xmlns:wps="${wps}"><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="1905000" cy="952500"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="1" name="Box"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="${wps}"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1905000" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx>${inside}</wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:150pt;height:75pt"><v:textbox>${inside}</v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>`;
+    const { bytes } = generateTocInDocx(simpleDocx(field + box));
+    const xml = strFromU8(unzipSync(bytes)["word/document.xml"]!);
+    expect(xml).toContain('w:anchor="_Toc900000000"');
+    expect(xml.indexOf('w:name="_Toc900000000"')).toBeLessThan(xml.indexOf("<mc:Fallback>"));
+    expect(runImport(bytes).doc.bookmarks).toHaveProperty("_Toc900000000");
   });
 });
