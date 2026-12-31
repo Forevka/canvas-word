@@ -65,7 +65,7 @@ const sameLabel = (a: string, b: string): boolean => a.toLowerCase() === b.toLow
 
 /** The same for "Рис.", "Рис" and "Рис_": a sequence can't have every sign of its label in its
  *  name, and other programs write it their own way. */
-export const labelKey = (label: string): string => sequenceName(label).replace(/_+$/, "").toLowerCase();
+export const labelKey = (label: string): string => sequenceName(label).replace(/^_+|_+$/g, "").toLowerCase();
 
 /** Is this document in Ukrainian? What is written says so, as programs mark text by the keyboard;
  *  one without any text yet is in the language that it is set up for. Unlike documentLanguage()

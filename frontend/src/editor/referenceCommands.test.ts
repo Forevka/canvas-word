@@ -3,7 +3,7 @@ import "../layout/test-canvas-setup";
 import { describe, expect, it } from "vitest";
 import type { Block, Document, EquationBlock, ImageBlock, Op, Paragraph, ReferenceTarget, TableBlock } from "@cw/shared";
 import {
-  applyEdit, applyOps, applyReviewOp, captionLabels, captionsOf, captionTextAfterNumber, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, freshId, headingNumberingOf, listMarkers, makeDefaultStylesheet,
+  applyEdit, applyOps, applyReviewOp, captionLabels, captionsOf, captionTextAfterNumber, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, freshId, headingNumberingOf, labelKey, listMarkers, makeDefaultStylesheet,
   MISSING_REFERENCE, paragraphsOf, referenceTargets, rejectAllSuggestions, resolveReferences, restoreBookmarks, textOfRuns, transformBoth,
 } from "@cw/shared";
 import { createLayoutEngine } from "../layout/engine";
@@ -114,6 +114,22 @@ describe("captions", () => {
     doc = run(doc, insertCaptionCmd({ label: "Fig.", text: "A" }, "i"));
     expect(captionLabels(doc)).toEqual(["Figure", "Table", "Equation", "Fig."]);
     for (const label of ["Fig.", "Fig"]) expect(read(run(doc, insertCaptionCmd({ label }, "j"))).at(-1)).toBe(`${label} 2`);
+  });
+
+  it("count on where their label begins with a digit", () => {
+    let doc = document(image("i"), image("j"));
+    doc = run(doc, insertCaptionCmd({ label: "3D model" }, "i"));
+    expect(captionLabels(doc)).toEqual(["Figure", "Table", "Equation", "3D model"]);
+    expect(labelKey("3D model")).toBe(labelKey(referenceTargets(doc)[0]!.sequence!));
+    expect(read(run(doc, insertCaptionCmd({ label: "3D model" }, "j"))).at(-1)).toBe("3D model 2");
+  });
+
+  it("count with the numbered equations where the label is written with a full stop", () => {
+    let doc = document(equation("e"), equation("f"), para("p", "end"));
+    doc = run(doc, insertCaptionCmd({ label: "Equation.", position: "above" }, "e"));
+    doc = run(doc, numberEquationCmd("f"));
+    doc = run(doc, insertCaptionListCmd("Equation"), "p");
+    expect(entries(doc)).toEqual(["Equation. 1", "(2)"]);
   });
 
   it("renumber when one comes in before them, moves or goes, and undo takes back one step", () => {

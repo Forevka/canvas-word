@@ -262,7 +262,7 @@ export class StoryBuilder {
       return this;
     }
     const number = this.ctx.paragraph([], { spaceBeforePx: 0, spaceAfterPx: 0 });
-    new ParagraphBuilder(this, this.ctx, number).text("(").field(captionNumberSpec("Equation")).text(")");
+    new ParagraphBuilder(this, this.ctx, number).text("(").field(captionNumberSpec("Equation", undefined, this.ctx.sequence("Equation"))).text(")");
     this.nameNumber(opts.bookmark, number);
     this.push(numberedEquation(equation, number, () => this.ctx.ids.next()));
     return this;

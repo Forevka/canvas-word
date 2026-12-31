@@ -197,7 +197,7 @@ export function numberEquationCmd(equationId: string): Command {
       end = textOfRuns(runs).length;
       const table = numberedEquation(loc.block, { kind: "paragraph", id: right, revision: 0, runs, style: para }, freshId);
       return [
-        setField(number, captionNumberSpec("Equation")),
+        setField(number, captionNumberSpec("Equation", undefined, sequenceOf(doc, "Equation"))),
         { type: "removeBlock", blockId: equationId },
         { type: "insertBlock", index: loc.index, block: table },
       ];

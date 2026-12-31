@@ -477,6 +477,11 @@ describe("captions, lists of them and what refers to them", () => {
     expect(read(doc).slice(1)).toEqual(["Figure 1.1. A", "Figure 1-2 – B", "Figure 3. C"]);
   });
 
+  it("are in one list with the numbered equations, also with a full stop in the label", () => {
+    const doc = DocumentBuilder.create().caption("Equation.", "A").equation("x", { numbered: true }).listOfCaptions("Equation").build();
+    expect(read(doc).slice(-2)).toEqual(["Equation. 1: A", "(2)"]);
+  });
+
   it("can be built twice from one builder, and say so when there is nothing to list", () => {
     const b = DocumentBuilder.create().listOfCaptions();
     expect(read(b.build())).toEqual(["No captions found."]);
