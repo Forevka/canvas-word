@@ -141,6 +141,12 @@ describe("a file that Word wrote", () => {
     expect(read(run(doc, updateCaptionListsCmd()))[0]).toBe("Рис. 1: Міст");
   });
 
+  it("counts on from its captions, also where a list looks for another spelling", () => {
+    let doc = wordFile(`<w:p>${field('TOC \\h \\z \\c "Рис_"', "Немає")}</w:p>` + p("Caption", text("Рис. ") + field("SEQ Рис. \\* ARABIC", "1") + text(". Міст")) + p("Normal", text("далі")));
+    doc = run(doc, insertCaptionCmd({ label: "Рис.", text: "Арка", titleSeparator: ". " }), doc.blocks.at(-1)!.id, 2);
+    expect(read(doc).at(-1)).toBe("Рис. 2. Арка");
+  });
+
   it("can have a label of two words, and a new caption with it still counts after saving", async () => {
     let doc = wordFile(caption("My chart", '"My chart"', text("."), ": A") + p("Normal", text("on")));
     doc = run(doc, insertCaptionCmd({ label: "My chart", text: "B" }), doc.blocks.at(-1)!.id, 2);

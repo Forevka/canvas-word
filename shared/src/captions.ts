@@ -82,7 +82,7 @@ function isUkrainian(doc: Document): boolean {
       latin += r.text.match(/[a-z]/gi)?.length ?? 0;
       cyrillic += r.text.match(/[\u0400-\u04FF]/g)?.length ?? 0;
       ukrainian += r.text.match(/[іїєґ]/gi)?.length ?? 0;
-      others += r.text.match(/[ыэъё]/gi)?.length ?? 0;
+      others += r.text.match(/[ыэъёәқңғүұһө]/gi)?.length ?? 0;
     }
     if (latin + cyrillic > 3000) break;
   }
@@ -119,13 +119,17 @@ export function captionLabels(doc: Document): string[] {
   return [...labels.values()];
 }
 
-/** The sequence that captions with this label count in: the one that captions or a list of them have
- *  in this document already, which may be from a file that spells it otherwise, or a new one. */
+/** The sequence that captions with this label count in: the one that they have in this document
+ *  already, or that a list of them looks for, which a file may spell otherwise; or a new one. */
 export function sequenceOf(doc: Document, label: string): string {
   const own = sequenceName(label);
-  const listed = Object.values(doc.tocs ?? {}).flatMap((t) => (typeof t?.instruction === "string" ? parseTocInstruction(t.instruction).captions?.label ?? [] : []));
-  const used = [...storedCaptions(doc).map((c) => c.sequence), ...listed].filter((s) => labelKey(s) === labelKey(label));
-  return used.find((s) => sameLabel(s, own)) ?? used[0] ?? own;
+  const among = (names: string[]): string | undefined => {
+    const same = names.filter((s) => labelKey(s) === labelKey(label));
+    return same.find((s) => sameLabel(s, own)) ?? same[0];
+  };
+  return among(storedCaptions(doc).map((c) => c.sequence))
+    ?? among(Object.values(doc.tocs ?? {}).flatMap((t) => (typeof t?.instruction === "string" ? parseTocInstruction(t.instruction).captions?.label ?? [] : [])))
+    ?? own;
 }
 
 /** The label to begin with for a picture or a table: the last one that the document used of
