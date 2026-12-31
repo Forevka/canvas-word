@@ -25,6 +25,7 @@ import { stylesKern, stylesXml } from "./stylesXml";
 import { OWN_PARTS, PartWriter } from "./carry";
 import { setAutoIgnored } from "./styleProps";
 import { pagesInWord } from "./wordPages";
+import { isTocBookmark, tocBookmarkNames } from "./tocBookmarks";
 import { bodyRoom, eachTable, hasOwnWidth, textWidth } from "../../import/docx/tableWidth";
 
 export function writeDocx(
@@ -66,8 +67,8 @@ export function writeDocx(
   };
 
   // TOC export: each entry's PAGEREF needs a bookmark on its target heading. Reuse
-  // an existing one (imported docs have _Toc bookmarks) or synthesize a point
-  // bookmark — but only for headings that actually exist (dangling entries skip).
+  // an existing _Toc one (Word deletes what entries point to, so no other) or synthesize
+  // a point bookmark — but only for headings that actually exist (dangling entries skip).
   const paraIds = new Map<string, number>(); // and how long they are
   const collectIds = (blocks: Block[]): void => {
     for (const b of blocks) {
@@ -89,18 +90,14 @@ export function writeDocx(
     const point = start.blockId === end.blockId && start.offset === end.offset;
     pushMark(start.blockId, { id, name, kind: "start", offset: start.offset });
     pushMark(end.blockId, { id, kind: "end", offset: end.offset, point });
-    // Those of cross-references are looked for by their name when the file is read, and those
-    // that stand for tracked changes are gone in the end.
-    if (!bmNameByBlock.has(start.blockId) && !/^_(?:Ref|cwrev)/.test(name)) bmNameByBlock.set(start.blockId, name);
+    if (!bmNameByBlock.has(start.blockId) && isTocBookmark(name)) bmNameByBlock.set(start.blockId, name);
   }
-  let synthBm = 0;
+  const freshTocBookmark = tocBookmarkNames(Object.keys(doc.bookmarks ?? {}));
   const ensureTocBookmark = (blockId: string): string | undefined => {
     if (!paraIds.has(blockId)) return undefined; // dangling target
     const existing = bmNameByBlock.get(blockId);
     if (existing) return existing;
-    let name: string;
-    do name = `_Toc9${String(synthBm++).padStart(8, "0")}`; // avoid clashing with real _TocNNN
-    while (doc.bookmarks && name in doc.bookmarks); // or with ours from an earlier save
+    const name = freshTocBookmark();
     bmNameByBlock.set(blockId, name);
     const id = bmId++;
     pushMark(blockId, { id, name, kind: "start", offset: 0 });

@@ -291,7 +291,7 @@ Recognized as first-class field objects:
 ├─ PAGE / NUMPAGES ...................... ✅ (live {page}/{pages} tokens in headers/footers)
 ├─ DATE / TIME ......................... ✅
 ├─ IF .................................. ✅
-├─ TOC ................................. ✅ (instruction + PAGEREF/HYPERLINK anchors → TOC entries)
+├─ TOC ................................. ✅ (instruction + PAGEREF/HYPERLINK anchors → TOC entries; saved ones point only to `_Toc…` bookmarks, as Word deletes what they point to when it updates the table)
 ├─ MERGEFIELD .......................... ✅ (shown as «Name»; also within IF, filled in by the Mailings tab)
 ├─ SECTIONPAGES ........................ ✅ ({sectionpages} token in headers/footers)
 ├─ TOC \c (list of figures) ............. ✅ any number of them (`Document.tocs`) beside the table of contents

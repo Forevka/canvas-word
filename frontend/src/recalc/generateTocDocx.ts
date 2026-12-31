@@ -26,6 +26,7 @@ import { runImport } from "../review/ooxml/importReview";
 import { createLayoutEngine } from "../layout/engine";
 import { pageOfBlockMap } from "./recalcToc";
 import { paraCoreXml, runPropsXml } from "../export/docx/styleProps";
+import { isTocBookmark, tocBookmarkNames } from "../export/docx/tocBookmarks";
 import { orderChildren, PPR_ORDER } from "../export/docx/schemaOrder";
 import { el, escapeText, textEl } from "../export/docx/xmlWrite";
 
@@ -151,13 +152,16 @@ function bookmarkInjections(
   return edits;
 }
 
+const BOOKMARK_START = /<w:bookmarkStart\b[^>]*>/g;
+const attrOf = (tag: string, name: string): string => tag.match(new RegExp(`\\s${name}="([^"]*)"`))?.[1] ?? "";
+
 export interface GenerateTocResult {
   bytes: Uint8Array;
   /** Entries written into the field result. */
   generated: number;
   /** Headings detected in the document. */
   headings: number;
-  /** Heading bookmarks synthesized + injected (those that had none). */
+  /** Heading bookmarks synthesized + injected (those that had none of a table of contents). */
   bookmarksSynthesized: number;
 }
 
@@ -184,19 +188,29 @@ export function generateTocInDocx(docxBytes: Uint8Array, opts: TocOptions = {}):
   const hyperlink = opts.hyperlink ?? switches.hyperlinks;
   const showNumbers = opts.includePageNumbers ?? true;
 
-  // Each heading's bookmark: reuse an existing _Toc* (or any) bookmark, else synth.
+  // Each heading's bookmark: reuse an existing _Toc one, else synth. Another one that the heading
+  // has is where the new one goes, as that is sure to be this heading.
   const nameByBlock = new Map<string, string>();
-  for (const [name, range] of Object.entries(doc.bookmarks ?? {})) {
-    const cur = nameByBlock.get(range.start.blockId);
-    if (name.startsWith("_Ref")) continue; // a cross-reference's
-    if (!cur || (!cur.startsWith("_Toc") && name.startsWith("_Toc"))) nameByBlock.set(range.start.blockId, name);
+  const besideByBlock = new Map<string, number>();
+  const placeOf = new Map<string, number>();
+  let bmId = 900000;
+  for (const m of xml0.matchAll(BOOKMARK_START)) {
+    placeOf.set(attrOf(m[0], "w:name"), m.index);
+    bmId = Math.max(bmId, Number(attrOf(m[0], "w:id")) + 1 || 0);
   }
+  for (const [name, { start }] of Object.entries(doc.bookmarks ?? {})) {
+    const place = placeOf.get(name);
+    if (isTocBookmark(name)) {
+      if (!nameByBlock.has(start.blockId)) nameByBlock.set(start.blockId, name);
+    } else if (place !== undefined && !besideByBlock.has(start.blockId)) besideByBlock.set(start.blockId, place);
+  }
+  const freshName = tocBookmarkNames([...placeOf.keys(), ...Object.keys(doc.bookmarks ?? {})]);
   const headingStyleIds = new Set<string>();
   for (const h of headings) if (h.block.style.namedStyle) headingStyleIds.add(h.block.style.namedStyle);
 
   const synth = new Map<number, { name: string; id: number }>(); // heading order-index → injected bookmark
-  let bmId = 900000;
-  let synthN = 0;
+  const beside: Edit[] = [];
+  let synthesized = 0;
   const plans: EntryPlan[] = headings.map((h, i) => {
     const label = saidByRuns(h.block.runs).replace(/\v/g, " ").trim();
     const wantNumber = showNumbers && !inRange(switches.hidePageNumberRange, h.level);
@@ -204,8 +218,11 @@ export function generateTocInDocx(docxBytes: Uint8Array, opts: TocOptions = {}):
     if (wantNumber || hyperlink) {
       anchor = nameByBlock.get(h.block.id);
       if (!anchor) {
-        anchor = `_CwToc${synthN++}`;
-        synth.set(i, { name: anchor, id: bmId++ });
+        const mark = { name: (anchor = freshName()), id: bmId++ };
+        const place = besideByBlock.get(h.block.id);
+        if (place === undefined) synth.set(i, mark);
+        else beside.push({ start: place, end: place, text: el("w:bookmarkStart", { "w:id": mark.id, "w:name": mark.name }) + el("w:bookmarkEnd", { "w:id": mark.id }) });
+        synthesized++;
       }
     }
     return { label, level: h.level, anchor, numText: wantNumber ? "1" : "" };
@@ -213,7 +230,7 @@ export function generateTocInDocx(docxBytes: Uint8Array, opts: TocOptions = {}):
 
   if (plans.length === 0) return { bytes: docxBytes, generated: 0, headings: headings.length, bookmarksSynthesized: 0 };
 
-  const bmEdits = bookmarkInjections(xml0, headingStyleIds, synth);
+  const bmEdits = [...bookmarkInjections(xml0, headingStyleIds, synth), ...beside];
 
   const renderField = (entries: EntryPlan[]): string =>
     entries
@@ -249,6 +266,6 @@ export function generateTocInDocx(docxBytes: Uint8Array, opts: TocOptions = {}):
     bytes: zipSync(parts),
     generated: plans.length,
     headings: headings.length,
-    bookmarksSynthesized: synth.size,
+    bookmarksSynthesized: synthesized,
   };
 }

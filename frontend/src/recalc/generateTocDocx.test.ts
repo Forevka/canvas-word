@@ -89,7 +89,27 @@ describe("generateTocInDocx", () => {
     expect(out.generated).toBe(1);
     expect(out.bookmarksSynthesized).toBe(1);
     const xml = strFromU8(unzipSync(out.bytes)["word/document.xml"]!);
-    expect(xml).toMatch(/<w:bookmarkStart[^>]*w:name="_CwToc0"/);
-    expect(xml).toContain("PAGEREF _CwToc0");
+    expect(xml).toMatch(/<w:bookmarkStart[^>]*w:name="_Toc900000000"/);
+    expect(xml).toContain("PAGEREF _Toc900000000");
+  });
+
+  // Word deletes what the entries point to when it makes the table anew.
+  it("leaves a bookmark that somebody named alone, and puts one of its own beside it, once", () => {
+    const body = strFromU8(unzipSync(emptyTocDocx())["word/document.xml"]!);
+    const field = /<w:body>(<w:p>.*?<\/w:p>)/s.exec(body)![1]!;
+    const id = 900000; // as in files that had their entries made before
+    const named = heading("bridge", "Chapter One").replace(/w:id="1"/g, `w:id="${id}"`);
+    const once = generateTocInDocx(simpleDocx(field + named + heading("_CwToc0", "Chapter Two", true) + heading("_Toc7", "Chapter Three")));
+    expect([once.generated, once.bookmarksSynthesized]).toEqual([3, 2]);
+    const xml = strFromU8(unzipSync(once.bytes)["word/document.xml"]!);
+    expect([...xml.matchAll(/PAGEREF (\S+)/g)].map((m) => m[1])).toEqual(["_Toc900000000", "_Toc900000001", "_Toc7"]);
+    expect([...xml.matchAll(/w:anchor="([^"]*)"/g)].map((m) => m[1])).toEqual(["_Toc900000000", "_Toc900000001", "_Toc7"]);
+    expect(cachedNum(xml, "_Toc900000001")).toBe("2");
+    const marks = [...xml.matchAll(/<w:bookmarkStart w:id="(\d+)" w:name="([^"]*)"/g)];
+    expect(marks.map((m) => m[2])).toEqual(["_Toc900000000", "bridge", "_Toc900000001", "_CwToc0", "_Toc7"]);
+    expect(new Set(marks.map((m) => m[1])).size).toBe(5);
+    const twice = generateTocInDocx(once.bytes);
+    expect(twice.bookmarksSynthesized).toBe(0);
+    expect(strFromU8(unzipSync(twice.bytes)["word/document.xml"]!)).toBe(xml);
   });
 });

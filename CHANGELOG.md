@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A label with a full stop, such as "Fig.", keeps it when it is offered again, and goes on with the numbers of the captions that have it.
   Before, the second one was offered as "Fig" and began again at 1. The same goes for such labels from a Word file. In a Word file its
   sequence is now called `Fig.` as Word calls it, so that captions added there go on too. Documents that have `Fig_` go on with that.
+- When Word updated a table of contents or a list of captions in a file of ours, cross-references could turn into "Error! Reference source not
+  found.": Word deletes the bookmarks that the old entries pointed to, and ours could point to one that somebody had named, as with `bookmark`
+  in the builder. Now entries only point to `_Toc…` bookmarks of their own. A file that was saved before is put right by opening it here and
+  saving it again. What Word has already deleted doesn't come back. `generateToc` does the same.
 
 ## [0.17.1] — 2026-12-30
 

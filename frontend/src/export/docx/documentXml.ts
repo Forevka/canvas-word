@@ -1507,6 +1507,13 @@ function pagerefFieldXml(anchor: string, numText: string, rPr: string): string {
   );
 }
 
+/** A run without its link to a bookmark of the document. */
+function withoutPlace(r: Run): Run {
+  if (!r.style.link?.startsWith("#")) return r;
+  const { link: _, ...style } = r.style;
+  return { ...r, style };
+}
+
 const isTocEntry = (b: Block): b is Paragraph => b.kind === "paragraph" && !!b.style.tocEntry;
 
 /** Emit a contiguous run of tocEntry paragraphs as one block-level `TOC` field.
@@ -1530,7 +1537,8 @@ function tocFieldXml(entries: Paragraph[], ctx: PartCtx): string {
       const anchor = wantNumber || hyperlink ? ctx.ensureTocBookmark?.(targetId) : undefined;
       let inner = "";
       if (i === 0) inner += fldRun("begin") + instrRun(instr) + fldRun("separate");
-      let entry = runsXml(p.runs, ctx); // the entry label
+      // The entry label. A link that was read with it goes to the bookmark of that time, perhaps a named one.
+      let entry = runsXml(p.runs.map(withoutPlace), ctx);
       if (anchor && wantNumber) {
         const numText = ctx.pageOf?.(targetId) ?? "";
         entry += el("w:r", undefined, rPr + el("w:tab")) + pagerefFieldXml(anchor, numText, rPr);
