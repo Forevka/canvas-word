@@ -137,7 +137,7 @@ DocumentBuilder.fromTemplate(docx, opts?: { keepBody, idSeed })  // async (the o
 .pageBreak()                         // next block starts a new page
 .columnBreak()                       // next block starts a new newspaper column
 .bookmarkRange(name, s => …)         // bookmark every paragraph the callback adds
-.caption(label, text, { above?, chapterLevel?, bookmark? })  // "Figure 1: text", numbers itself
+.caption(label, text, { above?, chapterLevel?, numberSeparator?, titleSeparator?, bookmark? })  // "Figure 1: text", numbers itself
 .equation(source, { numbered?, bookmark?, … })               // numbered: "(1)" at the right margin
 
 // paragraph scope (plus all block-scope methods, which pop back):
@@ -251,7 +251,9 @@ b.numberHeadings("decimal")
 ```
 
 A caption comes after its object, or before it with `above: true`. Its `bookmark` covers the label and number, so a
-reference reads "Figure 1". Numbers are worked out at layout and by `build()`: never write them yourself.
+reference reads "Figure 1". `chapterLevel: 1` puts the chapter's number in front: "Figure 2-1", or "Figure 2.1" with
+`numberSeparator: "."`. It is only the number, also where the heading says "CHAPTER 2.". Before the text stands ": ", or
+what `titleSeparator` says: `". "` or `" – "`. Numbers are worked out at layout and by `build()`: never write them yourself.
 
 ### Sections & columns
 

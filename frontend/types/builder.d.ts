@@ -299,6 +299,11 @@ export interface CaptionOptions {
   /** Put the number of the last heading of this level (1–9) before the caption's: "Figure 2-1".
    *  The headings must be numbered, see `numberHeadings()`. */
   chapterLevel?: number;
+  /** What stands between the chapter's number and its own: "Figure 2-1" (default) or "Figure 2.1". */
+  numberSeparator?: "-" | ".";
+  /** What stands before the text, unless the text begins with its own: "Figure 1: Text" (default),
+   *  "Figure 1. Text" or "Figure 1 – Text". */
+  titleSeparator?: ": " | ". " | " – ";
   /** A name for the label and number, for `crossReference(name)` to show: "Figure 1". */
   bookmark?: string;
   /** The text after the number is a placeholder: one click selects it, without the number. */

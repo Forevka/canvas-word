@@ -8,12 +8,15 @@ import type { ListDefinition, ListLevel, ListNumberFormat } from "./model/lists"
 import type { NamedStyle, Stylesheet } from "./model/stylesheet";
 import { resolveStyle } from "./model/stylesheet";
 import { bodyParagraphs, saidByRuns, textOfRuns } from "./model/text";
+import { documentLanguage } from "./citations/derive";
 import { freshId } from "./ids";
 import { isDerivedField, listMarkers, resolveReferences } from "./references";
 import { parseTocInstruction, styleNames, tocEntryStyle, tocHeadingLevel, type TocOptions } from "./toc";
 
 /** Labels every document offers. */
 export const CAPTION_LABELS: readonly string[] = ["Figure", "Table", "Equation"];
+/** What a document in Ukrainian offers before them. */
+const UKRAINIAN_LABELS = { figure: "Рис.", table: "Таблиця" };
 /** The style of captions, as Word names it. */
 export const CAPTION_STYLE_ID = "Caption";
 
@@ -41,23 +44,93 @@ export function withCaptionStyle(sheet: Stylesheet): { sheet: Stylesheet; style:
   return { sheet: { ...sheet, styles: [...sheet.styles, style] }, style };
 }
 
-/** What stands between a caption's number and its text: a colon, unless it brings its own. */
-export const captionTextAfterNumber = (text: string): string => {
+/** What stands between the number of the chapter and that of the caption: "2-1" or "2.1". */
+export type CaptionNumberSeparator = "-" | ".";
+/** What stands between a caption's number and its text. */
+export type CaptionTitleSeparator = ": " | ". " | " – ";
+export interface CaptionSeparators {
+  numberSeparator: CaptionNumberSeparator;
+  titleSeparator: CaptionTitleSeparator;
+}
+export const DEFAULT_CAPTION_SEPARATORS: Readonly<CaptionSeparators> = { numberSeparator: "-", titleSeparator: ": " };
+
+/** A caption's text with what stands before it, unless it brings its own. */
+export const captionTextAfterNumber = (text: string, separator: CaptionTitleSeparator = DEFAULT_CAPTION_SEPARATORS.titleSeparator): string => {
   const t = text.trim();
-  return t === "" ? "" : /^[:.,;)\-–—]/.test(t) ? (/^[–—-]/.test(t) ? ` ${t}` : t) : `: ${t}`;
+  return t === "" ? "" : /^[:.,;)\-–—]/.test(t) ? (/^[–—-]/.test(t) ? ` ${t}` : t) : `${separator}${t}`;
 };
 
 const sameLabel = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
-/** The usual labels, and those that this document has used. */
+/** The same for "Рис.", "Рис" and "Рис_": a sequence can't have every sign of its label in its
+ *  name, and other programs write it their own way. */
+export const labelKey = (label: string): string => sequenceName(label).replace(/_+$/, "").toLowerCase();
+
+/** Is this document in Ukrainian? One without any text yet is in the language that it is set up for. */
+function isUkrainian(doc: Document): boolean {
+  let language = documentLanguage(doc);
+  if (language === undefined) {
+    const runs = bodyParagraphs(doc).flatMap((p) => p.runs);
+    if (runs.some((r) => /\p{L}/u.test(r.text))) return false;
+    const { stylesheet: sheet } = doc;
+    language = runs.find((r) => r.style.lang?.val)?.style.lang?.val ?? (sheet && resolveStyle(sheet, sheet.defaultStyleId).char.lang?.val);
+  }
+  return /^uk\b/i.test(language ?? "");
+}
+
+/** The body's captions as they are stored: without working out what they read now. */
+const storedCaptions = (doc: Document): Omit<CaptionInfo, "text">[] =>
+  Object.values(doc.fields ?? {}).some((f) => f?.spec?.type === "SEQ") ? bodyParagraphs(doc).flatMap((p) => captionIn(doc, p) ?? []) : [];
+
+/** The usual labels in the document's language, and those that it has used. */
 export function captionLabels(doc: Document): string[] {
-  const labels = new Map(CAPTION_LABELS.map((l) => [l.toLowerCase(), l]));
+  const usual = isUkrainian(doc) ? [...Object.values(UKRAINIAN_LABELS), ...CAPTION_LABELS] : CAPTION_LABELS;
+  const labels = new Map(usual.map((l) => [labelKey(l), l]));
+  // As it is written in front of the number: its sequence has no full stop in its name.
+  for (const { paragraph, sequence, numberStart } of storedCaptions(doc)) {
+    const key = labelKey(sequence);
+    const written = textOfRuns(paragraph.runs).slice(0, numberStart).trim();
+    if (!labels.has(key) && labelKey(written) === key) labels.set(key, written);
+  }
   for (const f of Object.values(doc.fields ?? {})) {
     if (f?.spec?.type !== "SEQ" || !isDerivedField(f.spec)) continue;
-    const label = labelOfSequence(f.spec.label);
-    if (!labels.has(label.toLowerCase())) labels.set(label.toLowerCase(), label);
+    const key = labelKey(f.spec.label);
+    if (!labels.has(key)) labels.set(key, labelOfSequence(f.spec.label));
   }
   return [...labels.values()];
+}
+
+/** The sequence that captions with this label count in: the one they have in this document
+ *  already, which may be from a file that spells it otherwise, or a new one. */
+export function sequenceOf(doc: Document, label: string): string {
+  const own = sequenceName(label);
+  const used = storedCaptions(doc).map((c) => c.sequence).filter((s) => labelKey(s) === labelKey(label));
+  return used.find((s) => sameLabel(s, own)) ?? used[0] ?? own;
+}
+
+/** The label to begin with for a picture or a table: the last one that the document used of
+ *  those that fit, or else the first in its language. */
+export function usualCaptionLabel(doc: Document, kind: "figure" | "table"): string {
+  const english = kind === "table" ? "Table" : "Figure";
+  if (!isUkrainian(doc)) return english;
+  const fit = [UKRAINIAN_LABELS[kind], ...(kind === "figure" ? ["Рисунок"] : []), english];
+  const last = storedCaptions(doc).map((c) => fit.find((l) => labelKey(l) === labelKey(c.sequence))).filter((l) => l !== undefined).at(-1);
+  return last ?? fit[0]!;
+}
+
+/** The separators to begin with for a caption with this label: those of the last one that has
+ *  them, with the same label if there is one, or else what is usual in the document's language. */
+export function usualCaptionSeparators(doc: Document, label: string): CaptionSeparators {
+  const all = storedCaptions(doc);
+  const nearest = [...all.filter((c) => labelKey(c.sequence) !== labelKey(label)), ...all.filter((c) => labelKey(c.sequence) === labelKey(label))];
+  const out: CaptionSeparators = isUkrainian(doc) ? { numberSeparator: ".", titleSeparator: ". " } : { ...DEFAULT_CAPTION_SEPARATORS };
+  for (const { paragraph, separator, numberEnd } of nearest) {
+    if (separator === ".") out.numberSeparator = ".";
+    else if (separator === "-" || separator === "\u2011") out.numberSeparator = "-"; // Word's own is one that doesn't break
+    const title = textOfRuns(paragraph.runs).slice(numberEnd).match(/^\s*([:.–—])\s*\S/)?.[1];
+    if (title) out.titleSeparator = title === ":" ? ": " : title === "." ? ". " : " – ";
+  }
+  return out;
 }
 
 /** A paragraph with a caption number in it. */
@@ -70,11 +143,14 @@ export interface CaptionInfo {
   /** Where the number begins, with the chapter if it has one, and where it ends (model offsets). */
   numberStart: number;
   numberEnd: number;
+  /** What stands between the chapter's number and its own, if it has one. */
+  separator?: string;
 }
 
 function captionIn(doc: Document, p: Paragraph): Omit<CaptionInfo, "text"> | null {
   let at = 0;
   let chapter: number | undefined;
+  let chapterEnd = 0;
   let found: { sequence: string; id: string; start: number; end: number } | undefined;
   for (const r of p.runs) {
     if (r.text === "") continue; // left by a number that was deleted, or that Enter came after
@@ -87,10 +163,18 @@ function captionIn(doc: Document, p: Paragraph): Omit<CaptionInfo, "text"> | nul
       found.end = at;
     } else if (id !== undefined && spec?.type === "SEQ" && isDerivedField(spec) && !spec.repeat) {
       found = { sequence: spec.label, id, start, end: at };
-    } else if (spec?.type === "STYLEREF" && spec.number) chapter ??= start;
+    } else if (spec?.type === "STYLEREF" && spec.number) {
+      chapter ??= start;
+      chapterEnd = at;
+    }
     else if (/\s/.test(r.text)) chapter = undefined; // "2-" belongs to the number, "2 and " doesn't
   }
-  return found ? { paragraph: p, sequence: found.sequence, numberStart: chapter ?? found.start, numberEnd: found.end } : null;
+  if (!found) return null;
+  const { sequence, start, end } = found;
+  return {
+    paragraph: p, sequence, numberStart: chapter ?? start, numberEnd: end,
+    ...(chapter !== undefined ? { separator: textOfRuns(p.runs).slice(chapterEnd, start) } : {}),
+  };
 }
 
 /** The captions of the body in reading order, or those with one label. */
@@ -231,8 +315,8 @@ export function freshReferenceName(doc: Document): string {
 }
 
 /** The field for a caption's number. */
-export const captionNumberSpec = (label: string, chapterLevel?: number): FieldSpec => ({
-  type: "SEQ", label: sequenceName(label), ...(chapterLevel !== undefined ? { resetLevel: chapterLevel } : {}),
+export const captionNumberSpec = (label: string, chapterLevel?: number, sequence = sequenceName(label)): FieldSpec => ({
+  type: "SEQ", label: sequence, ...(chapterLevel !== undefined ? { resetLevel: chapterLevel } : {}),
 });
 
 // ---------------------------------------------------------------------------

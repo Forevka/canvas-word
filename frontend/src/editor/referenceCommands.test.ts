@@ -3,7 +3,7 @@ import "../layout/test-canvas-setup";
 import { describe, expect, it } from "vitest";
 import type { Block, Document, EquationBlock, ImageBlock, Op, Paragraph, ReferenceTarget, TableBlock } from "@cw/shared";
 import {
-  applyEdit, applyOps, applyReviewOp, captionsOf, captionTextAfterNumber, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, freshId, headingNumberingOf, listMarkers, makeDefaultStylesheet,
+  applyEdit, applyOps, applyReviewOp, captionLabels, captionsOf, captionTextAfterNumber, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, freshId, headingNumberingOf, listMarkers, makeDefaultStylesheet,
   MISSING_REFERENCE, paragraphsOf, referenceTargets, rejectAllSuggestions, resolveReferences, restoreBookmarks, textOfRuns, transformBoth,
 } from "@cw/shared";
 import { createLayoutEngine } from "../layout/engine";
@@ -93,7 +93,27 @@ describe("captions", () => {
   });
 
   it("have a colon before their text unless it brings its own", () => {
-    expect(["", " A bridge ", ". A bridge", "– A bridge", ": A"].map(captionTextAfterNumber)).toEqual(["", ": A bridge", ". A bridge", " – A bridge", ": A"]);
+    expect(["", " A bridge ", ". A bridge", "– A bridge", ": A"].map((t) => captionTextAfterNumber(t))).toEqual(["", ": A bridge", ". A bridge", " – A bridge", ": A"]);
+  });
+
+  it("can have other separators, and are as before without", () => {
+    let doc = document(para("h", "Intro", { namedStyle: "Heading1" }), image("i"), image("j"), image("k"), image("l"));
+    doc = run(doc, setHeadingNumberingCmd("chapter"));
+    doc = run(doc, insertCaptionCmd({ label: "Figure", text: "A", chapterLevel: 1 }, "i"));
+    doc = run(doc, insertCaptionCmd({ label: "Figure", text: "B", chapterLevel: 1, numberSeparator: ".", titleSeparator: ". " }, "j"));
+    doc = run(doc, insertCaptionCmd({ label: "Figure", text: "C", chapterLevel: 1, numberSeparator: ".", titleSeparator: " – " }, "k"));
+    doc = run(doc, insertCaptionCmd({ label: "Figure", text: "(D)", titleSeparator: ". " }, "l"));
+    expect(read(doc).filter((l) => l.startsWith("Fig"))).toEqual(["Figure 1-1: A", "Figure 1.2. B", "Figure 1.3 – C", "Figure 4. (D)"]);
+    doc = run(doc, insertCaptionListCmd("Figure"), "h");
+    expect(entries(doc)).toEqual(["Figure 1-1: A", "Figure 1.2. B", "Figure 1.3 – C", "Figure 4. (D)"]);
+    expect(referenceTargets(doc).filter((t) => t.kind === "caption").map((t) => [t.start, t.end])).toEqual([[7, 10], [7, 10], [7, 10], [7, 8]]);
+  });
+
+  it("count on where their label has a full stop, which the name of a sequence can't have", () => {
+    let doc = document(image("i"), image("j"));
+    doc = run(doc, insertCaptionCmd({ label: "Fig.", text: "A" }, "i"));
+    expect(captionLabels(doc)).toEqual(["Figure", "Table", "Equation", "Fig."]);
+    for (const label of ["Fig.", "Fig"]) expect(read(run(doc, insertCaptionCmd({ label }, "j"))).at(-1)).toBe(`${label} 2`);
   });
 
   it("renumber when one comes in before them, moves or goes, and undo takes back one step", () => {

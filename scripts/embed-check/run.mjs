@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { strToU8, zipSync } from "fflate";
 import { build } from "vite-latest";
+import { checkCaptions } from "./captions.mjs";
 import { checkCaretInView } from "./caret.mjs";
 import { checkHeaders } from "./headers.mjs";
 import { checkPictures } from "./pictures.mjs";
@@ -2058,6 +2059,7 @@ try {
   await checkCaretInView(reading, step);
   await checkHeaders(reading, step);
   await checkPlaceholders(reading, step);
+  await checkCaptions(reading, step);
   await checkEverything(reading, step);
   await checkArrows(reading, step);
   await reading.close();

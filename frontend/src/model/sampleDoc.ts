@@ -368,9 +368,9 @@ const tableDefaultsTable = (): TableBlock => {
 /** Captions, a list of them, a numbered equation, and references that follow the numbers. */
 function captionsDemo(): (Paragraph | ImageBlock | TableBlock)[] {
   const look = { fontSizePx: 12, italic: true, color: "#44546a" };
-  const caption = (text: string): Paragraph =>
-    para([run("Figure ", look), fieldRun(captionNumberSpec("Figure"), "1", look), run(`: ${text}`, look)], { namedStyle: "Caption", align: "center", spaceAfterPx: 13 });
-  const captions = [caption("A gradient"), caption("The same, turned")];
+  const caption = (text: string, separator = ": "): Paragraph =>
+    para([run("Figure ", look), fieldRun(captionNumberSpec("Figure"), "1", look), run(`${separator}${text}`, look)], { namedStyle: "Caption", align: "center", spaceAfterPx: 13 });
+  const captions = [caption("A gradient"), caption("The same, turned", " – ")];
   const number = para([run("("), fieldRun(captionNumberSpec("Equation"), "1"), run(")")], { spaceBeforePx: 0, spaceAfterPx: 0 });
   // "Figure 2" and "(1)": the label and number, without the text.
   const upTo = (p: Paragraph, offset: number): BookmarkRange => ({ start: { blockId: p.id, offset: 0 }, end: { blockId: p.id, offset } });
@@ -382,7 +382,7 @@ function captionsDemo(): (Paragraph | ImageBlock | TableBlock)[] {
       run("Captions number themselves, and what refers to them follows: "), fieldRun({ type: "REF", bookmark: "_Ref900000001" }, "Figure 2"),
       run(" is on page "), fieldRun({ type: "PAGEREF", bookmark: "_Ref900000001" }, "1"), run(", and equation "),
       fieldRun({ type: "REF", bookmark: "_Ref900000002" }, "(1)"), run(" is "), fieldRun({ type: "REF", bookmark: "_Ref900000002", show: "position" }, "below"),
-      run(". Insert another figure before them and see. All of them are in this list:"),
+      run(". Insert another figure before them and see. A colon, a full stop or a dash can stand before the text. All of them are in this list:"),
     ], { spaceAfterPx: 6 }),
     ...captions.map((c) => para([run("Figure 1", { fontSizePx: 13 })], { tocEntry: { targetId: c.id, level: 1, tocId: "figures" }, tabStops: [{ posPx: 624, align: "right", leader: "dot" }], spaceAfterPx: 2 })),
     image(240, 60, "center"), captions[0]!,

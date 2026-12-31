@@ -4,7 +4,7 @@
 // (or a ParagraphBuilder that delegates back), so chains never need a seal step.
 
 import type { Block, CharStyle, EquationBlock, Paragraph, ParaStyle, SdtProps, ShapeBlock, ShapeFill, ShapePath, ShapePreset, ShapeStroke } from "@cw/shared";
-import { captionNumberSpec, captionTextAfterNumber, DEFAULT_BULLET_LIST_ID, DEFAULT_NUMBER_LIST_ID, defaultListDefinition, numberedEquation, textOfRuns, withCaptionStyle } from "@cw/shared";
+import { captionNumberSpec, captionTextAfterNumber, DEFAULT_CAPTION_SEPARATORS, DEFAULT_BULLET_LIST_ID, DEFAULT_NUMBER_LIST_ID, defaultListDefinition, numberedEquation, textOfRuns, withCaptionStyle } from "@cw/shared";
 import type { BuilderContext, ShapeGroupChildInput } from "./blockFactory";
 import { equationFromLatex, equationFromMathml } from "./mathInput";
 import { bytesToDataUrl } from "./media";
@@ -109,6 +109,11 @@ export interface CaptionOptions {
   /** Put the number of the last heading of this level (1–9) before the caption's:
    *  "Figure 2-1". The headings must be numbered, see .numberHeadings(). */
   chapterLevel?: number;
+  /** What stands between the chapter's number and its own: "Figure 2-1" (default) or "Figure 2.1". */
+  numberSeparator?: "-" | ".";
+  /** What stands before the text, unless the text begins with its own: "Figure 1: Text" (default),
+   *  "Figure 1. Text" or "Figure 1 – Text". */
+  titleSeparator?: ": " | ". " | " – ";
   /** A name for the label and number, for .crossReference(name) to show: "Figure 1". */
   bookmark?: string;
   /** The text after the number is a placeholder: one click selects it, without the number, and
@@ -278,10 +283,10 @@ export class StoryBuilder {
     const object = opts.above ? undefined : this.blocks[this.blocks.length - 1];
     const p = this.paragraph(`${label.trim()} `).withStyle(style.id);
     const block = this.blocks[this.blocks.length - 1] as Paragraph;
-    if (opts.chapterLevel !== undefined) p.field({ type: "STYLEREF", level: opts.chapterLevel, number: true }).text("-");
+    if (opts.chapterLevel !== undefined) p.field({ type: "STYLEREF", level: opts.chapterLevel, number: true }).text(opts.numberSeparator ?? DEFAULT_CAPTION_SEPARATORS.numberSeparator);
     p.field(captionNumberSpec(label, opts.chapterLevel));
     this.nameNumber(opts.bookmark, block);
-    const after = captionTextAfterNumber(text);
+    const after = captionTextAfterNumber(text, opts.titleSeparator);
     if (after && opts.placeholder && text.trim()) {
       const prompt = text.trim();
       p.text(after.slice(0, after.length - prompt.length)).contentControl({ type: "richText", placeholder: true, temporary: true }, prompt, { color: "#767676" });

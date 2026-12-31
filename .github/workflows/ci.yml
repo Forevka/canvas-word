@@ -112,6 +112,12 @@ jobs:
           STORIES_OUT: ${{ runner.temp }}/reviewed-stories.docx
         run: npx vitest run src/review/ooxml/exportReview.test.ts src/review/ooxml/stories.test.ts
 
+      - name: Export captions with every separator
+        working-directory: frontend
+        env:
+          CAPTIONS_OUT: ${{ runner.temp }}/captions.docx
+        run: npx vitest run src/export/docx/captionSeparators.test.ts
+
       - name: Open and save files as Word writes them
         working-directory: frontend
         env:
@@ -125,6 +131,7 @@ jobs:
           dotnet run -c Release --project tools/OoxmlValidate -- "${{ runner.temp }}/every-place-reviewed.docx"
           dotnet run -c Release --project tools/OoxmlValidate -- "${{ runner.temp }}/reviewed.docx"
           dotnet run -c Release --project tools/OoxmlValidate -- "${{ runner.temp }}/reviewed-stories.docx"
+          dotnet run -c Release --project tools/OoxmlValidate -- "${{ runner.temp }}/captions.docx"
           for f in "${{ runner.temp }}"/fidelity/*.docx; do dotnet run -c Release --no-build --project tools/OoxmlValidate -- "$f"; done
 
   # The embed contract (docs/EMBEDDING.md): install the packed npm tarball in an

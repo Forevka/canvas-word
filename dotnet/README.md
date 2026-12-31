@@ -265,7 +265,8 @@ byte[] docx = doc.ExportDocx();   // TOC field already carries live PAGEREF entr
 
 Captions, lists of them and references to them work the same way: `.Caption("Figure", "A bridge")`,
 `.ListOfCaptions("Figure")`, `.NumberHeadings()`, `.CrossReference(name, ReferenceKind.Number)` and
-`new EquationOptions { Numbered = true }`.
+`new EquationOptions { Numbered = true }`. `new CaptionOptions { ChapterLevel = 1, NumberSeparator = CaptionNumberSeparator.FullStop,
+TitleSeparator = CaptionTitleSeparator.FullStop }` makes it "Figure 1.2. A bridge".
 
 For an explicit, in-memory "Update Fields" on a loaded document (e.g. to materialize an
 empty TOC field's entries from the current headings without a docx round-trip), call

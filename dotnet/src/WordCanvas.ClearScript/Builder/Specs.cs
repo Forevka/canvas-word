@@ -56,6 +56,10 @@ public enum PageSizeName { Letter, Legal, A4, A3, Tabloid }
 public enum EquationAlign { Left, Center, Right }
 /// <summary>1, 1.1, 1.1.1; I., A., 1.; or Chapter 1, 1.1.</summary>
 public enum HeadingNumbering { Decimal, Outline, Chapter }
+/// <summary>Between the chapter's number and that of a caption: "2-1" or "2.1".</summary>
+public enum CaptionNumberSeparator { Hyphen, FullStop }
+/// <summary>Before the text of a caption: "Figure 1: Text", "Figure 1. Text" or "Figure 1 – Text".</summary>
+public enum CaptionTitleSeparator { Colon, FullStop, Dash }
 /// <summary>What a cross-reference shows: the text of its bookmark, the page it is on, the number of
 /// its paragraph among the headings or in a list, or "above"/"below".</summary>
 public enum ReferenceKind { Text, Page, Number, Position }
@@ -189,6 +193,13 @@ internal static class EnumJs
         EquationAlign.Left => "left",
         EquationAlign.Right => "right",
         _ => "center",
+    };
+    public static string CaptionNumber(CaptionNumberSeparator s) => s == CaptionNumberSeparator.FullStop ? "." : "-";
+    public static string CaptionTitle(CaptionTitleSeparator s) => s switch
+    {
+        CaptionTitleSeparator.FullStop => ". ",
+        CaptionTitleSeparator.Dash => " – ",
+        _ => ": ",
     };
     public static string Headings(HeadingNumbering n) => n switch
     {
@@ -1477,6 +1488,12 @@ public sealed record CaptionOptions
     /// "Figure 2-1". The headings must be numbered, see DocumentBuilder.NumberHeadings().</summary>
     public int? ChapterLevel { get; init; }
 
+    /// <summary>What stands between the chapter's number and its own (default: a hyphen).</summary>
+    public CaptionNumberSeparator? NumberSeparator { get; init; }
+
+    /// <summary>What stands before the text, unless the text begins with its own (default: a colon).</summary>
+    public CaptionTitleSeparator? TitleSeparator { get; init; }
+
     /// <summary>A name for the label and number, for CrossReference() to show: "Figure 1".</summary>
     public string? Bookmark { get; init; }
 
@@ -1485,6 +1502,8 @@ public sealed record CaptionOptions
         var o = Js.Obj(e);
         if (Above is { } a) Js.Set(o, "above", a);
         if (ChapterLevel is { } c) Js.Set(o, "chapterLevel", c);
+        if (NumberSeparator is { } n) Js.Set(o, "numberSeparator", EnumJs.CaptionNumber(n));
+        if (TitleSeparator is { } t) Js.Set(o, "titleSeparator", EnumJs.CaptionTitle(t));
         if (Bookmark is { } b) Js.Set(o, "bookmark", b);
         return o;
     }

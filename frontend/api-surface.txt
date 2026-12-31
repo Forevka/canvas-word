@@ -583,7 +583,9 @@
 ./builder interface CaptionOptions.above?
 ./builder interface CaptionOptions.bookmark?
 ./builder interface CaptionOptions.chapterLevel?
+./builder interface CaptionOptions.numberSeparator?
 ./builder interface CaptionOptions.placeholder?
+./builder interface CaptionOptions.titleSeparator?
 ./builder type CellContent
 ./builder type CellOptions
 ./builder interface CellSpec
