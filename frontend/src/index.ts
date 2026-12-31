@@ -5299,7 +5299,7 @@ export function createEditor(
       [x, y] = [rect.left + container.clientLeft + container.clientWidth / 2, rect.top + rect.height / 2];
       held = holdPoint(x, y);
     }
-    const height = container.clientHeight;
+    const height = container.offsetHeight; // not clientHeight, which a scrollbar changes
     paint.setZoom(next, isMoving);
     const after = paint.getZoom();
     if (after === before && !byHand) return;
@@ -5311,7 +5311,7 @@ export function createEditor(
     if (held) {
       const r = held.page.getBoundingClientRect();
       const [dx, dy] = [r.left + held.x * r.width - x, r.top + held.y * r.height - y];
-      if (after !== before) isHosts = container.clientHeight !== height;
+      if (after !== before) isHosts = container.offsetHeight !== height;
       container.scrollBy({ left: dx, top: isHosts ? 0 : dy, behavior: "instant" });
       // What is the host's only moves when somebody zooms at a point of the page.
       if (isHosts && byHand) scrollAlong(container, dy);

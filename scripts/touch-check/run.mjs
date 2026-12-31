@@ -485,9 +485,47 @@ async function check(browser, engine, { name, width, height, ratio }) {
   await context.close();
 }
 
+/** A computer whose scrollbars take up room, which Playwright hides otherwise. */
+async function checkDesktop() {
+  const browser = await playwright.chromium.launch({ ignoreDefaultArgs: ["--hide-scrollbars"], ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+    await page.goto(origin);
+    await page.waitForFunction(() => window.WordCanvas);
+    await page.evaluate(mount, `<div style="height:300px"></div><div id="c" style="height:600px"></div><div style="height:1500px"></div>`);
+    await step("computer: a scrollbar that comes or goes while zooming moves neither to another page nor the page around", async () => {
+      const seen = await page.evaluate(async () => {
+        const middle = () => ((b) => placeOf(b.left + app.clientWidth / 2, b.top + app.offsetHeight / 2))(app.getBoundingClientRect());
+        const bar = () => app.offsetHeight - app.clientHeight;
+        scrollTo(0, 250);
+        await zoom(1);
+        app.scrollTop = pages()[6].offsetTop + 300;
+        await still();
+        const out = [{ bar: bar(), ...middle() }];
+        for (const z of [2, 1]) {
+          await zoom(z);
+          out.push({ bar: bar(), ...middle() });
+        }
+        app.scrollTop = 0;
+        await zoom(2);
+        const r = app.getBoundingClientRect();
+        for (let i = 0; i < 12; i++) app.dispatchEvent(new WheelEvent("wheel", { clientX: r.left + 400, clientY: r.top + 200, deltaY: 100, ctrlKey: true, bubbles: true, cancelable: true }));
+        await calm();
+        return { out, scrolled: scrollY };
+      });
+      assert(seen.out[0].bar === 0 && seen.out[1].bar > 5, `there was no scrollbar to test with: ${JSON.stringify(seen.out)}`);
+      for (const o of seen.out) assert(o.page === 6 && Math.abs(o.y - seen.out[0].y) < 0.03, `from page to page: ${JSON.stringify(seen.out)}`);
+      assert.equal(seen.scrolled, 250, "the page around the editor moved");
+    });
+  } finally {
+    await browser.close();
+  }
+}
+
 const only = (process.env.BROWSERS ?? "chromium,webkit").split(",");
 const sizes = SIZES.filter((s) => !process.env.SIZE || s.name === process.env.SIZE);
 try {
+  if (only.includes("chromium")) await checkDesktop();
   await Promise.all(
     only.map(async (engine) => {
       const browser = await playwright[engine].launch(engine === "chromium" && process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
