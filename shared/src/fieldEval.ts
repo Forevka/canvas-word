@@ -300,7 +300,8 @@ export function buildInstruction(spec: FieldSpec): string {
     }
     case "NOTEREF": return ` NOTEREF ${spec.bookmark}${spec.superscript ? " \\f" : ""} \\h `;
     case "SEQ":
-      return ` SEQ ${spec.label}${spec.repeat ? " \\c" : ""} ${(numFmtSwitch(spec.numFmt) || " \\* ARABIC").trim()}` +
+      // A second word would be the name of a bookmark.
+      return ` SEQ ${/\s/.test(spec.label) ? `"${spec.label.replace(/["\\]/g, "")}"` : spec.label}${spec.repeat ? " \\c" : ""} ${(numFmtSwitch(spec.numFmt) || " \\* ARABIC").trim()}` +
         `${spec.start !== undefined ? ` \\r ${spec.start}` : ""}${spec.resetLevel !== undefined ? ` \\s ${spec.resetLevel}` : ""} `;
     case "STYLEREF": {
       const letter = spec.number ? "s" : REF_SHOW.find(([, s]) => s === spec.show)?.[0];

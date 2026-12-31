@@ -8,7 +8,6 @@ import type { ListDefinition, ListLevel, ListNumberFormat } from "./model/lists"
 import type { NamedStyle, Stylesheet } from "./model/stylesheet";
 import { resolveStyle } from "./model/stylesheet";
 import { bodyParagraphs, saidByRuns, textOfRuns } from "./model/text";
-import { documentLanguage } from "./citations/derive";
 import { freshId } from "./ids";
 import { isDerivedField, listMarkers, resolveReferences } from "./references";
 import { parseTocInstruction, styleNames, tocEntryStyle, tocHeadingLevel, type TocOptions } from "./toc";
@@ -17,6 +16,8 @@ import { parseTocInstruction, styleNames, tocEntryStyle, tocHeadingLevel, type T
 export const CAPTION_LABELS: readonly string[] = ["Figure", "Table", "Equation"];
 /** What a document in Ukrainian offers before them. */
 const UKRAINIAN_LABELS = { figure: "Рис.", table: "Таблиця" };
+/** Others that are in use there. */
+const ALSO_UKRAINIAN = { figure: "Рисунок", table: "Табл." };
 /** The style of captions, as Word names it. */
 export const CAPTION_STYLE_ID = "Caption";
 
@@ -66,16 +67,32 @@ const sameLabel = (a: string, b: string): boolean => a.toLowerCase() === b.toLow
  *  name, and other programs write it their own way. */
 export const labelKey = (label: string): string => sequenceName(label).replace(/_+$/, "").toLowerCase();
 
-/** Is this document in Ukrainian? One without any text yet is in the language that it is set up for. */
+/** Is this document in Ukrainian? What is written says so, as programs mark text by the keyboard;
+ *  one without any text yet is in the language that it is set up for. Unlike documentLanguage()
+ *  this doesn't take other Cyrillic text for Ukrainian, and reads what is in tables. */
 function isUkrainian(doc: Document): boolean {
-  let language = documentLanguage(doc);
-  if (language === undefined) {
-    const runs = bodyParagraphs(doc).flatMap((p) => p.runs);
-    if (runs.some((r) => /\p{L}/u.test(r.text))) return false;
-    const { stylesheet: sheet } = doc;
-    language = runs.find((r) => r.style.lang?.val)?.style.lang?.val ?? (sheet && resolveStyle(sheet, sheet.defaultStyleId).char.lang?.val);
+  let [latin, cyrillic, ukrainian, others] = [0, 0, 0, 0];
+  let marked: string | undefined; // as the text is, or as an empty paragraph is
+  let setUp: string | undefined;
+  for (const p of bodyParagraphs(doc)) {
+    for (const r of p.runs) {
+      setUp ??= r.style.lang?.val;
+      if (r.style.fieldId !== undefined || !/\p{L}/u.test(r.text)) continue;
+      marked ??= r.style.lang?.val;
+      latin += r.text.match(/[a-z]/gi)?.length ?? 0;
+      cyrillic += r.text.match(/[\u0400-\u04FF]/g)?.length ?? 0;
+      ukrainian += r.text.match(/[іїєґ]/gi)?.length ?? 0;
+      others += r.text.match(/[ыэъё]/gi)?.length ?? 0;
+    }
+    if (latin + cyrillic > 3000) break;
   }
-  return /^uk\b/i.test(language ?? "");
+  if (latin + cyrillic === 0) {
+    const { stylesheet: sheet } = doc;
+    return /^uk\b/i.test(setUp ?? (sheet && resolveStyle(sheet, sheet.defaultStyleId).char.lang?.val) ?? "");
+  }
+  if (cyrillic <= latin) return false;
+  if (/^uk\b/i.test(marked ?? "")) return ukrainian >= others;
+  return ukrainian > others && (marked === undefined || /^(en|de|fr|ru)\b/i.test(marked)); // "і" is in Belarusian and Kazakh too
 }
 
 /** The body's captions as they are stored: without working out what they read now. */
@@ -84,13 +101,15 @@ const storedCaptions = (doc: Document): Omit<CaptionInfo, "text">[] =>
 
 /** The usual labels in the document's language, and those that it has used. */
 export function captionLabels(doc: Document): string[] {
-  const usual = isUkrainian(doc) ? [...Object.values(UKRAINIAN_LABELS), ...CAPTION_LABELS] : CAPTION_LABELS;
+  const own = isUkrainian(doc) ? Object.values(UKRAINIAN_LABELS) : [];
+  const usual = [...own, ...CAPTION_LABELS];
+  const may = new Set(own.map(labelKey)); // be written otherwise: "Рис" without a full stop
   const labels = new Map(usual.map((l) => [labelKey(l), l]));
   // As it is written in front of the number: its sequence has no full stop in its name.
   for (const { paragraph, sequence, numberStart } of storedCaptions(doc)) {
     const key = labelKey(sequence);
     const written = textOfRuns(paragraph.runs).slice(0, numberStart).trim();
-    if (!labels.has(key) && labelKey(written) === key) labels.set(key, written);
+    if ((!labels.has(key) || may.has(key)) && labelKey(written) === key) labels.set(key, written);
   }
   for (const f of Object.values(doc.fields ?? {})) {
     if (f?.spec?.type !== "SEQ" || !isDerivedField(f.spec)) continue;
@@ -100,11 +119,12 @@ export function captionLabels(doc: Document): string[] {
   return [...labels.values()];
 }
 
-/** The sequence that captions with this label count in: the one they have in this document
- *  already, which may be from a file that spells it otherwise, or a new one. */
+/** The sequence that captions with this label count in: the one that captions or a list of them have
+ *  in this document already, which may be from a file that spells it otherwise, or a new one. */
 export function sequenceOf(doc: Document, label: string): string {
   const own = sequenceName(label);
-  const used = storedCaptions(doc).map((c) => c.sequence).filter((s) => labelKey(s) === labelKey(label));
+  const listed = Object.values(doc.tocs ?? {}).flatMap((t) => (typeof t?.instruction === "string" ? parseTocInstruction(t.instruction).captions?.label ?? [] : []));
+  const used = [...storedCaptions(doc).map((c) => c.sequence), ...listed].filter((s) => labelKey(s) === labelKey(label));
   return used.find((s) => sameLabel(s, own)) ?? used[0] ?? own;
 }
 
@@ -113,9 +133,9 @@ export function sequenceOf(doc: Document, label: string): string {
 export function usualCaptionLabel(doc: Document, kind: "figure" | "table"): string {
   const english = kind === "table" ? "Table" : "Figure";
   if (!isUkrainian(doc)) return english;
-  const fit = [UKRAINIAN_LABELS[kind], ...(kind === "figure" ? ["Рисунок"] : []), english];
-  const last = storedCaptions(doc).map((c) => fit.find((l) => labelKey(l) === labelKey(c.sequence))).filter((l) => l !== undefined).at(-1);
-  return last ?? fit[0]!;
+  const fit = [UKRAINIAN_LABELS[kind], ALSO_UKRAINIAN[kind], english].map(labelKey);
+  const key = storedCaptions(doc).map((c) => labelKey(c.sequence)).filter((k) => fit.includes(k)).at(-1) ?? fit[0];
+  return captionLabels(doc).find((l) => labelKey(l) === key) ?? english;
 }
 
 /** The separators to begin with for a caption with this label: those of the last one that has
@@ -127,8 +147,8 @@ export function usualCaptionSeparators(doc: Document, label: string): CaptionSep
   for (const { paragraph, separator, numberEnd } of nearest) {
     if (separator === ".") out.numberSeparator = ".";
     else if (separator === "-" || separator === "\u2011") out.numberSeparator = "-"; // Word's own is one that doesn't break
-    const title = textOfRuns(paragraph.runs).slice(numberEnd).match(/^\s*([:.–—])\s*\S/)?.[1];
-    if (title) out.titleSeparator = title === ":" ? ": " : title === "." ? ". " : " – ";
+    const title = textOfRuns(paragraph.runs).slice(numberEnd).match(/^(?:\s*([:.–—])|\s+(-)\s)\s*\S/);
+    if (title) out.titleSeparator = title[1] === ":" ? ": " : title[1] === "." ? ". " : " – ";
   }
   return out;
 }

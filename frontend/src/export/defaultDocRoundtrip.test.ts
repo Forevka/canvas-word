@@ -164,7 +164,7 @@ describe("default showcase doc: export → open → export fidelity", () => {
       tables: 12,
       cells: 206,
       images: 7,
-      chars: 28032,
+      chars: 28092,
       sectionBreaks: 4,
       equations: 6,
       shapes: 34,

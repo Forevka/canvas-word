@@ -284,7 +284,7 @@ export class StoryBuilder {
     const p = this.paragraph(`${label.trim()} `).withStyle(style.id);
     const block = this.blocks[this.blocks.length - 1] as Paragraph;
     if (opts.chapterLevel !== undefined) p.field({ type: "STYLEREF", level: opts.chapterLevel, number: true }).text(opts.numberSeparator ?? DEFAULT_CAPTION_SEPARATORS.numberSeparator);
-    p.field(captionNumberSpec(label, opts.chapterLevel));
+    p.field(captionNumberSpec(label, opts.chapterLevel, this.ctx.sequence(label)));
     this.nameNumber(opts.bookmark, block);
     const after = captionTextAfterNumber(text, opts.titleSeparator);
     if (after && opts.placeholder && text.trim()) {

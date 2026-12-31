@@ -9,7 +9,7 @@
 // function again with fresh data).
 
 import type { BandContainer, Block, CitationStyleId, Document, HeadingNumbering, LineNumbering, ListLevel, ListNumberFormat, NamedStyle, PageNumFmt, SectionBreakType, SectionPatch, SectionProps, Source, Stylesheet, TableStyle, TextWatermark, TocOptions, TocSwitches } from "@cw/shared";
-import { BAND_CONTAINERS, buildCaptionList, buildTocInstruction, bulletListDefinition, citedTags, cleanSource, defaultStylesheet, deriveCitations, everyBlock, generateTocIntoDoc, HEADING_LIST_ID, keepTocBreaks, makeTag, multilevelListDefinition, newBibliography, numberListDefinition, paragraphsOf, parseSources, plainText, resolveReferences, sequenceName, sourcesOf, styleById, withNumberedHeadings, WORD_COMPAT } from "@cw/shared";
+import { BAND_CONTAINERS, buildCaptionList, buildTocInstruction, bulletListDefinition, citedTags, cleanSource, defaultStylesheet, deriveCitations, everyBlock, generateTocIntoDoc, HEADING_LIST_ID, keepTocBreaks, makeTag, multilevelListDefinition, newBibliography, numberListDefinition, paragraphsOf, parseSources, plainText, resolveReferences, sourcesOf, styleById, withNumberedHeadings, WORD_COMPAT } from "@cw/shared";
 import { PLAIN_WATERMARK } from "../layout/watermark";
 import { BuilderContext, type BuilderWarning } from "./blockFactory";
 import { StoryBuilder } from "./storyBuilder";
@@ -356,7 +356,7 @@ export class DocumentBuilder extends StoryBuilder {
   listOfCaptions(label = "Figure", opts: TocOptions = {}): this {
     const tocId = this.ctx.ids.next();
     const instruction = buildTocInstruction({
-      useOutlineLevels: false, hyperlinks: opts.hyperlink ?? true, hideInWeb: true, captions: { label: sequenceName(label) },
+      useOutlineLevels: false, hyperlinks: opts.hyperlink ?? true, hideInWeb: true, captions: { label: this.ctx.sequence(label) },
     });
     (this.ctx.doc.tocs ??= {})[tocId] = { instruction };
     this.captionLists.set(tocId, opts);

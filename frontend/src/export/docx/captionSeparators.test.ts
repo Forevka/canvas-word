@@ -99,20 +99,21 @@ describe("a file that Word wrote", () => {
   const caption = (label: string, sequence: string, between: string, title: string): string =>
     p("Caption", text(`${label} `) + field("STYLEREF 1 \\s", "9") + between + field(`SEQ ${sequence} \\* ARABIC \\s 1`, "9") + text(title));
   const NUMBERING = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="multilevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:pStyle w:val="Heading1"/><w:suff w:val="space"/><w:lvlText w:val="РОЗДІЛ %1."/><w:lvlJc w:val="left"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`;
-  const STYLES = stylesPartXml(
+  const styles = (lang: string): string => stylesPartXml(
     `<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
      <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr><w:outlineLvl w:val="0"/></w:pPr></w:style>
      <w:style w:type="paragraph" w:styleId="Caption"><w:name w:val="caption"/><w:basedOn w:val="Normal"/></w:style>`,
-    `<w:docDefaults><w:rPrDefault><w:rPr><w:lang w:val="uk-UA"/></w:rPr></w:rPrDefault></w:docDefaults>`,
+    `<w:docDefaults><w:rPrDefault><w:rPr><w:lang w:val="${lang}"/></w:rPr></w:rPrDefault></w:docDefaults>`,
   );
-  const wordFile = (body: string): Document => runImport(makeDocx({
+  const makeWordFile = (body: string, lang = "uk-UA"): Uint8Array => makeDocx({
     "[Content_Types].xml": `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`,
     "_rels/.rels": relsXml([{ id: "rId1", type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument", target: "word/document.xml" }]),
     "word/document.xml": documentXml(body),
     "word/_rels/document.xml.rels": relsXml([{ id: "rId1", type: REL_TYPES.styles, target: "styles.xml" }, { id: "rId2", type: REL_TYPES.numbering, target: "numbering.xml" }]),
-    "word/styles.xml": STYLES,
+    "word/styles.xml": styles(lang),
     "word/numbering.xml": NUMBERING,
-  })).doc;
+  });
+  const wordFile = (body: string, lang?: string): Document => runImport(makeWordFile(body, lang)).doc;
 
   it("shows only the chapter's number, whatever stands between the numbers and before the title", () => {
     const doc = wordFile(
@@ -133,18 +134,48 @@ describe("a file that Word wrote", () => {
     expect(read(next).at(-1)).toBe("Рис. 1.2. Арка");
   });
 
+  it("can have a list and no caption yet: the first one gets into it", () => {
+    const list = `<w:p>${field('TOC \\h \\z \\c "Рис."', "Немає")}</w:p>`;
+    let doc = wordFile(list + p("Normal", text("Текст роботи")));
+    doc = run(doc, insertCaptionCmd({ label: "Рис.", text: "Міст" }), doc.blocks.at(-1)!.id, 2);
+    expect(read(run(doc, updateCaptionListsCmd()))[0]).toBe("Рис. 1: Міст");
+  });
+
+  it("can have a label of two words, and a new caption with it still counts after saving", async () => {
+    let doc = wordFile(caption("My chart", '"My chart"', text("."), ": A") + p("Normal", text("on")));
+    doc = run(doc, insertCaptionCmd({ label: "My chart", text: "B" }), doc.blocks.at(-1)!.id, 2);
+    const back = runImport(await saved(doc)).doc;
+    expect(captionsOf(back).map((c) => [c.sequence, c.text.slice(-4)])).toEqual([["My chart", "1: A"], ["My chart", "2: B"]]);
+  });
+
+  it("goes on in the builder: with its numbers, and in one list", async () => {
+    const file = makeWordFile(caption("Рис.", "Рис.", text("."), ". Міст"));
+    const doc = (await DocumentBuilder.fromTemplate(file, { keepBody: true })).caption("Рис.", "Арка", { titleSeparator: ". " }).listOfCaptions("Рис.").build();
+    expect(read(doc).map((t) => t.replace(/^Рис. 0\./, "Рис. "))).toEqual(["Рис. 1. Міст", "Рис. 2. Арка", "Рис. 1. Міст", "Рис. 2. Арка"]);
+  });
+
   it("in Ukrainian begins with the labels and separators that are usual there, also when it is empty", () => {
     for (const body of [p("Normal", ""), p("Normal", text("Текст роботи"))]) {
       const doc = wordFile(body);
       expect([usualCaptionLabel(doc, "figure"), usualCaptionLabel(doc, "table")]).toEqual(["Рис.", "Таблиця"]);
       expect(usualCaptionSeparators(doc, "Рис.")).toEqual({ numberSeparator: ".", titleSeparator: ". " });
     }
+    // Also where all of it is in a table, and whatever the keyboard was.
+    expect(usualCaptionLabel(wordFile(`<w:tbl><w:tr><w:tc>${p("Normal", text("Назва роботи"))}</w:tc></w:tr></w:tbl>`), "table")).toBe("Таблиця");
+    expect(usualCaptionLabel(wordFile(p("Normal", text("Її робота")), "en-US"), "figure")).toBe("Рис.");
+    // Other languages with these letters are as they were.
+    for (const [words, lang] of [["Введение", "en-US"], ["Отчет о работе", "en-US"], ["Увод", "en-US"], ["Увод в темата", "bg-BG"], ["Уводзіны і мэты", "be-BY"], ["Кіріспе", "kk-KZ"]] as const) {
+      expect([words, usualCaptionLabel(wordFile(p("Normal", text(words)), lang), "figure")]).toEqual([words, "Figure"]);
+    }
     // English text that somebody typed with a Ukrainian keyboard set up.
     const english = wordFile(p("Normal", text("The text of a report")));
     expect(documentLanguage(english)).toBeUndefined();
     expect([usualCaptionLabel(english, "figure"), captionLabels(english)[0], usualCaptionSeparators(english, "Figure")]).toEqual(["Figure", "Figure", { numberSeparator: "-", titleSeparator: ": " }]);
-    // One that has its own already goes on with it.
+    // One that has its own already goes on with them, as they are written there.
     const own = wordFile(p("Normal", text("Текст роботи")) + caption("Рисунок", "Рисунок", text("-"), ": Міст"));
     expect([usualCaptionLabel(own, "figure"), usualCaptionSeparators(own, "Рисунок")]).toEqual(["Рисунок", { numberSeparator: "-", titleSeparator: ": " }]);
+    const short = wordFile(p("Normal", text("Текст роботи")) + caption("Табл.", "Табл.", text("."), " - Розміри") + caption("Рис", "Рис", text("."), ". Міст"));
+    expect([usualCaptionLabel(short, "table"), usualCaptionSeparators(short, "Табл.").titleSeparator, usualCaptionLabel(short, "figure")]).toEqual(["Табл.", " – ", "Рис"]);
+    expect(captionLabels(short)).toEqual(["Рис", "Таблиця", "Figure", "Table", "Equation", "Табл."]);
   });
 });
