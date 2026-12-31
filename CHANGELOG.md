@@ -23,6 +23,7 @@ Captions with the punctuation that a document asks for, and references that stay
 - A label with a full stop, such as "Fig.", keeps it when it is offered again, and goes on with the numbers of the captions that have it.
   Before, the second one was offered as "Fig" and began again at 1. The same goes for such labels from a Word file. In a Word file its
   sequence is now called `Fig.` as Word calls it, so that captions added there go on too. Documents that have `Fig_` go on with that.
+  An editor before 0.18.0 in the same document doesn't count on after `Fig.`: reload tabs that are still open.
 - When Word updated a table of contents or a list of captions in a file of ours, cross-references could turn into "Error! Reference source not
   found.": Word deletes the bookmarks that the old entries pointed to, and ours could point to one that somebody had named, as with `bookmark`
   in the builder. Now entries only point to `_Toc…` bookmarks of their own, also those that `generateToc` makes. A file that was saved before
