@@ -109,11 +109,17 @@ describe("captions", () => {
     expect(referenceTargets(doc).filter((t) => t.kind === "caption").map((t) => [t.start, t.end])).toEqual([[7, 10], [7, 10], [7, 10], [7, 8]]);
   });
 
-  it("count on where their label has a full stop, which the name of a sequence can't have", () => {
+  it("have the full stop of their label in their sequence, as in Word, and go on with one that lacks it", () => {
     let doc = document(image("i"), image("j"));
     doc = run(doc, insertCaptionCmd({ label: "Fig.", text: "A" }, "i"));
     expect(captionLabels(doc)).toEqual(["Figure", "Table", "Equation", "Fig."]);
+    expect(Object.values(doc.fields!)[0]!.instruction).toBe(" SEQ Fig. \\* ARABIC ");
     for (const label of ["Fig.", "Fig"]) expect(read(run(doc, insertCaptionCmd({ label }, "j"))).at(-1)).toBe(`${label} 2`);
+    // As earlier versions wrote it.
+    const [id, def] = Object.entries(doc.fields!)[0]!;
+    doc = applyOps(doc, [{ type: "setField", id, def: { ...def, instruction: " SEQ Fig_ \\* ARABIC ", spec: { type: "SEQ", label: "Fig_" } } }]);
+    doc = run(doc, insertCaptionCmd({ label: "Fig." }, "j"));
+    expect(captionsOf(doc).map((c) => [c.sequence, c.text])).toEqual([["Fig_", "Fig. 1: A"], ["Fig_", "Fig. 2"]]);
   });
 
   it("count on where their label begins with a digit", () => {

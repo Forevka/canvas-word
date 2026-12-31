@@ -18,7 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A label with a full stop, such as "Fig.", keeps it when it is offered again, and goes on with the numbers of the captions that have it.
-  Before, the second one was offered as "Fig" and began again at 1. The same goes for such labels from a Word file.
+  Before, the second one was offered as "Fig" and began again at 1. The same goes for such labels from a Word file. In a Word file its
+  sequence is now called `Fig.` as Word calls it, so that captions added there go on too. Documents that have `Fig_` go on with that.
 
 ## [0.17.1] — 2026-12-30
 

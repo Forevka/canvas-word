@@ -67,6 +67,9 @@ describe("captions under \"РОЗДІЛ 1.\"", () => {
     expect(strFromU8(parts["word/numbering.xml"]!)).toContain('w:val="РОЗДІЛ %1."');
     const xml = strFromU8(parts["word/document.xml"]!);
     expect(xml.match(/ STYLEREF 1 \\s /g)).toHaveLength(4);
+    // The names that Word gives them, so that a caption added there counts on.
+    expect([...xml.matchAll(/ SEQ (\S+) /g)].map((m) => m[1])).toEqual(["Рис.", "Таблиця", "Рис.", "Таблиця"]);
+    expect(xml).toMatch(/ TOC [^<]*\\c (?:"|&quot;)Рис\.(?:"|&quot;)/);
     // What stands between the two fields.
     const [caption] = xml.match(/<w:p>(?:(?!<\/w:p>).)*STYLEREF 1 \\s(?:(?!<\/w:p>).)*<\/w:p>/)!;
     expect([...caption!.matchAll(/<w:t(?: [^>]*)?>([^<]*)</g)].map((m) => m[1])).toEqual(["Рис. ", "1", ".", "1", ". Міст"]);
@@ -75,7 +78,7 @@ describe("captions under \"РОЗДІЛ 1.\"", () => {
     expect([...listMarkers(back).values()]).toEqual(["РОЗДІЛ 1.", "РОЗДІЛ 2."]);
     expect(read(back)).toEqual(READS);
     expect(back.blocks.filter((b) => b.kind === "image")).toHaveLength(2);
-    expect(captionsOf(back, "Рис_").map((c) => c.separator)).toEqual([".", "."]);
+    expect(captionsOf(back, "Рис.").map((c) => c.separator)).toEqual([".", "."]);
     expect(read(runImport(await saved(back)).doc)).toEqual(READS);
   });
 
@@ -145,6 +148,14 @@ describe("a file that Word wrote", () => {
     let doc = wordFile(`<w:p>${field('TOC \\h \\z \\c "Рис_"', "Немає")}</w:p>` + p("Caption", text("Рис. ") + field("SEQ Рис. \\* ARABIC", "1") + text(". Міст")) + p("Normal", text("далі")));
     doc = run(doc, insertCaptionCmd({ label: "Рис.", text: "Арка", titleSeparator: ". " }), doc.blocks.at(-1)!.id, 2);
     expect(read(doc).at(-1)).toBe("Рис. 2. Арка");
+  });
+
+  it("lists its captions in every spelling, whichever the list has", () => {
+    const seq = (name: string, title: string): string => p("Caption", text("Рис. ") + field(`SEQ ${name} \\* ARABIC`, "1") + text(`. ${title}`));
+    for (const name of ["Рис.", "Рис_"]) {
+      const doc = wordFile(`<w:p>${field(`TOC \\h \\z \\c "${name}"`, "Немає")}</w:p>` + seq("Рис_", "Міст") + seq("Рис.", "Арка"));
+      expect(read(run(doc, updateCaptionListsCmd())).slice(0, 2)).toEqual(["Рис. 1. Міст", "Рис. 1. Арка"]);
+    }
   });
 
   it("can have a label of two words, and a new caption with it still counts after saving", async () => {

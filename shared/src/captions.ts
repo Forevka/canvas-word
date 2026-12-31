@@ -21,9 +21,9 @@ const ALSO_UKRAINIAN = { figure: "Рисунок", table: "Табл." };
 /** The style of captions, as Word names it. */
 export const CAPTION_STYLE_ID = "Caption";
 
-/** The name of a label's sequence. Word allows letters, digits and "_" there. */
+/** The name of a label's sequence, as Word makes it: "Fig." keeps its full stop, and a blank becomes "_". */
 export const sequenceName = (label: string): string => {
-  const name = label.trim().replace(/[^\p{L}\p{N}]+/gu, "_");
+  const name = label.trim().replace(/[^\p{L}\p{N}.]+/gu, "_");
   return /^\p{L}/u.test(name) ? name : `_${name}`;
 };
 /** A sequence's name as people read it. */
@@ -63,9 +63,9 @@ export const captionTextAfterNumber = (text: string, separator: CaptionTitleSepa
 
 const sameLabel = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
-/** The same for "Рис.", "Рис" and "Рис_": a sequence can't have every sign of its label in its
- *  name, and other programs write it their own way. */
-export const labelKey = (label: string): string => sequenceName(label).replace(/^_+|_+$/g, "").toLowerCase();
+/** The same for "Рис.", "Рис" and "Рис_": earlier versions and other programs don't keep every
+ *  sign of a label in the name of its sequence. */
+export const labelKey = (label: string): string => label.replace(/[^\p{L}\p{N}]+/gu, "_").replace(/^_|_$/g, "").toLowerCase();
 
 /** Is this document in Ukrainian? What is written says so, as programs mark text by the keyboard;
  *  one without any text yet is in the language that it is set up for. Unlike documentLanguage()
@@ -105,7 +105,7 @@ export function captionLabels(doc: Document): string[] {
   const usual = [...own, ...CAPTION_LABELS];
   const may = new Set(own.map(labelKey)); // be written otherwise: "Рис" without a full stop
   const labels = new Map(usual.map((l) => [labelKey(l), l]));
-  // As it is written in front of the number: its sequence has no full stop in its name.
+  // As it is written in front of the number: its sequence may lack the full stop.
   for (const { paragraph, sequence, numberStart } of storedCaptions(doc)) {
     const key = labelKey(sequence);
     const written = textOfRuns(paragraph.runs).slice(0, numberStart).trim();
@@ -201,13 +201,13 @@ function captionIn(doc: Document, p: Paragraph): Omit<CaptionInfo, "text"> | nul
   };
 }
 
-/** The captions of the body in reading order, or those with one label. */
+/** The captions of the body in reading order, or those with one label, however their sequence spells it. */
 export function captionsOf(doc: Document, sequence?: string): CaptionInfo[] {
   if (!Object.values(doc.fields ?? {}).some((f) => f?.spec?.type === "SEQ")) return [];
   const now = new Map(bodyParagraphs(resolveReferences(doc).doc).map((p) => [p.id, p]));
   return bodyParagraphs(doc).flatMap((p) => {
     const caption = captionIn(doc, p);
-    if (!caption || (sequence !== undefined && !sameLabel(caption.sequence, sequence))) return [];
+    if (!caption || (sequence !== undefined && labelKey(caption.sequence) !== labelKey(sequence))) return [];
     return [{ ...caption, text: saidByRuns(now.get(p.id)!.runs).replace(/[\t\v]+/g, " ").trim() }];
   });
 }
