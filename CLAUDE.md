@@ -20,7 +20,7 @@ On a fresh Linux machine run `bash scripts/cloud.sh` first, and export what it p
 
 ```bash
 npm run typecheck
-cd frontend && npx vitest run src/layout            # one folder or file while you work; the same in shared and backend
+(cd frontend && npx vitest run src/layout)          # one folder or file while you work; the same in shared and backend
 npm test                                            # everything
 npm run build:dist -w @forevka/wordcanvas           # before the next three
 npm run check:embed                                 # the package as an embedder gets it, in a browser

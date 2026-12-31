@@ -4,16 +4,29 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+if [ "$(id -u)" != 0 ] || ! command -v pg_isready > /dev/null; then
+  echo "This is for a machine on which you are root and PostgreSQL is installed (apt-get install postgresql)." >&2
+  echo "Elsewhere: docker compose up -d, then npm ci." >&2
+  exit 1
+fi
+# One after the other, when several repositories are made ready at once.
+exec 9> /tmp/wordcanvas-setup.lock
+flock 9
 if ! pg_isready -q -h 127.0.0.1 -p 5432; then
-  service postgresql start > /dev/null
+  service postgresql start > /dev/null 9>&-
   for _ in $(seq 30); do pg_isready -q -h 127.0.0.1 -p 5432 && break; sleep 1; done
 fi
 as_postgres() { (cd / && su postgres -c "psql -qAt -c \"$1\""); }
 as_postgres "ALTER USER postgres PASSWORD 'postgres'"
 [ "$(as_postgres "SELECT 1 FROM pg_database WHERE datname = 'canvasword'")" = 1 ] || as_postgres "CREATE DATABASE canvasword"
+exec 9>&-
 
-# npm writes this file last, so it is as new as what is installed.
-[ node_modules/.package-lock.json -nt package-lock.json ] || npm ci --no-audit --no-fund
+# Written after npm has finished, with everything that packages do after their installation. `npm ci` takes it out again.
+lock=$(git hash-object package-lock.json)
+if [ "$(cat node_modules/.installed 2> /dev/null)" != "$lock" ]; then
+  npm ci --no-audit --no-fund
+  echo "$lock" > node_modules/.installed
+fi
 
 DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/canvasword npx tsx backend/src/cli.ts migrate
 
@@ -24,8 +37,13 @@ if command -v redis-server > /dev/null; then
   redis=" REDIS_URL=redis://127.0.0.1:6390"
 fi
 
-browser=${CHROMIUM_PATH:-$(command -v google-chrome || true)}
-[ -n "$browser" ] || { npx playwright install chromium; }
+# The browser without a window that comes with Playwright. An installed Chrome isn't taken: the one on Claude's machines crashes when it prints.
+shell() { find "${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" "$HOME/.cache/ms-playwright" /opt/pw-browsers \( -name chrome-headless-shell -o -name headless_shell \) -type f 2> /dev/null | sort -V | tail -1; }
+browser=$(shell || true)
+if [ -z "$browser" ]; then
+  npx playwright install --with-deps --only-shell chromium
+  browser=$(shell || true)
+fi
 echo
 echo "Ready. Before tests and checks:"
-echo "  export DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/canvasword$redis${browser:+ CHROMIUM_PATH=$browser}"
+echo "  export DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/canvasword$redis CHROMIUM_PATH=$browser"
