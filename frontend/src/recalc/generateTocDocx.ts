@@ -199,8 +199,11 @@ export function generateTocInDocx(docxBytes: Uint8Array, opts: TocOptions = {}):
   const besideByBlock = new Map<string, number>();
   const placeOf = new Map<string, number>();
   const ids = new Set<string>();
+  const again = [...xml0.matchAll(/<mc:Fallback\b[^>]*>[\s\S]*?<\/mc:Fallback>/g)].map((m) => [m.index, m.index + m[0].length] as const);
   for (const m of xml0.matchAll(BOOKMARK_START)) {
-    placeOf.set(attrOf(m[0], "w:name"), m.index);
+    // What is there again for programs that don't know the first form isn't read.
+    const name = attrOf(m[0], "w:name");
+    if (!placeOf.has(name) || !again.some(([from, to]) => m.index > from && m.index < to)) placeOf.set(name, m.index);
     ids.add(attrOf(m[0], "w:id"));
   }
   for (const [name, { start }] of Object.entries(doc.bookmarks ?? {})) {

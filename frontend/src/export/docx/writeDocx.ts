@@ -93,9 +93,11 @@ export function writeDocx(
     if (!bmNameByBlock.has(start.blockId) && isTocBookmark(name)) bmNameByBlock.set(start.blockId, name);
   }
   const targets = new Set(paraIds.keys());
+  const entries: string[] = []; // what they lead to
   const collectBoxes = (blocks: Block[]): void => {
     for (const b of blocks) {
-      if (b.kind === "shape") for (const p of b.text?.blocks ?? []) targets.add(p.id);
+      if (b.kind === "paragraph" && b.style.tocEntry) entries.push(b.style.tocEntry.targetId);
+      else if (b.kind === "shape") for (const p of b.text?.blocks ?? []) targets.add(p.id);
       else if (b.kind === "table") for (const r of b.rows) for (const c of r.cells) collectBoxes(c.blocks);
     }
   };
@@ -113,7 +115,7 @@ export function writeDocx(
     return name;
   };
   // Now, as a list can come after what it lists, which is written by then.
-  for (const b of doc.blocks) if (b.kind === "paragraph" && b.style.tocEntry) ensureTocBookmark(b.style.tocEntry.targetId);
+  for (const targetId of entries) ensureTocBookmark(targetId);
   doc = withOwnTargets(doc, ensureTocBookmark);
 
   const acting = Object.values(doc.fields ?? {}).filter((def) => actsOnOpening(def?.instruction));
@@ -329,10 +331,20 @@ export function writeDocx(
 function withOwnTargets(doc: Document, bookmarkOf: (blockId: string) => string | undefined): Document {
   const listed = doc.blocks.some((b) => b.kind === "paragraph" && b.style.tocEntry && b.style.tocEntry.tocId === undefined);
   const fields: NonNullable<Document["fields"]> = {};
+  /** The bookmark to use for the one of this name. One in a header stays, and one that is gone means the entry's target. */
   const own = (name: string, targetId: string | undefined): string | undefined => {
-    if (isTocBookmark(name)) return undefined;
-    const at = doc.bookmarks?.[name]?.start.blockId;
-    return (at !== undefined ? bookmarkOf(at) : undefined) ?? (targetId ? bookmarkOf(targetId) : undefined);
+    const at = doc.bookmarks?.[name]?.start.blockId ?? targetId;
+    const now = at ? bookmarkOf(at) : undefined;
+    return now === name ? undefined : now;
+  };
+  const copies = new Map<string, string>();
+  const copyOf = (id: string): string => {
+    let copy = copies.get(id);
+    for (let n = 1; copy === undefined; n++) {
+      const name = `${id}:listed${n}`;
+      if (!doc.fields?.[name]) copies.set(id, (copy = name));
+    }
+    return copy;
   };
   const blocks = doc.blocks.map((b): Block => {
     if (b.kind !== "paragraph" || !(b.style.tocEntry || (!listed && b.id === doc.tocAnchorBlockId))) return b;
@@ -343,12 +355,14 @@ function withOwnTargets(doc: Document, bookmarkOf: (blockId: string) => string |
       if (def?.name === "PAGEREF") {
         const name = own(parseFieldInstruction(def.instruction).args[0] ?? "", targetId);
         // As a field of its own: a copy of it elsewhere stays as it is.
-        const id = `${def.id}:listed`;
-        if (name) r = { ...r, style: { ...r.style, fieldId: id } };
-        if (name) fields[id] = {
-          ...def, id, instruction: def.instruction.replace(/(\bPAGEREF\s+)("[^"]*"|\S+)/i, (_, start: string) => start + name),
-          ...(def.spec?.type === "PAGEREF" ? { spec: { ...def.spec, bookmark: name } } : {}),
-        };
+        if (name) {
+          const id = copyOf(def.id);
+          r = { ...r, style: { ...r.style, fieldId: id } };
+          fields[id] = {
+            ...def, id, instruction: def.instruction.replace(/(\bPAGEREF\s+)("[^"]*"|\S+)/i, (_, start: string) => start + name),
+            ...(def.spec?.type === "PAGEREF" ? { spec: { ...def.spec, bookmark: name } } : {}),
+          };
+        }
       }
       const name = r.style.link?.startsWith("#") ? own(r.style.link.slice(1), targetId) : undefined;
       return name ? { ...r, style: { ...r.style, link: `#${name}` } } : r;

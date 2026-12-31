@@ -8,7 +8,7 @@ import "../../layout/test-canvas-setup";
 import { writeFileSync } from "node:fs";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
-import { resolveReferences, textOfRuns, type Document } from "@cw/shared";
+import { resolveReferences, textOfRuns, type Document, type Paragraph } from "@cw/shared";
 import { DocumentBuilder } from "../../builder";
 import { simpleDocx } from "../../import/docx/fixture";
 import { runImport } from "../../import/docx/pipeline";
@@ -120,13 +120,52 @@ describe("the bookmarks that entries point to", () => {
     });
   }
 
-  it("lead a second link in an entry to where it led", async () => {
-    const other = heading.replace('w:id="1" w:name="one"', 'w:id="2" w:name="two"').replace('w:id="1"/', 'w:id="2"/');
-    const entry = link("one", text("One")) + text(" see ") + link("two", text("Two")) + tab + field("PAGEREF one \\h", text("1"));
-    const xml = xmlOf(await saved(runImport(simpleDocx(`<w:p>${field('TOC \\o "1-3"', entry)}</w:p>${heading}${other}`)).doc));
-    const [one, two] = all(xml, /<w:hyperlink w:anchor="([^"]*)"/g);
-    expect(names(xml)).toEqual(["one", one, "two", two]);
-    expect(all(xml, / PAGEREF (\S+) /g)).toEqual([one]);
+  const second = heading.replace('w:id="1" w:name="one"', 'w:id="2" w:name="two"').replace('w:id="1"/', 'w:id="2"/');
+  for (const switches of ["", " \\h"]) {
+    it(`lead a second link in an entry to where it led, in "TOC${switches}"`, async () => {
+      const entry = link("one", text("One")) + text(" see ") + link("two", text("Two")) + tab + field("PAGEREF one \\h", text("1"));
+      const bytes = await saved(runImport(simpleDocx(`<w:p>${field(`TOC \\o "1-3"${switches}`, entry)}</w:p>${heading}${second}`)).doc);
+      const xml = xmlOf(bytes);
+      const [, one, , two] = names(xml);
+      expect(names(xml)).toEqual(["one", one, "two", two]);
+      const links = all(xml, /<w:hyperlink w:anchor="([^"]*)"/g);
+      expect(links).toEqual(switches ? [one, two, one] : [one, two]);
+      expect(xml).not.toMatch(/<w:hyperlink [^>]*>(?:(?!<\/w:hyperlink>).)*<w:hyperlink /); // none in another
+      expect(all(xml, / PAGEREF (\S+) /g)).toEqual([one]);
+      expect(all(xmlOf(await saved(runImport(bytes).doc)), /<w:hyperlink w:anchor="([^"]*)"/g)).toEqual(links);
+    });
+  }
+
+  it("leave a link to a header alone", async () => {
+    const entry = link("one", text("One")) + text(" see ") + link("band", text("above")) + tab + field("PAGEREF one \\h", text("1"));
+    const { doc } = runImport(simpleDocx(`<w:p>${field('TOC \\o "1-3"', entry)}</w:p>${heading}`));
+    const header = { ...(doc.blocks.at(-1) as Paragraph), id: "head" };
+    doc.section = { ...doc.section, header: [header] };
+    doc.bookmarks = { ...doc.bookmarks, band: { start: { blockId: "head", offset: 0 }, end: { blockId: "head", offset: 3 } } };
+    // It was gone when the file was read, but its link stayed.
+    expect(all(xmlOf(await saved(doc)), /<w:hyperlink w:anchor="([^"]*)"/g)).toEqual(["_Toc900000000", "band"]);
+  });
+
+  it("are there also when the entry is in a table behind its target", async () => {
+    const { doc } = runImport(simpleDocx(`${heading}<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/></w:tcPr><w:p>${text("One")}</w:p></w:tc></w:tr></w:tbl>`));
+    const table = doc.blocks.find((b) => b.kind === "table")!;
+    const cell = table.rows[0]!.cells[0]!.blocks[0] as Paragraph;
+    cell.style.tocEntry = { targetId: doc.blocks[0]!.id, level: 1 };
+    const xml = xmlOf(await saved(doc));
+    expect(pointedTo(xml).length).toBeGreaterThan(0);
+    for (const name of pointedTo(xml)) expect(names(xml)).toContain(name);
+  });
+
+  it("don't take the place of another field", async () => {
+    const entry = link("one", text("One") + tab + text("1-") + field("PAGEREF one \\h", text("1")));
+    const { doc } = runImport(simpleDocx(`<w:p>${field('TOC \\o "1-3" \\s Chapter \\h', entry)}</w:p>${heading}<w:p>${field('DATE \\@ "yyyy"', text("2026"))}</w:p>`));
+    const [pageref, date] = ["PAGEREF", "DATE"].map((name) => Object.values(doc.fields!).find((f) => f.name === name)!);
+    const id = `${pageref!.id}:listed1`;
+    doc.fields = { [pageref!.id]: pageref!, [id]: { ...date!, id } };
+    for (const b of doc.blocks) if (b.kind === "paragraph") for (const r of b.runs) if (r.style.fieldId === date!.id) r.style.fieldId = id;
+    const xml = xmlOf(await saved(doc));
+    expect(xml).toContain('DATE \\@ "yyyy"');
+    expect(all(xml, / PAGEREF (\S+) /g)).toEqual(["_Toc900000000"]);
   });
 
   it("can be in a text box, where the captions of floating pictures are", async () => {

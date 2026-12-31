@@ -1514,6 +1514,22 @@ function withoutPlace(r: Run): Run {
   return { ...r, style };
 }
 
+/** The label and the page number of an entry in a link to its target. A part of the label that somebody
+ *  linked to another place has a link of its own, beside that one and not in it. */
+function entryLinksXml(runs: Run[], anchor: string, number: string, ctx: PartCtx): string {
+  const parts: { to: string; runs: Run[] }[] = [];
+  for (const r of runs) {
+    const to = r.style.link?.startsWith("#") ? r.style.link.slice(1) : anchor;
+    if (parts.at(-1)?.to !== to) parts.push({ to, runs: [] });
+    parts.at(-1)!.runs.push(withoutPlace(r));
+  }
+  if (parts.at(-1)?.to !== anchor) parts.push({ to: anchor, runs: [] });
+  return parts.map((part, i) => {
+    const inside = (part.runs.length > 0 ? runsXml(part.runs, ctx) : "") + (i === parts.length - 1 ? number : "");
+    return inside && el("w:hyperlink", { "w:anchor": part.to, "w:history": "1" }, inside);
+  }).join("");
+}
+
 const isTocEntry = (b: Block): b is Paragraph => b.kind === "paragraph" && !!b.style.tocEntry;
 
 /** Emit a contiguous run of tocEntry paragraphs as one block-level `TOC` field.
@@ -1537,14 +1553,8 @@ function tocFieldXml(entries: Paragraph[], ctx: PartCtx): string {
       const anchor = wantNumber || hyperlink ? ctx.ensureTocBookmark?.(targetId) : undefined;
       let inner = "";
       if (i === 0) inner += fldRun("begin") + instrRun(instr) + fldRun("separate");
-      // The entry label. The link that was read with it is the one that is written around it.
-      let entry = runsXml(hyperlink && anchor ? p.runs.map(withoutPlace) : p.runs, ctx);
-      if (anchor && wantNumber) {
-        const numText = ctx.pageOf?.(targetId) ?? "";
-        entry += el("w:r", undefined, rPr + el("w:tab")) + pagerefFieldXml(anchor, numText, rPr);
-      }
-      if (hyperlink && anchor) entry = el("w:hyperlink", { "w:anchor": anchor, "w:history": "1" }, entry);
-      inner += entry;
+      const number = anchor && wantNumber ? el("w:r", undefined, rPr + el("w:tab")) + pagerefFieldXml(anchor, ctx.pageOf?.(targetId) ?? "", rPr) : "";
+      inner += hyperlink && anchor ? entryLinksXml(p.runs, anchor, number, ctx) : runsXml(p.runs, ctx) + number;
       if (i === entries.length - 1) inner += fldRun("end");
       return el("w:p", undefined, pPrXml(p.style, ctx) + marksLike(rPr, inner));
     })
