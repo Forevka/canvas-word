@@ -3,12 +3,13 @@
 // document, with the text that they have at that moment.
 
 import type { Block, CharStyle, FieldDef, FieldSpec, HeadingNumbering, Paragraph, ParaStyle, ReferenceTarget, ReviewLayer, Run, TableBlock } from "@cw/shared";
-import type { BookmarkRange, Op } from "@cw/shared";
+import type { BookmarkRange, CaptionSeparators, Op } from "@cw/shared";
 import {
   DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, HEADING_LIST_ID,
   applyOps, bodyParagraphs, buildCaptionList, buildInstruction, buildTocInstruction, captionAt, captionNumberSpec, captionTextAfterNumber,
+  DEFAULT_CAPTION_SEPARATORS,
   freshId, freshReferenceName, headingStyles, isHiddenBookmark, keepTocBreaks, locateBlock, locateParagraph, numberedEquation,
-  resolveReferences, resolveStyle, sequenceName, sinceRead, struckText, textOfRuns, withCaptionStyle, withNumberedHeadings,
+  resolveReferences, resolveStyle, sequenceOf, sinceRead, struckText, textOfRuns, usualCaptionLabel, withCaptionStyle, withNumberedHeadings,
 } from "@cw/shared";
 import { caret, fieldBaseStyle, replaceEntriesOps, sheetOf, tr, withSelectionDeleted } from "./commands";
 import { splitBreakOps } from "./sectionOps";
@@ -92,13 +93,14 @@ export function captionSuggestion(state: EditorState, objectId?: string | null):
   if (!place) return null;
   const kind = place.object?.kind;
   return {
-    label: kind === "table" ? "Table" : kind === "equation" ? "Equation" : "Figure",
+    label: kind === "equation" ? "Equation" : usualCaptionLabel(state.doc, kind === "table" ? "table" : "figure"),
     position: kind === "table" ? "above" : "below",
     hasObject: place.object !== null,
   };
 }
 
-export interface CaptionOptions {
+/** The separators are "-" and ": " unless it says otherwise. */
+export interface CaptionOptions extends Partial<CaptionSeparators> {
   label: string;
   text?: string;
   /** Default: above a table, below anything else. */
@@ -136,12 +138,14 @@ export function insertCaptionCmd(opts: CaptionOptions, objectId?: string | null)
     const host = object || place.cell ? undefined : (doc.blocks[place.index] as Paragraph);
     const { sectionBreak } = host?.style ?? {};
     const { chapterLevel } = opts;
-    const after = captionTextAfterNumber(opts.text ?? "");
+    const { numberSeparator, titleSeparator } = { ...DEFAULT_CAPTION_SEPARATORS, ...opts };
+    const after = captionTextAfterNumber(opts.text ?? "", titleSeparator);
+    const sequence = sequenceOf(doc, label);
     let end = 0;
     const ops = withFieldTexts(doc, (shown) => {
       const runs: Run[] = [
         { text: `${label} `, style: char },
-        ...(chapterLevel !== undefined ? [fieldRun(chapter, char, shown.get(chapter)), { text: "-", style: char }] : []),
+        ...(chapterLevel !== undefined ? [fieldRun(chapter, char, shown.get(chapter)), { text: numberSeparator, style: char }] : []),
         fieldRun(number, char, shown.get(number)),
         ...(after ? [{ text: after, style: char }] : []),
       ];
@@ -151,7 +155,7 @@ export function insertCaptionCmd(opts: CaptionOptions, objectId?: string | null)
         ...before,
         ...splitBreakOps(host),
         ...(chapterLevel !== undefined ? [setField(chapter, { type: "STYLEREF", level: chapterLevel, number: true })] : []),
-        setField(number, captionNumberSpec(label, chapterLevel)),
+        setField(number, captionNumberSpec(label, chapterLevel, sequence)),
         insertAt(place, above ? place.index : place.index + 1, block),
       ];
     });
@@ -193,7 +197,7 @@ export function numberEquationCmd(equationId: string): Command {
       end = textOfRuns(runs).length;
       const table = numberedEquation(loc.block, { kind: "paragraph", id: right, revision: 0, runs, style: para }, freshId);
       return [
-        setField(number, captionNumberSpec("Equation")),
+        setField(number, captionNumberSpec("Equation", undefined, sequenceOf(doc, "Equation"))),
         { type: "removeBlock", blockId: equationId },
         { type: "insertBlock", index: loc.index, block: table },
       ];
@@ -217,7 +221,7 @@ export function insertCaptionListCmd(label: string): Command {
     const inside = entryAt(index);
     if (inside) while (entryAt(index) && entryAt(index)!.tocId === inside.tocId) index++;
     const tocId = freshId();
-    const instruction = buildTocInstruction({ useOutlineLevels: false, hyperlinks: true, hideInWeb: true, captions: { label: sequenceName(label) } });
+    const instruction = buildTocInstruction({ useOutlineLevels: false, hyperlinks: true, hideInWeb: true, captions: { label: sequenceOf(doc, label) } });
     const entries = buildCaptionList(agreedDocument(state), tocId, instruction);
     return tr(
       [

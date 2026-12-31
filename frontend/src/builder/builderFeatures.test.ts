@@ -469,6 +469,19 @@ describe("captions, lists of them and what refers to them", () => {
     expect(doc.stylesheet!.styles.filter((s) => s.name === "caption")).toHaveLength(1);
   });
 
+  it("have the separators that are asked for", () => {
+    const doc = DocumentBuilder.create().numberHeadings("chapter").paragraph("Methods").withStyle("Heading1")
+      .caption("Figure", "A", { chapterLevel: 1, numberSeparator: ".", titleSeparator: ". " })
+      .caption("Figure", "B", { chapterLevel: 1, titleSeparator: " – " })
+      .caption("Figure", "C", { titleSeparator: ". ", placeholder: true }).build();
+    expect(read(doc).slice(1)).toEqual(["Figure 1.1. A", "Figure 1-2 – B", "Figure 3. C"]);
+  });
+
+  it("are in one list with the numbered equations, also with a full stop in the label", () => {
+    const doc = DocumentBuilder.create().caption("Equation.", "A").equation("x", { numbered: true }).listOfCaptions("Equation").build();
+    expect(read(doc).slice(-2)).toEqual(["Equation. 1: A", "(2)"]);
+  });
+
   it("can be built twice from one builder, and say so when there is nothing to list", () => {
     const b = DocumentBuilder.create().listOfCaptions();
     expect(read(b.build())).toEqual(["No captions found."]);

@@ -297,6 +297,7 @@ Recognized as first-class field objects:
 ├─ TOC \c (list of figures) ............. ✅ any number of them (`Document.tocs`) beside the table of contents
 ├─ REF / PAGEREF / NOTEREF .............. ✅ \h \r \n \p; follow the target; `_Toc…` anchors stay TOC entries
 ├─ SEQ (caption number) ................. ✅ \*, \s and \r; numbered at layout. Others (\h, …) import as text
+│                                            Between it and STYLEREF \s any separator ("2-1", "2.1"), which is plain text
 ├─ STYLEREF ............................. ✅ \l \n \r \w \p \s; any style, also a heading's name in another language;
 │                                            in a header or footer each page's own. With \t it keeps its last result
 ├─ HYPERLINK "address" [\l "place"] .... ✅ a link in the body and in notes, saved as w:hyperlink (its tip, \o, is lost); in a header

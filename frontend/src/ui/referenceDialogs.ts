@@ -2,9 +2,9 @@
 // cross-reference. Loaded when one is first opened. They only choose; what they choose
 // is inserted by editor/referenceCommands.ts, which also gives them their previews.
 
-import type { Document, ReferenceKind, ReferenceTarget } from "@cw/shared";
+import type { CaptionNumberSeparator, CaptionTitleSeparator, Document, ReferenceKind, ReferenceTarget } from "@cw/shared";
 import {
-  applyOps, captionLabels, captionsOf, headingNumberingOf, labelOfSequence, referenceTargets, sequenceName, textOfRuns,
+  applyOps, captionLabels, captionsOf, headingNumberingOf, labelKey, referenceTargets, sequenceOf, textOfRuns, usualCaptionSeparators,
 } from "@cw/shared";
 import {
   captionSuggestion, insertCaptionCmd, insertCaptionListCmd, insertCrossReferenceCmd, referenceForms,
@@ -133,7 +133,8 @@ export function showCaptionDialog(host: ReferenceDialogHost, objectId: string | 
     label: label.value === OWN_LABEL ? own.value : label.value,
     text: text.value,
     ...(start.hasObject ? { position: position.value as "above" | "below" } : {}),
-    ...(chapter.checked ? { chapterLevel: 1 } : {}),
+    titleSeparator: title.value as CaptionTitleSeparator,
+    ...(chapter.checked ? { chapterLevel: 1, numberSeparator: number.value as CaptionNumberSeparator } : {}),
   });
   const { shell, ok } = open(host, "Insert caption", () => host.dispatch(insertCaptionCmd(options(), objectId)));
 
@@ -149,26 +150,42 @@ export function showCaptionDialog(host: ReferenceDialogHost, objectId: string | 
   chapter.type = "checkbox";
   const check = document.createElement("label");
   check.className = "cw-ref-check";
-  check.append(chapter, "Include the chapter number, as in “Figure 2-1”");
+  const example = document.createElement("span");
+  check.append(chapter, example);
   const hint = note("cw-ref-note");
   const numbered = headingNumberingOf(host.state().doc) !== "none";
   chapter.disabled = !numbered;
   if (!numbered) hint.textContent = "For chapter numbers, first number the headings: References ▸ Number headings.";
   const preview = note("cw-ref-prev");
 
+  const title = select([{ value: ": ", label: "Colon" }, { value: ". ", label: "Full stop" }, { value: " – ", label: "Dash" }]);
+  const number = select([{ value: "-", label: "Hyphen" }, { value: ".", label: "Full stop" }]);
+  // What the document's captions have, until somebody chooses.
+  const chosen = new Set<HTMLSelectElement>();
+  for (const s of [title, number]) s.addEventListener("change", () => chosen.add(s));
+  const suggest = (): void => {
+    const usual = usualCaptionSeparators(host.state().doc, options().label);
+    if (!chosen.has(title)) title.value = usual.titleSeparator;
+    if (!chosen.has(number)) number.value = usual.numberSeparator;
+  };
+
+  const numberField = field("Between the numbers", number);
   const positionField = field("Position", position);
   positionField.hidden = !start.hasObject;
-  shell.body.append(row(field("Label", label), ownField, positionField), field("Text", text), check, hint, preview);
+  shell.body.append(row(field("Label", label), ownField, positionField), field("Text", text), check, row(numberField, field("Before the text", title)), hint, preview);
 
   const refresh = (): void => {
     ownField.hidden = label.value !== OWN_LABEL;
+    numberField.hidden = !chapter.checked;
+    example.textContent = `Include the chapter number, as in “${options().label.trim() || "Figure"} 2${number.value}1”`;
     const block = tried(host.state(), insertCaptionCmd(options(), objectId))?.ops.flatMap((op) =>
       op.type === "insertBlock" ? [op.block] : op.type === "setTableRow" ? op.row.cells.flatMap((c) => c.blocks) : []).find((b) => b.kind === "paragraph" && b.style.namedStyle && textOfRuns(b.runs).startsWith(options().label.trim()));
     preview.textContent = block?.kind === "paragraph" ? textOfRuns(block.runs) : "";
     ok.disabled = !block;
   };
   shell.body.addEventListener("input", refresh);
-  label.addEventListener("change", () => { refresh(); if (!ownField.hidden) own.focus(); });
+  label.addEventListener("change", () => { suggest(); refresh(); if (!ownField.hidden) own.focus(); });
+  suggest();
   refresh();
   setTimeout(() => text.focus(), 0);
 }
@@ -177,16 +194,15 @@ export function showCaptionListDialog(host: ReferenceDialogHost): void {
   const { shell, ok } = open(host, "List of figures, tables or equations", () => host.dispatch(insertCaptionListCmd(label.value)));
   const { doc } = host.state();
   const labels = captionLabels(doc);
-  const counts = new Map<string, number>();
-  for (const c of captionsOf(doc)) counts.set(c.sequence.toLowerCase(), (counts.get(c.sequence.toLowerCase()) ?? 0) + 1);
-  const count = (l: string): number => counts.get(sequenceName(l).toLowerCase()) ?? 0;
+  const counts = new Map(labels.map((l) => [l, captionsOf(doc, sequenceOf(doc, l)).length]));
+  const count = (l: string): number => counts.get(l) ?? 0;
   const label = select(labels.map((l) => ({ value: l, label: `${l} (${count(l)})` })), labels.find((l) => count(l) > 0));
   const preview = note("cw-ref-prev");
   const hint = note("cw-ref-note");
   hint.textContent = "It goes where the caret is, with page numbers. Ctrl+click an entry to go there.";
   shell.body.append(field("List every", label), preview, hint);
   const refresh = (): void => {
-    const captions = captionsOf(doc, sequenceName(label.value));
+    const captions = captionsOf(doc, sequenceOf(doc, label.value));
     preview.textContent = captions.length > 0 ? captions.map((c) => c.text).join("\n") : "Nothing has a caption with this label yet. You can update the list later.";
     ok.disabled = tried(host.state(), insertCaptionListCmd(label.value)) === null;
   };
@@ -222,8 +238,8 @@ export function showCrossReferenceDialog(host: ReferenceDialogHost): void {
   // One entry for each label, each a kind of its own to the person who chooses.
   const kinds = KINDS.flatMap(([kind, label]) =>
     kind !== "caption" ? [{ value: kind as string, label }]
-    : captionLabels(host.state().doc).map((l) => ({ value: `caption:${sequenceName(l).toLowerCase()}`, label: l })));
-  const kindOf = (t: ReferenceTarget): string => (t.kind === "caption" ? `caption:${t.sequence!.toLowerCase()}` : t.kind);
+    : captionLabels(host.state().doc).map((l) => ({ value: `caption:${labelKey(l)}`, label: l })));
+  const kindOf = (t: ReferenceTarget): string => (t.kind === "caption" ? `caption:${labelKey(t.sequence!)}` : t.kind);
   const kind = select(kinds, kinds.find((k) => targets.some((t) => kindOf(t) === k.value))?.value);
   const filter = document.createElement("input");
   filter.type = "search";
@@ -261,7 +277,7 @@ export function showCrossReferenceDialog(host: ReferenceDialogHost): void {
     if (found[0]) list.value = String(found[0].i);
     const isCaption = kind.value.startsWith("caption:");
     empty.textContent = found.length > 0 ? "" : ofKind.length > 0 ? "Nothing matches."
-      : isCaption ? `There is no “${labelOfSequence(kind.selectedOptions[0]?.text ?? "")}” with a caption yet. Use References ▸ Insert caption first.`
+      : isCaption ? `There is no “${kind.selectedOptions[0]?.text ?? ""}” with a caption yet. Use References ▸ Insert caption first.`
       : "There are none in this document yet.";
     form.value = ""; // the usual form of this kind
     showForms();

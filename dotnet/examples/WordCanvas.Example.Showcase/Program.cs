@@ -516,7 +516,7 @@ var builder = engine.NewBuilder(new CreateOptions { PageSize = PageSizeName.Lett
         .Text("As ").CrossReference("pythagoras").Text(" says, and as ").CrossReference("triangle").Text(" shows ")
         .CrossReference("triangle", ReferenceKind.Position).Text(":"))
     .Shape(ShapePreset.Triangle, new ShapeOptions { WidthPx = 160, HeightPx = 90, Align = TextAlign.Center })
-    .Caption("Figure", "A triangle", new CaptionOptions { Bookmark = "triangle" })
+    .Caption("Figure", "A triangle", new CaptionOptions { Bookmark = "triangle", TitleSeparator = CaptionTitleSeparator.Dash })
 
     // ---- Right-to-left / bidirectional ----
     // NOTE: .Direction(Rtl) drives a true bidi (OOXML w:bidi) layout. We demo it with

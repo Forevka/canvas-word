@@ -5,7 +5,7 @@
 // them. Modeled on the run/para closures in model/sampleDoc.ts.
 
 import type { CharStyle, Document, EquationBlock, ImageBlock, MathEquation, ParaStyle, Paragraph, Run, ShapeBlock, ShapeFill, ShapeGroup, ShapePath, ShapePathSegment, ShapePreset, ShapeStroke, Stylesheet } from "@cw/shared";
-import { createIdGenerator, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, resolveStyle, styleById, type IdGenerator } from "@cw/shared";
+import { createIdGenerator, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, labelKey, resolveStyle, sequenceOf, styleById, type IdGenerator } from "@cw/shared";
 import { builtinTableStyles, type TableStylePreset } from "./tableStyles";
 
 export interface BuilderWarning {
@@ -70,6 +70,7 @@ export class BuilderContext {
   private endnoteCounter = 0;
   /** Builder-only table-style presets (seeded with built-ins; .tableStylePreset adds). */
   readonly tableStyles = builtinTableStyles();
+  private readonly sequences = new Map<string, string>();
   /** Per-object provenance of author-supplied style keys: a run → the CharStyle
    *  keys, a paragraph block → the ParaStyle keys the author explicitly set. Lets
    *  table-style baking preserve an explicit value even when it equals the
@@ -77,6 +78,14 @@ export class BuilderContext {
    *  grid rebuild in bakeTableStyleRows. */
   readonly explicitCharKeys = new WeakMap<object, Set<string>>();
   readonly explicitParaKeys = new WeakMap<object, Set<string>>();
+
+  /** The sequence of captions with this label, which a template may spell otherwise. Looked up once. */
+  sequence(label: string): string {
+    const key = labelKey(label);
+    const known = this.sequences.get(key) ?? sequenceOf(this.doc, label);
+    this.sequences.set(key, known);
+    return known;
+  }
 
   constructor(doc: Document, idSeed?: string) {
     this.doc = doc;
