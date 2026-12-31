@@ -763,7 +763,9 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       const [live, page] = [liveCanvases.get(index)!, tree.pages[index]];
       if (!page) continue;
       const scale = coarseScale(page.widthPx, page.heightPx, sharp);
-      left -= page.widthPx * page.heightPx * scale * scale;
+      // Two fingers are still moving: what is there is stretched until they stay.
+      const wants = zoomSettles !== undefined && live.scale ? live.scale : scale;
+      left -= page.widthPx * page.heightPx * wants * wants;
       if (left < 0 && !seen) {
         // Too much for all of them together: this one is painted when it comes near.
         live.canvas.width = live.canvas.height = live.scale = 0;
@@ -771,8 +773,6 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         continue;
       }
       const isDirty = dirty.has(index);
-      // Two fingers are still moving: what is there is stretched until they stay.
-      const wants = zoomSettles !== undefined && live.scale ? live.scale : scale;
       if (isDirty || live.scale !== wants) {
         const isPainted = paintPage(live.canvas, page, wants, { x: 0, y: 0, width: page.widthPx, height: page.heightPx });
         live.scale = isPainted ? wants : 0;

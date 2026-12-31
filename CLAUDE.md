@@ -25,7 +25,8 @@ npm test                                            # everything
 npm run build:dist -w @forevka/wordcanvas           # before the next four
 npm run check:embed                                 # the package as an embedder gets it, in a browser
 npm run check:collab                                # several browsers in one document
-npm run check:touch                                 # fingers, zoom and canvas sizes, at the size of phones and tablets (docs/MOBILE.md)
+npm run check:touch                                 # fingers, zoom and canvas sizes, at the size of phones and tablets (docs/MOBILE.md);
+                                                    # wants `npx playwright install --with-deps webkit` once
 npm run build -w @forevka/wordcanvas-server && npm run check:server
 ```
 

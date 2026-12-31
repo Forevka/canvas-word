@@ -17,6 +17,7 @@ Phones, tablets and trackpads: every corner of a page can be reached, and zoomin
 - Zoomed far in, pages stayed blank on an iPhone, because their canvases were larger than Safari allows. No canvas is over that limit any more, all together
   need far less memory, and text is as sharp as before.
 - Pulling down at the top of a document no longer makes the browser load the page again. A page around the editor scrolls as before.
+  In an iframe the page around it has to see to that: [docs/EMBEDDING.md](docs/EMBEDDING.md) says how.
 - On a tablet that is turned upright, the page fits the width again.
 - Handles of pictures and the markers of the rulers can be dragged with a finger. Fields no longer make an iPhone zoom in. The button that deletes pages
   under "Organize pages" is there without a mouse.

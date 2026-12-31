@@ -57,10 +57,10 @@ export function detailOf(seen: Area, pageWidth: number, pageHeight: number, shar
   return { area, scale, wanted: sharp };
 }
 
-/** Is `seen` in it, and as sharp as it can be? */
-export const holds = ({ area, wanted }: Detail, seen: Area, sharp: number): boolean => {
+/** Is `seen` in it, and as sharp as it can be? Where less is seen than before, that can be sharper. */
+export const holds = ({ area, scale, wanted }: Detail, seen: Area, sharp: number): boolean => {
   const near = 1 / sharp; // rounding
   return (
-    wanted === sharp && seen.x >= area.x - near && seen.y >= area.y - near && seen.x + seen.width <= area.x + area.width + near && seen.y + seen.height <= area.y + area.height + near
+    wanted === sharp && (scale === sharp || seen.width * seen.height * (scale * 1.1) ** 2 > MOST_PIXELS) && seen.x >= area.x - near && seen.y >= area.y - near && seen.x + seen.width <= area.x + area.width + near && seen.y + seen.height <= area.y + area.height + near
   );
 };

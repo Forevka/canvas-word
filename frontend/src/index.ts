@@ -5294,7 +5294,9 @@ export function createEditor(
   const applyZoom = (next: number, held?: Held | null, x = 0, y = 0, isMoving = false): void => {
     const before = paint.getZoom();
     const byHand = !!held;
-    if (!held) {
+    // Somebody else can have deleted what was on that page, and the page with it.
+    if (held && !held.page.isConnected) held = holdPoint(x, y);
+    if (!held && !byHand) {
       const rect = container.getBoundingClientRect();
       [x, y] = [rect.left + container.clientLeft + container.clientWidth / 2, rect.top + rect.height / 2];
       held = holdPoint(x, y);

@@ -395,6 +395,33 @@ describe("losing the connection", () => {
     expect(client.status().state).toBe("online");
   });
 
+  it("asks for a new token after an old one was refused, also when somebody comes back before the pause is over", async () => {
+    const tab = Object.assign(new EventTarget(), { hidden: false });
+    vi.stubGlobal("window", new EventTarget());
+    vi.stubGlobal("document", tab);
+    const asked: boolean[] = [];
+    start({ getToken: async (renew) => (asked.push(renew), "t") });
+    (await admit()).close(4401);
+    tab.dispatchEvent(new Event("visibilitychange"));
+    await admit();
+    expect(asked).toEqual([false, true]);
+    expect(client.status().state).toBe("online");
+  });
+
+  it("stays online when a token that was asked for earlier fails later", async () => {
+    const tab = Object.assign(new EventTarget(), { hidden: false });
+    vi.stubGlobal("window", new EventTarget());
+    vi.stubGlobal("document", tab);
+    let refuse = (_: Error): void => {};
+    let asks = 0;
+    start({ getToken: () => (++asks === 1 ? new Promise((_, reject) => (refuse = reject)) : Promise.resolve("t")) });
+    tab.dispatchEvent(new Event("visibilitychange"));
+    await admit();
+    refuse(new Error("too late"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.status().state).toBe("online");
+  });
+
   it("for longer than the token lasts costs no further wait: a new one is asked for at once", async () => {
     const asked: boolean[] = [];
     start({ getToken: async (renew) => (asked.push(renew), "t") });

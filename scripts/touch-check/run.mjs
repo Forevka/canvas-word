@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { createReadStream, existsSync, readdirSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
-import { dirname, extname, join, normalize } from "node:path";
+import { dirname, extname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -40,8 +40,9 @@ const ALL = 224 * 1024 * 1024;
 
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".json": "application/json", ".wasm": "application/wasm" };
 const server = createServer((req, res) => {
-  const path = normalize(decodeURIComponent(new URL(req.url, "http://x").pathname));
-  const file = path.startsWith("/dist-lib/") ? join(frontend, path) : join(here, "index.html");
+  // Compared as a path of this machine: on Windows it has backslashes.
+  const path = join(frontend, decodeURIComponent(new URL(req.url, "http://x").pathname));
+  const file = path.startsWith(join(frontend, "dist-lib") + sep) ? path : join(here, "index.html");
   if (!existsSync(file) || !statSync(file).isFile()) return res.writeHead(404).end();
   res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream" });
   createReadStream(file).pipe(res);
@@ -85,6 +86,11 @@ async function mount(html) {
     const r = c.getBoundingClientRect();
     const [r0, g, b, a] = c.getContext("2d").getImageData(Math.floor((x - r.left) * sharp(c)), Math.floor((y - r.top) * sharp(c)), 1, 1).data;
     return { colour: `${r0},${g},${b},${a}`, sharp: sharp(c) };
+  };
+  /** The fewest pixels to a point at these points. None where a page isn't painted, or where there is no page at all. */
+  window.leastSharp = (points) => {
+    const onPages = points.filter(([x, y]) => pages().some((p) => ((r) => x > r.left + 1 && x < r.right - 1 && y > r.top + 1 && y < r.bottom - 1)(p.getBoundingClientRect())));
+    return onPages.length ? Math.min(...onPages.map(([x, y]) => look(x, y, false)?.sharp ?? 0)) : 0;
   };
   /** Where on its page a point of the window is, in parts of the page. */
   window.placeOf = (x, y) => {
@@ -180,8 +186,8 @@ async function check(browser, engine, { name, width, height, ratio }) {
           const sizes = canvases().map((c) => c.pixels);
           const b = app.getBoundingClientRect();
           const seen = [];
-          for (const fx of [0.02, 0.5, 0.98]) for (const fy of [0.02, 0.5, 0.98]) seen.push(look(b.left + app.clientWidth * fx, b.top + app.clientHeight * fy, false)?.sharp);
-          return { most: Math.max(...sizes), all: 4 * sizes.reduce((a, b) => a + b, 0), sharp: Math.min(...seen.filter(Boolean)) };
+          for (const fx of [0.02, 0.5, 0.98]) for (const fy of [0.02, 0.5, 0.98]) seen.push([b.left + app.clientWidth * fx, b.top + app.clientHeight * fy]);
+          return { most: Math.max(...sizes), all: 4 * sizes.reduce((a, b) => a + b, 0), sharp: leastSharp(seen) };
         }, part);
         assert(most <= ONE, `a canvas of ${most} pixels at ${zoom * 100}%`);
         assert(all <= ALL, `${Math.round(all / 2 ** 20)} MB for all canvases at ${zoom * 100}%`);
@@ -196,8 +202,8 @@ async function check(browser, engine, { name, width, height, ratio }) {
       const b = app.getBoundingClientRect();
       const [right, bottom] = [Math.min(b.left + app.clientWidth, innerWidth), Math.min(b.top + app.clientHeight, innerHeight)];
       const seen = [];
-      for (const fx of [0.02, 0.5, 0.98]) for (const fy of [0.02, 0.3, 0.6, 0.98]) seen.push(look(b.left + (right - b.left) * fx, b.top + (bottom - b.top) * fy, false)?.sharp);
-      return Math.min(...seen.filter(Boolean));
+      for (const fx of [0.02, 0.5, 0.98]) for (const fy of [0.02, 0.3, 0.6, 0.98]) seen.push([b.left + (right - b.left) * fx, b.top + (bottom - b.top) * fy]);
+      return leastSharp(seen);
     });
   const isSharp = async (what) => {
     const s = await sharpness();
@@ -424,14 +430,14 @@ async function check(browser, engine, { name, width, height, ratio }) {
       root.prepend(...[...document.querySelectorAll("style")].map((s) => s.cloneNode(true)));
       window.app = root.querySelector(".cw-app");
       await calm();
-      const all = [];
+      let least = Infinity;
       for (let i = 0; i < 5; i++) {
         app.scrollTop += app.clientHeight * 0.45;
         await still();
         const b = app.getBoundingClientRect();
-        for (const f of [0.1, 0.5, 0.95]) all.push(look(b.left + app.clientWidth / 2, b.top + app.clientHeight * f, false)?.sharp);
+        least = Math.min(least, leastSharp([0.1, 0.5, 0.95].map((f) => [b.left + app.clientWidth / 2, b.top + app.clientHeight * f])));
       }
-      return Math.min(...all.filter(Boolean));
+      return least;
     });
     assert(least > ratio * 0.99, `${least} pixels to a point, of ${ratio}`);
   });

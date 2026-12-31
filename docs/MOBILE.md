@@ -65,4 +65,4 @@ Before a release that changes any of this, on an iPhone and an Android phone:
 5. Open another app for a minute and come back: the pages are there, and the document is online.
 6. Tap into the last line: the keyboard comes and the line stays in view. Type with suggestions, by swiping, by dictation, and delete a word.
 7. Tap a field, such as the font size or a comment: the page doesn't zoom in.
-8. Turn the phone: the page fits.
+8. Open the document again, and turn the phone before you zoom: the page fits. (After zooming by hand, your zoom stays.)

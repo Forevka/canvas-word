@@ -31,4 +31,14 @@ describe("the size of a page's canvases", () => {
     expect(holds(detail, { ...seen, y: 500 }, 15)).toBe(false);
     expect(holds(detail, seen, 12)).toBe(false);
   });
+
+  it("the sharp part is made anew when less is seen, if it had to be less sharp for its size", () => {
+    const seen = { x: 0, y: 0, width: 601.6, height: 338.4 };
+    const detail = detailOf(seen, W, H, 10);
+    expect(detail.scale).toBeLessThan(10);
+    expect(holds(detail, seen, 10)).toBe(true);
+    const less = { ...seen, width: 200, height: 160 };
+    expect(holds(detail, less, 10)).toBe(false);
+    expect(holds(detailOf(less, W, H, 10), less, 10)).toBe(true);
+  });
 });
