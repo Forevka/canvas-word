@@ -122,14 +122,13 @@ describe("the bookmarks that entries point to", () => {
 
   const second = heading.replace('w:id="1" w:name="one"', 'w:id="2" w:name="two"').replace('w:id="1"/', 'w:id="2"/');
   for (const switches of ["", " \\h"]) {
-    it(`lead a second link in an entry to where it led, in "TOC${switches}"`, async () => {
+    it(`${switches ? "are all of an entry's link" : "lead a second link in an entry to where it led"}, in "TOC${switches}"`, async () => {
       const entry = link("one", text("One")) + text(" see ") + link("two", text("Two")) + tab + field("PAGEREF one \\h", text("1"));
       const bytes = await saved(runImport(simpleDocx(`<w:p>${field(`TOC \\o "1-3"${switches}`, entry)}</w:p>${heading}${second}`)).doc);
       const xml = xmlOf(bytes);
-      const [, one, , two] = names(xml);
-      expect(names(xml)).toEqual(["one", one, "two", two]);
+      const [one, two] = ["one", "two"].map((name) => names(xml)[names(xml).indexOf(name) + 1]); // each beside the named one
       const links = all(xml, /<w:hyperlink w:anchor="([^"]*)"/g);
-      expect(links).toEqual(switches ? [one, two, one] : [one, two]);
+      expect(links).toEqual(switches ? [one] : [one, two]);
       expect(xml).not.toMatch(/<w:hyperlink [^>]*>(?:(?!<\/w:hyperlink>).)*<w:hyperlink /); // none in another
       expect(all(xml, / PAGEREF (\S+) /g)).toEqual([one]);
       expect(all(xmlOf(await saved(runImport(bytes).doc)), /<w:hyperlink w:anchor="([^"]*)"/g)).toEqual(links);

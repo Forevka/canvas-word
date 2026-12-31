@@ -22,8 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sequence is now called `Fig.` as Word calls it, so that captions added there go on too. Documents that have `Fig_` go on with that.
 - When Word updated a table of contents or a list of captions in a file of ours, cross-references could turn into "Error! Reference source not
   found.": Word deletes the bookmarks that the old entries pointed to, and ours could point to one that somebody had named, as with `bookmark`
-  in the builder. Now entries only point to `_Toc…` bookmarks of their own. A file that was saved before is put right by opening it here and
-  saving it again. What Word has already deleted doesn't come back. `generateToc` does the same.
+  in the builder. Now entries only point to `_Toc…` bookmarks of their own, also those that `generateToc` makes. A file that was saved before
+  is put right by opening it here and saving it again, if its entries end in a tab and a page number. Of a list with other entries only the
+  first one is. What Word has already deleted doesn't come back.
+- An entry for a caption in a text box keeps its page number when the file is saved.
 
 ## [0.17.1] — 2026-12-30
 
