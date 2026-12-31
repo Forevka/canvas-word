@@ -1537,8 +1537,8 @@ function tocFieldXml(entries: Paragraph[], ctx: PartCtx): string {
       const anchor = wantNumber || hyperlink ? ctx.ensureTocBookmark?.(targetId) : undefined;
       let inner = "";
       if (i === 0) inner += fldRun("begin") + instrRun(instr) + fldRun("separate");
-      // The entry label. A link that was read with it goes to the bookmark of that time, perhaps a named one.
-      let entry = runsXml(p.runs.map(withoutPlace), ctx);
+      // The entry label. The link that was read with it is the one that is written around it.
+      let entry = runsXml(hyperlink && anchor ? p.runs.map(withoutPlace) : p.runs, ctx);
       if (anchor && wantNumber) {
         const numText = ctx.pageOf?.(targetId) ?? "";
         entry += el("w:r", undefined, rPr + el("w:tab")) + pagerefFieldXml(anchor, numText, rPr);

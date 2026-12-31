@@ -41,7 +41,7 @@ export function writeDocx(
 ): ExportResult {
   // What captions, cross-references and lists read now becomes the result of their fields.
   const pageOf = pagesInWord(soundDocument(model), tocPages);
-  const doc = withPageNumbers(withOneReference(resolveReferences(partMarks(model), struck).doc), pageOf);
+  let doc = withPageNumbers(withOneReference(resolveReferences(partMarks(model), struck).doc), pageOf);
   setAutoIgnored(doc.sumParagraphSpacing === true);
   const warnings = new WarningSink();
   const parts: Record<string, string | Uint8Array> = {};
@@ -92,9 +92,10 @@ export function writeDocx(
     pushMark(end.blockId, { id, kind: "end", offset: end.offset, point });
     if (!bmNameByBlock.has(start.blockId) && isTocBookmark(name)) bmNameByBlock.set(start.blockId, name);
   }
+  const targets = new Set([...paraIds.keys(), ...bodyParagraphs(doc).map((p) => p.id)]); // also those in text boxes
   const freshTocBookmark = tocBookmarkNames(Object.keys(doc.bookmarks ?? {}));
   const ensureTocBookmark = (blockId: string): string | undefined => {
-    if (!paraIds.has(blockId)) return undefined; // dangling target
+    if (!targets.has(blockId)) return undefined; // dangling target
     const existing = bmNameByBlock.get(blockId);
     if (existing) return existing;
     const name = freshTocBookmark();
@@ -106,6 +107,7 @@ export function writeDocx(
   };
   // Now, as a list can come after what it lists, which is written by then.
   for (const b of doc.blocks) if (b.kind === "paragraph" && b.style.tocEntry) ensureTocBookmark(b.style.tocEntry.targetId);
+  doc = withOwnTargets(doc, ensureTocBookmark);
 
   const acting = Object.values(doc.fields ?? {}).filter((def) => actsOnOpening(def?.instruction));
   for (const { instruction } of acting) warnings.warn("field-as-text", parseFieldInstruction(instruction).name);
@@ -313,6 +315,35 @@ export function writeDocx(
   }
   const bytes = zipSync(zippable);
   return { bytes, warnings: warnings.list() };
+}
+
+/** What stands in the field of a table of contents or list as it was read, such as an entry with no page number,
+ *  points to bookmarks by their names: a link, or a page number of the form 2-12. Word deletes those too. */
+function withOwnTargets(doc: Document, bookmarkOf: (blockId: string) => string | undefined): Document {
+  const listed = doc.blocks.some((b) => b.kind === "paragraph" && b.style.tocEntry && b.style.tocEntry.tocId === undefined);
+  const fields: NonNullable<Document["fields"]> = {};
+  const own = (name: string, targetId: string | undefined): string | undefined => {
+    if (isTocBookmark(name)) return undefined;
+    const at = doc.bookmarks?.[name]?.start.blockId;
+    return (targetId ? bookmarkOf(targetId) : undefined) ?? (at !== undefined ? bookmarkOf(at) : undefined);
+  };
+  const blocks = doc.blocks.map((b): Block => {
+    if (b.kind !== "paragraph" || !(b.style.tocEntry || (!listed && b.id === doc.tocAnchorBlockId))) return b;
+    const targetId = b.style.tocEntry?.targetId;
+    return { ...b, runs: b.runs.map((r) => {
+      const def = r.style.fieldId !== undefined ? doc.fields?.[r.style.fieldId] : undefined;
+      if (def?.name === "PAGEREF") {
+        const name = own(parseFieldInstruction(def.instruction).args[0] ?? "", targetId);
+        if (name) fields[def.id] = {
+          ...def, instruction: def.instruction.replace(/(\bPAGEREF\s+)("[^"]*"|\S+)/i, (_, start: string) => start + name),
+          ...(def.spec?.type === "PAGEREF" ? { spec: { ...def.spec, bookmark: name } } : {}),
+        };
+      }
+      const name = r.style.link?.startsWith("#") ? own(r.style.link.slice(1), targetId) : undefined;
+      return name ? { ...r, style: { ...r.style, link: `#${name}` } } : r;
+    }) };
+  });
+  return { ...doc, blocks, ...(doc.fields ? { fields: { ...doc.fields, ...fields } } : {}) };
 }
 
 function tableRoom(blocks: Block[], room: (index: number) => number): Map<string, number> {

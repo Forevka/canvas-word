@@ -112,4 +112,16 @@ describe("generateTocInDocx", () => {
     expect(twice.bookmarksSynthesized).toBe(0);
     expect(strFromU8(unzipSync(twice.bytes)["word/document.xml"]!)).toBe(xml);
   });
+
+  it("finds the heading by the bookmark that it has, however its name is written", () => {
+    const body = strFromU8(unzipSync(emptyTocDocx())["word/document.xml"]!);
+    const field = /<w:body>(<w:p>.*?<\/w:p>)/s.exec(body)![1]!;
+    // Has no style, so it isn't found by counting those that have.
+    const first = `<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:bookmarkStart w:id="2147483647" w:name='one'/><w:r><w:t>One</w:t></w:r><w:bookmarkEnd w:id="2147483647"/></w:p>`;
+    const xml = strFromU8(unzipSync(generateTocInDocx(simpleDocx(field + first + heading("a&amp;b2", "Two", true))).bytes)["word/document.xml"]!);
+    expect([...xml.matchAll(/<w:bookmarkStart w:id="(\d+)" w:name=["']([^"']*)/g)].map((m) => [m[1], m[2]])).toEqual([
+      ["900000", "_Toc900000000"], ["2147483647", "one"], ["900001", "_Toc900000001"], ["2", "a&amp;b2"],
+    ]);
+    expect([cachedNum(xml, "_Toc900000000"), cachedNum(xml, "_Toc900000001")]).toEqual(["1", "2"]);
+  });
 });

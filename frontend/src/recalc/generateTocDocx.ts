@@ -153,7 +153,12 @@ function bookmarkInjections(
 }
 
 const BOOKMARK_START = /<w:bookmarkStart\b[^>]*>/g;
-const attrOf = (tag: string, name: string): string => tag.match(new RegExp(`\\s${name}="([^"]*)"`))?.[1] ?? "";
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+function attrOf(tag: string, name: string): string {
+  const said = tag.match(new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`));
+  return (said?.[1] ?? said?.[2] ?? "").replace(/&(?:#(\d+)|#x([\da-f]+)|(\w+));/gi, (all: string, dec?: string, hex?: string, known?: string) =>
+    dec ? String.fromCodePoint(Number(dec)) : hex ? String.fromCodePoint(parseInt(hex, 16)) : (ENTITIES[known!] ?? all));
+}
 
 export interface GenerateTocResult {
   bytes: Uint8Array;
@@ -193,10 +198,10 @@ export function generateTocInDocx(docxBytes: Uint8Array, opts: TocOptions = {}):
   const nameByBlock = new Map<string, string>();
   const besideByBlock = new Map<string, number>();
   const placeOf = new Map<string, number>();
-  let bmId = 900000;
+  const ids = new Set<string>();
   for (const m of xml0.matchAll(BOOKMARK_START)) {
     placeOf.set(attrOf(m[0], "w:name"), m.index);
-    bmId = Math.max(bmId, Number(attrOf(m[0], "w:id")) + 1 || 0);
+    ids.add(attrOf(m[0], "w:id"));
   }
   for (const [name, { start }] of Object.entries(doc.bookmarks ?? {})) {
     const place = placeOf.get(name);
@@ -209,6 +214,11 @@ export function generateTocInDocx(docxBytes: Uint8Array, opts: TocOptions = {}):
   for (const h of headings) if (h.block.style.namedStyle) headingStyleIds.add(h.block.style.namedStyle);
 
   const synth = new Map<number, { name: string; id: number }>(); // heading order-index → injected bookmark
+  let bmId = 900000;
+  const freshId = (): number => {
+    while (ids.has(String(bmId))) bmId++;
+    return bmId++;
+  };
   const beside: Edit[] = [];
   let synthesized = 0;
   const plans: EntryPlan[] = headings.map((h, i) => {
@@ -218,7 +228,7 @@ export function generateTocInDocx(docxBytes: Uint8Array, opts: TocOptions = {}):
     if (wantNumber || hyperlink) {
       anchor = nameByBlock.get(h.block.id);
       if (!anchor) {
-        const mark = { name: (anchor = freshName()), id: bmId++ };
+        const mark = { name: (anchor = freshName()), id: freshId() };
         const place = besideByBlock.get(h.block.id);
         if (place === undefined) synth.set(i, mark);
         else beside.push({ start: place, end: place, text: el("w:bookmarkStart", { "w:id": mark.id, "w:name": mark.name }) + el("w:bookmarkEnd", { "w:id": mark.id }) });
