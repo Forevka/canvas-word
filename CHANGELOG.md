@@ -5,7 +5,10 @@ All notable changes to **`@forevka/wordcanvas`** are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.18.0] — 2026-12-31
+
+Captions with the punctuation that a document asks for, and references that stay when Word updates its lists. It goes with
+`@forevka/wordcanvas-server` 0.5.1, which exports with the same fixes. They can be updated in any order.
 
 ### Added
 
