@@ -92,7 +92,14 @@ export function writeDocx(
     pushMark(end.blockId, { id, kind: "end", offset: end.offset, point });
     if (!bmNameByBlock.has(start.blockId) && isTocBookmark(name)) bmNameByBlock.set(start.blockId, name);
   }
-  const targets = new Set([...paraIds.keys(), ...bodyParagraphs(doc).map((p) => p.id)]); // also those in text boxes
+  const targets = new Set(paraIds.keys());
+  const collectBoxes = (blocks: Block[]): void => {
+    for (const b of blocks) {
+      if (b.kind === "shape") for (const p of b.text?.blocks ?? []) targets.add(p.id);
+      else if (b.kind === "table") for (const r of b.rows) for (const c of r.cells) collectBoxes(c.blocks);
+    }
+  };
+  collectBoxes(doc.blocks);
   const freshTocBookmark = tocBookmarkNames(Object.keys(doc.bookmarks ?? {}));
   const ensureTocBookmark = (blockId: string): string | undefined => {
     if (!targets.has(blockId)) return undefined; // dangling target
@@ -325,17 +332,21 @@ function withOwnTargets(doc: Document, bookmarkOf: (blockId: string) => string |
   const own = (name: string, targetId: string | undefined): string | undefined => {
     if (isTocBookmark(name)) return undefined;
     const at = doc.bookmarks?.[name]?.start.blockId;
-    return (targetId ? bookmarkOf(targetId) : undefined) ?? (at !== undefined ? bookmarkOf(at) : undefined);
+    return (at !== undefined ? bookmarkOf(at) : undefined) ?? (targetId ? bookmarkOf(targetId) : undefined);
   };
   const blocks = doc.blocks.map((b): Block => {
     if (b.kind !== "paragraph" || !(b.style.tocEntry || (!listed && b.id === doc.tocAnchorBlockId))) return b;
     const targetId = b.style.tocEntry?.targetId;
-    return { ...b, runs: b.runs.map((r) => {
+    return { ...b, runs: b.runs.map((run) => {
+      let r = run;
       const def = r.style.fieldId !== undefined ? doc.fields?.[r.style.fieldId] : undefined;
       if (def?.name === "PAGEREF") {
         const name = own(parseFieldInstruction(def.instruction).args[0] ?? "", targetId);
-        if (name) fields[def.id] = {
-          ...def, instruction: def.instruction.replace(/(\bPAGEREF\s+)("[^"]*"|\S+)/i, (_, start: string) => start + name),
+        // As a field of its own: a copy of it elsewhere stays as it is.
+        const id = `${def.id}:listed`;
+        if (name) r = { ...r, style: { ...r.style, fieldId: id } };
+        if (name) fields[id] = {
+          ...def, id, instruction: def.instruction.replace(/(\bPAGEREF\s+)("[^"]*"|\S+)/i, (_, start: string) => start + name),
           ...(def.spec?.type === "PAGEREF" ? { spec: { ...def.spec, bookmark: name } } : {}),
         };
       }

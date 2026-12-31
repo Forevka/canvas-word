@@ -120,10 +120,20 @@ describe("the bookmarks that entries point to", () => {
     });
   }
 
+  it("lead a second link in an entry to where it led", async () => {
+    const other = heading.replace('w:id="1" w:name="one"', 'w:id="2" w:name="two"').replace('w:id="1"/', 'w:id="2"/');
+    const entry = link("one", text("One")) + text(" see ") + link("two", text("Two")) + tab + field("PAGEREF one \\h", text("1"));
+    const xml = xmlOf(await saved(runImport(simpleDocx(`<w:p>${field('TOC \\o "1-3"', entry)}</w:p>${heading}${other}`)).doc));
+    const [one, two] = all(xml, /<w:hyperlink w:anchor="([^"]*)"/g);
+    expect(names(xml)).toEqual(["one", one, "two", two]);
+    expect(all(xml, / PAGEREF (\S+) /g)).toEqual([one]);
+  });
+
   it("can be in a text box, where the captions of floating pictures are", async () => {
-    for (const [name, points] of [["_Toc5", "_Toc5"], ["boat", "_Toc900000000"]] as const) {
+    for (const [name, points, inTable] of [["_Toc5", "_Toc5", false], ["boat", "_Toc900000000", false], ["_Toc5", "_Toc5", true], ["boat", "_Toc900000000", true]] as const) {
       const caption = `<w:p><w:bookmarkStart w:id="1" w:name="${name}"/>${text("Figure ")}${field("SEQ Figure \\* ARABIC", text("1"))}${text(" Boat")}<w:bookmarkEnd w:id="1"/></w:p>`;
-      const box = `<w:p><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="1905000" cy="952500"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="1" name="Box"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1905000" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent>${caption}</w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>`;
+      const alone = `<w:p><w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="1905000" cy="952500"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="1" name="Box"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1905000" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent>${caption}</w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>`;
+      const box = inTable ? `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/></w:tcPr>${alone}</w:tc></w:tr></w:tbl>` : alone;
       const entry = link(name, text("Figure 1 Boat") + tab + field(`PAGEREF ${name} \\h`, text("7")));
       const { doc } = runImport(simpleDocx(`<w:p>${field('TOC \\h \\z \\c "Figure"', entry)}</w:p>${box}`));
       const xml = xmlOf(await saved(doc));

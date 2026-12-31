@@ -32,10 +32,14 @@ const NEARLY = 400;
 export function pagesInWord(doc: Document, pages: ReadonlyMap<string, string> | undefined): (blockId: string) => string | undefined {
   // Text in a text box is on the page of the box.
   const ours = pages && new Map(pages);
-  for (const b of doc.blocks) {
-    const page = b.kind === "shape" ? ours?.get(b.id) : undefined;
-    if (page !== undefined && b.kind === "shape") for (const p of b.text?.blocks ?? []) ours!.set(p.id, page);
-  }
+  const boxes = (blocks: readonly Block[], around?: string): void => {
+    for (const b of blocks) {
+      const page = ours!.get(b.id) ?? around;
+      if (b.kind === "table") for (const row of b.rows) for (const c of row.cells) boxes(c.blocks, page);
+      else if (b.kind === "shape" && page !== undefined) for (const p of b.text?.blocks ?? []) ours!.set(p.id, page);
+    }
+  };
+  if (ours) boxes(doc.blocks);
   const before = amountBefore(doc);
   const known = doc.blocks.flatMap((b) => {
     if (b.kind !== "paragraph" || !b.style.tocEntry) return [];
