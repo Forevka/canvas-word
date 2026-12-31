@@ -422,6 +422,37 @@ describe("losing the connection", () => {
     expect(client.status().state).toBe("online");
   });
 
+  it("doesn't use up its last chance on an old token that comes after one was refused", async () => {
+    const tab = Object.assign(new EventTarget(), { hidden: false });
+    vi.stubGlobal("window", new EventTarget());
+    vi.stubGlobal("document", tab);
+    let answer = (_: string): void => {};
+    let asks = 0;
+    start({ getToken: (renew) => (++asks === 1 ? new Promise((resolve) => (answer = resolve)) : Promise.resolve(renew ? "new" : "old")) });
+    tab.dispatchEvent(new Event("visibilitychange"));
+    (await admit()).close(4401);
+    answer("old");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakeWS.all).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await admit();
+    expect(client.status().state).toBe("online");
+  });
+
+  it("stays turned away when a token that was asked for earlier fails later", async () => {
+    const tab = Object.assign(new EventTarget(), { hidden: false });
+    vi.stubGlobal("window", new EventTarget());
+    vi.stubGlobal("document", tab);
+    let refuse = (_: Error): void => {};
+    let asks = 0;
+    start({ getToken: () => (++asks === 1 ? new Promise((_, reject) => (refuse = reject)) : Promise.resolve("t")) });
+    tab.dispatchEvent(new Event("visibilitychange"));
+    (await admit()).close(4403);
+    refuse(new Error("too late"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.status().state).toBe("failed");
+  });
+
   it("for longer than the token lasts costs no further wait: a new one is asked for at once", async () => {
     const asked: boolean[] = [];
     start({ getToken: async (renew) => (asked.push(renew), "t") });

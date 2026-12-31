@@ -385,11 +385,12 @@ export class SyncClient {
       } catch (e) {
         // The host's own endpoint failed, most likely for the same reason we are offline.
         console.warn("[collab] getAuthToken failed", e);
-        // Unless another try, which began later, has been faster.
-        return this.ws ? undefined : this.scheduleRetry();
+        // Unless another try, which began later, has been faster, or was turned away for good.
+        return this.ws || this.state === "failed" ? undefined : this.scheduleRetry();
       }
     }
     if (this.destroyed || this.ws || this.state === "failed") return;
+    if (this.needsNewToken && !isRenewed) return; // refused meanwhile; the next try has a new one
     const ws = new WebSocket(`${this.opts.wsUrl}/ws?doc=${encodeURIComponent(this.opts.docId)}`);
     this.ws = ws;
     if (isRenewed) this.needsNewToken = false;
