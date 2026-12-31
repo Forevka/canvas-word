@@ -530,6 +530,7 @@ async function checkDesktop() {
 
 const only = (process.env.BROWSERS ?? "chromium,webkit").split(",");
 const sizes = SIZES.filter((s) => !process.env.SIZE || s.name === process.env.SIZE);
+if (!sizes.length) throw new Error(`SIZE is one of: ${SIZES.map((s) => s.name).join(", ")}`);
 try {
   if (only.includes("chromium")) await checkDesktop();
   await Promise.all(
