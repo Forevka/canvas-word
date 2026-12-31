@@ -316,6 +316,8 @@ export class SyncClient {
     if (typeof window !== "undefined") {
       const signal = this.listeners.signal;
       window.addEventListener("online", () => this.retryNow(), { signal });
+      // Timers stand still in a tab in the background, as on a phone while another app is open.
+      if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => document.hidden || this.retryNow(), { signal });
       window.addEventListener("offline", () => this.ws && this.giveUp(this.ws), { signal });
     }
   }

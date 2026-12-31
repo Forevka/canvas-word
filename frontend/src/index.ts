@@ -5278,28 +5278,58 @@ export function createEditor(
   container.addEventListener("mousemove", onSdtHoverMove);
   container.addEventListener("mouseleave", onSdtHoverLeave);
 
-  const applyZoom = (next: number, anchorClientY?: number): void => {
+  /** A point of a page: the page, and how far along it is. */
+  interface Held { page: HTMLElement; x: number; y: number }
+  const holdPoint = (clientX: number, clientY: number): Held | null => {
+    const at = paint.clientToPage(clientX, clientY);
+    const page = at && paint.getPageElement(at.pageIndex);
+    if (!page) return null;
+    const r = page.getBoundingClientRect();
+    return { page, x: (clientX - r.left) / r.width, y: (clientY - r.top) / r.height };
+  };
+
+  /** Zooms, and scrolls so that `held` is at (x, y) again. Without it the middle of the view
+   *  stays. `isMoving`: one of many steps (see PaintScheduler.setZoom). */
+  const applyZoom = (next: number, held?: Held | null, x = 0, y = 0, isMoving = false): void => {
     const before = paint.getZoom();
-    paint.setZoom(next);
+    const byHand = !!held;
+    if (!held) {
+      const rect = container.getBoundingClientRect();
+      [x, y] = [rect.left + container.clientLeft + container.clientWidth / 2, rect.top + rect.height / 2];
+      held = holdPoint(x, y);
+    }
+    paint.setZoom(next, isMoving);
     const after = paint.getZoom();
-    if (after === before) return;
-    refreshObjectFrame(); // the selection frame's geometry is zoom-scaled
-    refreshMultiSelectOverlay(); // co-selected outlines are zoom-scaled too
-    bandHover.hide(); // the affordance is zoom-scaled too; it re-shows on the next hover
-    // Keep the anchored point (cursor, or viewport center) stationary.
-    const rect = container.getBoundingClientRect();
-    const anchorY = anchorClientY ?? rect.top + rect.height / 2;
-    const yInContent = container.scrollTop + (anchorY - rect.top);
-    container.scrollTop = (yInContent * after) / before - (anchorY - rect.top);
-    options.onZoomChange?.(after);
+    if (after === before && !byHand) return;
+    if (after !== before) {
+      refreshObjectFrame(); // the selection frame's geometry is zoom-scaled
+      refreshMultiSelectOverlay(); // co-selected outlines are zoom-scaled too
+      bandHover.hide(); // the affordance is zoom-scaled too; it re-shows on the next hover
+    }
+    if (held) {
+      const r = held.page.getBoundingClientRect();
+      const [dx, dy] = [r.left + held.x * r.width - x, r.top + held.y * r.height - y];
+      container.scrollBy({ left: dx, top: byHand ? 0 : dy, behavior: "instant" });
+      // The host may be what scrolls. It only does when somebody zooms at a point of the page.
+      if (byHand) scrollAlong(container, dy);
+    }
+    if (after !== before) options.onZoomChange?.(after);
   };
 
   // Ctrl/Cmd + wheel zooms (Word/browser convention), anchored on the cursor so
-  // the point under the pointer stays put across the zoom.
+  // the point under the pointer stays put across the zoom. Two fingers on a trackpad
+  // arrive as the same event, many small ones instead of one for each notch.
+  let wheelAt: { held: Held | null; x: number; y: number; time: number } | null = null;
   const onWheel = (ev: WheelEvent): void => {
     if (!ev.ctrlKey && !ev.metaKey) return;
     ev.preventDefault();
-    applyZoom(paint.getZoom() * (ev.deltaY < 0 ? zoomStep : 1 / zoomStep), ev.clientY);
+    if (!ev.deltaY) return;
+    const isNotch = ev.deltaMode !== 0 || Math.abs(ev.deltaY) >= 50;
+    const by = isNotch ? (ev.deltaY < 0 ? zoomStep : 1 / zoomStep) : Math.exp(-ev.deltaY / 100);
+    // The same point for all of one movement: Safari scrolls by whole points only, and what is lost to that would add up.
+    if (wheelAt?.x !== ev.clientX || wheelAt.y !== ev.clientY || ev.timeStamp - wheelAt.time > 300) wheelAt = { held: holdPoint(ev.clientX, ev.clientY), x: ev.clientX, y: ev.clientY, time: 0 };
+    wheelAt.time = ev.timeStamp;
+    applyZoom(paint.getZoom() * by, wheelAt.held, ev.clientX, ev.clientY, true);
   };
   container.addEventListener("wheel", onWheel, { passive: false });
 
@@ -5319,54 +5349,74 @@ export function createEditor(
   };
   vv?.addEventListener("resize", onViewportResize);
 
-  // Pinch-to-zoom (touch): two fingers zoom the DOCUMENT through the same
-  // anchor-aware applyZoom the wheel uses — not the browser chrome (#app has
-  // touch-action that disables native pinch there). The pinch MIDPOINT Y is the
-  // zoom anchor, so the point between the fingers stays put. applyZoom calls are
-  // throttled to one per frame to avoid relayout/paint thrash.
-  const pinchPts = new Map<number, { x: number; y: number }>();
-  let pinchDist = 0;
-  let pinchZoom = 1;
+  // Two fingers zoom the document (touch), not the page around it, and move it along. What was
+  // between them when they came down stays between them. With touch events, as only those can keep
+  // the browser from scrolling by itself, after which it would tell us no more of the fingers.
+  let pinch: { held: Held | null; dist: number; zoom: number; x: number; y: number; by: number; targets: EventTarget[] } | null = null;
   let pinchRaf: number | null = null;
-  let pinchNext: { scale: number; midY: number } | null = null;
-  const pinchPair = (): [{ x: number; y: number }, { x: number; y: number }] | null => {
-    if (pinchPts.size !== 2) return null;
-    const it = pinchPts.values();
-    return [it.next().value!, it.next().value!];
-  };
-  const flushPinch = (): void => {
+  const fingersOf = (ev: TouchEvent): Touch[] => [...ev.touches].filter((t) => container.contains(t.target as Node) || pinch?.targets.includes(t.target));
+  const spread = ([a, b]: Touch[]): { dist: number; x: number; y: number } => ({
+    dist: Math.max(1, Math.hypot(a!.clientX - b!.clientX, a!.clientY - b!.clientY)),
+    x: (a!.clientX + b!.clientX) / 2,
+    y: (a!.clientY + b!.clientY) / 2,
+  });
+  const applyPinch = (): void => {
     pinchRaf = null;
-    if (!pinchNext) return;
-    applyZoom(pinchZoom * pinchNext.scale, pinchNext.midY);
-    pinchNext = null;
+    if (pinch) applyZoom(pinch.zoom * pinch.by, pinch.held, pinch.x, pinch.y, true);
   };
-  const onPinchDown = (ev: PointerEvent): void => {
-    if (ev.pointerType === "mouse") return;
-    pinchPts.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-    const pair = pinchPair();
-    if (pair) {
-      pinchDist = Math.hypot(pair[0].x - pair[1].x, pair[0].y - pair[1].y);
-      pinchZoom = paint.getZoom();
+  const endPinch = (): void => {
+    if (pinchRaf !== null) {
+      cancelAnimationFrame(pinchRaf);
+      applyPinch(); // the last of it
+    }
+    for (const t of pinch?.targets ?? []) {
+      t.removeEventListener("touchmove", onPinchMove as EventListener);
+      for (const type of ["touchend", "touchcancel"]) t.removeEventListener(type, onPinchEnd as EventListener);
+    }
+    pinch = null;
+  };
+  const onPinchStart = (ev: TouchEvent): void => {
+    const fingers = fingersOf(ev);
+    endPinch();
+    if (fingers.length !== 2) return;
+    if (ev.cancelable) ev.preventDefault();
+    const at = spread(fingers);
+    pinch = { ...at, held: holdPoint(at.x, at.y), zoom: paint.getZoom(), by: 1, targets: fingers.map((t) => t.target) };
+    // A finger stays with what it came down on, even when that is taken out: a page that is no longer seen.
+    for (const t of pinch.targets) {
+      t.addEventListener("touchmove", onPinchMove as EventListener, { passive: false });
+      for (const type of ["touchend", "touchcancel"]) t.addEventListener(type, onPinchEnd as EventListener);
     }
   };
-  const onPinchMove = (ev: PointerEvent): void => {
-    if (!pinchPts.has(ev.pointerId)) return;
-    pinchPts.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-    const pair = pinchPair();
-    if (!pair || pinchDist === 0) return;
-    ev.preventDefault();
-    const dist = Math.hypot(pair[0].x - pair[1].x, pair[0].y - pair[1].y);
-    pinchNext = { scale: dist / pinchDist, midY: (pair[0].y + pair[1].y) / 2 };
-    if (pinchRaf === null) pinchRaf = requestAnimationFrame(flushPinch);
+  const onPinchMove = (ev: TouchEvent): void => {
+    const fingers = pinch && fingersOf(ev);
+    if (!pinch || fingers?.length !== 2) return;
+    if (ev.cancelable) ev.preventDefault();
+    const { dist, x, y } = spread(fingers);
+    Object.assign(pinch, { by: dist / pinch.dist, x, y });
+    pinchRaf ??= requestAnimationFrame(applyPinch);
   };
-  const onPinchUp = (ev: PointerEvent): void => {
-    if (!pinchPts.delete(ev.pointerId)) return;
-    if (pinchPts.size < 2) pinchDist = 0; // a finger lifted: end this pinch
+  const onPinchEnd = (ev: TouchEvent): void => {
+    if (pinch && fingersOf(ev).length !== 2) endPinch();
   };
-  container.addEventListener("pointerdown", onPinchDown);
-  container.addEventListener("pointermove", onPinchMove, { passive: false });
-  container.addEventListener("pointerup", onPinchUp);
-  container.addEventListener("pointercancel", onPinchUp);
+  container.addEventListener("touchstart", onPinchStart, { passive: false });
+  container.addEventListener("touchmove", onPinchMove, { passive: false });
+  container.addEventListener("touchend", onPinchEnd);
+  container.addEventListener("touchcancel", onPinchEnd);
+
+  // Two fingers on a trackpad in Safari, which has events of its own for them. An iPhone sends them too, beside those above.
+  interface GestureEvent extends UIEvent { scale: number; clientX: number; clientY: number }
+  let gesture: { held: Held | null; zoom: number } | null = null;
+  const onGesture = (e: Event): void => {
+    const ev = e as GestureEvent;
+    if (ev.cancelable) ev.preventDefault();
+    if (pinch) return void (gesture = null);
+    if (ev.type === "gesturestart") gesture = { held: holdPoint(ev.clientX, ev.clientY), zoom: paint.getZoom() };
+    else if (gesture) applyZoom(gesture.zoom * ev.scale, gesture.held, ev.clientX, ev.clientY, true);
+    if (ev.type === "gestureend") gesture = null;
+  };
+  const GESTURES = ["gesturestart", "gesturechange", "gestureend"];
+  for (const type of GESTURES) container.addEventListener(type, onGesture, { passive: false });
 
   // Live style context for child documents — read off the CURRENT doc each call
   // so children reflect edits (e.g. a redefined style) the moment they re-render.
@@ -5825,10 +5875,13 @@ export function createEditor(
       }
       vv?.removeEventListener("resize", onViewportResize);
       if (pinchRaf !== null) cancelAnimationFrame(pinchRaf);
-      container.removeEventListener("pointerdown", onPinchDown);
-      container.removeEventListener("pointermove", onPinchMove);
-      container.removeEventListener("pointerup", onPinchUp);
-      container.removeEventListener("pointercancel", onPinchUp);
+      pinchRaf = null;
+      endPinch();
+      container.removeEventListener("touchstart", onPinchStart);
+      container.removeEventListener("touchmove", onPinchMove);
+      container.removeEventListener("touchend", onPinchEnd);
+      container.removeEventListener("touchcancel", onPinchEnd);
+      for (const type of GESTURES) container.removeEventListener(type, onGesture);
       if (nudgeAnnounceTimer) clearTimeout(nudgeAnnounceTimer); // drop a pending nudge announce
       if (!options.surfaces) surfaces.dispose();
       controller.destroy();

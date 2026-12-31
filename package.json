@@ -30,6 +30,7 @@
     "test": "npm run test --workspace @cw/shared && npm run test --workspace @forevka/wordcanvas && npm run test --workspace @forevka/wordcanvas-server",
     "check:collab": "tsx scripts/collab-check/run.mts",
     "check:embed": "node scripts/embed-check/run.mjs",
+    "check:touch": "node scripts/touch-check/run.mjs",
     "check:server": "node scripts/server-check/run.mjs",
     "db:up": "docker compose up -d",
     "db:down": "docker compose down",

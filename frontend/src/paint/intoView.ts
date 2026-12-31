@@ -29,7 +29,7 @@ const shared = (a: Box, b: Box): Box => ({ left: Math.max(a.left, b.left), top: 
 
 /** What scrolls, from the inside out. The last one is the page's own, unless the editor is in
  *  something that stays where it is. */
-function scrollersOf(container: Element): Element[] {
+export function scrollersOf(container: Element): Element[] {
   const out = [container];
   const root = document.scrollingElement;
   // The window takes over what `body` says about scrolling, unless `html` says something itself.

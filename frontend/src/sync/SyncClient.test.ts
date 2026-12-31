@@ -379,6 +379,22 @@ describe("losing the connection", () => {
     expect(client.status().state).toBe("online");
   });
 
+  it("is taken up again as soon as somebody comes back to the tab, not after the pause", async () => {
+    const tab = Object.assign(new EventTarget(), { hidden: true });
+    vi.stubGlobal("window", new EventTarget());
+    vi.stubGlobal("document", tab);
+    start();
+    (await admit()).close();
+    expect(client.status().state).toBe("reconnecting");
+    tab.dispatchEvent(new Event("visibilitychange"));
+    expect(FakeWS.all).toHaveLength(1);
+    tab.hidden = false;
+    tab.dispatchEvent(new Event("visibilitychange"));
+    await admit();
+    expect(FakeWS.all).toHaveLength(2);
+    expect(client.status().state).toBe("online");
+  });
+
   it("for longer than the token lasts costs no further wait: a new one is asked for at once", async () => {
     const asked: boolean[] = [];
     start({ getToken: async (renew) => (asked.push(renew), "t") });

@@ -78,6 +78,7 @@ const CSS = `
   background:#fff;color:#a4262c;font-size:13px;line-height:1;cursor:pointer;display:none;align-items:center;justify-content:center;
   box-shadow:0 1px 3px rgba(0,0,0,.2);z-index:2;}
 .cw-orgpg-group:hover .cw-orgpg-del,.cw-orgpg-group:focus-within .cw-orgpg-del{display:flex;}
+@media (hover:none){.cw-orgpg-del{display:flex;width:28px;height:28px;}}
 .cw-orgpg-del:hover{background:#fde7e9;}
 .cw-orgpg-del:focus-visible{outline:2px solid #6b3fa0;outline-offset:1px;}
 .cw-orgpg-badge{position:absolute;left:8px;bottom:-9px;background:#6b3fa0;color:#fff;font-size:10px;font-weight:600;
