@@ -153,7 +153,8 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
 
 - **Phones and tablets.** Two fingers over the document zoom it, not your page. A pull at its top doesn't refresh the page, and where nothing
   of yours scrolls, moving past its end stays in the editor. If your page scrolls, it goes on scrolling as before. The editor sets no styles on `html` or `body`. On a page
-  that is all editor, do that yourself: `html { overscroll-behavior: none }`. With `viewport-fit=cover`, leave room below the
+  that is all editor, or has the editor in an iframe that fills it, do that yourself: `html { overscroll-behavior: none }`. Inside an iframe the editor leaves
+  these gestures alone, as it can't tell whether your page scrolls. With `viewport-fit=cover`, leave room below the
   container: `padding-bottom: env(safe-area-inset-bottom)`. What is known to be missing: [MOBILE.md](./MOBILE.md).
 
 ## Showing people your way

@@ -3,7 +3,8 @@
 // accident, and take away what isn't saved yet.
 //
 // Nothing here changes `html` or `body`: those are the host's. While anything of the host's can
-// still scroll, the gesture goes there as before.
+// still scroll, the gesture goes there as before. In an iframe nobody can tell whether the page
+// around it does, so there the gesture is left alone.
 import { scrollersOf } from "../paint/intoView";
 
 /** Is there room to scroll in it by hand, along `axis`? */
@@ -24,6 +25,7 @@ function canGoUp(target: Element): boolean {
 
 /** Keeps such a gesture from reaching the browser when it starts in `root`. `pages` is where the document scrolls. */
 export function keepPullsInside(root: HTMLElement, pages: HTMLElement, signal: AbortSignal): void {
+  if (window.parent !== window) return;
   // Enough for Chrome and Firefox. It also ends the scrolling of the host, so only where that has none.
   const contain = (): void => {
     const around = scrollersOf(pages).slice(1);

@@ -603,8 +603,16 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     if (paintedRatio && paintedRatio !== window.devicePixelRatio) repaintAllLive(); // another screen, or the browser's own zoom
     else lookAround();
   };
-  window.addEventListener("scroll", onMove, { capture: true, passive: true });
+  // An event of scrolling doesn't leave a web component, so each one around is asked as well.
+  const scrolling: EventTarget[] = [window, container];
+  for (let r = container.getRootNode(); r instanceof ShadowRoot; r = r.host.getRootNode()) scrolling.push(r);
+  for (const e of scrolling) e.addEventListener("scroll", onMove, { capture: true, passive: true });
   window.addEventListener("resize", onMove);
+  // More can be seen without either: a keyboard goes away, a panel beside the editor closes.
+  const viewport = window.visualViewport;
+  for (const type of ["resize", "scroll"]) viewport?.addEventListener(type, onMove);
+  const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(onMove);
+  sizes?.observe(container);
 
   // A document loaded in a hidden/background tab can paint gray image
   // placeholders (rAF is throttled) before its bitmaps decode; the load events
@@ -666,18 +674,22 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     }
   }
 
+  /** The browser may take the memory of a canvas away, as from a tab in the background. */
+  function repaintWhenRestored(canvas: HTMLCanvasElement, index: number): void {
+    canvas.addEventListener("contextrestored", () => {
+      if (!liveCanvases.has(index)) return;
+      dirty.add(index);
+      schedule();
+    });
+  }
+
   function mountPage(index: number): void {
     if (liveCanvases.has(index) || !tree) return;
     const ph = placeholders[index];
     if (!ph) return;
     const canvas = document.createElement("canvas");
     canvas.style.cssText = "position:absolute;inset:0;width:100%;height:100%;";
-    // The browser may take the memory away, as from a tab in the background.
-    canvas.addEventListener("contextrestored", () => {
-      if (!liveCanvases.has(index)) return;
-      dirty.add(index);
-      schedule();
-    });
+    repaintWhenRestored(canvas, index);
     ph.prepend(canvas); // under the caret overlay if it lives on this page
     liveCanvases.set(index, { canvas, scale: 0 });
     dirty.add(index);
@@ -762,8 +774,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       // Two fingers are still moving: what is there is stretched until they stay.
       const wants = zoomSettles !== undefined && live.scale ? live.scale : scale;
       if (isDirty || live.scale !== wants) {
-        paintPage(live.canvas, page, wants, { x: 0, y: 0, width: page.widthPx, height: page.heightPx });
-        live.scale = wants;
+        const isPainted = paintPage(live.canvas, page, wants, { x: 0, y: 0, width: page.widthPx, height: page.heightPx });
+        live.scale = isPainted ? wants : 0;
       }
       if (zoomSettles !== undefined) {
         if (isDirty && live.detail) paintPage(live.detail.canvas, page, live.detail.scale, live.detail.area);
@@ -777,9 +789,12 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         const [x, y] = [100 / page.widthPx, 100 / page.heightPx];
         const { area } = detail;
         canvas.style.cssText = `position:absolute;pointer-events:none;left:${area.x * x}%;top:${area.y * y}%;width:${area.width * x}%;height:${area.height * y}%;`;
-        if (!live.detail) live.canvas.after(canvas);
-        paintPage(canvas, page, detail.scale, area);
+        if (!live.detail) {
+          live.canvas.after(canvas);
+          repaintWhenRestored(canvas, index);
+        }
         live.detail = { ...detail, canvas };
+        if (!paintPage(canvas, page, detail.scale, area)) dropDetail(live);
       }
     }
     dirty.clear();
@@ -842,8 +857,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     }
   }
 
-  /** Paints `area` of a page. */
-  function paintPage(canvas: HTMLCanvasElement, page: Page, scale: number, area: Area): void {
+  /** Paints `area` of a page. False if the browser has no memory left for the canvas. */
+  function paintPage(canvas: HTMLCanvasElement, page: Page, scale: number, area: Area): boolean {
     // Backing store scales with zoom so every document px maps to zoom×dpr device
     // px — crisp at any zoom. The ctx transform folds in zoom too, so the paint
     // code keeps drawing in document coords (0…page.widthPx), unaware of zoom.
@@ -854,7 +869,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       canvas.height = h;
     }
     const ctx = canvas.getContext("2d");
-    if (!ctx) return; // the browser has no memory left for it
+    if (!ctx) return false;
     ctx.setTransform(scale, 0, 0, scale, -area.x * scale, -area.y * scale);
 
     // 1. page background (w:background page color, else white)
@@ -1189,6 +1204,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     // 7. develop-mode layout overlays — drawn on top of everything so the structure
     //    is visible over the text. Each kind strokes from the live layout tree.
     if (debugOverlays.size > 0) drawDebugOverlays(ctx, page);
+    return true;
   }
 
   /** Stroke the enabled layout-debug overlays for one page. */
@@ -2280,7 +2296,9 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       observer.disconnect();
       viewObserver.disconnect();
       document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("scroll", onMove, { capture: true });
+      for (const e of scrolling) e.removeEventListener("scroll", onMove, { capture: true });
+      for (const type of ["resize", "scroll"]) viewport?.removeEventListener(type, onMove);
+      sizes?.disconnect();
       window.removeEventListener("resize", onMove);
       clearTimeout(zoomSettles);
       if (rafId !== null) cancelAnimationFrame(rafId);

@@ -5290,6 +5290,7 @@ export function createEditor(
 
   /** Zooms, and scrolls so that `held` is at (x, y) again. Without it the middle of the view
    *  stays. `isMoving`: one of many steps (see PaintScheduler.setZoom). */
+  let isHosts = false; // The editor grows with its document, so the host is what scrolls.
   const applyZoom = (next: number, held?: Held | null, x = 0, y = 0, isMoving = false): void => {
     const before = paint.getZoom();
     const byHand = !!held;
@@ -5298,6 +5299,7 @@ export function createEditor(
       [x, y] = [rect.left + container.clientLeft + container.clientWidth / 2, rect.top + rect.height / 2];
       held = holdPoint(x, y);
     }
+    const height = container.clientHeight;
     paint.setZoom(next, isMoving);
     const after = paint.getZoom();
     if (after === before && !byHand) return;
@@ -5309,9 +5311,10 @@ export function createEditor(
     if (held) {
       const r = held.page.getBoundingClientRect();
       const [dx, dy] = [r.left + held.x * r.width - x, r.top + held.y * r.height - y];
-      container.scrollBy({ left: dx, top: byHand ? 0 : dy, behavior: "instant" });
-      // The host may be what scrolls. It only does when somebody zooms at a point of the page.
-      if (byHand) scrollAlong(container, dy);
+      if (after !== before) isHosts = container.clientHeight !== height;
+      container.scrollBy({ left: dx, top: isHosts ? 0 : dy, behavior: "instant" });
+      // What is the host's only moves when somebody zooms at a point of the page.
+      if (isHosts && byHand) scrollAlong(container, dy);
     }
     if (after !== before) options.onZoomChange?.(after);
   };

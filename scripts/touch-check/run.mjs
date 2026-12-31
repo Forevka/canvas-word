@@ -190,6 +190,64 @@ async function check(browser, engine, { name, width, height, ratio }) {
     }
   });
 
+  /** The fewest pixels to a point anywhere in what is seen of the document. */
+  const sharpness = () =>
+    page.evaluate(() => {
+      const b = app.getBoundingClientRect();
+      const [right, bottom] = [Math.min(b.left + app.clientWidth, innerWidth), Math.min(b.top + app.clientHeight, innerHeight)];
+      const seen = [];
+      for (const fx of [0.02, 0.5, 0.98]) for (const fy of [0.02, 0.3, 0.6, 0.98]) seen.push(look(b.left + (right - b.left) * fx, b.top + (bottom - b.top) * fy, false)?.sharp);
+      return Math.min(...seen.filter(Boolean));
+    });
+  const isSharp = async (what) => {
+    const s = await sharpness();
+    assert(s > ratio * 0.99, `${what}: ${s.toFixed(2)} pixels to a point, of ${ratio}`);
+  };
+
+  await step(`${at}: zoomed in, text stays sharp while scrolling, typing, and when more of it is seen`, async () => {
+    await page.evaluate(async () => {
+      await zoom(3);
+      app.scrollTop = pages()[1].offsetTop + 60;
+      app.scrollLeft = 150;
+      await calm();
+    });
+    await isSharp("at first");
+    for (let i = 0; i < 6; i++) {
+      await page.evaluate(async () => ((app.scrollTop += app.clientHeight * 0.4), (app.scrollLeft += 60), still()));
+      await isSharp(`after scrolling ${i + 1} times on one page`);
+    }
+    // The first line of a page, typed into.
+    const seen = await page.evaluate(async () => {
+      const id = "p1";
+      __cw.editor.setSelection({ anchor: { blockId: id, offset: 0 }, focus: { blockId: id, offset: 0 } });
+      app.scrollTop = pages()[1].offsetTop + 200;
+      app.scrollLeft = 200;
+      await calm();
+      const detail = () => app.querySelector("[data-page='1'] > canvas + canvas");
+      const ink = () => {
+        const d = detail();
+        return d ? [...d.getContext("2d").getImageData(0, 0, d.width, d.height).data].reduce((n, v, i) => n + (i % 4 === 0 && v < 128 ? 1 : 0), 0) : -1;
+      };
+      __cw.editor.focus();
+      const type = async (data) => (document.activeElement.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertText", data, bubbles: true, cancelable: true })), calm());
+      await type("W"); // brings the caret into view; after it nothing scrolls
+      const before = ink();
+      await type("W");
+      return { before, after: ink() };
+    });
+    assert(seen.before > 0 && seen.after !== seen.before, `what was typed isn't in the sharp part: ${JSON.stringify(seen)}`);
+    // The box of the editor grows, as when a keyboard or a panel goes away, and nothing scrolls.
+    await page.evaluate(async () => {
+      document.getElementById("c").style.bottom = "35%";
+      await still();
+      app.scrollTop += app.clientHeight * 2;
+      await still();
+      document.getElementById("c").style.bottom = "0";
+      await calm();
+    });
+    await isSharp("after the editor grew");
+  });
+
   /** In the middle of what is seen of a page that has room on all sides. */
   const ready = async (zoom) => {
     await page.evaluate(async (z) => {
@@ -225,6 +283,21 @@ async function check(browser, engine, { name, width, height, ratio }) {
       near(place, await page.evaluate(([x, y]) => placeOf(x, y), [x + dx, y + dy]), `by ${to} from ${from * 100}%, after it`);
       assert(Math.abs((await zoomNow()) - from * to) < 0.06, `zoomed to ${await zoomNow()}, not ${from * to}`);
     }
+  });
+
+  await step(`${at}: a page that is taken away under a finger doesn't end the zoom`, async () => {
+    const [x, y] = await ready(1.2);
+    await fingers.press([[x - 40, y], [x + 40, y]]);
+    await fingers.move([[x - 50, y], [x + 50, y]]);
+    await frame(page);
+    await page.evaluate(() => app.querySelectorAll("[data-page] > canvas").forEach((c) => c.remove()));
+    for (const d of [60, 70, 80]) await fingers.move([[x - d, y], [x + d, y]]);
+    await frame(page);
+    await fingers.lift();
+    await page.evaluate(() => calm());
+    assert(Math.abs((await zoomNow()) - 2.4) < 0.06, `zoomed to ${await zoomNow()}, not 2.4`);
+    await page.evaluate(() => wc.destroy());
+    await page.evaluate(mount, FULL);
   });
 
   await step(`${at}: the point under the mouse stays with Ctrl and the wheel, and on a trackpad`, async () => {
@@ -323,6 +396,68 @@ async function check(browser, engine, { name, width, height, ratio }) {
     const [x, y] = await middle();
     assert.deepEqual([...new Set(await drag([x, y], [x, y + 120]))], [false], "the page above can still be scrolled to");
     if (engine === "chromium") await page.waitForFunction(() => scrollY < 250);
+  });
+
+  await step(`${at}: zooming in a box of its own leaves the page around it where it is`, async () => {
+    const [x, y] = await page.evaluate(async () => {
+      scrollTo(0, 200);
+      await zoom(2);
+      return ((b) => [b.left + app.clientWidth / 2, b.top + app.clientHeight / 2])(app.getBoundingClientRect());
+    });
+    const [before, after] = await page.evaluate(async ([clientX, clientY]) => {
+      const before = scrollY;
+      for (let i = 0; i < 6; i++) app.querySelector("[data-page]").dispatchEvent(new WheelEvent("wheel", { clientX, clientY, deltaY: 100, ctrlKey: true, bubbles: true, cancelable: true }));
+      await calm();
+      return [before, scrollY];
+    }, [x, y]);
+    assert.equal(after, before);
+  });
+
+  await step(`${at}: in a web component the text is sharp after scrolling, too`, async () => {
+    await page.evaluate(() => wc.destroy());
+    const least = await page.evaluate(async () => {
+      document.body.innerHTML = `<div id="host" style="position:fixed;inset:0"></div>`;
+      const root = document.getElementById("host").attachShadow({ mode: "open" });
+      root.innerHTML = `<div id="c" style="height:100%"></div>`;
+      window.wc = new WordCanvas({ container: root.getElementById("c"), view: { zoom: 2 } });
+      await wc.whenReady();
+      root.prepend(...[...document.querySelectorAll("style")].map((s) => s.cloneNode(true)));
+      window.app = root.querySelector(".cw-app");
+      await calm();
+      const all = [];
+      for (let i = 0; i < 5; i++) {
+        app.scrollTop += app.clientHeight * 0.45;
+        await still();
+        const b = app.getBoundingClientRect();
+        for (const f of [0.1, 0.5, 0.95]) all.push(look(b.left + app.clientWidth / 2, b.top + app.clientHeight * f, false)?.sharp);
+      }
+      return Math.min(...all.filter(Boolean));
+    });
+    assert(least > ratio * 0.99, `${least} pixels to a point, of ${ratio}`);
+  });
+
+  await step(`${at}: in an iframe the page around it scrolls as before`, async () => {
+    await page.evaluate(() => wc.destroy());
+    await page.evaluate(() => {
+      document.body.innerHTML = `<div style="height:300px">Above</div><iframe src="/" style="display:block;border:0;width:100%;height:300px"></iframe><div style="height:1500px">Below</div>`;
+    });
+    await page.waitForFunction(() => document.querySelector("iframe").contentWindow.WordCanvas);
+    const inner = page.frames()[1];
+    await inner.evaluate(async () => {
+      document.body.innerHTML = `<div id="c" style="position:fixed;inset:0"></div>`;
+      window.wc = new WordCanvas({ container: document.getElementById("c"), chrome: "minimal" });
+      await wc.whenReady();
+      window.kept = [];
+      addEventListener("touchmove", (e) => kept.push(e.defaultPrevented), { passive: true });
+    });
+    assert.equal(await inner.evaluate(() => getComputedStyle(document.querySelector(".cw-app")).overscrollBehaviorY), "auto");
+    if (engine !== "chromium") return page.evaluate(mount, `<div id="c"></div>`);
+    await page.evaluate(async () => (scrollTo(0, 290), still()));
+    const y = await page.evaluate(() => document.querySelector("iframe").getBoundingClientRect().top + 150);
+    await drag([width / 2, y], [width / 2, y + 120]);
+    assert(!(await inner.evaluate(() => kept)).includes(true), "kept from the page around it");
+    await page.waitForFunction(() => scrollY < 250);
+    await page.evaluate(mount, `<div id="c"></div>`);
   });
 
   await step(`${at}: an editor as tall as its document stays within the limits too`, async () => {
