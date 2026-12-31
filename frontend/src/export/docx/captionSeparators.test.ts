@@ -158,6 +158,26 @@ describe("a file that Word wrote", () => {
     }
   });
 
+  it("goes on with the first name that a label has, also when Word added a caption with another", () => {
+    const seq = (label: string, name: string): string => p("Caption", text(`${label} `) + field(`SEQ ${name} \\* ARABIC`, "1"));
+    const doc = wordFile(seq("Fig.", "Fig_") + seq("Fig.", "Fig_") + seq("Fig.", "Fig_") + seq("Fig.", "Fig.") + p("Normal", text("on")));
+    expect(read(run(doc, insertCaptionCmd({ label: "Fig." }), doc.blocks.at(-1)!.id, 2)).at(-1)).toBe("Fig. 4");
+  });
+
+  it("keeps labels apart that only look alike, and their lists", () => {
+    const seq = (label: string, name: string): string => p("Caption", text(`${label} `) + field(`SEQ ${name} \\* ARABIC`, "1"));
+    const list = (name: string): string => `<w:p>${field(`TOC \\h \\z \\c "${name}"`, "None")}</w:p>`;
+    for (const [one, other] of [["Fig", "Fig."], ["Table", "Table*"]] as const) {
+      const body = seq(one, one) + seq(other, `${one}_`) + seq(other, `${one}_`) + p("Normal", text("on"));
+      const doc = wordFile(list(one) + body);
+      expect(read(run(doc, updateCaptionListsCmd())).filter((t) => t === `${one} 1`)).toHaveLength(2);
+      expect(read(run(doc, updateCaptionListsCmd())).filter((t) => t === `${other} 1`)).toHaveLength(1);
+      for (const [label, next] of [[one, 2], [other, 3]] as const) {
+        expect(read(run(doc, insertCaptionCmd({ label }), doc.blocks.at(-1)!.id, 2)).at(-1)).toBe(`${label} ${next}`);
+      }
+    }
+  });
+
   it("can have a label of two words, and a new caption with it still counts after saving", async () => {
     let doc = wordFile(caption("My chart", '"My chart"', text("."), ": A") + p("Normal", text("on")));
     doc = run(doc, insertCaptionCmd({ label: "My chart", text: "B" }), doc.blocks.at(-1)!.id, 2);

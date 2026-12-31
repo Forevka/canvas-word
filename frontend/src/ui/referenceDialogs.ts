@@ -4,7 +4,7 @@
 
 import type { CaptionNumberSeparator, CaptionTitleSeparator, Document, ReferenceKind, ReferenceTarget } from "@cw/shared";
 import {
-  applyOps, captionLabels, captionsOf, headingNumberingOf, labelKey, referenceTargets, textOfRuns, usualCaptionSeparators,
+  applyOps, captionLabels, captionsOf, headingNumberingOf, labelKey, referenceTargets, sequenceOf, textOfRuns, usualCaptionSeparators,
 } from "@cw/shared";
 import {
   captionSuggestion, insertCaptionCmd, insertCaptionListCmd, insertCrossReferenceCmd, referenceForms,
@@ -194,16 +194,15 @@ export function showCaptionListDialog(host: ReferenceDialogHost): void {
   const { shell, ok } = open(host, "List of figures, tables or equations", () => host.dispatch(insertCaptionListCmd(label.value)));
   const { doc } = host.state();
   const labels = captionLabels(doc);
-  const counts = new Map<string, number>();
-  for (const c of captionsOf(doc)) counts.set(labelKey(c.sequence), (counts.get(labelKey(c.sequence)) ?? 0) + 1);
-  const count = (l: string): number => counts.get(labelKey(l)) ?? 0;
+  const counts = new Map(labels.map((l) => [l, captionsOf(doc, sequenceOf(doc, l)).length]));
+  const count = (l: string): number => counts.get(l) ?? 0;
   const label = select(labels.map((l) => ({ value: l, label: `${l} (${count(l)})` })), labels.find((l) => count(l) > 0));
   const preview = note("cw-ref-prev");
   const hint = note("cw-ref-note");
   hint.textContent = "It goes where the caret is, with page numbers. Ctrl+click an entry to go there.";
   shell.body.append(field("List every", label), preview, hint);
   const refresh = (): void => {
-    const captions = captionsOf(doc, label.value);
+    const captions = captionsOf(doc, sequenceOf(doc, label.value));
     preview.textContent = captions.length > 0 ? captions.map((c) => c.text).join("\n") : "Nothing has a caption with this label yet. You can update the list later.";
     ok.disabled = tried(host.state(), insertCaptionListCmd(label.value)) === null;
   };

@@ -106,9 +106,9 @@ export function captionLabels(doc: Document): string[] {
   const may = new Set(own.map(labelKey)); // be written otherwise: "Рис" without a full stop
   const labels = new Map(usual.map((l) => [labelKey(l), l]));
   // As it is written in front of the number: its sequence may lack the full stop.
-  for (const { paragraph, sequence, numberStart } of storedCaptions(doc)) {
-    const key = labelKey(sequence);
-    const written = textOfRuns(paragraph.runs).slice(0, numberStart).trim();
+  for (const c of storedCaptions(doc)) {
+    const key = labelKey(c.sequence);
+    const written = writtenLabel(c);
     if ((!labels.has(key) || may.has(key)) && labelKey(written) === key) labels.set(key, written);
   }
   for (const f of Object.values(doc.fields ?? {})) {
@@ -119,15 +119,29 @@ export function captionLabels(doc: Document): string[] {
   return [...labels.values()];
 }
 
-/** The sequence that captions with this label count in: the one that they have in this document
- *  already, or that a list of them looks for, which a file may spell otherwise; or a new one. */
+/** What is written in front of a caption's number: "Fig." */
+const writtenLabel = (c: Omit<CaptionInfo, "text">): string => textOfRuns(c.paragraph.runs).slice(0, c.numberStart).trim();
+
+/** Does a list of this sequence have this caption in it? Also where the two are named in different
+ *  ways for the same label: earlier versions called the sequence of "Fig." "Fig_". */
+const isListed = (c: Omit<CaptionInfo, "text">, sequence: string): boolean => {
+  if (sameLabel(c.sequence, sequence)) return true;
+  if (labelKey(c.sequence) !== labelKey(sequence)) return false;
+  const name = sequenceName(writtenLabel(c));
+  return [name, name.replace(/[._]+/g, "_")].some((n) => sameLabel(n, sequence));
+};
+
+/** The sequence that captions with this label count in: the first one that they have in this
+ *  document already, or that a list of them looks for, which a file may spell otherwise; or a new one. */
 export function sequenceOf(doc: Document, label: string): string {
   const own = sequenceName(label);
   const among = (names: string[]): string | undefined => {
     const same = names.filter((s) => labelKey(s) === labelKey(label));
     return same.find((s) => sameLabel(s, own)) ?? same[0];
   };
-  return among(storedCaptions(doc).map((c) => c.sequence))
+  const captions = storedCaptions(doc);
+  return captions.find((c) => labelKey(c.sequence) === labelKey(label) && sameLabel(writtenLabel(c), label.trim()))?.sequence
+    ?? among(captions.map((c) => c.sequence))
     ?? among(Object.values(doc.tocs ?? {}).flatMap((t) => (typeof t?.instruction === "string" ? parseTocInstruction(t.instruction).captions?.label ?? [] : [])))
     ?? own;
 }
@@ -201,13 +215,13 @@ function captionIn(doc: Document, p: Paragraph): Omit<CaptionInfo, "text"> | nul
   };
 }
 
-/** The captions of the body in reading order, or those with one label, however their sequence spells it. */
+/** The captions of the body in reading order, or those that a list of this sequence has. */
 export function captionsOf(doc: Document, sequence?: string): CaptionInfo[] {
   if (!Object.values(doc.fields ?? {}).some((f) => f?.spec?.type === "SEQ")) return [];
   const now = new Map(bodyParagraphs(resolveReferences(doc).doc).map((p) => [p.id, p]));
   return bodyParagraphs(doc).flatMap((p) => {
     const caption = captionIn(doc, p);
-    if (!caption || (sequence !== undefined && labelKey(caption.sequence) !== labelKey(sequence))) return [];
+    if (!caption || (sequence !== undefined && !isListed(caption, sequence))) return [];
     return [{ ...caption, text: saidByRuns(now.get(p.id)!.runs).replace(/[\t\v]+/g, " ").trim() }];
   });
 }
