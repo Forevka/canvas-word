@@ -38,7 +38,7 @@ if command -v redis-server > /dev/null; then
 fi
 
 # The browser without a window that comes with Playwright. An installed Chrome isn't taken: the one on Claude's machines crashes when it prints.
-shell() { find "${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" "$HOME/.cache/ms-playwright" /opt/pw-browsers \( -name chrome-headless-shell -o -name headless_shell \) -type f 2> /dev/null | sort -V | tail -1; }
+shell() { find "${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" "$HOME/.cache/ms-playwright" /opt/pw-browsers \( -name chrome-headless-shell -o -name headless_shell \) -type f -not -path '*_as_downloaded*' 2> /dev/null | sort -V | tail -1; }
 browser=$(shell || true)
 if [ -z "$browser" ]; then
   npx playwright install --with-deps --only-shell chromium
