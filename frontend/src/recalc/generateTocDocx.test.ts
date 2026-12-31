@@ -138,4 +138,15 @@ describe("generateTocInDocx", () => {
     expect(xml.indexOf('w:name="_Toc900000000"')).toBeLessThan(xml.indexOf("<mc:Fallback>"));
     expect(runImport(bytes).doc.bookmarks).toHaveProperty("_Toc900000000");
   });
+
+  it("gives a heading its page when only its text is in the file twice", () => {
+    const body = strFromU8(unzipSync(emptyTocDocx())["word/document.xml"]!);
+    const field = /<w:body>(<w:p>.*?<\/w:p>)/s.exec(body)![1]!;
+    const text = `<w:bookmarkStart w:id="1" w:name="bridge"/><w:r><w:t>Bridges</w:t></w:r><w:bookmarkEnd w:id="1"/>`;
+    const twice = `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="w14">${text}</mc:Choice><mc:Fallback>${text}</mc:Fallback></mc:AlternateContent>`;
+    const p = `<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr>${twice}</w:p>`;
+    const xml = strFromU8(unzipSync(generateTocInDocx(simpleDocx(field + p)).bytes)["word/document.xml"]!);
+    expect(cachedNum(xml, "_Toc900000000")).toBe("1");
+    expect(xml.indexOf('w:name="_Toc900000000"')).toBeLessThan(xml.indexOf("<mc:Fallback>"));
+  });
 });
