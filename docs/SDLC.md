@@ -19,9 +19,8 @@ Companion docs: [ARCHITECTURE.md](./ARCHITECTURE.md) (how the layers fit),
 1. **Understand** — read the issue / request. Restate the scope; note anything
    deferred to a separate issue (file those first, with a real description).
 2. **Explore before editing.** Find the *parallel* that already exists — almost
-   every feature is "like an existing one." Use CodeGraph (`codegraph_explore`)
-   for "how does the code connect" and `fff` (`mcp__fff__grep`) for "where does
-   this text live." Read the analogous op / command / bar / round-trip and mirror
+   every feature is "like an existing one." With CodeGraph at hand, ask it
+   "how does the code connect" (`codegraph_explore`); a plain search does too. Read the analogous op / command / bar / round-trip and mirror
    its shape. A new op mirrors a sibling op; a new context bar mirrors an existing
    bar; a new round-tripped field mirrors a sibling field's export + import + IR.
 3. **Plan.** Resolve the design forks with sensible defaults (don't ask the user
@@ -100,10 +99,9 @@ as writing — the CodeRabbit review is the approval lane, and CI is the evidenc
 
 ## Conventions
 
-- **Windows shell.** This is a Windows machine — use the **PowerShell** tool for
-  anything that touches a path (`git`, `dotnet`, `npm`). Git Bash treats `\` as an
-  escape, so `C:\...` paths silently break there. Read/Write/Edit/Glob/Grep take
-  Windows paths natively.
+- **Windows and Linux.** Both are used. On Windows, use PowerShell for anything that
+  touches a path: Git Bash treats `\` as an escape, so `C:\...` paths silently
+  break there. On a fresh Linux machine, `scripts/cloud.sh` gets everything ready.
 - **No AI attribution.** No `Co-Authored-By: Claude`, no "Generated with…" lines in
   commits, PRs, issues, comments, or code. Write as the author.
 - **CHANGELOG.** Every user-visible change gets an `### Added` / `### Changed` /
