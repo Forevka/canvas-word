@@ -26,6 +26,14 @@ async function mountText(options = {}) {
   h = await wc.whenReady();
   window.ed = __cw.editor;
   window.app = document.querySelector("#c .cw-app");
+  /** Scrolls, and waits until the page knows: a finger that is put down before that would seem to scroll. */
+  window.scrollDown = (by) =>
+    new Promise((done) => {
+      const was = app.scrollTop;
+      app.addEventListener("scroll", () => frames2().then(done), { once: true });
+      app.scrollTop += by;
+      if (app.scrollTop === was) frames2().then(done);
+    });
   window.frames2 = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   window.menu = () => {
     const m = [...document.querySelectorAll(".cw-touch-menu")].find((e) => e.offsetParent !== null || getComputedStyle(e).display !== "none");
@@ -165,6 +173,10 @@ export async function checkSelection({ page, step, fingers, engine, at, shot }) 
     const now = await seen();
     assert.deepEqual(now.s.slice(0, 2), ["first", 10]);
     assert((await page.evaluate((id) => ed.getBlockPage(id), now.s[2])) > 1, `selected to ${now.s[2]}`);
+    // The handle may hang below what is seen: a little further, as anybody would.
+    await page.evaluate(() => scrollDown(40));
+    await wait(page, () => menu());
+    Object.assign(now, await seen());
     const back = await page.evaluate(() => ((b) => [b.left + 60, b.top + 8])(app.getBoundingClientRect()));
     const height = now.top;
     await pull(now.end, back, { rest: () => page.waitForFunction((h) => app.scrollTop < h - 200, height, { timeout: 20_000 }) });
@@ -174,8 +186,7 @@ export async function checkSelection({ page, step, fingers, engine, at, shot }) 
   await step(name("in a table the handles select cells, and text again in the first one"), async () => {
     await restart();
     await page.evaluate(async () => {
-      app.scrollTop += at("cell00", 2)[1] - app.getBoundingClientRect().top - 90;
-      await frames2();
+      await scrollDown(at("cell00", 2)[1] - app.getBoundingClientRect().top - 90);
     });
     const [first, other, same] = [await place("cell00", 2), await place("cell11", 1), await place("cell00", 8)];
     await holdFor(first);
@@ -196,7 +207,7 @@ export async function checkSelection({ page, step, fingers, engine, at, shot }) 
     await closeMore();
     // Within the first cell again, that is text.
     await holdFor(first);
-    if (!(await seen()).cells) return;
+    assert((await seen()).cells, "held on cells that are selected, they stay so");
     await page.touchscreen.tap(...same);
     await holdFor(first);
     now = await seen();
@@ -206,8 +217,7 @@ export async function checkSelection({ page, step, fingers, engine, at, shot }) 
   await step(name("a picture, a header and a suggestion have what they need in the menu"), async () => {
     await restart();
     await page.evaluate(async () => {
-      app.scrollTop += at("line0", 1)[1] - app.getBoundingClientRect().top - app.clientHeight * 0.7;
-      await frames2();
+      await scrollDown(at("line0", 1)[1] - app.getBoundingClientRect().top - app.clientHeight * 0.7);
     });
     const under = await place("line0", 1);
     let now = await holdFor([under[0] + 20, under[1] - 50]);
@@ -215,7 +225,7 @@ export async function checkSelection({ page, step, fingers, engine, at, shot }) 
     await press("more");
     await wait(page, () => [...document.querySelectorAll(".cw-menu-touch [role=menuitem]")].some((r) => /Alt/i.test(r.textContent)));
     await closeMore();
-    await page.evaluate(() => (app.scrollTop = 0));
+    await page.evaluate(() => scrollDown(-app.scrollTop));
     const inHeader = await page.evaluate(() => ((r) => [r.left + 60, r.top + 40])(app.querySelector("[data-page]").getBoundingClientRect()));
     await hold(inHeader);
     await page.locator(".cw-menu-touch [role=menuitem]", { hasText: "Edit Header" }).tap();
@@ -244,8 +254,7 @@ export async function checkSelection({ page, step, fingers, engine, at, shot }) 
     });
     const point = await page.evaluate(async () => {
       const { id } = h.getDocument().blocks.find((b) => b.kind === "paragraph" && /^\w{4}/.test(b.runs[0]?.text ?? ""));
-      app.scrollTop += at(id, 1)[1] - app.getBoundingClientRect().top - app.clientHeight / 2;
-      await frames2();
+      await scrollDown(at(id, 1)[1] - app.getBoundingClientRect().top - app.clientHeight / 2);
       return at(id, 1);
     });
     await fingers.press([point]);
@@ -283,11 +292,47 @@ export async function checkSelection({ page, step, fingers, engine, at, shot }) 
     assert.deepEqual([now.s, now.menu], [s, null]);
     if (engine === "chromium") assert(now.top > top + 50, "it didn't scroll");
     // While the page moves the menu is away.
-    await page.evaluate(() => (app.scrollTop = 0));
+    await page.evaluate(() => scrollDown(-app.scrollTop));
     await holdFor(a);
-    await page.evaluate(() => (app.scrollTop += 20));
-    await wait(page, () => !menu());
+    // Asked while it scrolls: it is only away for a moment.
+    const during = await page.evaluate(() => new Promise((done) => {
+      app.addEventListener("scroll", () => done(menu()), { once: true });
+      app.scrollTop += 20;
+    }));
+    assert.equal(during, null, "the menu stays while the page moves");
     await wait(page, () => menu());
+    // Also when it is a finger that moves it.
+    const [x, y] = await page.evaluate(() => ((b) => [b.left + app.clientWidth * 0.8, b.top + app.clientHeight * 0.6])(app.getBoundingClientRect()));
+    await fingers.press([[x, y]]);
+    await wait(page, () => !menu());
+    for (let i = 1; i <= 5; i++) await fingers.move([[x, y - 6 * i]]);
+    assert.equal((await seen()).menu, null);
+    await fingers.lift();
+    await wait(page, () => menu()?.[0] === "Cut" && selected().texts.length);
+    // A real keyboard, such as a tablet's, goes to what is selected, and then it is as with a mouse.
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.keyboard.press("Shift+ArrowRight");
+    await wait(page, () => !menu() && !knob("end") && document.activeElement.getAttribute("aria-label") === "Document editor");
+  });
+
+  await step(name("what somebody else writes meanwhile moves what stays selected along"), async () => {
+    await restart();
+    const [word, [x, y]] = [await place("first", 12), await place("first", 72)];
+    await holdFor(word);
+    const from = (await seen()).end;
+    await fingers.press([from]);
+    await page.evaluate(() => {
+      const next = structuredClone(h.getDocument());
+      const run = next.blocks[0].runs[0];
+      run.text = `Hello ${run.text}`;
+      ed.applyRemote(next, [{ type: "insertText", at: { blockId: "first", offset: 0 }, text: "Hello " }]);
+    });
+    for (let i = 1; i <= 4; i++) await fingers.move([[from[0] + ((x - from[0]) * i) / 4, from[1] + ((y + 18 - from[1]) * i) / 4]]); // the handle hangs below its line
+    await fingers.lift();
+    await wait(page, () => menu());
+    const { s, texts } = await seen();
+    assert.equal(s[1], 16);
+    assert(texts[0].startsWith("shared"), texts[0]);
   });
 
   await step(name("copy, cut and paste, and a word where the browser doesn't let us"), async () => {
@@ -322,13 +367,18 @@ export async function checkSelection({ page, step, fingers, engine, at, shot }) 
     await page.evaluate(() => {
       const no = async () => { throw new DOMException("no", "NotAllowedError"); };
       window.asked = 0;
-      Object.defineProperty(navigator, "clipboard", { value: { read: () => (asked++, no()), readText: () => (asked++, no()) }, configurable: true });
+      Object.defineProperty(navigator, "clipboard", { value: { read: () => (asked++, no()), readText: () => (asked++, no()), write: no, writeText: no }, configurable: true });
+      document.execCommand = () => false;
     });
     const before = await text();
     await holdFor(await place("second", 5));
     await press("paste");
     await page.getByText("The browser didn't let us paste.").first().waitFor();
     assert.deepEqual([await text(), await page.evaluate(() => asked)], [before, 1], "it was asked more than once, or text went");
+    await holdFor(await place("second", 5));
+    await press("cut");
+    await page.getByText("The browser didn't let us copy, so nothing was cut.").first().waitFor();
+    assert.deepEqual([await text(), (await seen()).texts], [before, ["Tuesday"]], "text went that isn't on the clipboard");
   });
 
   await step(name("who only reads can copy and search"), async () => {
@@ -343,18 +393,30 @@ export async function checkSelection({ page, step, fingers, engine, at, shot }) 
     await restart({ touch: { selection: false } });
     await hold(await place("first", 12));
     assert.deepEqual((({ texts, menu, start }) => [texts, menu, start])(await seen()), [[], null, null]);
-    await page.evaluate(mountText, { touch: { menu: ["copy", { id: "own.ask", label: "Ask" }, "find"] } }).catch(() => {});
-    await page.evaluate(async () => {
-      window.WC ??= WordCanvas;
-      const Plain = window.WC;
-      // Functions can't be handed over from outside the page.
-      window.WordCanvas = class extends Plain { constructor(o) { super({ ...o, touch: { menu: ["copy", { id: "own.ask", label: "Ask", onClick: (ctx) => (window.asks = Object.keys(ctx).length) }, "find"] } }); } };
+    // Functions can't be handed over from outside the page.
+    await page.evaluate(() => {
+      const Plain = (window.WC = WordCanvas);
+      const own = (id, label) => ({ id, label, onClick: (editor) => (window.asked = [id, typeof editor.getSelection]) });
+      window.WordCanvas = class extends Plain {
+        constructor(o) {
+          super({ ...o, ...(o.own === "menu" ? { touch: { menu: ["copy", own("own.ask", "Ask"), "find"] } } : { floatingToolbar: { buttons: ["bold", own("own.one", "First of ours"), own("own.two", "Second of ours")] } }) });
+        }
+      };
     });
-    await restart();
+    await restart({ own: "bar" });
+    // Those of the bar that isn't there for a finger. Where there is no room, they are behind "...".
+    const { menu: all } = await holdFor(await place("first", 12));
+    assert.equal(all.at(-1), "More");
+    if (!all.includes("Second of ours")) {
+      await press("more");
+      await page.locator(".cw-menu-touch [role=menuitem]", { hasText: "Second of ours" }).tap();
+    } else await press("own\\.two");
+    assert.deepEqual(await page.evaluate(() => asked), ["own.two", "function"]);
+    await restart({ own: "menu" });
     const now = await holdFor(await place("first", 12));
     assert.deepEqual(now.menu, ["Copy", "Ask", "Find"]);
     await press("own\\.ask");
-    assert(await page.evaluate(() => window.asks > 0));
+    assert.deepEqual(await page.evaluate(() => asked), ["own.ask", "function"]);
     await page.evaluate(() => (window.WordCanvas = window.WC));
     await restart({ touch: { menu: false } });
     await hold(await place("first", 12));

@@ -8,7 +8,7 @@
 // In Chromium the fingers are real input, with the browser's own scrolling. Playwright's WebKit has
 // no such input, so there the events are made by script. CHROMIUM_PATH selects a browser binary;
 // BROWSERS=chromium leaves WebKit out, SIZE=phone the other sizes, PARTS=text or zoom the other half.
-// SHOTS=dir keeps pictures.
+// STEP="over pages" only what has that in its name. SHOTS=dir keeps pictures.
 import assert from "node:assert/strict";
 import { createReadStream, existsSync, readdirSync, statSync } from "node:fs";
 import { createServer } from "node:http";
@@ -107,6 +107,7 @@ const FULL = `<div id="c" style="position:fixed;inset:0"></div>`;
 
 let failed = 0;
 const step = async (name, fn) => {
+  if (process.env.STEP && !name.includes(process.env.STEP)) return;
   const t = Date.now();
   try {
     await fn();

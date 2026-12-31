@@ -624,6 +624,7 @@ let closeParaDialog: () => void = () => {};
 // helpers). Assigned once the editor handle is built; custom buttons can't fire
 // before mount completes, so it's always set by click time.
 let ribbonCtx: RibbonActionContext | null = null;
+const touchButton = (b: FloatingToolbarButtonSpec) => ({ id: b.id, label: b.label ?? b.tooltip ?? b.id, icon: b.icon, run: () => runCustomButton(b) });
 // A custom button gets the same context a custom ribbon button gets; a throwing
 // handler is caught rather than surfaced (mirrors the ribbon path).
 const runCustomButton = (spec: FloatingToolbarButtonSpec): void => {
@@ -732,7 +733,9 @@ const editorOpts = {
   onReply: (threadId: string) => replyTo(threadId),
   touch: {
     selection: runtime.touch?.selection !== false,
-    ...(runtime.touch?.menu === undefined ? {} : { menu: runtime.touch.menu && runtime.touch.menu.map((b) => (typeof b === "string" ? b : { id: b.id, label: b.label ?? b.tooltip ?? b.id, icon: b.icon, run: () => runCustomButton(b) })) || null }),
+    ...(runtime.touch?.menu === undefined ? {} : { menu: runtime.touch.menu && runtime.touch.menu.map((b) => (typeof b === "string" ? b : touchButton(b))) || null }),
+    // The host's own in the bar that this menu stands in for.
+    formatting: config.floatingToolbar.enabled ? config.floatingToolbar.buttons.flatMap((b) => (typeof b === "string" ? [] : [touchButton(b)])) : [],
   },
   onTouchMenu: () => scheduleRefreshContextToolbars(),
   onFind: (text: string | null) => openFind(text),

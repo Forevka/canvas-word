@@ -771,7 +771,7 @@ export interface EditorOptions {
   /** What the host leaves out, and whom to tell what is used. Absent ⇒ everything is offered. */
   features?: Features;
   /** Selecting with a finger, and the menu at the text. Absent ⇒ both, as they come. */
-  touch?: { selection: boolean; menu?: (TouchMenuBuiltin | TouchMenuItem)[] | null };
+  touch?: { selection: boolean; menu?: (TouchMenuBuiltin | TouchMenuItem)[] | null; formatting?: TouchMenuItem[] };
   /** That menu came or went. */
   onTouchMenu?: () => void;
   /** Search the document, for a text if one is selected. */
@@ -2934,7 +2934,7 @@ export function createEditor(
     getDoc: () => doc,
     getMode: () => mode,
     commentOnly: () => options.commentOnly ?? false,
-    isOfferedElsewhere: hasTouchMenu,
+    isOfferedElsewhere: () => hasTouchMenu() && (options.touch?.menu?.includes("comment") ?? true),
     scope,
     reviewAuthor,
     mentionableUsers,
@@ -3642,11 +3642,12 @@ export function createEditor(
   /** The picture, if that is all that was copied last. */
   let pictureCopied: ImageBlock | null = null;
 
-  const copySelection = async (cut = false): Promise<void> => {
+  /** False if it isn't on the clipboard. `atOnce`: a phone only allows it within the tap. */
+  const copySelection = async (cut = false, atOnce = false): Promise<boolean> => {
     const payload = clipboardPayload(cut);
-    if (!payload) return;
+    if (!payload) return false;
     const picture = pictureCopied;
-    if (lateCopy) await lateCopy;
+    if (lateCopy && !atOnce) await lateCopy;
     const { html, text } = payload;
     // Only a copy event takes our own type.
     let done = false;
@@ -3662,7 +3663,7 @@ export function createEditor(
     } finally {
       document.removeEventListener("copy", onCopyEvent, true);
     }
-    if (done) return void addPicture(payload, picture);
+    if (done) return (void addPicture(payload, picture), true);
     try {
       await navigator.clipboard.write([
         new ClipboardItem({
@@ -3670,13 +3671,25 @@ export function createEditor(
           "text/plain": new Blob([text], { type: "text/plain" }),
         }),
       ]);
+      return true;
     } catch {
       try {
         await navigator.clipboard.writeText(text);
+        return true;
       } catch {
-        /* clipboard unavailable (no permission / insecure context) */
+        return false; // clipboard unavailable (no permission / insecure context)
       }
     }
+  };
+
+  /** Copy or cut from a menu for fingers. What couldn't be copied stays, and that is said. */
+  const copyByFinger = async (cut = false): Promise<void> => {
+    const was = [selection, cellSelection, selectedObject];
+    const isCopied = await copySelection(cut, true);
+    if (!isCopied) return options.onNotice?.(`The browser didn't let us copy${cut ? ", so nothing was cut" : ""}. Allow this page to use the clipboard.`);
+    if (!cut) return;
+    if ([selection, cellSelection, selectedObject].every((now, i) => now === was[i])) deleteSelected();
+    else options.onNotice?.("The text was copied, but not cut: it changed at the same time.");
   };
 
   const deleteSelected = (): void => (selectedObject ? deleteSelectedObjectInternal() : dispatch(keepingFormField(deleteBackward(), mode === "suggest")));
@@ -4278,7 +4291,7 @@ export function createEditor(
     refreshSelectionVisuals();
   };
 
-  const buildContextEntries = (pt: { pageIndex: number; x: number; y: number }, byKey: boolean): MenuEntry[] => {
+  const buildContextEntries = (pt: { pageIndex: number; x: number; y: number }, byKey: boolean, byFinger = false): MenuEntry[] => {
     const item = (
       label: string,
       onClick: () => void,
@@ -4292,6 +4305,7 @@ export function createEditor(
     const canCopy = hasSel || !!selectedObject || !!inLine;
     const copy = (cut = false): void => {
       if (inLine) setSelection({ anchor: { blockId: inLine.blockId, offset: inLine.start }, focus: { blockId: inLine.blockId, offset: inLine.start + 1 } });
+      if (byFinger) return void copyByFinger(cut);
       void copySelection(cut).then(() => cut && deleteSelected());
     };
     const thread = options.onReply && review.threads.find((t) => t.status === "open" && caretIn(t.anchor));
@@ -4367,8 +4381,8 @@ export function createEditor(
         disabled: !canCopy || sdtBlocksEdit(),
       }),
       item("Copy", () => copy(), { shortcut: "Ctrl+C", disabled: !canCopy }),
-      item("Paste", () => void pasteFromClipboard(), { shortcut: "Ctrl+V", disabled: sdtBlocksEdit() }),
-      item("Paste without formatting", () => void pasteFromClipboard(true), { shortcut: "Ctrl+Shift+V", disabled: sdtBlocksEdit() }),
+      item("Paste", () => void pasteFromClipboard(false, byFinger), { shortcut: "Ctrl+V", disabled: sdtBlocksEdit() }),
+      item("Paste without formatting", () => void pasteFromClipboard(true, byFinger), { shortcut: "Ctrl+Shift+V", disabled: sdtBlocksEdit() }),
     );
 
     // Comment on the selection (edit mode has no floating chip — suggest mode does).
@@ -5145,16 +5159,17 @@ export function createEditor(
   container.addEventListener("keydown", onMenuKey, true);
   container.addEventListener("pointerdown", onMenuPointer, true);
 
-  /** The menu for what is selected, with corrections for a wrong word. `shown`: what a finger is offered without it. */
-  const openMenu = (clientX: number, clientY: number, pt: { pageIndex: number; x: number; y: number }, byKey: boolean, shown?: string[]): void => {
-    const entries = shown ? moreEntries(pt, shown) : buildContextEntries(pt, byKey);
+  /** The menu for what is selected, with corrections for a wrong word. `finger`: what a finger is offered besides, and what of that had no room. */
+  const openMenu = (clientX: number, clientY: number, pt: { pageIndex: number; x: number; y: number }, byKey: boolean, finger?: { offered: string[]; rest: TouchMenuItem[] }): void => {
+    const rest: MenuEntry[] = finger ? finger.rest.map(({ label, run }) => ({ kind: "item", label, onClick: () => run([]) })) : [];
+    const entries = finger ? [...rest, { kind: "sep" } as const, ...moreEntries(pt, finger.offered)] : buildContextEntries(pt, byKey);
     const show = (spellingEntries: MenuEntry[]): void => {
       const focus = contextMenu?.isOpen() ? contextMenu.hasFocus() : byKey;
       contextMenu?.close();
       const all = features.menu([...spellingEntries, ...entries]);
-      if (all.length > 0) contextMenu = showContextMenu(clientX, clientY, all, { focus, isTouch: !!shown, onClose: () => shown && options.onTouchMenu?.() });
+      if (all.length > 0) contextMenu = showContextMenu(clientX, clientY, all, { focus, isTouch: !!finger, onClose: () => finger && options.onTouchMenu?.() });
     };
-    const caret = selection && !cellSelection && (shown || isCollapsed(selection)) && !selectedObject && mode !== "view" ? selection.focus : null;
+    const caret = selection && !(finger && cellSelection) && (finger || isCollapsed(selection)) && !selectedObject && mode !== "view" ? selection.focus : null;
     const word = caret && spelling.at(caret.blockId, caret.offset);
     const para = caret && blockById(doc, caret.blockId);
     const isOther = word && selection && !isCollapsed(selection) && selectedText() !== textOfRuns(para!.runs).slice(word.start, word.end);
@@ -5213,7 +5228,7 @@ export function createEditor(
 
   /** What a right click offers, besides what a finger is offered already. */
   const moreEntries = (pt: { pageIndex: number; x: number; y: number }, shown: string[]): MenuEntry[] =>
-    features.menu(buildContextEntries(pt, false).filter((e) => e.kind !== "item" || (!e.disabled && !shown.includes(e.label.toLowerCase()))));
+    features.menu(buildContextEntries(pt, false, true).filter((e) => e.kind !== "item" || (!e.disabled && !shown.includes(e.label.toLowerCase()))));
 
   const wordRange = (pos: DocPosition): DocSelection | null => {
     const para = blockById(doc, pos.blockId);
@@ -5222,7 +5237,8 @@ export function createEditor(
   };
 
   /** A finger was held at a point of the window. */
-  const holdAt = (clientX: number, clientY: number): { on: TouchHeld; word?: DocSelection } | null => {
+  const holdAt = (clientX: number, clientY: number): { on: TouchHeld; isNewWord?: boolean } | null => {
+    closeContextMenu(); // it was for another place
     void loadOwnClip(); // copying has to be done within the tap
     const pt = paint.clientToPage(clientX, clientY);
     if (!pt) return null;
@@ -5237,7 +5253,6 @@ export function createEditor(
       const way: MenuEntry = band
         ? { kind: "item", label: `${tree.pages[pt.pageIndex]?.[band]?.length ? "Edit" : "Add"} ${band === "header" ? "Header" : "Footer"}`, onClick: () => editBand(band, pt.pageIndex) }
         : { kind: "item", label: "Close Header/Footer", onClick: () => setStory(null) };
-      closeContextMenu();
       contextMenu = showContextMenu(clientX, clientY, [way], { focus: false, isTouch: true });
       return null;
     }
@@ -5259,7 +5274,7 @@ export function createEditor(
     const near = 10 / paint.getZoom();
     const isOn = word && selectionRects(tree, word, scope()).some((r) => r.pageIndex === pt.pageIndex && pt.x > r.x - near && pt.x < r.x + r.width + near && pt.y > r.y - near && pt.y < r.y + r.height + near);
     setSelection(isOn ? word : { anchor: pos, focus: pos });
-    return isOn ? { on: "text", word } : { on: "caret" };
+    return isOn ? { on: "text", isNewWord: true } : { on: "caret" };
   };
 
   /** The first and the last line of what is selected, in the window. */
@@ -5303,17 +5318,19 @@ export function createEditor(
     return { start: { ...a, left: xOf(range[0], first) ?? a.left }, end: { ...b, right: xOf(range[1], last) ?? b.right } };
   };
 
+  const placeIn = (p: Place) => paint.clientToPage((p.left + p.right) / 2, (p.top + p.bottom) / 2);
+
   const touchItems = (held: TouchHeld): TouchMenuItem[] => {
     const chosen = options.touch?.menu;
     if (chosen === null) return [];
     const isCaret = held === "caret";
     const ends = selectionEnds();
-    const at = ends && paint.clientToPage((ends.start.left + ends.start.right) / 2, (ends.start.top + ends.start.bottom) / 2);
+    const at = ends && placeIn(ends.start);
     const isEditable = mode !== "view" && !sdtBlocksEdit();
     const word = isCaret && selection ? wordRange(selection.focus) : null;
-    const all: Record<TouchMenuBuiltin, { label: string; icon?: string; isOffered: boolean; run: (shown: string[]) => void }> = {
-      cut: { label: "Cut", isOffered: isEditable && !isCaret, run: () => void copySelection(true).then(deleteSelected) },
-      copy: { label: "Copy", isOffered: !isCaret, run: () => void copySelection() },
+    const all: Record<Exclude<TouchMenuBuiltin, "more">, { label: string; icon?: string; isOffered: boolean; run: () => void }> = {
+      cut: { label: "Cut", isOffered: isEditable && !isCaret, run: () => void copyByFinger(true) },
+      copy: { label: "Copy", isOffered: !isCaret, run: () => void copyByFinger() },
       paste: { label: "Paste", isOffered: isEditable, run: () => void pasteFromClipboard(false, true) },
       comment: { label: "Comment", isOffered: held === "text" && !cellSelection && (mode !== "view" || !!options.commentOnly), run: startComment },
       select: { label: "Select", isOffered: !!word, run: () => word && (setSelection(word), touch?.offer("text")) },
@@ -5327,19 +5344,30 @@ export function createEditor(
         },
       },
       find: { label: "Find", isOffered: !!options.onFind && (!!chosen || mode === "view"), run: () => options.onFind?.(selectedText()) },
-      more: {
-        label: "More",
-        icon: '<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><circle cx="4" cy="10" r="1.8"/><circle cx="10" cy="10" r="1.8"/><circle cx="16" cy="10" r="1.8"/></svg>',
-        isOffered: !isCaret && !!at && moreEntries(at, ["cut", "copy", "paste", "comment"]).length > 0,
-        run: (shown) => at && ends && openMenu(ends.start.left, ends.start.bottom + 8, at, false, shown),
-      },
     };
-    return (chosen ?? (Object.keys(all) as TouchMenuBuiltin[])).flatMap((id): TouchMenuItem[] => {
-      if (typeof id !== "string") return [id];
+    const more = moreItem();
+    const given = (chosen ?? [...DEFAULT_TOUCH_MENU, ...(held === "text" && mode !== "view" ? options.touch?.formatting ?? [] : []), "more" as const]).flatMap((id): (TouchMenuItem | "more")[] => {
+      if (typeof id !== "string" || id === "more") return [id];
       const { isOffered, ...item } = all[id] ?? {};
       return isOffered ? [{ id, ...item } as TouchMenuItem] : [];
     });
+    touchOffered = given.flatMap((i) => (typeof i === "string" ? [] : [i.id]));
+    return given.flatMap((i) => (i !== "more" ? [i] : !isCaret && at && moreEntries(at, touchOffered).length > 0 ? [more] : []));
   };
+  let touchOffered: string[] = [];
+  const DEFAULT_TOUCH_MENU: readonly TouchMenuBuiltin[] = ["cut", "copy", "paste", "comment", "select", "selectAll", "find"];
+
+  /** What a right click offers, after what the menu had no room for. */
+  const moreItem = (): TouchMenuItem => ({
+    id: "more",
+    label: "More",
+    icon: '<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><circle cx="4" cy="10" r="1.8"/><circle cx="10" cy="10" r="1.8"/><circle cx="16" cy="10" r="1.8"/></svg>',
+    run: (rest) => {
+      const ends = selectionEnds();
+      const at = ends && placeIn(ends.start);
+      if (at) openMenu(ends.start.left, ends.start.bottom + 8, at, false, { offered: touchOffered, rest });
+    },
+  });
 
   // Only where fingers are the main way to point: with a mouse nothing changes, also on a laptop
   // with a touch screen.
@@ -5377,6 +5405,8 @@ export function createEditor(
           },
           ends: selectionEnds,
           items: touchItems,
+          more: moreItem,
+          focus: () => proxy.focus(),
           onMenu: () => options.onTouchMenu?.(),
         });
       }, () => {});

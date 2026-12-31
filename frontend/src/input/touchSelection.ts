@@ -26,8 +26,8 @@ export interface TouchMenuItem {
   label: string;
   /** innerHTML instead of the label, which is then its name. */
   icon?: string | undefined;
-  /** `shown`: what else the menu had room for. */
-  run(shown: string[]): void;
+  /** `rest`: what the menu had no room for. Only the last one, "...", gets any. */
+  run(rest: TouchMenuItem[]): void;
 }
 
 /** A place in the window. */
@@ -46,8 +46,8 @@ export interface TouchSelectionDeps {
   setCells(cells: CellSelection | null): void;
   hasObject(): boolean;
   /** Takes what is under a held finger: selects the word, puts the caret there, or selects the
-   *  picture. `word` if that is new, to select on from. Null if there is nothing of the kind. */
-  hold(x: number, y: number): { on: Held; word?: DocSelection } | null;
+   *  picture. `isNewWord`: it can be selected on from there. Null if there is nothing of the kind. */
+  hold(x: number, y: number): { on: Held; isNewWord?: boolean } | null;
   /** The place in the text nearest to a point. */
   positionAt(x: number, y: number): DocPosition | null;
   wordAt(pos: DocPosition): DocSelection | null;
@@ -60,6 +60,10 @@ export interface TouchSelectionDeps {
   ends(): { start: Place; end: Place } | null;
   /** What the menu offers now. */
   items(held: Held): TouchMenuItem[];
+  /** What opens the rest, where there is more than has room. */
+  more(held: Held): TouchMenuItem;
+  /** Puts the keyboard to the text. */
+  focus(): void;
   /** The menu came or went. */
   onMenu(): void;
 }
@@ -93,11 +97,12 @@ const CSS = `
 const HANDLE = 44;
 const KNOB = 16;
 
-/** Where the menu goes: over the text, under it if there is no room, or else where it is seen. */
+/** Where the menu goes: over the text, under it if there is no room, or else beside the end that is seen, clear of its handle. */
 export function placeMenu(size: { width: number; height: number }, start: Place, end: Place, seen: Place): { left: number; top: number } | null {
   if (end.bottom < seen.top || start.top > seen.bottom) return null;
   const [above, below] = [start.top - KNOB - 10 - size.height, end.bottom + KNOB + 10];
-  const top = above >= seen.top + 4 ? above : below + size.height <= seen.bottom - 4 ? below : Math.max(seen.top + 8, (seen.top + seen.bottom - size.height) / 2);
+  const fits = (top: number): boolean => top >= seen.top + 4 && top + size.height <= seen.bottom - 4;
+  const top = [above, below, end.top - 10 - size.height, start.bottom + 10].find(fits) ?? Math.max(seen.top + 8, (seen.top + seen.bottom - size.height) / 2);
   const middle = (Math.max(start.left, seen.left) + Math.min(start.right, seen.right)) / 2;
   const left = Math.max(seen.left + 6, Math.min(middle - size.width / 2, seen.right - size.width - 6));
   return { left: Math.round(left), top: Math.round(top) };
@@ -202,6 +207,8 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
     const ends = menuFor && !isMoving() ? all : null;
     const items = ends ? deps.items(menuFor!) : [];
     if (!ends || items.length === 0) return showMenu(false);
+    const isInList = items.some((i) => i.id === "more");
+    if (!isInList) items.push(deps.more(menuFor!));
     const name = items.map((i) => `${i.id}\n${i.label}`).join("\n");
     if (menu.dataset["items"] !== name) {
       menu.dataset["items"] = name;
@@ -224,8 +231,12 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
     menu.style.left = menu.style.top = "0";
     // What has no room is behind "...", which stays.
     const buttons = [...menu.children] as HTMLElement[];
+    const more = buttons.find((b) => b.dataset["item"] === "more")!;
     for (const b of buttons) b.hidden = false;
-    for (let i = buttons.length - 2; i > 0 && menu.offsetWidth > seen.right - seen.left - 12; i--) buttons[i]!.hidden = true;
+    more.hidden = !isInList;
+    const isTooWide = (): boolean => menu.offsetWidth > seen.right - seen.left - 12;
+    if (isTooWide()) more.hidden = false;
+    for (let i = buttons.length - 1; i > 0 && isTooWide(); i--) if (buttons[i] !== more) buttons[i]!.hidden = true;
     const at = placeMenu({ width: menu.offsetWidth, height: menu.offsetHeight }, ends.start, ends.end, seen);
     if (!at) {
       menu.style.display = "none";
@@ -240,9 +251,9 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
     const id = (e.target as Element).closest<HTMLElement>("[data-item]")?.dataset["item"];
     const item = current.find((i) => i.id === id);
     if (!item) return;
-    const shown = [...menu.children].flatMap((b) => ((b as HTMLElement).hidden ? [] : [(b as HTMLElement).dataset["item"]!]));
+    const rest = current.filter((_, i) => (menu.children[i] as HTMLElement).hidden && current[i]!.id !== "more");
     hideMenu();
-    item.run(shown);
+    item.run(rest);
   });
 
   const hideMenu = (): void => {
@@ -271,12 +282,24 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
 
   // ---- moving an end of the selection --------------------------------------
 
-  interface Fixed { start: DocPosition; end: DocPosition; cell: CellHit | null; isCells: boolean }
+  /** What stays selected, whatever the finger does. Asked anew for each move: somebody else's edit
+   *  can have moved it meanwhile, and the editor moves its selection along. */
+  const fixedNow = (isCells: boolean, byWord: boolean): { start: DocPosition; end: DocPosition; cell: CellHit | null } | null => {
+    const [sel, cells] = [deps.getSelection(), deps.getCells()];
+    if (!sel || (isCells && !cells)) return null;
+    const { anchor, focus } = sel;
+    // The word ends at the anchor if the selection goes back from there.
+    const isBack = deps.compare(focus, anchor) < 0;
+    const word = byWord ? deps.wordAt(isBack ? { ...anchor, offset: Math.max(0, anchor.offset - 1) } : anchor) : null;
+    return { start: word?.anchor ?? anchor, end: word?.focus ?? anchor, cell: isCells && cells ? { tableId: cells.tableId, ...cells.anchor } : deps.cellOf(anchor) };
+  };
 
   /** Selects from what stays to a point. */
-  const reach = (fixed: Fixed, x: number, y: number, byWord: boolean): void => {
+  const reach = (x: number, y: number, isCells: boolean, byWord: boolean): void => {
+    const fixed = fixedNow(isCells, byWord);
+    if (!fixed) return;
     const cell = fixed.cell && deps.cellAt(x, y);
-    if (cell && fixed.cell && cell.tableId === fixed.cell.tableId && (fixed.isCells || cell.row !== fixed.cell.row || cell.col !== fixed.cell.col)) {
+    if (cell && fixed.cell && cell.tableId === fixed.cell.tableId && (isCells || cell.row !== fixed.cell.row || cell.col !== fixed.cell.col)) {
       const [anchor, focus] = [fixed.cell, cell].map(({ row, col }) => ({ row, col })) as [CellSelection["anchor"], CellSelection["focus"]];
       const now = deps.getCells();
       if (now?.tableId !== cell.tableId || now.anchor.row !== anchor.row || now.anchor.col !== anchor.col || now.focus.row !== focus.row || now.focus.col !== focus.col) deps.setCells({ tableId: cell.tableId, anchor, focus });
@@ -319,7 +342,7 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
     timer: ReturnType<typeof setTimeout>;
     isHeld: boolean;
     /** What it was held on, to select on from there. */
-    from: Fixed | "caret" | null;
+    from: "word" | "caret" | null;
     before: DocPosition | null;
     hadMenu: Held | null;
     end: AbortController;
@@ -336,13 +359,20 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
     finger = null;
   };
 
+  /** It was neither a tap nor held, so what was selected is as before, and the menu for it comes back. */
+  const letGo = (): void => {
+    if (finger && !finger.isHeld && finger.hadMenu) menuFor = finger.hadMenu;
+    endFinger();
+    if (menuFor) later();
+    update();
+  };
+
   const onHold = (): void => {
     if (!finger) return;
     finger.isHeld = true;
     const held = deps.hold(finger.x, finger.y);
     if (!held) return;
-    if (held.word) finger.from = { start: held.word.anchor, end: held.word.focus, cell: deps.cellAt(finger.x, finger.y), isCells: false };
-    else if (held.on === "caret") finger.from = "caret";
+    finger.from = held.isNewWord ? "word" : held.on === "caret" ? "caret" : null;
     offer(held.on); // seen when the finger goes
   };
 
@@ -354,7 +384,7 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
       if (pos) deps.setSelection({ anchor: pos, focus: pos });
       caretWas = deps.getSelection()?.focus ?? null;
       update();
-    } else reach(f.from, f.x, f.y, true);
+    } else reach(f.x, f.y, false, true);
   };
 
   const onStart = (ev: TouchEvent): void => {
@@ -362,9 +392,11 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
     touching = ev.touches.length;
     tap = null;
     if (touching > 1) {
-      endFinger();
-      endDrag();
-      return update();
+      if (drag) {
+        endDrag();
+        menuFor = "text";
+      }
+      return letGo();
     }
     const target = ev.target as HTMLElement;
     if (target.closest(".cw-touch-handle")) return;
@@ -382,7 +414,7 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
       const now = [...e.changedTouches].find((c) => c.identifier === finger?.id);
       if (!finger || !now) return;
       const isFar = Math.hypot(now.clientX - x, now.clientY - y) > STILL_PX;
-      if (!finger.isHeld) return isFar ? endFinger() : undefined;
+      if (!finger.isHeld) return isFar ? letGo() : undefined;
       if (e.cancelable) e.preventDefault(); // or it scrolls
       if (!isFar && finger.x === x && finger.y === y) return;
       finger.x = now.clientX;
@@ -404,9 +436,7 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
     }, { passive: false, signal: end.signal });
     target.addEventListener("touchcancel", (e) => {
       touching = e.touches.length;
-      const wasHeld = finger?.isHeld;
-      endFinger();
-      if (wasHeld) update();
+      letGo();
     }, { signal: end.signal });
   };
   container.addEventListener("touchstart", onStart, { capture: true, passive: true, signal });
@@ -425,13 +455,13 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
 
   // ---- a finger on a handle ------------------------------------------------
 
-  let drag: { fixed: Fixed; dx: number; dy: number; x: number; y: number } | null = null;
+  let drag: { isCells: boolean; dx: number; dy: number; x: number; y: number } | null = null;
   const endDrag = (): void => {
     cancelAnimationFrame(edgeRaf);
     drag = null;
   };
   const moveDrag = (): void => {
-    if (drag) reach(drag.fixed, drag.x + drag.dx, drag.y + drag.dy, false);
+    if (drag) reach(drag.x + drag.dx, drag.y + drag.dy, drag.isCells, false);
   };
   for (const which of ["start", "end"] as const) {
     const el = handles[which];
@@ -447,9 +477,12 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
       const inside = which === "start" ? 1 : -1;
       const [atX, atY] = [(which === "start" ? ends.start.left : ends.end.right) + (cells ? 4 * inside : 0), cells ? (which === "start" ? ends.start.top + 4 : ends.end.bottom - 4) : (ends[which].top + ends[which].bottom) / 2];
       const [first, last] = deps.compare(sel.anchor, sel.focus) <= 0 ? [sel.anchor, sel.focus] : [sel.focus, sel.anchor];
-      const stays = other === "start" ? first : last;
-      const cell = cells ? deps.cellAt((other === "start" ? ends.start.left : ends.end.right) - 4 * inside, other === "start" ? ends.start.top + 4 : ends.end.bottom - 4) : deps.cellOf(stays);
-      drag = { fixed: { start: stays, end: stays, cell, isCells: !!cells }, dx: atX - t.clientX, dy: atY - t.clientY, x: t.clientX, y: t.clientY };
+      // What stays is the anchor from now on.
+      const cornerOf = (which: "start" | "end"): CellHit | null => (which === "start" ? deps.cellAt(ends.start.left + 4, ends.start.top + 4) : deps.cellAt(ends.end.right - 4, ends.end.bottom - 4));
+      const [stays, moves] = [cornerOf(other), cornerOf(which)];
+      if (cells && stays && moves) deps.setCells({ tableId: cells.tableId, anchor: { row: stays.row, col: stays.col }, focus: { row: moves.row, col: moves.col } });
+      else if (!cells) deps.setSelection(other === "start" ? { anchor: first, focus: last } : { anchor: last, focus: first });
+      drag = { isCells: !!cells, dx: atX - t.clientX, dy: atY - t.clientY, x: t.clientX, y: t.clientY };
       placeTheMenu(); // away until the finger is
     }, { passive: false, signal });
     el.addEventListener("touchmove", (e) => {
@@ -510,7 +543,16 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
   }, { capture: true, signal });
   window.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") hideMenu();
-  }, { signal });
+    const at = document.activeElement;
+    // Holding a word leaves the keys of a phone alone. Those of a real keyboard are for what is selected.
+    if (hasHandles && (!at || at === document.body)) deps.focus();
+    const isCtrl = ev.ctrlKey || ev.metaKey;
+    if ((ev.shiftKey && /^(Arrow|Home|End|Page)/.test(ev.key)) || (isCtrl && ev.key.toLowerCase() === "a")) {
+      isFinger = hasHandles = false; // selected by keyboard, that gets what a mouse gets
+      hideMenu();
+      update();
+    }
+  }, { capture: true, signal });
 
   return {
     update,

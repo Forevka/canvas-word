@@ -31,6 +31,10 @@ describe("placeMenu", () => {
   it("is under the text where there is no room above, and clear of the handle", () => {
     expect(placeMenu(size, line(110), line(150), seen)!.top).toBe(196);
   });
+  it("is clear of the only end that is seen", () => {
+    expect(placeMenu(size, line(-500), line(370), seen)!.top).toBe(316);
+    expect(placeMenu(size, line(105), line(900), seen)!.top).toBe(135);
+  });
   it("is in the middle for more text than is seen, and nowhere for text that isn't", () => {
     expect(placeMenu(size, line(-500), line(900), seen)!.top).toBe(228);
     expect(placeMenu(size, line(20), line(60), seen)).toBeNull();

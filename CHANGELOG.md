@@ -14,6 +14,7 @@ Phones, tablets and trackpads: every corner of a page can be reached, zooming st
 - **Selecting with a finger, on phones and tablets.** Hold a word to select it, and pull one of the two handles to select more: over lines and pages, and
   cell by cell in a table. At the edge it scrolls. A menu at the text has Cut, Copy, Paste and Comment, and behind "..." what a right click offers. Tap
   where the caret is to paste there. Who only reads can copy and search. With a mouse nothing changes, also on a laptop with a touch screen.
+  On these devices the menu takes the place of the small bar with fonts and colours beside a selection; your own buttons of `floatingToolbar` move into it.
   `touch` switches it off, chooses what the menu has, or adds buttons of your own: [docs/EMBEDDING.md](docs/EMBEDDING.md).
 
 ### Fixed
