@@ -624,6 +624,15 @@ let closeParaDialog: () => void = () => {};
 // helpers). Assigned once the editor handle is built; custom buttons can't fire
 // before mount completes, so it's always set by click time.
 let ribbonCtx: RibbonActionContext | null = null;
+// A custom button gets the same context a custom ribbon button gets; a throwing
+// handler is caught rather than surfaced (mirrors the ribbon path).
+const runCustomButton = (spec: FloatingToolbarButtonSpec): void => {
+  try {
+    if (ribbonCtx) spec.onClick(ribbonCtx);
+  } catch (err) {
+    console.error("[canvas-word] custom context-toolbar button onClick threw", err);
+  }
+};
 // Registered custom commands (the `commands` option), by id. Populated once the
 // editor handle + ribbonCtx are built; used by handle.runCommand and the custom
 // keybinding listener.
@@ -721,6 +730,12 @@ const editorOpts = {
   },
   onNotice: (message: string, kind?: "info") => void showNotice(message, kind),
   onReply: (threadId: string) => replyTo(threadId),
+  touch: {
+    selection: runtime.touch?.selection !== false,
+    ...(runtime.touch?.menu === undefined ? {} : { menu: runtime.touch.menu && runtime.touch.menu.map((b) => (typeof b === "string" ? b : { id: b.id, label: b.label ?? b.tooltip ?? b.id, icon: b.icon, run: () => runCustomButton(b) })) || null }),
+  },
+  onTouchMenu: () => scheduleRefreshContextToolbars(),
+  onFind: (text: string | null) => openFind(text),
   onCommentLeft: ({ text, onSettled }: CommentDraft) => void showNotice(NOT_SENT, "warning", 0, text, onSettled),
   onModeChanged: (mode: EditMode) => {
     runtime.onEvent?.({ type: "modeChanged", mode });
@@ -1421,7 +1436,7 @@ const reportCompare = (e: unknown): void => {
 
 // One function assigned by the find-bar block below; the ribbon's Find button
 // and the global Ctrl+F shortcut share it.
-let openFind: () => void = () => {};
+let openFind: (text?: string | null) => void = () => {};
 
 // View-only (or an embedder that opts out via view.toolbar): visually hide the
 // editing ribbon, but keep the block running so the side drawers it wires up
@@ -6682,21 +6697,13 @@ if (!readonly) {
     return sel.anchor.blockId !== sel.focus.blockId || sel.anchor.offset !== sel.focus.offset;
   };
   const clampSizePx = (pt: number): number => Math.min(96, Math.max(6, sharedPtToPx(pt)));
-  // A custom button gets the same context a custom ribbon button gets; a throwing
-  // handler is caught rather than surfaced (mirrors the ribbon path).
-  const runCustomButton = (spec: FloatingToolbarButtonSpec): void => {
-    try {
-      if (ribbonCtx) spec.onClick(ribbonCtx);
-    } catch (err) {
-      console.error("[canvas-word] custom context-toolbar button onClick threw", err);
-    }
-  };
 
   const FORMATTING = new Set(["image", "shape", "table", "equation", "list", "toc", "text-format", "insert-menu"]);
   const manager = createContextToolbarManager({
     scrollEl: app,
     signal: teardown.signal,
-    suppressed: (t) => editor.getMode() === "view" && FORMATTING.has(t.id),
+    // A finger gets a menu at the text instead of the bar, and nothing over or under that menu.
+    suppressed: (t) => (editor.getMode() === "view" && FORMATTING.has(t.id)) || ((touch) => !!touch && (touch.isShown || t.id === "text-format"))(editor.touchMenu()),
   });
 
   // Image bar (priority 30) — the highest, so a selected image always wins.
@@ -7138,7 +7145,8 @@ if (!readonly) {
   document.body.appendChild(bar);
   detachables.push(bar);
 
-  openFind = (): void => {
+  openFind = (text): void => {
+    if (text) findInput.value = text;
     const wasOpen = bar.style.display === "flex";
     bar.style.display = "flex";
     for (const part of replaceParts) part.hidden = editor.getMode() === "view";

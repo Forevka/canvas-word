@@ -15,7 +15,7 @@ import type { AvatarContext, AvatarRenderer } from "./review/avatar";
 import type { AgentToolsOptions, CompareResult, EditMode, EditorHandle, ExportDocxOptions, FieldResolver, Participant, SaveEvent, SaveFormat, SaveHandler, TextFormat, TrackedExport, WordCanvasEvent, WordCanvasRuntime, WordCanvasViewOptions } from "./app/runtime";
 import type { ChildContent, ChildDocument, ChildEditorHandle, ChildRenderOptions, FieldResolveRequest, FieldResult } from "./index";
 import type { CompareChange, Document, Fragment, ReviewLayer, UserInfo } from "@cw/shared";
-import type { ChromePreset, CjkConfig, ContextToolbarSpec, CustomFontDef, CustomFontFaces, DefaultStyleOverrides, EditorBehavior, EditorTheme, FloatingToolbarButtonSpec, FloatingToolbarConfig, FloatingToolbarItem, FloatingToolbarOptions, FontsConfig, ToolbarContext } from "./config";
+import type { ChromePreset, CjkConfig, ContextToolbarSpec, CustomFontDef, CustomFontFaces, DefaultStyleOverrides, EditorBehavior, EditorTheme, FloatingToolbarButtonSpec, FloatingToolbarConfig, FloatingToolbarItem, FloatingToolbarOptions, FontsConfig, ToolbarContext, TouchMenuBuiltin, TouchOptions } from "./config";
 import { darkCanvasTheme } from "./config";
 import type { CustomizeRibbon, RibbonActionContext, RibbonApi, RibbonButtonSpec } from "./ribbon";
 import type { CommandContext, EditorCommand } from "./commands";
@@ -34,7 +34,7 @@ import { BUNDLE_SHARE, type LoadProgress } from "./app/loadProgress";
 export type { Document, UserInfo, Participant, EditMode, ReviewLayer, Fragment, FieldResolver, FieldResolveRequest, FieldResult, AgentToolsOptions, LoadProgress, WordCanvasViewOptions, SaveEvent, SaveFormat, SaveHandler, CompareResult, CompareChange };
 export type { ChildDocument, ChildContent, ChildRenderOptions, ChildEditorHandle };
 export type { EditorTheme, DefaultStyleOverrides, EditorBehavior, FontsConfig, CjkConfig, CustomFontDef, CustomFontFaces };
-export type { FloatingToolbarConfig, FloatingToolbarOptions, FloatingToolbarItem, FloatingToolbarButtonSpec };
+export type { TouchOptions, TouchMenuBuiltin, FloatingToolbarConfig, FloatingToolbarOptions, FloatingToolbarItem, FloatingToolbarButtonSpec };
 export type { ContextToolbarSpec, ToolbarContext };
 export type { CustomizeRibbon, RibbonApi, RibbonButtonSpec, RibbonActionContext, DocSelection };
 export type { EditorCommand, CommandContext };
@@ -182,6 +182,9 @@ export interface WordCanvasOptions {
    *  buttons `{ id, icon|label, tooltip?, onClick, active? }` whose `onClick` gets
    *  the same context as a custom ribbon button). Never shown in view-only mode. */
   floatingToolbar?: FloatingToolbarConfig;
+  /** Selecting with a finger, and the menu that then stands at the text. Only on phones and
+   *  tablets, where a finger is the main way to point. */
+  touch?: TouchOptions;
   /** Register custom **contextual floating toolbars** shown for your own contexts,
    *  alongside the built-in image / hyperlink / text-selection bars. Each spec has a
    *  `when(ctx)` predicate (over the current `ToolbarContext`), `buttons` (the same
@@ -319,6 +322,7 @@ export class WordCanvas {
         organizePages: opts.organizePages,
         chrome: opts.chrome,
         floatingToolbar: opts.floatingToolbar,
+        touch: opts.touch,
         contextToolbars: opts.contextToolbars,
         fonts: opts.fonts,
         cjk: opts.cjk,

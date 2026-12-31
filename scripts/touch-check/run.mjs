@@ -7,13 +7,15 @@
 //
 // In Chromium the fingers are real input, with the browser's own scrolling. Playwright's WebKit has
 // no such input, so there the events are made by script. CHROMIUM_PATH selects a browser binary;
-// BROWSERS=chromium leaves WebKit out.
+// BROWSERS=chromium leaves WebKit out, SIZE=phone the other sizes, PARTS=text or zoom the other half.
+// SHOTS=dir keeps pictures.
 import assert from "node:assert/strict";
 import { createReadStream, existsSync, readdirSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { dirname, extname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkLaptop, checkSelection } from "./selection.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const frontend = join(here, "../../frontend");
@@ -111,7 +113,7 @@ const step = async (name, fn) => {
     console.log(`ok   ${name} (${Date.now() - t} ms)`);
   } catch (e) {
     failed++;
-    console.log(`FAIL ${name}\n     ${String(e.message).split("\n").slice(0, 6).join("\n     ")}`);
+    console.log(`FAIL ${name}\n     ${String(e.message).split("\n").slice(0, 6).join("\n     ")}\n     ${/\w+\.mjs:\d+(?=:\d+\)?$)/m.exec(e.stack)?.[0] ?? ""}`);
   }
 };
 
@@ -125,7 +127,7 @@ const fingersOf = async (page, isReal) => {
   const send = (type, points) =>
     page.evaluate(([type, points]) => {
       window.fingers ??= [];
-      if (type === "touchstart") fingers = points.map(([x, y], identifier) => ({ identifier, target: document.elementFromPoint(x, y) }));
+      if (type === "touchstart") fingers = points.map(([x, y], identifier) => ({ identifier, target: ((e) => e.shadowRoot?.elementFromPoint(x, y) ?? e)(document.elementFromPoint(x, y)) }));
       const touches = points.map(([clientX, clientY], i) => ({ ...fingers[i], clientX, clientY }));
       for (const target of new Set(fingers.map((f) => f.target))) {
         const ev = Object.assign(new Event(type, { bubbles: true, cancelable: true, composed: true }), {});
@@ -137,6 +139,19 @@ const fingersOf = async (page, isReal) => {
 };
 
 const frame = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+async function checkText(browser, engine, { name, width, height, ratio }) {
+  const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: ratio, hasTouch: true, isMobile: true, ...(engine === "chromium" ? { permissions: ["clipboard-read", "clipboard-write"] } : {}) });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.goto(origin);
+  await page.waitForFunction(() => window.WordCanvas);
+  const shot = async (what) => process.env.SHOTS && void (await page.screenshot({ path: join(process.env.SHOTS, `${engine}-${name}-${what}.png`.replaceAll(" ", "-")) }));
+  await checkSelection({ page, step, fingers: await fingersOf(page, engine === "chromium"), engine, at: `${engine}, ${name}`, shot });
+  assert.deepEqual(errors, []);
+  await context.close();
+}
 
 async function check(browser, engine, { name, width, height, ratio }) {
   const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: ratio, hasTouch: true, isMobile: true });
@@ -493,6 +508,13 @@ async function check(browser, engine, { name, width, height, ratio }) {
 
 /** A computer whose scrollbars take up room, which Playwright hides otherwise. */
 async function checkDesktop() {
+  // Playwright's own `hasTouch` makes a phone of it, without a mouse.
+  const laptop = await playwright.chromium.launch({ args: ["--blink-settings=primaryPointerType=4,availablePointerTypes=6", "--touch-events=enabled"], ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
+  try {
+    await checkLaptop(laptop, origin, step, fingersOf);
+  } finally {
+    await laptop.close();
+  }
   const browser = await playwright.chromium.launch({ ignoreDefaultArgs: ["--hide-scrollbars"], ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
   try {
     const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
@@ -529,6 +551,7 @@ async function checkDesktop() {
 }
 
 const only = (process.env.BROWSERS ?? "chromium,webkit").split(",");
+const parts = (process.env.PARTS ?? "zoom,text").split(",");
 const sizes = SIZES.filter((s) => !process.env.SIZE || s.name === process.env.SIZE);
 if (!sizes.length) throw new Error(`SIZE is one of: ${SIZES.map((s) => s.name).join(", ")}`);
 try {
@@ -537,7 +560,7 @@ try {
     only.map(async (engine) => {
       const browser = await playwright[engine].launch(engine === "chromium" && process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
       try {
-        await Promise.all(sizes.map((size) => check(browser, engine, size)));
+        await Promise.all(sizes.flatMap((size) => [...(parts.includes("zoom") ? [check(browser, engine, size)] : []), ...(parts.includes("text") ? [checkText(browser, engine, size)] : [])]));
       } finally {
         await browser.close();
       }

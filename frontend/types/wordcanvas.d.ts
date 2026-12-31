@@ -451,6 +451,20 @@ export interface FloatingToolbarOptions {
  *  an object customizes it. */
 export type FloatingToolbarConfig = boolean | FloatingToolbarOptions;
 
+/** What the menu for fingers has. `find` comes by itself only where the text can't be changed. */
+export type TouchMenuBuiltin = "cut" | "copy" | "paste" | "comment" | "select" | "selectAll" | "find" | "more";
+
+/** Selecting with a finger, on phones and tablets. */
+export interface TouchOptions {
+  /** Holding a word selects it, with two handles and a menu at the text. Default true. With false
+   *  a finger only taps and scrolls. */
+  selection?: boolean;
+  /** What that menu offers, in this order; each only where it can do something. Your own buttons
+   *  are those of `floatingToolbar`, without `active`. False for none: then the bar of
+   *  `floatingToolbar` stays at the text. */
+  menu?: false | (TouchMenuBuiltin | FloatingToolbarButtonSpec)[];
+}
+
 /** What an embedder-registered context toolbar sees to decide whether to show and
  *  where to anchor. Mirrors the signals the built-in bars use. */
 export interface ToolbarContext {
@@ -837,6 +851,9 @@ export interface WordCanvasOptions {
    *  buttons `{ id, icon|label, tooltip?, onClick, active? }` whose `onClick` gets
    *  the same context as a custom ribbon button). Never shown in view-only mode. */
   floatingToolbar?: FloatingToolbarConfig;
+  /** Selecting with a finger, and the menu that then stands at the text. Only on phones and
+   *  tablets, where a finger is the main way to point. */
+  touch?: TouchOptions;
   /** Register custom **contextual floating toolbars** shown for your own contexts,
    *  alongside the built-in image / hyperlink / text-selection bars. Each spec has a
    *  `when(ctx)` predicate (over the current `ToolbarContext`), `buttons` (the same

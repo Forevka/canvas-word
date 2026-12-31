@@ -13,7 +13,7 @@ import type { CompareChange, DocSelection, Document, Fragment, ReviewLayer, User
 import type { ChildDocument, EditMode, FieldResolver } from "../index";
 import type { DecorationSpec } from "../decorations";
 import type { ExportWarning } from "../export/exportDocument";
-import type { ChromePreset, CjkConfig, ContextToolbarSpec, DefaultStyleOverrides, EditorBehavior, EditorTheme, FloatingToolbarConfig, FontsConfig } from "../config";
+import type { ChromePreset, CjkConfig, ContextToolbarSpec, DefaultStyleOverrides, EditorBehavior, EditorTheme, FloatingToolbarConfig, FontsConfig, TouchOptions } from "../config";
 import type { CustomizeRibbon } from "../ribbon";
 import type { Feature, FeatureOptions } from "../features";
 import type { EditorCommand } from "../commands";
@@ -314,6 +314,8 @@ export interface WordCanvasRuntime {
   /** Floating mini-toolbar above a text selection: toggle, or customize its
    *  controls / caret behavior. */
   floatingToolbar?: FloatingToolbarConfig | undefined;
+  /** Selecting with a finger, and its menu. */
+  touch?: TouchOptions | undefined;
   /** Register custom contextual floating toolbars. */
   contextToolbars?: ContextToolbarSpec[] | undefined;
   /** Custom fonts (URL-loaded faces + sizing) and toolbar disables. */

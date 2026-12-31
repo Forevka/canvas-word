@@ -7,6 +7,7 @@
 // Escape, blur, or after an item runs. Clamps inside the viewport.
 
 import type { Feature } from "../features";
+import { seenOfWindow } from "../paint/intoView";
 import { injectCssOnce } from "./styles";
 
 export interface MenuItem {
@@ -59,7 +60,13 @@ const MENU_CSS = `
 .cw-menu-acc{color:#9aa0a6;font-size:12px;margin-left:14px;}
 .cw-menu-arrow{color:#9aa0a6;margin-left:10px;}
 .cw-menu-sep{height:1px;background:#e6e8eb;margin:5px 8px;}
-.cw-menu-header{padding:5px 10px 2px;font-size:11px;color:#80868b;text-transform:uppercase;letter-spacing:.04em;}`;
+.cw-menu-header{padding:5px 10px 2px;font-size:11px;color:#80868b;text-transform:uppercase;letter-spacing:.04em;}
+/* For fingers: what is in a submenu opens under its row. */
+.cw-menu-touch{min-width:230px;max-width:calc(100vw - 12px);box-sizing:border-box;font-size:16px;overscroll-behavior:contain;-webkit-touch-callout:none;-webkit-user-select:none;}
+.cw-menu-touch .cw-menu-item{min-height:44px;box-sizing:border-box;padding:4px 14px;}
+.cw-menu-touch .cw-menu-acc{display:none;}
+.cw-menu-touch .cw-menu-inside{position:static;min-width:0;max-width:none;border:0;border-radius:0;box-shadow:none;padding:0 0 0 20px;font-size:inherit;}
+.cw-menu-touch [aria-expanded=true] .cw-menu-arrow{transform:rotate(90deg);}`;
 
 /** A button that was pressed with a key has a click without a count. */
 export const pressedByKey = (): boolean => {
@@ -75,13 +82,14 @@ export function showContextMenu(
   clientX: number,
   clientY: number,
   entries: MenuEntry[],
-  { focus = pressedByKey(), onClose }: { focus?: boolean; onClose?: (menu: HTMLElement, chosen: boolean) => void } = {},
+  { focus = pressedByKey(), onClose, isTouch = false }: { focus?: boolean; onClose?: (menu: HTMLElement, chosen: boolean) => void; isTouch?: boolean } = {},
 ): ContextMenuHandle {
   injectCssOnce("cw-menu-styles", MENU_CSS);
   let submenuEl: HTMLElement | null = null;
   const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
   const root = buildPanel(entries, () => close(true), true);
+  if (isTouch) root.classList.add("cw-menu-touch");
   document.body.appendChild(root);
   placeAt(root, clientX, clientY);
 
@@ -160,12 +168,20 @@ export function showContextMenu(
       const panel = (submenuEl = buildPanel(sub.items, () => close(true), false));
       panel.setAttribute("aria-label", sub.label);
       row.setAttribute("aria-expanded", "true");
+      if (isTouch) {
+        panel.classList.add("cw-menu-inside");
+        row.after(panel);
+        // As much of it as there is room for, below its row.
+        root.scrollTop = Math.max(root.scrollTop, Math.min(row.offsetTop - 5, panel.offsetTop + panel.offsetHeight + 5 - root.clientHeight));
+        return panel;
+      }
       document.body.appendChild(panel);
       const r = row.getBoundingClientRect();
       placeAt(panel, r.right - 4, r.top - 5, r);
       return panel;
     };
-    row.addEventListener("mouseenter", open);
+    if (isTouch) row.addEventListener("click", () => (row.getAttribute("aria-expanded") === "true" ? closeSubmenu() : void open()));
+    else row.addEventListener("mouseenter", open);
     row.addEventListener("choose", () => open().querySelector<HTMLElement>("[role=menuitem]")?.focus());
   }
 
@@ -244,13 +260,13 @@ export function showContextMenu(
             dismiss();
             entry.onClick();
           };
-          row.addEventListener("mouseup", choose);
+          row.addEventListener(isTouch ? "click" : "mouseup", choose);
           row.addEventListener("choose", choose);
         }
       }
       // A ROOT row that is NOT a submenu closes any open submenu on hover —
       // never on submenu-panel rows, or navigating into one would dismiss it.
-      if (isRoot && entry.kind !== "submenu") {
+      if (isRoot && !isTouch && entry.kind !== "submenu") {
         row.addEventListener("mouseenter", closeSubmenu);
       }
       panel.appendChild(row);
@@ -265,11 +281,12 @@ export function showContextMenu(
 /** Position a panel at (x,y), flipping/clamping to stay on-screen. `avoid` is a
  *  rect (the parent row) a submenu should flip to the left of when needed. */
 function placeAt(el: HTMLElement, x: number, y: number, avoid?: DOMRect): void {
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
+  // Not under a phone's keyboard.
+  const seen = matchMedia("(pointer: coarse)").matches ? seenOfWindow() : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+  const [vw, vh] = [seen.right, seen.bottom];
   // A menu taller than the viewport must scroll, not run off the bottom with
   // unreachable items (critique L5). Cap the height and let it scroll.
-  el.style.maxHeight = `${vh - 12}px`;
+  el.style.maxHeight = `${vh - seen.top - 12}px`;
   el.style.overflowY = "auto";
   const r = el.getBoundingClientRect();
   let left = x;
@@ -277,7 +294,7 @@ function placeAt(el: HTMLElement, x: number, y: number, avoid?: DOMRect): void {
   if (left + r.width > vw - 6) {
     left = avoid ? avoid.left - r.width + 4 : vw - r.width - 6;
   }
-  if (top + r.height > vh - 6) top = Math.max(6, vh - r.height - 6);
+  if (top + r.height > vh - 6) top = Math.max(seen.top + 6, vh - r.height - 6);
   el.style.left = `${Math.max(6, left)}px`;
-  el.style.top = `${Math.max(6, top)}px`;
+  el.style.top = `${Math.max(seen.top + 6, top)}px`;
 }

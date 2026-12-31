@@ -27,8 +27,9 @@ and 1180 × 746 points, in Chromium and in the WebKit that comes with Playwright
 | **Turning the phone** | A page that fits the width still does, until somebody zooms by hand. Fixed for tablets that start sideways | `check:touch` |
 | **A tab in the background stands still**, and may be thrown away without any event ([Chrome](https://developer.chrome.com/docs/web-platform/page-lifecycle-api)) | A lost connection is taken up again as soon as the tab is seen. Fixed, before it could wait for the pause between two tries. One that died unnoticed is open, see below | `SyncClient.test.ts` |
 | **`beforeunload` isn't sent** on an iPhone ([MDN](https://developer.mozilla.org/en-US/docs/Web/API/Window/beforeunload_event), [WebKit 219102](https://bugs.webkit.org/show_bug.cgi?id=219102)) | Open, see below | |
-| **Long press opens no menu**: Safari on an iPhone sends no `contextmenu` ([WebKit 213953](https://bugs.webkit.org/show_bug.cgi?id=213953)) | Open, see below | |
-| **No selection handles and no copy menu of the system**, as it sees no text in a canvas ([W3C, EditContext](https://www.w3.org/TR/edit-context/)) | Open, see below | |
+| **Long press opens no menu**: Safari on an iPhone sends no `contextmenu` ([WebKit 213953](https://bugs.webkit.org/show_bug.cgi?id=213953)), and Android sends one while the finger is still down | Fixed: a finger that rests half a second is timed by us, and Android's event is left alone. A phone that is busy tells us of the finger late, so the times of the events count | `check:touch` |
+| **No selection handles and no copy menu of the system**, as it sees no text in a canvas ([W3C, EditContext](https://www.w3.org/TR/edit-context/)) | Fixed: both are ours (`input/touchSelection.ts`, loaded only where a finger is the main way to point). The menu goes away while anything moves, and comes back | `check:touch`: lines, pages, tables, the edge |
+| **Pasting only works right after a tap**, and an iPhone then shows a button "Paste" of its own ([WebKit](https://webkit.org/blog/10855/async-clipboard-api/)). In an iframe the page around it has to allow it ([MDN](https://developer.mozilla.org/en-US/docs/Web/API/Clipboard_API#security_considerations)) | Asked once, within the tap. If the browser says no, a message says so and what else to do. What copying needs is loaded when the finger comes down | `check:touch` with a browser that says no; phone |
 | **Autocorrect and capitals** work on the text that the keyboard sees, which is a hidden field | Switched off for touch, as the field is empty. Open, see below | |
 | **Composed input on Android**: every word is a composition and keys say nothing ([W3C list](https://lists.w3.org/Archives/Public/public-editing-tf/2017Jun/0005.html)) | Text comes from `beforeinput` and composition events, never from keys. A character in the hidden field keeps Backspace working | Phone |
 | **Dictation** comes as input or as a composition, depending on the system | Not tried on a phone | Phone |
@@ -39,18 +40,16 @@ and 1180 × 746 points, in Chromium and in the WebKit that comes with Playwright
 
 ## Still open, what hurts most first
 
-1. **Text can't be selected with a finger**, except for a word with a double tap. It takes handles of our own at both ends.
-2. **A long press does nothing on an iPhone**, so there is no menu for copy, paste or a table there. Copy and paste are only in the ribbon.
-3. **The ribbon takes a large part of a phone's screen**, before the keyboard opens.
-4. **No autocorrect, suggestions or capitals** on a touch keyboard. The hidden field would have to hold the words around the caret, as they are in the document.
-5. **Leaving the page without being asked, on an iPhone.** Without a server, what wasn't saved is gone. The editor would have to tell the host when the tab goes into the background.
-6. **A connection that died unnoticed in the background** is only found out when something is typed. Until then somebody who only reads doesn't see what others write. It takes a sign of life after the tab comes back.
-7. **Links, and entries of a table of contents, can't be followed with a finger**: they need Ctrl.
-8. **Pictures, columns of tables and dialogs can't be moved with a finger.** They listen to the mouse only.
-9. **Each tap opens the keyboard**, also when somebody only reads a document they may edit.
-10. **Small buttons on tablets**, over 760 points wide.
-11. **A pull inside a dialog, or in an editor in an iframe,** can still refresh the page.
-12. **`viewport-fit=cover`**: the status bar lies under the bar at the bottom of the screen, unless the host leaves room.
+1. **The ribbon takes a large part of a phone's screen**, before the keyboard opens.
+2. **No autocorrect, suggestions or capitals** on a touch keyboard. The hidden field would have to hold the words around the caret, as they are in the document.
+3. **Leaving the page without being asked, on an iPhone.** Without a server, what wasn't saved is gone. The editor would have to tell the host when the tab goes into the background.
+4. **A connection that died unnoticed in the background** is only found out when something is typed. Until then somebody who only reads doesn't see what others write. It takes a sign of life after the tab comes back.
+5. **Links can't be followed with a tap**, only by holding them, then "..." and "Open Hyperlink". Entries of a table of contents not at all: they need Ctrl.
+6. **Pictures, columns of tables and dialogs can't be moved with a finger.** They listen to the mouse only.
+7. **Each tap opens the keyboard**, also when somebody only reads a document they may edit.
+8. **Small buttons on tablets**, over 760 points wide.
+9. **A pull inside a dialog, or in an editor in an iframe,** can still refresh the page.
+10. **`viewport-fit=cover`**: the status bar lies under the bar at the bottom of the screen, unless the host leaves room.
 
 ## What only a real phone can show
 
@@ -66,3 +65,12 @@ Before a release that changes any of this, on an iPhone and an Android phone:
 6. Tap into the last line: the keyboard comes and the line stays in view. Type with suggestions, by swiping, by dictation, and delete a word.
 7. Tap a field, such as the font size or a comment: the page doesn't zoom in.
 8. Open the document again, and turn the phone before you zoom: the page fits. (After zooming by hand, your zoom stays.)
+9. Hold a word: it is selected, with a handle at each end and the menu over it. No magnifier or menu of the phone's own comes as well, and the keyboard
+   doesn't open. If it was open, it stays.
+10. Pull a handle over several lines, to the edge until it scrolls, over a page, and past the other handle. In a table, pull it into another cell. The finger
+    doesn't hide the text, and nothing scrolls while it is away from the edge.
+11. Copy a word, tap where it should go, tap there again and choose "Paste": an iPhone asks with a button of its own, once. Tap beside that button: the
+    editor says that it couldn't paste. Then copy something in another app, such as a paragraph with bold words from a mail, and paste that. Copy in the
+    editor and paste in a mail.
+12. Tap a word twice, quickly: it is selected, with the handles.
+13. Hold a word in the last line that is seen above the keyboard: the menu isn't under the keyboard. Choose "...": all of that list can be reached.

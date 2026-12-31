@@ -157,6 +157,25 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
   these gestures alone, as it can't tell whether your page scrolls. With `viewport-fit=cover`, leave room below the
   container: `padding-bottom: env(safe-area-inset-bottom)`. What is known to be missing: [MOBILE.md](./MOBILE.md).
 
+  Holding a word selects it, with two handles and a menu at the text: Cut, Copy, Paste, Comment, and "..." for what a right click offers. Who only
+  reads gets Copy and Find. All of this is only there where a finger is the main way to point, so not on a laptop with a touch screen. `touch` changes it:
+
+  ```ts
+  new WordCanvas({
+    container,
+    touch: {
+      // What the menu has, in this order. Each is only shown where it can do something.
+      menu: ["copy", "paste", { id: "acme.ask", label: "Ask", onClick: (editor) => ask(editor.getSelection()) }, "more"],
+      // menu: false      no menu; the bar of `floatingToolbar` stays at the text instead
+      // selection: false a finger only taps and scrolls
+    },
+  });
+  ```
+
+  The names are `cut`, `copy`, `paste`, `comment`, `select`, `selectAll`, `find` and `more`. While the menu is seen, your `contextToolbars` are not. Style it with
+  `.cw-touch-menu`, or set `--cw-touch-menu-bg` and `--cw-touch-menu-fg` on `:root`; the handles take `--cw-touch-accent`. In an iframe, copying and
+  pasting need `<iframe allow="clipboard-read; clipboard-write">`.
+
 ## Showing people your way
 
 Beside a comment, where one is written and in the list of people to @-mention, the editor shows initials on a colour. `avatar` draws
