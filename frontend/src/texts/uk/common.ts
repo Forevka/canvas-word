@@ -48,4 +48,5 @@ export const common = {
   "common.accept": "Прийняти",
   "common.reject": "Відхилити",
   "common.resolve": "Вирішити",
+  "common.windowNotLoaded": "Не вдалося завантажити це вікно. Перевірте з’єднання й спробуйте ще раз або перезавантажте сторінку.",
 } satisfies Translation<typeof english>;

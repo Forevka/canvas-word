@@ -63,6 +63,7 @@ import { endOfTyped, endPast, type PeerSelection } from "./caret";
 import { rightsIn, type DocumentRights, type DocumentRole } from "./collab";
 import { opsOf, pastOthers, placeEdits, undoing, type Edit } from "./edits";
 import { lostText, takesParagraphs } from "./lostText";
+import { say } from "../texts/en/saving";
 
 export interface SyncEditor {
   /** The document as shown: every local edit applied. */
@@ -230,7 +231,7 @@ const RENEW_FLOOR_MS = 2_000;
 const failure = (e: unknown, about: { changeId?: string; reviewId?: string }): ServerMsg => {
   const status = (e as { status?: number }).status ?? 500;
   const code = [401, 408, 429].includes(status) ? 500 : status;
-  return { type: WS_MSG.Error, code, message: code === 413 ? "it is too large" : (e as Error).message, ...about };
+  return { type: WS_MSG.Error, code, message: code === 413 ? say("saving.tooLarge") : (e as Error).message, ...about };
 };
 
 export class SyncClient {
@@ -445,7 +446,7 @@ export class SyncClient {
 
   private fail(code: number, reason: string): void {
     this.setState("failed");
-    this.opts.onRefused?.(code, reason || "the server refused the connection");
+    this.opts.onRefused?.(code, reason || say("saving.refusedConnection"));
     this.endReviewWaits();
   }
 
@@ -509,7 +510,7 @@ export class SyncClient {
       const tries = (this.failures.get(id) ?? 0) + 1;
       this.failures.set(id, tries);
       if (this.serverProtocol > 1 || tries < OLD_SERVER_TRIES) return this.ws?.close();
-      message = msg.reviewId ? "the server could not store it" : "the server could not store your last change";
+      message = msg.reviewId ? say("saving.couldNotStore") : say("saving.couldNotStoreLast");
     }
     if (msg.reviewId) {
       // Refused. Nothing builds on a review op, so drop it and carry on.
@@ -666,7 +667,7 @@ export class SyncClient {
     this.readyTimer = null;
     this.refusedTokens = 0;
     if (head !== undefined && head < this.version) {
-      return this.fail(409, "the server has an older version of this document");
+      return this.fail(409, say("saving.serverOlder"));
     }
     void this.catchUp(head);
   }
@@ -849,7 +850,7 @@ export class SyncClient {
     for (const { env } of ops) {
       this.outboundReview.delete(env.id!);
       this.settled(env.id!);
-      this.opts.onRefused?.(409, "An earlier version was restored meanwhile.", env.op);
+      this.opts.onRefused?.(409, say("saving.restoredMeanwhile"), env.op);
     }
     this.notify();
     this.reloadReview();

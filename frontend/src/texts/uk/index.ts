@@ -5,7 +5,9 @@ import { canvas } from "./canvas";
 import { citationBar } from "./citationBar";
 import { colours } from "./colours";
 import { common } from "./common";
+import { compare } from "./compare";
 import { find } from "./find";
+import { history } from "./history";
 import { identity } from "./identity";
 import { keys } from "./keys";
 import { layoutMenus } from "./layoutMenus";
@@ -31,7 +33,9 @@ export const ukrainian: Translation<EditorTexts> = {
   ...citationBar,
   ...colours,
   ...common,
+  ...compare,
   ...find,
+  ...history,
   ...identity,
   ...keys,
   ...layoutMenus,
