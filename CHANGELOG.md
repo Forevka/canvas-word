@@ -5,6 +5,15 @@ All notable changes to **`@forevka/wordcanvas`** are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **The interface can speak another language.** `language: "uk"` is the first: it comes with the package and is only loaded where it is chosen. So far it
+  covers the save indicator, the question about outdated contents, the bar at a citation and the question for a name; the rest follows. Any other language, or
+  your own words for single texts, go in as a table: [docs/EMBEDDING.md](docs/EMBEDDING.md#the-language-of-the-interface). English stays the default and
+  looks as before.
+
 ## [0.19.0] — 2027-01-01
 
 Phones, tablets and trackpads: every corner of a page can be reached, zooming stays where your fingers are, text can be selected with a finger, and

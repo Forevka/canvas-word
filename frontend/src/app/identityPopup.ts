@@ -6,6 +6,8 @@
 // every page entry without a provided `user` prompts again.
 
 import { deterministicUserId, type UserInfo } from "@cw/shared";
+import { say } from "../texts/en/identity";
+import { markLanguage } from "../texts/texts";
 
 export function showIdentityPopup(): Promise<UserInfo> {
   return new Promise((resolve) => {
@@ -16,11 +18,19 @@ export function showIdentityPopup(): Promise<UserInfo> {
 
     const box = document.createElement("div");
     box.className = "cw-who";
+    markLanguage(box);
     box.style.cssText =
       "background:#fff;border-radius:10px;box-shadow:0 12px 40px rgba(0,0,0,0.3);padding:22px 24px;min-width:320px;";
-    box.innerHTML =
-      `<div style="font-size:16px;font-weight:600;color:#323130;margin-bottom:4px;">Who are you?</div>` +
-      `<div style="font-size:12px;color:#605e5c;margin-bottom:14px;">Your name labels your caret and edits for collaborators.</div>`;
+    const line = (text: string, css: string): HTMLElement => {
+      const div = document.createElement("div");
+      div.textContent = text;
+      div.style.cssText = css;
+      return div;
+    };
+    box.append(
+      line(say("identity.whoAreYou"), "font-size:16px;font-weight:600;color:#323130;margin-bottom:4px;"),
+      line(say("identity.why"), "font-size:12px;color:#605e5c;margin-bottom:14px;"),
+    );
 
     const mkField = (label: string, value: string): HTMLInputElement => {
       const wrap = document.createElement("label");
@@ -36,13 +46,13 @@ export function showIdentityPopup(): Promise<UserInfo> {
       return input;
     };
 
-    const first = mkField("First name", "");
-    const last = mkField("Last name", "");
+    const first = mkField(say("identity.firstName"), "");
+    const last = mkField(say("identity.lastName"), "");
 
     const row = document.createElement("div");
     row.style.cssText = "display:flex;justify-content:flex-end;margin-top:6px;";
     const go = document.createElement("button");
-    go.textContent = "Continue";
+    go.textContent = say("identity.continue");
     go.style.cssText =
       "height:32px;padding:0 16px;border:none;border-radius:5px;background:#2b579a;color:#fff;font:inherit;" +
       "font-size:14px;font-weight:600;cursor:pointer;";
@@ -53,9 +63,10 @@ export function showIdentityPopup(): Promise<UserInfo> {
     setTimeout(() => first.focus(), 0);
 
     const submit = (): void => {
-      const f = first.value.trim() || "Anonymous";
+      const f = first.value.trim();
       const l = last.value.trim();
-      const user: UserInfo = { id: deterministicUserId(`${f} ${l}`), firstName: f, lastName: l };
+      // The same id in every language.
+      const user: UserInfo = { id: deterministicUserId(`${f || "Anonymous"} ${l}`), firstName: f || say("identity.anonymous"), lastName: l };
       back.remove();
       resolve(user);
     };

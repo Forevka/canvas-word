@@ -1,5 +1,6 @@
 // Printing: the browser's print dialog on the PDF that the export makes, so that paper looks
 // like the pages on screen. Printing the page itself would print canvases.
+import { say } from "../texts/en/common";
 
 /** Can the print dialog be opened on a PDF in a frame? Only Chromium's viewer allows it: in
  *  Firefox the frame belongs to the viewer, and Safari prints the page around it. */
@@ -18,7 +19,7 @@ export const forgetPrinted = (): void => {
 export async function printPdf(make: () => Promise<Blob>): Promise<boolean> {
   let tab = printsInFrame(navigator) ? null : window.open("", "_blank");
   if (!tab && !printsInFrame(navigator)) return false;
-  if (tab) tab.document.title = "Preparing to print…";
+  if (tab) tab.document.title = say("common.preparingToPrint");
   let blob: Blob;
   try {
     blob = await make();
@@ -31,7 +32,7 @@ export async function printPdf(make: () => Promise<Blob>): Promise<boolean> {
   last = { frame: null, url };
   if (!tab) {
     const frame = document.createElement("iframe");
-    frame.title = "Print";
+    frame.title = say("common.print");
     frame.setAttribute("aria-hidden", "true");
     frame.tabIndex = -1;
     // Not display:none, which keeps the viewer from loading.
