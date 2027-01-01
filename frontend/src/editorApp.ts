@@ -6244,7 +6244,7 @@ if (toolbar) {
   if (hasTouchBar) {
     void import("./ui/touchBar").then(({ createTouchBar, setSeen }) => {
       if (teardown.signal.aborted) return;
-      let wasSeen = seenOfWindow();
+      let wasSeen = { ...seenOfWindow(), zero: zeroOfFixed() };
       /** What is written in a panel at the side, such as a reply, comes between the bars and the keyboard with its button, until somebody scrolls. */
       const showPaneField = (seen: { top: number; bottom: number }, was: { top: number; bottom: number }): void => {
         const field = (shell.root.getRootNode() as Node & DocumentOrShadowRoot).activeElement;
@@ -6254,19 +6254,19 @@ if (toolbar) {
         if (isKeyboard && r.bottom > was.top && r.top < was.bottom) followsPaneField = true;
         if (followsPaneField) intoPane(field);
       };
-      window.addEventListener("touchstart", () => void (followsPaneField = false), { capture: true, passive: true, signal: teardown.signal });
+      for (const by of ["touchstart", "wheel"]) window.addEventListener(by, () => void (followsPaneField = false), { capture: true, passive: true, signal: teardown.signal });
       shell.workarea.addEventListener("focusin", () => void (followsPaneField = true), { signal: teardown.signal });
       const placeOthers = (): void => {
         placeFind();
         // Zoomed in with two fingers, what is seen is a part of the page that moves about.
         if (!touchBar || teardown.signal.aborted || (window.visualViewport?.scale ?? 1) > 1.01) return;
-        const seen = seenOfWindow();
+        const seen = { ...seenOfWindow(), zero: zeroOfFixed() };
         // Over the lower bar, if that is where the keyboard or the window ends. An editor in a long page can be anywhere.
         const { bottom } = touchBar.room();
         raiseNotices(teardown.signal, endOfFixed() - (bottom < seen.bottom && seen.bottom - bottom < 150 ? bottom : seen.bottom));
-        setSeen(seen.top - zeroOfFixed(), seen.bottom - seen.top);
-        // The keyboard has come or gone. Otherwise a dialog stays where somebody has put it.
-        const isOther = Math.abs(seen.bottom - wasSeen.bottom) > 1 || Math.abs(seen.top - wasSeen.top) > 1;
+        setSeen(seen.top - seen.zero, seen.bottom - seen.top);
+        // The keyboard has come or gone, or an iPhone has moved the page. Otherwise a dialog stays where somebody has put it.
+        const isOther = (["top", "bottom", "zero"] as const).some((k) => Math.abs(seen[k] - wasSeen[k]) > 1);
         const was = wasSeen;
         wasSeen = seen;
         if (isOther) for (const e of document.querySelectorAll<HTMLElement>(".cw-pop, .cw-floating")) {

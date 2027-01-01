@@ -5833,10 +5833,16 @@ export function createEditor(
   vv?.addEventListener("scroll", onViewportMove);
   const onByHand = (): void => void (follows = false);
   /** The page may be moved for a field that somebody taps. */
-  const onField = (ev: FocusEvent): void => void (ev.target !== proxy.el && (follows = true));
+  const onField = (ev: Event): void => {
+    if (ev.target === proxy.el || follows) return;
+    follows = true;
+    // Typing goes on in a comment that was scrolled away.
+    const box = ev.type === "input" && openBox();
+    if (box) showBox(box);
+  };
   if (vv) window.addEventListener("scroll", onViewportMove, { passive: true });
-  if (vv) window.addEventListener("touchstart", onByHand, { capture: true, passive: true });
-  container.addEventListener("focusin", onField);
+  if (vv) for (const by of ["touchstart", "wheel"]) window.addEventListener(by, onByHand, { capture: true, passive: true });
+  for (const type of ["focusin", "input"]) container.addEventListener(type, onField);
 
   // Two fingers zoom the document (touch), not the page around it, and move it along. What was
   // between them when they came down stays between them. With touch events, as only those can keep
@@ -6370,8 +6376,8 @@ export function createEditor(
       vv?.removeEventListener("resize", onViewportResize);
       vv?.removeEventListener("scroll", onViewportMove);
       window.removeEventListener("scroll", onViewportMove);
-      window.removeEventListener("touchstart", onByHand, { capture: true });
-      container.removeEventListener("focusin", onField);
+      for (const by of ["touchstart", "wheel"]) window.removeEventListener(by, onByHand, { capture: true });
+      for (const type of ["focusin", "input"]) container.removeEventListener(type, onField);
       if (pinchRaf !== null) cancelAnimationFrame(pinchRaf);
       pinchRaf = null;
       endPinch();
