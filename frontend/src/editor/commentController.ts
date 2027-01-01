@@ -10,7 +10,7 @@ import { attachMentionAutocomplete, type MentionAutocomplete } from "../review/m
 import { selectionRects, type CaretRect, type GeoScope } from "../layout/geometry";
 import type { LayoutTree } from "../layout/layoutTree";
 import type { CellSelection, EditMode } from "./state";
-import { isFingerFirst } from "../ui/touchLayout";
+import { isFingerFirst, isShownByUs } from "../ui/touchLayout";
 
 /** A comment that isn't sent yet. */
 export interface CommentDraft {
@@ -113,9 +113,8 @@ export function createCommentController(deps: CommentControllerDeps): CommentCon
     );
   };
 
-  /** An iPhone would move the whole page for it, and the bars with it. We bring it into view ourselves. */
   const focus = (ta: HTMLTextAreaElement): void => {
-    const isByUs = isFingerFirst();
+    const isByUs = isShownByUs();
     ta.focus({ preventScroll: isByUs });
     if (isByUs && bubble?.contains(ta)) onShown(bubble);
   };

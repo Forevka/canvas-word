@@ -5770,12 +5770,15 @@ export function createEditor(
     const [x, y] = at ? [at.left, (at.top + at.bottom) / 2] : [(area.left + area.right) / 2, (area.top + area.bottom) / 2];
     keepCaretSeen(() => applyZoom(next, holdPoint(x, y), x, y));
   };
+  /** Whether what is written in stays in view when the page is moved: from when the keyboard comes until somebody scrolls. */
+  let follows = false;
   /** How much of the text the keyboard covers, and what a box in the pages needs under the last one. */
   let covered = 0;
   const padFor = (more = 0): void => void (container.style.paddingBottom = covered + more > 1 ? `${Math.round(covered + more)}px` : "");
   /** Brings a box of ours that is in the pages all into view, between the bars and the keyboard. With a mouse the browser does. */
   const showBox = (box: HTMLElement): void => {
     if (!isFingerFirst()) return;
+    follows = true;
     const at = (): DOMRect => box.getBoundingClientRect();
     padFor();
     if (box.matches(".cw-sdt-list")) {
@@ -5799,9 +5802,8 @@ export function createEditor(
     const field = (container.getRootNode() as Node & DocumentOrShadowRoot).activeElement;
     return field && field !== proxy.el && container.contains(field) && field.matches("input, textarea, select") ? (field.closest<HTMLElement>(".cw-comment-bubble, .cw-sdt-list") ?? (field as HTMLElement)) : null;
   };
-  /** Where what is fixed began, and whether the caret was seen before the keyboard came. An iPhone moves the page a moment after that. */
+  /** Where what is fixed began. An iPhone moves the page a moment after the keyboard has come. */
   let zero = zeroOfFixed();
-  let keepsCaret = false;
   const onViewportResize = (ev?: Event): void => {
     const [was, wasZero] = [seen, zero];
     [seen, zero] = [seenOfWindow(), zeroOfFixed()];
@@ -5811,9 +5813,14 @@ export function createEditor(
     const caret = selection && caretRect(tree, selection.focus, scope());
     const at = caret && paint.caretInWindow(caret);
     const moved = zero - wasZero;
-    if (ev?.type === "resize") keepsCaret = !!at && seen.bottom - seen.top < was.bottom - was.top && at.top - moved >= was.top && at.bottom - moved <= was.bottom;
-    if (caret && keepsCaret && proxy.hasFocus()) paint.ensureVisible(caret, "nearest", options.room);
     const box = openBox();
+    if (ev?.type === "resize") {
+      const r = box?.getBoundingClientRect();
+      if (r) follows ||= r.bottom - moved > was.top && r.top - moved < was.bottom;
+      else follows = !!at && seen.bottom - seen.top < was.bottom - was.top && at.top - moved >= was.top && at.bottom - moved <= was.bottom;
+    }
+    if (!follows) return;
+    if (!box && caret && proxy.hasFocus()) paint.ensureVisible(caret, "nearest", options.room);
     if (box && vv!.scale < 1.01) showBox(box);
   };
   /** The page was moved for a field. Scrolling changes nothing of where what is seen begins. */
@@ -5824,7 +5831,12 @@ export function createEditor(
   };
   vv?.addEventListener("resize", onViewportResize);
   vv?.addEventListener("scroll", onViewportMove);
+  const onByHand = (): void => void (follows = false);
+  /** The page may be moved for a field that somebody taps. */
+  const onField = (ev: FocusEvent): void => void (ev.target !== proxy.el && (follows = true));
   if (vv) window.addEventListener("scroll", onViewportMove, { passive: true });
+  if (vv) window.addEventListener("touchstart", onByHand, { capture: true, passive: true });
+  container.addEventListener("focusin", onField);
 
   // Two fingers zoom the document (touch), not the page around it, and move it along. What was
   // between them when they came down stays between them. With touch events, as only those can keep
@@ -6358,6 +6370,8 @@ export function createEditor(
       vv?.removeEventListener("resize", onViewportResize);
       vv?.removeEventListener("scroll", onViewportMove);
       window.removeEventListener("scroll", onViewportMove);
+      window.removeEventListener("touchstart", onByHand, { capture: true });
+      container.removeEventListener("focusin", onField);
       if (pinchRaf !== null) cancelAnimationFrame(pinchRaf);
       pinchRaf = null;
       endPinch();

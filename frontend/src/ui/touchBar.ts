@@ -7,7 +7,7 @@ import { ICONS } from "./icons";
 import { seenOfWindow, shadowsAround, zeroOfFixed } from "../paint/intoView";
 import type { MenuEntry } from "./contextMenu";
 import { SIZES_BESIDE, SIZES_INSIDE } from "./touchSizes";
-import { shortName, touchLayoutOf, unseen, type TouchLayout } from "./touchLayout";
+import { isFramed as isInFrame, shortName, touchLayoutOf, unseen, type TouchLayout } from "./touchLayout";
 
 /** Who uses it: may change the text, only comment, or only read. None where nothing could be opened. */
 export type TouchRole = "write" | "comment" | "read" | "none";
@@ -236,8 +236,8 @@ export function setSeen(top: number, height: number): void {
   if (sheet && sheet.textContent !== css) sheet.textContent = css;
 }
 
-/** In somebody else's page the window doesn't say what the keyboard covers, and nothing can be put above it. */
-const isFramed = window.parent !== window;
+/** Nothing can be put above the keyboard there. */
+const isFramed = isInFrame();
 
 export function createTouchBar(deps: TouchBarDeps): TouchBar {
   const { root, workarea, bodies, signal } = deps;

@@ -7,7 +7,7 @@
 
 import { userDisplayName, type UserInfo } from "@cw/shared";
 import { seenOfWindow, zeroOfFixed } from "../paint/intoView";
-import { isFingerFirst, placeForList } from "../ui/touchLayout";
+import { isFingerFirst, isShownByUs, placeForList } from "../ui/touchLayout";
 import { avatarOf, type AvatarRenderer } from "./avatar";
 
 export interface MentionAutocomplete {
@@ -94,7 +94,7 @@ export function attachMentionAutocomplete(ta: HTMLTextAreaElement, getUsers: () 
     ta.setSelectionRange(pos, pos);
     chosen.set(u.id, u);
     close();
-    ta.focus({ preventScroll: isFingerFirst() });
+    ta.focus({ preventScroll: isShownByUs() });
     ta.dispatchEvent(new Event("input")); // re-enable the composer's submit button
   };
 

@@ -30,7 +30,7 @@ import { buildShell } from "./app/shell";
 import { colourName } from "./ui/colourName";
 import { endOfFixed, scrollAlong, seenOfWindow, zeroOfFixed } from "./paint/intoView";
 import { putAbove, zeroOf } from "./ui/aboveHost";
-import { isFingerFirst, placeForList, touchLayoutOf } from "./ui/touchLayout";
+import { isFingerFirst, isShownByUs, placeForList, touchLayoutOf } from "./ui/touchLayout";
 import type { TouchBar } from "./ui/touchBar";
 import { ensureWordCanvasStyles } from "./ui/styles";
 import { pressedByKey, showContextMenu, type MenuEntry } from "./ui/contextMenu";
@@ -1469,12 +1469,20 @@ const intoPane = (field: Element): void => {
   let pane = field.parentElement;
   while (pane && pane !== shell.root && !/auto|scroll/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
   if (!pane || pane === shell.root || !touchBar) return;
-  const [box, area, room] = [(field.closest(".cw-reply-box") ?? field).getBoundingClientRect(), pane.getBoundingClientRect(), touchBar.room()];
-  const [top, bottom] = [Math.max(area.top, room.top) + 8, Math.min(area.bottom, room.bottom) - 8];
-  // In an editor as tall as its document it is the page around it that scrolls.
-  if (box.bottom > bottom) scrollAlong(pane, Math.min(box.bottom - bottom, box.top - top));
-  else if (box.top < top) scrollAlong(pane, box.top - top);
+  // In an editor as tall as its document it is the page around it that scrolls, and the bars go along with it.
+  for (let times = 0; times < 4; times++) {
+    const room = touchBar.roomAnew();
+    const [box, area] = [(field.closest(".cw-reply-box") ?? field).getBoundingClientRect(), pane.getBoundingClientRect()];
+    const [top, bottom] = [Math.max(area.top, room.top) + 8, Math.min(area.bottom, room.bottom) - 8];
+    // Not enough room for it: what the host has over the editor makes some.
+    const over = shell.root.getBoundingClientRect().top - seenOfWindow().top;
+    if (times === 0 && bottom - top < box.height && over > 1 && scrollAlong(shell.root, over)) continue;
+    const by = box.bottom > bottom ? Math.min(box.bottom - bottom, box.top - top) : Math.min(0, box.top - top);
+    if (Math.abs(by) < 1 || !scrollAlong(pane, by)) return;
+  }
 };
+/** Whether the field in a panel is kept in view. */
+let followsPaneField = false;
 let placeFind: () => void = () => {};
 let closeFind: () => void = () => {};
 
@@ -5218,7 +5226,7 @@ if (toolbar) {
       showReview("comments");
       const box = replyBoxOf(threadId);
       box?.parentElement!.classList.add("open");
-      box?.focus({ preventScroll: !!touchBar }); // an iPhone would move the whole page
+      box?.focus({ preventScroll: !!touchBar && isShownByUs() });
       if (box && touchBar) intoPane(box);
     };
     draftReply = (threadId, draft): boolean => {
@@ -6237,16 +6245,17 @@ if (toolbar) {
     void import("./ui/touchBar").then(({ createTouchBar, setSeen }) => {
       if (teardown.signal.aborted) return;
       let wasSeen = seenOfWindow();
-      let wasPlaced = "";
-      /** What is written in a panel at the side, such as a reply, comes between the bars and the keyboard with its button. */
-      const showPaneField = (): void => {
-        const { top, bottom } = touchBar!.room();
-        const now = `${Math.round(top)} ${Math.round(bottom)}`;
-        if (now === wasPlaced) return; // somebody scrolls
-        wasPlaced = now;
+      /** What is written in a panel at the side, such as a reply, comes between the bars and the keyboard with its button, until somebody scrolls. */
+      const showPaneField = (seen: { top: number; bottom: number }, was: { top: number; bottom: number }): void => {
         const field = (shell.root.getRootNode() as Node & DocumentOrShadowRoot).activeElement;
-        if (field?.matches("input, textarea") && field.closest(".cw-review, .cw-inspector")) intoPane(field);
+        if (!field?.matches("input, textarea") || !field.closest(".cw-review, .cw-inspector")) return;
+        const r = field.getBoundingClientRect();
+        const isKeyboard = Math.abs(seen.bottom - seen.top - (was.bottom - was.top)) > 1;
+        if (isKeyboard && r.bottom > was.top && r.top < was.bottom) followsPaneField = true;
+        if (followsPaneField) intoPane(field);
       };
+      window.addEventListener("touchstart", () => void (followsPaneField = false), { capture: true, passive: true, signal: teardown.signal });
+      shell.workarea.addEventListener("focusin", () => void (followsPaneField = true), { signal: teardown.signal });
       const placeOthers = (): void => {
         placeFind();
         // Zoomed in with two fingers, what is seen is a part of the page that moves about.
@@ -6258,6 +6267,7 @@ if (toolbar) {
         setSeen(seen.top - zeroOfFixed(), seen.bottom - seen.top);
         // The keyboard has come or gone. Otherwise a dialog stays where somebody has put it.
         const isOther = Math.abs(seen.bottom - wasSeen.bottom) > 1 || Math.abs(seen.top - wasSeen.top) > 1;
+        const was = wasSeen;
         wasSeen = seen;
         if (isOther) for (const e of document.querySelectorAll<HTMLElement>(".cw-pop, .cw-floating")) {
           const r = e.getBoundingClientRect();
@@ -6265,7 +6275,7 @@ if (toolbar) {
           if (e === activePop) e.style.maxHeight = `${seen.bottom - seen.top - 12}px`;
           e.style.top = `${Math.max(seen.top + 6, Math.min(r.top, seen.bottom - e.offsetHeight - 6)) - zeroOf(e).top}px`;
         }
-        showPaneField();
+        if (isOther) showPaneField(seen, was);
       };
       touchBar = createTouchBar({
         root: shell.root, workarea: shell.workarea, app, statusbar: shell.statusbar, bodies, identity: docIdent, modes: modeSel, undo: undoQat, redo: redoQat, save: saveQat, review: reviewBtn,
