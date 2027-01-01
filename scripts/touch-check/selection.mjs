@@ -57,11 +57,13 @@ async function mountText(options = {}) {
     const r = document.querySelector(`.cw-touch-handle-${which}`)?.lastElementChild?.getBoundingClientRect();
     return r?.width ? [r.left + r.width / 2, r.top + r.height / 2] : null;
   };
+  // What answers to a finger is loaded by itself.
+  while (matchMedia("(pointer: coarse)").matches && options.touch?.selection !== false && !document.querySelector(".cw-touch-menu")) await new Promise((r) => setTimeout(r, 20));
   await new Promise((r) => setTimeout(r, 100));
 }
 export { mountText };
 
-const wait = (page, fn, arg) => page.waitForFunction(fn, arg, { timeout: 5000 });
+const wait = (page, fn, arg) => page.waitForFunction(fn, arg, { timeout: 15_000 });
 
 /** `fingers`: press, move and lift. `restart`: opens the document anew, with these options. */
 export async function checkSelection({ page, step, fingers, engine, at, shot }) {
@@ -321,6 +323,18 @@ export async function checkSelection({ page, step, fingers, engine, at, shot }) 
     await page.keyboard.type("hello");
     await wait(page, () => selected().s?.[3] === 8);
     assert.equal(await start(), "On hello we wa");
+    // Also after a tap on the ribbon, and in the list behind "...".
+    for (const bold of ["ribbon", "more"]) {
+      await restart();
+      await page.evaluate(() => document.activeElement?.blur());
+      await holdFor(await place("second", 5));
+      if (bold === "ribbon") await page.locator(".cw-toolbar button[title^=Bold]:visible").first().tap();
+      else await press("more"), await page.locator(".cw-menu-touch [role=menuitem]", { hasText: /^Bold/ }).tap();
+      await wait(page, () => h.getDocument().blocks.find((b) => b.id === "second").runs.some((r) => r.text === "Tuesday" && r.style.bold));
+      await page.keyboard.type("hello");
+      await wait(page, () => selected().s?.[3] === 8);
+      assert.equal(await start(), "On hello we wa", bold);
+    }
     // After a tap beside the editor they are for what is there.
     await holdFor(word);
     await page.evaluate(() => {

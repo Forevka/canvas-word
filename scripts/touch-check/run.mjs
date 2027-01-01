@@ -12,6 +12,7 @@
 import assert from "node:assert/strict";
 import { createReadStream, existsSync, readdirSync, statSync } from "node:fs";
 import { createServer } from "node:http";
+import { availableParallelism } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, extname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -385,6 +386,7 @@ async function check(browser, engine, { name, width, height, ratio }) {
     assert.deepEqual([...new Set(await drag([x, y + far], [x, y]))], [false], "scrolling down");
     if (engine === "chromium") {
       await page.waitForFunction(() => app.scrollTop > 10);
+      await page.evaluate(async () => ((app.scrollTop += 200), await calm())); // far enough from the top, on a low screen too
       assert.deepEqual([...new Set(await drag([x, y], [x, y + 60]))], [false], "scrolling up again");
     }
     assert.deepEqual(await page.evaluate(() => [getComputedStyle(app).overscrollBehaviorX, getComputedStyle(app).overscrollBehaviorY]), ["contain", "contain"]);
@@ -553,6 +555,20 @@ async function checkDesktop() {
 
 const only = (process.env.BROWSERS ?? "chromium,webkit").split(",");
 const parts = (process.env.PARTS ?? "zoom,text").split(",");
+/** As many pages at a time as there are processors: with more, a finger that rests half a second does so in a page that stands still. */
+let free = Math.max(2, availableParallelism());
+const queue = [];
+const inTurn = async (run) => {
+  if (free > 0) free--;
+  else await new Promise((go) => queue.push(go));
+  try {
+    return await run();
+  } finally {
+    const next = queue.shift();
+    if (next) next();
+    else free++;
+  }
+};
 const sizes = SIZES.filter((s) => !process.env.SIZE || s.name === process.env.SIZE);
 if (!sizes.length) throw new Error(`SIZE is one of: ${SIZES.map((s) => s.name).join(", ")}`);
 try {
@@ -561,7 +577,7 @@ try {
     only.map(async (engine) => {
       const browser = await playwright[engine].launch(engine === "chromium" && process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
       try {
-        await Promise.all(sizes.flatMap((size) => [...(parts.includes("zoom") ? [check(browser, engine, size)] : []), ...(parts.includes("text") ? [checkText(browser, engine, size)] : [])]));
+        await Promise.all(sizes.flatMap((size) => [...(parts.includes("zoom") ? [inTurn(() => check(browser, engine, size))] : []), ...(parts.includes("text") ? [inTurn(() => checkText(browser, engine, size))] : [])]));
       } finally {
         await browser.close();
       }
