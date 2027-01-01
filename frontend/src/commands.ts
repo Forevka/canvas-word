@@ -226,3 +226,6 @@ export function resolveCommandBindings(
   }
   return { bindings, conflicts, duplicateIds };
 }
+
+/** Is ⌘ the key for shortcuts here, and not Ctrl? */
+export const isMac = typeof navigator !== "undefined" && /Mac|iP(hone|ad|od)/.test(navigator.platform || navigator.userAgent || "");

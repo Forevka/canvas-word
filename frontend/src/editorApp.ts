@@ -95,7 +95,7 @@ import { emitBuilderCode } from "./codegen/emit";
 // (Hoisted here from the toolbar block; ES imports must be top-level, and the
 // toolbar code now lives inside mountEditorApp.)
 import { anchorBeforeId, type RibbonActionContext, type RibbonApi, type RibbonButtonSpec } from "./ribbon";
-import { chordMatches, keyMatches, resolveCommandBindings, type EditorCommand } from "./commands";
+import { chordMatches, isMac, keyMatches, resolveCommandBindings, type EditorCommand } from "./commands";
 import {
   insertText as insertTextCmd,
   setCustomBlockData as setCustomBlockDataCmd,
@@ -654,7 +654,6 @@ const runCustomButton = (spec: FloatingToolbarButtonSpec): void => {
 const commandRegistry = new Map<string, EditorCommand>();
 // Resolve "Mod" to the concrete platform modifier (⌘ on macOS, Ctrl elsewhere)
 // for both conflict detection and matching.
-const isMac = typeof navigator !== "undefined" && /Mac|iP(hone|ad|od)/.test(navigator.platform || navigator.userAgent || "");
 const hostShortcuts = resolveCommandBindings(runtime.commands ?? [], isMac);
 const runRegisteredCommand = (id: string): boolean => {
   const cmd = commandRegistry.get(id);

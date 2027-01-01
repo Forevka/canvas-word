@@ -5,7 +5,7 @@
 import type { CharStyle, ParaStyle } from "@cw/shared";
 import type { Command } from "../editor/state";
 import { applyHeading, applyNamedStyle, CLEARED_FORMAT, cycleCase, insertColumnBreak, insertEndnoteCmd, insertFootnoteCmd, insertPageBreak, toggleList } from "../editor/commands";
-import { keyMatches } from "../commands";
+import { isMac, keyMatches } from "../commands";
 
 export type StyleKey = "bold" | "italic" | "underline" | "strikethrough" | "caps" | "smallCaps" | "doubleStrikethrough";
 
@@ -127,8 +127,10 @@ const pressed = (chord: string, ev: KeyboardEvent): boolean => {
 export const inField = (ev: Event): boolean => (ev.target as Element | null)?.matches?.("input, textarea, select") ?? false;
 
 /** Is this key for the word that is being composed? Arrows, Tab and F7 choose how it is written in Japanese or Chinese.
- *  A letter with Ctrl or ⌘ is still a shortcut: in Korean a syllable is nearly always open. */
-export const isForComposing = (ev: KeyboardEvent): boolean => (ev.isComposing || ev.keyCode === 229) && !((ev.ctrlKey || ev.metaKey) && ev.key.length === 1);
+ *  A letter with the key for shortcuts is still one: in Korean a syllable is nearly always open. On a Mac that is only ⌘,
+ *  as Ctrl+J, K and L belong to the Japanese keyboard. */
+export const isForComposing = (ev: Pick<KeyboardEvent, "isComposing" | "keyCode" | "ctrlKey" | "metaKey" | "key">, onMac = isMac): boolean =>
+  (ev.isComposing || ev.keyCode === 229) && !((ev.metaKey || (ev.ctrlKey && !onMac)) && ev.key.length === 1);
 
 export function createKeymapHandler(deps: KeymapDeps): (ev: KeyboardEvent) => void {
   return (ev: KeyboardEvent): void => {
