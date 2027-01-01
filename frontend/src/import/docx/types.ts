@@ -740,6 +740,8 @@ export interface IRBibliography {
   kind: "bibliography";
   /** Also what isn't cited, as Word does. */
   all: boolean;
+  /** By somebody in Word, and not by us. */
+  locked?: true;
   fieldId?: string;
   sdtPath?: string[];
 }

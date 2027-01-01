@@ -179,4 +179,6 @@ export const menus = {
   "menus.capsOff": "усі великі вимкнено",
   "menus.smallCapsOn": "малі великі увімкнено",
   "menus.smallCapsOff": "малі великі вимкнено",
+  "menus.numberByAlphabet": "Нумерувати за алфавітом",
+  "menus.numberAsCited": "Нумерувати за порядком посилань",
 } satisfies Translation<typeof english>;

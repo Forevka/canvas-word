@@ -11,10 +11,10 @@
 
 import type { CellBorder, CellBorders, CellMargin, CharStyle, Document, DrawingAnchor, EmphasisMark, FieldSpec, LineNumbering, ListLevel, ListNumberFormat, NamedStyle, PageNumFmt, ParaBorders, ParaStyle, SdtProps, SectionBreakType, ShapeFill, ShapePath, ShapePreset, ShapeStroke, Stylesheet, TableBlock, TableBorders, TableCell, TableCondOverrides, TableStyle, TabStop, TextWatermark, UnderlineStyle } from "./model.js";
 
-import type { CitationItem, CitationStyleId, Source } from "./citations.js";
+import type { CitationItem, CitationOrder, CitationStyleId, Source } from "./citations.js";
 import type { TocOptions } from "./generate-toc.js";
 
-export type { CitationItem, CitationStyleId, Source } from "./citations.js";
+export type { CitationItem, CitationOrder, CitationStyleId, Source } from "./citations.js";
 export type { TocOptions } from "./generate-toc.js";
 export type { Block, CharStyle, Document, FieldSpec, IfOp, NamedStyle, PageNumFmt, ParaStyle, SdtProps, SdtType, Stylesheet, TableCondOverrides, TableStyle, TabStop } from "./model.js";
 
@@ -602,6 +602,12 @@ export declare class RowBuilder {
   cell(content: CellContent, opts?: CellOptions): this;
 }
 
+export interface CitationStyleOptions {
+  /** How a numbered style numbers (default "cited"). "alphabet": Ukrainian sources first, then others
+   *  in Cyrillic letters, then those in Latin ones. */
+  order?: CitationOrder;
+}
+
 export interface BibliographyOptions {
   /** Also list the sources that nothing cites. */
   all?: boolean;
@@ -654,8 +660,9 @@ export declare class DocumentBuilder extends StoryBuilder {
   /** Add sources that .citation() refers to by their tag. Text is read as BibTeX, RIS or
    *  CSL-JSON, as reference managers export it. A source without a tag gets one ("Smith2020"). */
   sources(sources: Source | readonly Source[] | string): this;
-  /** How sources are cited and listed (default "apa"). */
-  citationStyle(style: CitationStyleId): this;
+  /** How sources are cited and listed (default "apa"). A numbered style numbers them as they are
+   *  cited, or with `order: "alphabet"` by the alphabet. */
+  citationStyle(style: CitationStyleId, opts?: CitationStyleOptions): this;
   /** Insert the list of sources, under a heading in the document's language. It lists what is
    *  cited, also after this call, and follows when that changes. Set .citationStyle() first,
    *  since the heading goes by it. The heading has no number, also where headings are numbered. */

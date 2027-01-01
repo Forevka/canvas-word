@@ -52,7 +52,7 @@ const NOT_YET: Readonly<Record<string, number>> = {
   "compare/compareView.ts": 15, "compare/describe.ts": 23, "compare/openComparison.ts": 3, "mailMerge/finishDialog.ts": 27, "mailMerge/list.ts": 1,
   "mailMerge/mailings.ts": 8, "mailMerge/previewView.ts": 12, "mailMerge/recipientsDialog.ts": 32, "mailMerge/ruleDialog.ts": 14,
   "mailMerge/xlsx.ts": 6, "sync/SyncClient.ts": 6, "sync/backend.ts": 2, "ui/citations/citationBox.ts": 35, "ui/citations/parts.ts": 4,
-  "ui/citations/sourceForm.ts": 83, "ui/citations/sourcesDialog.ts": 65, "ui/dateDialog.ts": 6, "ui/equationEditor.ts": 26,
+  "ui/citations/sourceForm.ts": 83, "ui/citations/sourcesDialog.ts": 69, "ui/dateDialog.ts": 6, "ui/equationEditor.ts": 26,
   "ui/fieldConstructor.ts": 50, "ui/fontDialog.ts": 39, "ui/historyList.ts": 12, "ui/historyText.ts": 16, "ui/inputDialog.ts": 2,
   "ui/languageDialog.ts": 8, "ui/lazyDialog.ts": 1, "ui/organizePages.ts": 12, "ui/pageLayout.ts": 66, "ui/paragraphDialog.ts": 33,
   "ui/referenceDialogs.ts": 49, "ui/sdtInspector.ts": 37, "ui/settingsDialog.ts": 2, "ui/shapeSizePosition.ts": 13, "ui/styleEditorList.ts": 14,

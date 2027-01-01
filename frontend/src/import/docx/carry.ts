@@ -80,6 +80,11 @@ export const LINES_READ = "w:tcBorders";
 
 /** The document variable that holds `Document.wordGoal`. */
 export const WORD_GOAL_VAR = "WordCanvas.WordGoal";
+/** The one that holds `order` of `Document.citationSettings`. Word has no numbered list by the alphabet. */
+export const SOURCE_ORDER_VAR = "WordCanvas.SourceOrder";
+/** What else we say of citations: "locked" if it was us who locked their fields, and "uk" if their pages are
+ *  "с. 12", whatever language Word gives the text. */
+export const SOURCES_VAR = "WordCanvas.Sources";
 
 const escapeText = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 export const escapeAttr = (s: string): string => escapeText(s).replace(/"/g, "&quot;").replace(/\n/g, "&#10;").replace(/\t/g, "&#9;");

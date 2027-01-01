@@ -1,6 +1,7 @@
 // Which block (or table row) of one document is which of the other.
 
 import type { Block, ImageBlock, Run, TableRow } from "../model/document";
+import { BIBLIOGRAPHY_BLOCK, listsAll } from "../citations/derive";
 import { common, numbered, onceInBoth, type Pair } from "./sequence";
 import { formulaKey, plainText } from "./text";
 
@@ -158,7 +159,7 @@ export function describeBlock(b: Block, imageKey: (b: ImageBlock) => string, tex
     case "equation":
       return { key: `e ${formulaKey(b.equation.root)}`, sort: "e", ...none, size: 1 };
     case "custom":
-      return { key: `c ${b.customType} ${JSON.stringify(b.data)}`, sort: "c", ...none, size: 1 };
+      return { key: `c ${b.customType} ${b.customType === BIBLIOGRAPHY_BLOCK ? listsAll(b) : JSON.stringify(b.data)}`, sort: "c", ...none, size: 1 };
     case "shape":
       return { key: `s ${JSON.stringify([b.geometry, b.group?.children.length])} ${textOfBlocks(b.text?.blocks ?? [], textOf)}`, sort: "s", ...none, size: 1 };
   }

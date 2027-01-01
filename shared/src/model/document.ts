@@ -1095,6 +1095,9 @@ export interface FieldDef {
   startsBefore?: true;
   /** It ends only at the start of the paragraph after it. */
   endsAfter?: true;
+  /** A citation that somebody locked in Word, so that Word doesn't work it out. What we lock
+   *  ourselves isn't marked (lockedForWord). */
+  locked?: true;
 }
 
 /** The six margin-band stories: default header/footer plus the Word variants

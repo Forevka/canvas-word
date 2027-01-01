@@ -380,8 +380,19 @@ BIBLIOGRAPHY ........................... ✅ the list, worked out by us; without
 ```
 
 - The part is written once: it is taken out of what is carried as custom XML.
+- A numbered list by the alphabet (`citationSettings.order`) is said by the document variable `WordCanvas.SourceOrder`, which
+  Word keeps. Word has no such list, so the fields are locked, see below.
+- CITATION and BIBLIOGRAPHY are locked (`w:fldLock="true"` on the `begin` mark) where Word can't make the same: in ДСТУ always, in the
+  other numbered styles when they go by the alphabet. Unlocked, Word puts (Smith, 2018) in the place of [6] and takes the numbers off the list as
+  soon as it updates its fields (F9, or a new citation). Locked, both stay as they were saved, also when another citation is added or
+  another style is chosen in Word. Seen in real Word. A citation added there isn't locked and shows as Word writes it, (Зима, 2019), until the file is opened
+  here. Ctrl+Shift+F11 unlocks the selected fields. All other styles stay open.
+- The document variable `WordCanvas.Sources` says `locked` if the locks are ours: they go when another style is chosen, here or in Word. Without it
+  a lock is somebody's, and is kept (`FieldDef.locked`, and `locked` in the data of the list). A server up to 0.5 drops that mark.
+- The same variable says `uk` if pages in ДСТУ are "с. 12". Word marks text that says nothing of its language with its own, and without this an
+  English mark would turn them into "p. 12".
 - Word has no Vancouver and no ДСТУ. Its ISO 690 (numerical) and GOST styles stand in, under our style's name, so the
-  file comes back with the right one. Word shows its own style once its fields are updated.
+  file comes back with the right one. For Vancouver, Word shows its own style once its fields are updated; for ДСТУ they are locked.
 - Word knows APA 6 and MLA 7, so there an update also changes a few details ("Reed, Voss, & Lind" for "Reed et al.").
 - Word lists every source of the document when it updates the list. Ours has only the cited ones unless told otherwise;
   the control's tag (`cited-only`) says so for the way back.

@@ -90,7 +90,7 @@ var builder = engine.NewBuilder(new CreateOptions { PageSize = PageSizeName.Lett
             ContainerTitle = "Journal of Invented Studies", Year = "2021", Volume = "14", Issue = "2", Pages = "101–118",
         },
         new Source { Tag = "Halloran2018", Type = SourceType.Book, Title = "The patient page", Author = [new SourceName { Family = "Halloran", Given = "Ruth" }], Publisher = "Harbour Press", Year = "2018" })
-    .CitationStyle(CitationStyle.Apa)
+    .CitationStyle(CitationStyle.Ieee, CitationOrder.Alphabet)
     .Paragraph(p => p
         .Text("Sources are cited in the text ")
         .Citation(new CitationItem { Tag = "Marsh2021", Locator = "104" })

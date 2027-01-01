@@ -39,6 +39,7 @@ export type BuilderPublicSurfaceParity = [
   Assert<Options<Rt.BandOptions, Pub.BandOptions>>,
   Assert<Options<Rt.BibliographyOptions, Pub.BibliographyOptions>>,
   Assert<Options<Rt.CaptionOptions, Pub.CaptionOptions>>,
+  Assert<Options<Rt.CitationStyleOptions, Pub.CitationStyleOptions>>,
   Assert<Options<Rt.CellSpec, Pub.CellSpec>>,
   Assert<Options<Rt.CreateOptions, Pub.CreateOptions>>,
   Assert<Options<Rt.EquationOptions, Pub.EquationOptions>>,

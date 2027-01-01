@@ -177,6 +177,8 @@ export const menus = {
   "menus.capsOff": "caps off",
   "menus.smallCapsOn": "small caps on",
   "menus.smallCapsOff": "small caps off",
+  "menus.numberByAlphabet": "Number by the alphabet",
+  "menus.numberAsCited": "Number as cited",
 } as const;
 
 export const say = reader({ ...common, ...menus });

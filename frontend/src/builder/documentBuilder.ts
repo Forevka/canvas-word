@@ -8,7 +8,7 @@
 // stays usable afterwards (rebuild-on-data-change just calls the author's
 // function again with fresh data).
 
-import type { BandContainer, Block, CitationStyleId, Document, HeadingNumbering, LineNumbering, ListLevel, ListNumberFormat, NamedStyle, PageNumFmt, SectionBreakType, SectionPatch, SectionProps, Source, Stylesheet, TableStyle, TextWatermark, TocOptions, TocSwitches } from "@cw/shared";
+import type { BandContainer, Block, CitationOrder, CitationStyleId, Document, HeadingNumbering, LineNumbering, ListLevel, ListNumberFormat, NamedStyle, PageNumFmt, SectionBreakType, SectionPatch, SectionProps, Source, Stylesheet, TableStyle, TextWatermark, TocOptions, TocSwitches } from "@cw/shared";
 import { BAND_CONTAINERS, buildCaptionList, buildTocInstruction, bulletListDefinition, citedTags, cleanSource, defaultStylesheet, deriveCitations, everyBlock, generateTocIntoDoc, HEADING_LIST_ID, keepTocBreaks, makeTag, multilevelListDefinition, newBibliography, numberListDefinition, paragraphsOf, parseSources, plainText, resolveReferences, sourcesOf, styleById, withNumberedHeadings, WORD_COMPAT } from "@cw/shared";
 import { PLAIN_WATERMARK } from "../layout/watermark";
 import { BuilderContext, type BuilderWarning } from "./blockFactory";
@@ -89,6 +89,12 @@ export interface SectionBreakOptions {
   footerFirst?: (s: StoryBuilder) => void;
   headerEven?: (s: StoryBuilder) => void;
   footerEven?: (s: StoryBuilder) => void;
+}
+
+export interface CitationStyleOptions {
+  /** How a numbered style numbers (default "cited"). "alphabet": Ukrainian sources first, then others
+   *  in Cyrillic letters, then those in Latin ones. */
+  order?: CitationOrder;
 }
 
 export interface BibliographyOptions {
@@ -332,9 +338,10 @@ export class DocumentBuilder extends StoryBuilder {
     return this;
   }
 
-  /** How sources are cited and listed (default "apa"). */
-  citationStyle(style: CitationStyleId): this {
-    this.ctx.doc.citationSettings = { style };
+  /** How sources are cited and listed (default "apa"). A numbered style numbers them as they are
+   *  cited, or with `order: "alphabet"` by the alphabet. */
+  citationStyle(style: CitationStyleId, opts?: CitationStyleOptions): this {
+    this.ctx.doc.citationSettings = { style, ...(opts?.order === "alphabet" ? { order: opts.order } : {}) };
     return this;
   }
 
