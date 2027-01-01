@@ -6,22 +6,40 @@ import { citationBar } from "./citationBar";
 import { colours } from "./colours";
 import { common } from "./common";
 import { compare } from "./compare";
+import { controls } from "./controls";
+import { dateDialog } from "./dateDialog";
+import { equation } from "./equation";
+import { fields } from "./fields";
 import { find } from "./find";
+import { fontDialog } from "./fontDialog";
 import { history } from "./history";
 import { identity } from "./identity";
 import { keys } from "./keys";
+import { languageDialog } from "./languageDialog";
 import { layoutMenus } from "./layoutMenus";
+import { mailMerge } from "./mailMerge";
 import { menus } from "./menus";
 import { messages } from "./messages";
+import { organizePages } from "./organizePages";
 import { outdated } from "./outdated";
+import { pageLayout } from "./pageLayout";
 import { panels } from "./panels";
+import { paragraph } from "./paragraph";
+import { references } from "./references";
 import { ribbon } from "./ribbon";
 import { saving } from "./saving";
 import { settings } from "./settings";
 import { shapes } from "./shapes";
+import { sizePosition } from "./sizePosition";
 import { spoken } from "./spoken";
 import { status } from "./status";
+import { styleEditor } from "./styleEditor";
+import { styleManager } from "./styleManager";
+import { symbols } from "./symbols";
+import { tableDialog } from "./tableDialog";
+import { tocDialog } from "./tocDialog";
 import { touch } from "./touch";
+import { watermark } from "./watermark";
 import { wordCount } from "./wordCount";
 
 export const english = {
@@ -32,22 +50,40 @@ export const english = {
   ...colours,
   ...common,
   ...compare,
+  ...controls,
+  ...dateDialog,
+  ...equation,
+  ...fields,
   ...find,
+  ...fontDialog,
   ...history,
   ...identity,
   ...keys,
+  ...languageDialog,
   ...layoutMenus,
+  ...mailMerge,
   ...menus,
   ...messages,
+  ...organizePages,
   ...outdated,
+  ...pageLayout,
   ...panels,
+  ...paragraph,
+  ...references,
   ...ribbon,
   ...saving,
   ...settings,
   ...shapes,
+  ...sizePosition,
   ...spoken,
   ...status,
+  ...styleEditor,
+  ...styleManager,
+  ...symbols,
+  ...tableDialog,
+  ...tocDialog,
   ...touch,
+  ...watermark,
   ...wordCount,
 } as const;
 

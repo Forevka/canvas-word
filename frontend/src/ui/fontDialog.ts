@@ -12,6 +12,7 @@
 import type { CharStyle, EmphasisMark, UnderlineStyle } from "@cw/shared";
 import { createDialogShell } from "./dialogShell";
 import type { SurfaceManager } from "./surfaceManager";
+import { say } from "../texts/en/fontDialog";
 
 /** The selection's effective run style, read from `editor.currentFormat()`. */
 export interface FontDialogInitial {
@@ -46,23 +47,23 @@ export interface FontDialogHandle {
 }
 
 const UNDERLINE_STYLES: { value: UnderlineStyle | "none"; label: string }[] = [
-  { value: "none", label: "(none)" },
-  { value: "single", label: "Single" },
-  { value: "double", label: "Double" },
-  { value: "thick", label: "Thick" },
-  { value: "dotted", label: "Dotted" },
-  { value: "dash", label: "Dashed" },
-  { value: "dotDash", label: "Dot dash" },
-  { value: "dotDotDash", label: "Dot dot dash" },
-  { value: "wave", label: "Wave" },
+  { value: "none", get label() { return say("fontDialog.none"); } },
+  { value: "single", get label() { return say("fontDialog.single"); } },
+  { value: "double", get label() { return say("fontDialog.double"); } },
+  { value: "thick", get label() { return say("fontDialog.thick"); } },
+  { value: "dotted", get label() { return say("fontDialog.dotted"); } },
+  { value: "dash", get label() { return say("fontDialog.dashed"); } },
+  { value: "dotDash", get label() { return say("fontDialog.dotDash"); } },
+  { value: "dotDotDash", get label() { return say("fontDialog.dotDotDash"); } },
+  { value: "wave", get label() { return say("fontDialog.wave"); } },
 ];
 
 const EMPHASIS_MARKS: { value: EmphasisMark | "none"; label: string }[] = [
-  { value: "none", label: "(none)" },
-  { value: "dot", label: "Dot (above)" },
-  { value: "comma", label: "Comma (above)" },
-  { value: "circle", label: "Circle (above)" },
-  { value: "underDot", label: "Dot (below)" },
+  { value: "none", get label() { return say("fontDialog.none"); } },
+  { value: "dot", get label() { return say("fontDialog.dot"); } },
+  { value: "comma", get label() { return say("fontDialog.comma"); } },
+  { value: "circle", get label() { return say("fontDialog.circle"); } },
+  { value: "underDot", get label() { return say("fontDialog.dotBelow"); } },
 ];
 
 const CSS = `
@@ -135,21 +136,21 @@ const numOrUndef = (raw: string, min?: number, max?: number): number | undefined
 export function showFontDialog(opts: FontDialogOptions): FontDialogHandle {
   const init = opts.initial;
 
-  const shell = createDialogShell({ surfaces: opts.surfaces, prefix: "cw-font", cssId: "cw-font-styles", css: CSS, title: "Font" });
+  const shell = createDialogShell({ surfaces: opts.surfaces, prefix: "cw-font", cssId: "cw-font-styles", css: CSS, title: say("common.font") });
   const { body, foot } = shell;
 
   // ---- Effects (caps / small-caps / double-strike / outline / shadow / …) ----
   const effects = el("div", "cw-font-section");
-  const capsChk = checkbox("All caps", init.caps);
-  const smallChk = checkbox("Small caps", init.smallCaps);
-  const dstrikeChk = checkbox("Double strikethrough", init.doubleStrikethrough);
-  const outlineChk = checkbox("Outline", init.outline);
-  const shadowChk = checkbox("Shadow", init.shadow);
-  const embossChk = checkbox("Emboss", init.emboss);
-  const imprintChk = checkbox("Engrave (imprint)", init.imprint);
+  const capsChk = checkbox(say("fontDialog.allCaps"), init.caps);
+  const smallChk = checkbox(say("fontDialog.smallCaps"), init.smallCaps);
+  const dstrikeChk = checkbox(say("fontDialog.doubleStrikethrough"), init.doubleStrikethrough);
+  const outlineChk = checkbox(say("fontDialog.outline"), init.outline);
+  const shadowChk = checkbox(say("fontDialog.shadow"), init.shadow);
+  const embossChk = checkbox(say("fontDialog.emboss"), init.emboss);
+  const imprintChk = checkbox(say("fontDialog.engrave"), init.imprint);
   const checks = el("div", "cw-font-checks");
   checks.append(capsChk.row, smallChk.row, dstrikeChk.row, outlineChk.row, shadowChk.row, embossChk.row, imprintChk.row);
-  effects.append(el("label", "head", "Effects"), checks);
+  effects.append(el("label", "head", say("fontDialog.effects")), checks);
   body.append(effects);
 
   // ---- Underline (style + color) ----
@@ -162,17 +163,17 @@ export function showFontDialog(opts: FontDialogOptions): FontDialogHandle {
     uStyleSel.append(o);
   }
   uStyleSel.value = init.underline ? (init.underlineStyle ?? "single") : "none";
-  uStyleSel.setAttribute("aria-label", "Underline style");
+  uStyleSel.setAttribute("aria-label", say("fontDialog.underlineStyle"));
   const uStyleRow = el("div", "cw-font-row");
-  uStyleRow.append(el("span", "lbl", "Underline style"), uStyleSel);
+  uStyleRow.append(el("span", "lbl", say("fontDialog.underlineStyle")), uStyleSel);
   const uColorRow = el("div", "cw-font-row");
   const uColorIn = el("input");
   uColorIn.type = "color";
-  uColorIn.setAttribute("aria-label", "Underline color");
+  uColorIn.setAttribute("aria-label", say("fontDialog.underlineColor"));
   uColorIn.value = init.underlineColor ?? "#000000";
-  const uAuto = checkbox("Automatic", init.underlineColor === null);
-  uColorRow.append(el("span", "lbl", "Underline color"), uColorIn, uAuto.row);
-  underline.append(el("label", "head", "Underline"), uStyleRow, uColorRow);
+  const uAuto = checkbox(say("fontDialog.automatic"), init.underlineColor === null);
+  uColorRow.append(el("span", "lbl", say("fontDialog.underlineColor")), uColorIn, uAuto.row);
+  underline.append(el("label", "head", say("fontDialog.underline")), uStyleRow, uColorRow);
   body.append(underline);
 
   // ---- Spacing / position / scaling / kerning ----
@@ -190,12 +191,12 @@ export function showFontDialog(opts: FontDialogOptions): FontDialogHandle {
     return r;
   };
   spacing.append(
-    el("label", "head", "Spacing & position"),
-    row("Position (raise/lower)", posIn, "px"),
-    row("Scale (width)", scaleIn, "%"),
-    row("Character spacing", spacingIn, "px"),
-    row("Kerning at/above", kernIn, "px"),
-    row("Fit text width", fitIn, "px"),
+    el("label", "head", say("fontDialog.spacingPosition")),
+    row(say("fontDialog.position"), posIn, "px"),
+    row(say("fontDialog.scale"), scaleIn, "%"),
+    row(say("fontDialog.characterSpacing"), spacingIn, "px"),
+    row(say("fontDialog.kerningAtAbove"), kernIn, "px"),
+    row(say("fontDialog.fitTextWidth"), fitIn, "px"),
   );
   body.append(spacing);
 
@@ -209,11 +210,11 @@ export function showFontDialog(opts: FontDialogOptions): FontDialogHandle {
     emSel.append(o);
   }
   emSel.value = init.emphasisMark ?? "none";
-  emphasis.append(el("label", "head", "Emphasis mark"), row("Mark", emSel));
+  emphasis.append(el("label", "head", say("fontDialog.emphasisMark")), row(say("fontDialog.mark"), emSel));
   body.append(emphasis);
 
-  const cancel = el("button", "cw-font-btn", "Cancel");
-  const apply = el("button", "cw-font-btn primary", "Apply");
+  const cancel = el("button", "cw-font-btn", say("common.cancel"));
+  const apply = el("button", "cw-font-btn primary", say("common.apply"));
   foot.append(el("div", "spacer"), cancel, apply);
 
   const refresh = (): void => {

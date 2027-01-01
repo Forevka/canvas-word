@@ -7,6 +7,7 @@
 import type { TocSwitches } from "@cw/shared";
 import { createDialogShell } from "./dialogShell";
 import type { SurfaceManager } from "./surfaceManager";
+import { say } from "../texts/en/tocDialog";
 
 export interface TocPropertiesOptions {
   /** The owning editor's surface manager. */
@@ -69,45 +70,45 @@ export function showTocProperties(opts: TocPropertiesOptions): TocPropertiesHand
     prefix: "cw-toc",
     cssId: "cw-toc-styles",
     css: CSS,
-    title: "Table of contents — field options",
+    title: say("tocDialog.tableOfContentsFieldOptions"),
   });
   const { body, foot } = shell;
 
   // \o "from-to" — heading level range
   const oField = el("div", "cw-toc-field");
-  const oToggle = checkbox("Build from heading levels (\\o)", !!init.outlineRange);
+  const oToggle = checkbox(say("tocDialog.buildFromHeadingLevels"), !!init.outlineRange);
   const oRange = el("div", "cw-toc-range");
   const fromIn = el("input"); fromIn.type = "number"; fromIn.min = "1"; fromIn.max = "9"; fromIn.value = String(init.outlineRange?.from ?? 1);
   const toIn = el("input"); toIn.type = "number"; toIn.min = "1"; toIn.max = "9"; toIn.value = String(init.outlineRange?.to ?? 3);
-  fromIn.setAttribute("aria-label", "From level");
-  toIn.setAttribute("aria-label", "To level");
-  oRange.append(el("span", undefined, "Levels"), fromIn, el("span", undefined, "to"), toIn);
-  oField.append(el("label", undefined, "Heading levels"), oToggle.row, oRange);
+  fromIn.setAttribute("aria-label", say("tocDialog.fromLevel"));
+  toIn.setAttribute("aria-label", say("tocDialog.toLevel"));
+  oRange.append(el("span", undefined, say("tocDialog.levels")), fromIn, el("span", undefined, "to"), toIn);
+  oField.append(el("label", undefined, say("tocDialog.headingLevels")), oToggle.row, oRange);
   body.append(oField);
 
   // \u, \h, \z
-  const uChk = checkbox("Include paragraphs with a direct outline level (\\u)", init.useOutlineLevels);
-  const hChk = checkbox("Make entries hyperlinks to their heading (\\h)", init.hyperlinks);
-  const zChk = checkbox("Hide leader & page numbers in web view (\\z)", init.hideInWeb);
+  const uChk = checkbox(say("tocDialog.includeParagraphsWithADirectOutline"), init.useOutlineLevels);
+  const hChk = checkbox(say("tocDialog.makeEntriesHyperlinksToTheirHeading"), init.hyperlinks);
+  const zChk = checkbox(say("tocDialog.hideLeaderPageNumbersInWeb"), init.hideInWeb);
   const flags = el("div", "cw-toc-field");
-  flags.append(el("label", undefined, "Options"), uChk.row, hChk.row, zChk.row);
+  flags.append(el("label", undefined, say("tocDialog.options")), uChk.row, hChk.row, zChk.row);
   body.append(flags);
 
   // \p separator
   const sepField = el("div", "cw-toc-field");
-  const sepIn = el("input"); sepIn.type = "text"; sepIn.placeholder = "tab (default)"; sepIn.value = init.separator ?? "";
-  sepIn.setAttribute("aria-label", "Label / page-number separator");
-  sepField.append(el("label", undefined, "Label / page-number separator (\\p)"), sepIn);
+  const sepIn = el("input"); sepIn.type = "text"; sepIn.placeholder = say("tocDialog.tab"); sepIn.value = init.separator ?? "";
+  sepIn.setAttribute("aria-label", say("tocDialog.labelPageNumberSeparator"));
+  sepField.append(el("label", undefined, say("tocDialog.labelPageNumberSeparator2")), sepIn);
   body.append(sepField);
 
   // Live instruction preview
   const instrField = el("div", "cw-toc-field");
   const instr = el("div", "cw-toc-instr");
-  instrField.append(el("label", undefined, "Field instruction"), instr);
+  instrField.append(el("label", undefined, say("tocDialog.fieldInstruction")), instr);
   body.append(instrField);
 
-  const cancel = el("button", "cw-toc-btn", "Cancel");
-  const apply = el("button", "cw-toc-btn primary", "Apply");
+  const cancel = el("button", "cw-toc-btn", say("common.cancel"));
+  const apply = el("button", "cw-toc-btn primary", say("common.apply"));
   foot.append(el("div", "spacer"), cancel, apply);
 
   const read = (): TocSwitches => {

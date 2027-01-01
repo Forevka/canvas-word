@@ -4,8 +4,9 @@
 // Style Manager dispatches upsertTableStyle and renders the live {kind:"tableSample"}.
 
 import type { CellBorder, CellBorders, TableCond, TableCondProps, TableStyle } from "@cw/shared";
-import { TABLE_COND_LABELS } from "@cw/shared";
 import { injectCssOnce } from "./styles";
+import { say } from "../texts/en/styleEditor";
+import { borderLineName } from "./borderLines";
 
 export interface TableStyleController {
   read(): TableStyle;
@@ -19,10 +20,10 @@ export interface TableStyleEditorInit {
 }
 
 // The parts we expose (corners omitted for simplicity; they still round-trip).
-const PARTS: TableCond[] = [
+const PARTS = [
   "wholeTable", "firstRow", "lastRow", "firstCol", "lastCol",
   "band1Horz", "band2Horz", "band1Vert", "band2Vert",
-];
+] as const satisfies readonly TableCond[];
 
 const BORDER_STYLES: NonNullable<CellBorder["style"]>[] = ["single", "double", "dashed", "dotted"];
 
@@ -80,14 +81,14 @@ export function mountTableStyleEditor(host: HTMLElement, init: TableStyleEditorI
   nameInput.value = style.name;
   nameInput.disabled = !init.isNew;
   nameInput.addEventListener("input", () => { style.name = nameInput.value; fire(); });
-  root.append(field(init.isNew ? "Style name" : "Style id", nameInput));
+  root.append(field(init.isNew ? say("styleEditor.styleName") : say("styleEditor.styleId"), nameInput));
 
   const partSel = el("select");
-  for (const c of PARTS) option(partSel, c, TABLE_COND_LABELS[c]);
+  for (const c of PARTS) option(partSel, c, say(`styleEditor.${c}`));
   partSel.value = "wholeTable";
-  root.append(field("Editing part", partSel));
+  root.append(field(say("styleEditor.editingPart"), partSel));
 
-  root.append(el("h3", "cw-te-h3", "Formatting"));
+  root.append(el("h3", "cw-te-h3", say("styleEditor.formatting")));
   const formHost = el("div", "cw-te");
   root.append(formHost);
   host.append(root);
@@ -104,22 +105,22 @@ export function mountTableStyleEditor(host: HTMLElement, init: TableStyleEditorI
     fill.type = "color";
     fill.value = toHex(props.shading, "#d9e2f3");
     fill.addEventListener("input", () => { props.shading = fill.value; fire(); });
-    const fillBtn = el("button", "cw-te-btn", "Apply fill");
+    const fillBtn = el("button", "cw-te-btn", say("styleEditor.applyFill"));
     fillBtn.type = "button";
     fillBtn.addEventListener("click", () => { props.shading = fill.value; fire(); });
-    const noFill = el("button", "cw-te-btn", "No fill");
+    const noFill = el("button", "cw-te-btn", say("styleEditor.noFill"));
     noFill.type = "button";
     noFill.addEventListener("click", () => { delete props.shading; fire(); });
     fillWrap.append(fill, fillBtn, noFill);
-    formHost.append(field("Fill", fillWrap));
+    formHost.append(field(say("styleEditor.fill"), fillWrap));
 
     // -- Borders --
     const bColor = el("input"); bColor.type = "color"; bColor.value = "#000000";
     const bWidth = el("input"); bWidth.type = "number"; bWidth.min = "0.25"; bWidth.max = "6"; bWidth.step = "0.25"; bWidth.value = "1";
     const bStyle = el("select");
-    for (const s of BORDER_STYLES) option(bStyle, s, s);
+    for (const s of BORDER_STYLES) option(bStyle, s, borderLineName(s));
     const bRow = el("div", "cw-te-row");
-    bRow.append(field("Border color", bColor), field("Width (px)", bWidth), field("Line", bStyle));
+    bRow.append(field(say("styleEditor.borderColor"), bColor), field(say("styleEditor.widthPx"), bWidth), field(say("styleEditor.line"), bStyle));
     formHost.append(bRow);
 
     const spec = (): CellBorder => ({ color: bColor.value, widthPx: Number(bWidth.value) || 1, style: bStyle.value as NonNullable<CellBorder["style"]> });
@@ -135,27 +136,27 @@ export function mountTableStyleEditor(host: HTMLElement, init: TableStyleEditorI
       b.type = "button"; b.addEventListener("click", on);
       btns.append(b);
     };
-    mk("All edges", () => setEdges(["top", "right", "bottom", "left"]));
-    mk("Bottom", () => setEdges(["bottom"]));
-    mk("Top", () => setEdges(["top"]));
-    mk("No borders", () => { delete props.borders; fire(); });
-    formHost.append(field("Borders", btns));
+    mk(say("styleEditor.allEdges"), () => setEdges(["top", "right", "bottom", "left"]));
+    mk(say("common.bottom"), () => setEdges(["bottom"]));
+    mk(say("common.top"), () => setEdges(["top"]));
+    mk(say("styleEditor.noBorders"), () => { delete props.borders; fire(); });
+    formHost.append(field(say("styleEditor.borders"), btns));
 
     // -- Text --
     const boldL = el("label", "cw-te-chk");
     const bold = el("input"); bold.type = "checkbox"; bold.checked = props.char?.bold ?? false;
     bold.addEventListener("change", () => { props.char = { ...props.char, bold: bold.checked }; fire(); });
-    boldL.append(bold, document.createTextNode("Bold text"));
+    boldL.append(bold, document.createTextNode(say("styleEditor.boldText")));
 
     const colorWrap = el("div", "cw-te-color");
     const tColor = el("input"); tColor.type = "color"; tColor.value = toHex(props.char?.color, "#202124");
     tColor.addEventListener("input", () => { props.char = { ...props.char, color: tColor.value }; fire(); });
-    const tClear = el("button", "cw-te-btn", "Auto");
+    const tClear = el("button", "cw-te-btn", say("styleEditor.auto"));
     tClear.type = "button";
     tClear.addEventListener("click", () => { if (props.char) delete props.char.color; fire(); });
     colorWrap.append(tColor, tClear);
 
-    formHost.append(field("Text", boldL), field("Text color", colorWrap));
+    formHost.append(field(say("styleEditor.text"), boldL), field(say("styleEditor.textColor"), colorWrap));
   };
 
   partSel.addEventListener("change", () => { part = partSel.value as TableCond; buildForm(); });

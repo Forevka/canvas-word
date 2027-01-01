@@ -3,10 +3,11 @@
 import { joinLines, mergeFieldLabel, parseFieldInstruction, splitMergeFields, textOfRuns, wordFieldName, type CharStyle, type FieldSpec, type IfOp } from "@cw/shared";
 import type { SurfaceManager } from "../ui/surfaceManager";
 import { button, input, make, openDialog, select } from "./dom";
+import { say } from "../texts/en/mailMerge";
 
 export type Rule = Extract<FieldSpec, { type: "IF" }>;
 
-const TESTS = [["=", "is"], ["<>", "is not"], ["empty", "is empty"], ["filled", "is not empty"], [">", "is more than"], ["<", "is less than"]] as const;
+const TESTS = [["=", "mailMerge.is"], ["<>", "mailMerge.isNot"], ["empty", "mailMerge.isEmpty"], ["filled", "mailMerge.isNotEmpty"], [">", "mailMerge.isMoreThan"], ["<", "mailMerge.isLessThan"]] as const;
 type Test = (typeof TESTS)[number][0];
 
 /** As it is in a rule, and as people see it. */
@@ -30,21 +31,21 @@ export interface RuleDialogDeps {
 }
 
 export function openRuleDialog(d: RuleDialogDeps): void {
-  const shell = openDialog(d.surfaces, d.rule ? "Change the rule" : "Words that depend on the recipient", d.onClose);
+  const shell = openDialog(d.surfaces, d.rule ? say("mailMerge.changeTheRule") : say("mailMerge.wordsThatDependOnTheRecipient"), d.onClose);
   const own = d.rule && toShown(d.rule.operandA).slice(1, -1);
   const same = own && d.fields.find((f) => mergeFieldLabel(wordFieldName(f)) === mergeFieldLabel(own));
   const fields = own && !same ? [own, ...d.fields] : d.fields;
-  const field = select("Field", fields.map((f) => [f, f] as const), same ?? own ?? fields[0]!);
+  const field = select(say("mailMerge.field2"), fields.map((f) => [f, f] as const), same ?? own ?? fields[0]!);
   const empty = d.rule?.operandB === "";
-  const test = select<Test>("Condition", TESTS, !d.rule ? "=" : empty && d.rule.op === "=" ? "empty" : empty && d.rule.op === "<>" ? "filled" : (d.rule.op as Test));
-  const value = input("text", "Value", d.rule?.operandB ?? "");
+  const test = select<Test>(say("mailMerge.condition"), TESTS.map(([t, key]) => [t, say(key)] as const), !d.rule ? "=" : empty && d.rule.op === "=" ? "empty" : empty && d.rule.op === "<>" ? "filled" : (d.rule.op as Test));
+  const value = input("text", say("mailMerge.value"), d.rule?.operandB ?? "");
   value.className = "cw-mm-grow";
   const text = (label: string, content: string): [HTMLTextAreaElement, HTMLElement] => {
     const area = make("textarea");
     area.rows = 2;
     area.value = toShown(content);
     area.setAttribute("aria-label", label);
-    const add = select(`Add a field to: ${label}`, [["", "Add a field…"], ...fields.map((f) => [f, f] as const)], "");
+    const add = select(say("mailMerge.addAFieldToText", { label }), [["", say("mailMerge.addAField")], ...fields.map((f) => [f, f] as const)], "");
     add.addEventListener("change", () => {
       area.setRangeText(`«${add.value}»`, area.selectionStart, area.selectionEnd, "end");
       add.value = "";
@@ -52,8 +53,8 @@ export function openRuleDialog(d: RuleDialogDeps): void {
     });
     return [area, make("div", "cw-mm-stack", make("div", "cw-mm-row", make("span", "cw-mm-grow", label), add as HTMLSelectElement), area)];
   };
-  const [yes, yesRow] = text("then write", d.rule ? textOfRuns(d.rule.trueRuns) : "");
-  const [no, noRow] = text("otherwise write", d.rule ? textOfRuns(d.rule.falseRuns) : "");
+  const [yes, yesRow] = text(say("mailMerge.thenWrite"), d.rule ? textOfRuns(d.rule.trueRuns) : "");
+  const [no, noRow] = text(say("mailMerge.otherwiseWrite"), d.rule ? textOfRuns(d.rule.falseRuns) : "");
   const update = (): void => {
     value.style.display = test.value === "empty" || test.value === "filled" ? "none" : "";
   };
@@ -63,7 +64,7 @@ export function openRuleDialog(d: RuleDialogDeps): void {
   error.setAttribute("role", "alert");
   const apply = (): void => {
     if (!yes.value.trim() && !no.value.trim()) {
-      error.textContent = "Say what to write.";
+      error.textContent = say("mailMerge.sayWhatToWrite");
       yes.focus();
       return;
     }
@@ -76,10 +77,10 @@ export function openRuleDialog(d: RuleDialogDeps): void {
     shell.close();
   };
   shell.body.replaceChildren(
-    make("div", "cw-mm-row", make("span", "", "If"), field as HTMLSelectElement, test as HTMLSelectElement, value),
+    make("div", "cw-mm-row", make("span", "", say("mailMerge.if")), field as HTMLSelectElement, test as HTMLSelectElement, value),
     yesRow, noRow, error,
-    make("p", "cw-mm-note", "For example: if First name is empty, then write “Dear Sir or Madam”, otherwise write “Dear «First name»”."),
+    make("p", "cw-mm-note", say("mailMerge.forExampleIfFirstNameIs")),
   );
-  shell.foot.replaceChildren(button("Cancel", shell.close), button(d.rule ? "Change" : "Insert", apply, "primary"));
+  shell.foot.replaceChildren(button(say("common.cancel"), shell.close), button(d.rule ? say("common.change") : say("common.insert"), apply, "primary"));
   field.focus();
 }

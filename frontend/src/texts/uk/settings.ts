@@ -35,4 +35,5 @@ export const settings = {
   "settings.fractionsHint": "1/2, 1/4 і 3/4 стають ½, ¼ і ¾.",
   "settings.listsHint": "Рядок, що починається з дефіса, зірочки чи 1., стає списком.",
   "settings.headingsHint": "Рядок, що починається з # або ##, стає заголовком.",
+  "settings.settings": "Налаштування",
 } satisfies Translation<typeof english>;

@@ -52,13 +52,9 @@ const NOT_A_TEXT: Readonly<Record<string, readonly string[]>> = {
 };
 /** These still have so many texts of their own. The numbers only go down: a file leaves the list once its texts are in a table. */
 const NOT_YET: Readonly<Record<string, number>> = {
-  "compare/describe.ts": 1, "mailMerge/finishDialog.ts": 27, "mailMerge/list.ts": 1, "mailMerge/mailings.ts": 8, "mailMerge/previewView.ts": 12,
-  "mailMerge/recipientsDialog.ts": 32, "mailMerge/ruleDialog.ts": 14, "mailMerge/xlsx.ts": 6, "sync/backend.ts": 1, "ui/citations/citationBox.ts": 35,
-  "ui/citations/parts.ts": 4, "ui/citations/sourceForm.ts": 83, "ui/citations/sourcesDialog.ts": 65, "ui/dateDialog.ts": 6,
-  "ui/equationEditor.ts": 26, "ui/fieldConstructor.ts": 50, "ui/fontDialog.ts": 39, "ui/historyText.ts": 1, "ui/languageDialog.ts": 8,
-  "ui/organizePages.ts": 12, "ui/pageLayout.ts": 66, "ui/paragraphDialog.ts": 33, "ui/referenceDialogs.ts": 49, "ui/sdtInspector.ts": 37,
-  "ui/settingsDialog.ts": 2, "ui/shapeSizePosition.ts": 13, "ui/styleEditorList.ts": 14, "ui/styleEditorTable.ts": 19, "ui/styleEditorText.ts": 31,
-  "ui/styleManager.ts": 38, "ui/symbolPicker.ts": 12, "ui/tableProperties.ts": 63, "ui/tocProperties.ts": 15, "ui/watermarkDialog.ts": 23,
+  "mailMerge/finishDialog.ts": 1, "mailMerge/recipientsDialog.ts": 3, "mailMerge/xlsx.ts": 6, "ui/citations/citationBox.ts": 35,
+  "ui/citations/parts.ts": 4, "ui/citations/sourceForm.ts": 83, "ui/citations/sourcesDialog.ts": 65, "ui/fieldConstructor.ts": 3,
+  "ui/pageLayout.ts": 4, "ui/sdtInspector.ts": 1, "ui/styleEditorList.ts": 1, "ui/styleManager.ts": 5, "ui/symbolPicker.ts": 6,
 };
 
 const placeholders = (text: string): string[] => [...new Set(text.match(/\{\w+\}/g) ?? [])].sort();

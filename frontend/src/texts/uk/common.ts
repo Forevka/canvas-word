@@ -49,4 +49,11 @@ export const common = {
   "common.reject": "Відхилити",
   "common.resolve": "Вирішити",
   "common.windowNotLoaded": "Не вдалося завантажити це вікно. Перевірте з’єднання й спробуйте ще раз або перезавантажте сторінку.",
+  "common.lineSingle": "суцільна",
+  "common.lineDouble": "подвійна",
+  "common.lineDashed": "штрихова",
+  "common.lineDotted": "крапкова",
+  "common.lineThick": "товста",
+  "common.inches": "дюйми",
+  "common.cm": "см",
 } satisfies Translation<typeof english>;

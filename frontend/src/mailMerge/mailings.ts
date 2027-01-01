@@ -13,6 +13,7 @@ import { chosen, type RecipientList } from "./list";
 import { openPreview, type PreviewView } from "./previewView";
 import { openRecipientsDialog } from "./recipientsDialog";
 import { isRule, openRuleDialog } from "./ruleDialog";
+import { say } from "../texts/en/mailMerge";
 
 export interface MailingsDeps {
   root: HTMLElement;
@@ -54,7 +55,7 @@ export function createMailings(d: MailingsDeps): Mailings {
   const letters = (): { fields: string[]; rows: string[][] } | undefined => {
     const rows = list ? chosen(list) : [];
     if (list && rows.length > 0) return { fields: list.fields, rows };
-    d.notice(list ? "Nobody in the list is ticked. Tick those who get a letter." : "First say who the letters go to.");
+    d.notice(list ? say("mailMerge.nobodyInTheListIsTicked") : say("mailMerge.firstSayWhoTheLettersGo"));
     recipients();
     return undefined;
   };
@@ -88,12 +89,12 @@ export function createMailings(d: MailingsDeps): Mailings {
     insertField: () =>
       d.openMenu([
         ...fields().map((name) => ({ label: name, onClick: () => insert(name) })),
-        ...(list ? [] : [{ label: "Choose recipients…", onClick: recipients }]),
+        ...(list ? [] : [{ label: say("mailMerge.chooseRecipients"), onClick: recipients }]),
         {
-          label: "Another name…",
+          label: say("mailMerge.anotherName"),
           onClick: () => showInputDialog({
-            surfaces: d.surfaces, title: "Insert field", label: "Name of the field, as in the first row of your list", okLabel: "Insert",
-            validate: (v) => (/[\p{L}\p{N}]/u.test(v) ? null : "Give the field a name."), onSubmit: insert,
+            surfaces: d.surfaces, title: say("mailMerge.insertField"), label: say("mailMerge.nameOfTheFieldAsIn"), okLabel: say("common.insert"),
+            validate: (v) => (/[\p{L}\p{N}]/u.test(v) ? null : say("mailMerge.giveTheFieldAName")), onSubmit: insert,
           }),
         },
       ]),

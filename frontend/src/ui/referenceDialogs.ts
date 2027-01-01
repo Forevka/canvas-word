@@ -13,6 +13,7 @@ import {
 import { agreedDocument, type Command, type EditorState } from "../editor/state";
 import { createDialogShell, type DialogShell } from "./dialogShell";
 import type { SurfaceManager } from "./surfaceManager";
+import { say } from "../texts/en/references";
 
 export interface ReferenceDialogHost {
   surfaces: SurfaceManager;
@@ -98,10 +99,10 @@ const note = (cls: string): HTMLDivElement => {
 function open(host: ReferenceDialogHost, title: string, insert: () => void): { shell: DialogShell; ok: HTMLButtonElement } {
   const shell = createDialogShell({ surfaces: host.surfaces, prefix: "cw-ref", cssId: "cw-ref-styles", css: CSS, title, onClose: () => host.focus() });
   const cancel = document.createElement("button");
-  cancel.textContent = "Cancel";
+  cancel.textContent = say("common.cancel");
   const ok = document.createElement("button");
   ok.className = "primary";
-  ok.textContent = "Insert";
+  ok.textContent = say("common.insert");
   shell.foot.append(cancel, ok);
   const submit = (): void => {
     if (ok.disabled) return;
@@ -136,16 +137,16 @@ export function showCaptionDialog(host: ReferenceDialogHost, objectId: string | 
     titleSeparator: title.value as CaptionTitleSeparator,
     ...(chapter.checked ? { chapterLevel: 1, numberSeparator: number.value as CaptionNumberSeparator } : {}),
   });
-  const { shell, ok } = open(host, "Insert caption", () => host.dispatch(insertCaptionCmd(options(), objectId)));
+  const { shell, ok } = open(host, say("references.insertCaption"), () => host.dispatch(insertCaptionCmd(options(), objectId)));
 
-  const label = select([...captionLabels(host.state().doc).map((l) => ({ value: l, label: l })), { value: OWN_LABEL, label: "Another label…" }], start.label);
+  const label = select([...captionLabels(host.state().doc).map((l) => ({ value: l, label: l })), { value: OWN_LABEL, label: say("references.anotherLabel") }], start.label);
   const own = document.createElement("input");
   own.maxLength = 40;
-  own.placeholder = "Chart";
-  const ownField = field("New label", own);
+  own.placeholder = say("references.chart");
+  const ownField = field(say("references.newLabel"), own);
   const text = document.createElement("input");
-  text.placeholder = "What it shows";
-  const position = select([{ value: "above", label: "Above" }, { value: "below", label: "Below" }], start.position);
+  text.placeholder = say("references.whatItShows");
+  const position = select([{ value: "above", label: say("references.above") }, { value: "below", label: say("references.below") }], start.position);
   const chapter = document.createElement("input");
   chapter.type = "checkbox";
   const check = document.createElement("label");
@@ -155,11 +156,11 @@ export function showCaptionDialog(host: ReferenceDialogHost, objectId: string | 
   const hint = note("cw-ref-note");
   const numbered = headingNumberingOf(host.state().doc) !== "none";
   chapter.disabled = !numbered;
-  if (!numbered) hint.textContent = "For chapter numbers, first number the headings: References ▸ Number headings.";
+  if (!numbered) hint.textContent = say("references.forChapterNumbersFirstNumberThe");
   const preview = note("cw-ref-prev");
 
-  const title = select([{ value: ": ", label: "Colon" }, { value: ". ", label: "Full stop" }, { value: " – ", label: "Dash" }]);
-  const number = select([{ value: "-", label: "Hyphen" }, { value: ".", label: "Full stop" }]);
+  const title = select([{ value: ": ", label: say("references.colon") }, { value: ". ", label: say("references.fullStop") }, { value: " – ", label: say("references.dash") }]);
+  const number = select([{ value: "-", label: say("references.hyphen") }, { value: ".", label: say("references.fullStop") }]);
   // What the document's captions have, until somebody chooses.
   const chosen = new Set<HTMLSelectElement>();
   for (const s of [title, number]) s.addEventListener("change", () => chosen.add(s));
@@ -169,15 +170,15 @@ export function showCaptionDialog(host: ReferenceDialogHost, objectId: string | 
     if (!chosen.has(number)) number.value = usual.numberSeparator;
   };
 
-  const numberField = field("Between the numbers", number);
-  const positionField = field("Position", position);
+  const numberField = field(say("references.betweenTheNumbers"), number);
+  const positionField = field(say("references.position"), position);
   positionField.hidden = !start.hasObject;
-  shell.body.append(row(field("Label", label), ownField, positionField), field("Text", text), check, row(numberField, field("Before the text", title)), hint, preview);
+  shell.body.append(row(field(say("references.label"), label), ownField, positionField), field(say("references.text"), text), check, row(numberField, field(say("references.beforeTheText"), title)), hint, preview);
 
   const refresh = (): void => {
     ownField.hidden = label.value !== OWN_LABEL;
     numberField.hidden = !chapter.checked;
-    example.textContent = `Include the chapter number, as in “${options().label.trim() || "Figure"} 2${number.value}1”`;
+    example.textContent = say("references.includeTheChapterNumberAsIn", { label: options().label.trim() || say("references.exampleLabel"), sign: number.value });
     const block = tried(host.state(), insertCaptionCmd(options(), objectId))?.ops.flatMap((op) =>
       op.type === "insertBlock" ? [op.block] : op.type === "setTableRow" ? op.row.cells.flatMap((c) => c.blocks) : []).find((b) => b.kind === "paragraph" && b.style.namedStyle && textOfRuns(b.runs).startsWith(options().label.trim()));
     preview.textContent = block?.kind === "paragraph" ? textOfRuns(block.runs) : "";
@@ -191,7 +192,7 @@ export function showCaptionDialog(host: ReferenceDialogHost, objectId: string | 
 }
 
 export function showCaptionListDialog(host: ReferenceDialogHost): void {
-  const { shell, ok } = open(host, "List of figures, tables or equations", () => host.dispatch(insertCaptionListCmd(label.value)));
+  const { shell, ok } = open(host, say("references.listOfFiguresTablesOrEquations"), () => host.dispatch(insertCaptionListCmd(label.value)));
   const { doc } = host.state();
   const labels = captionLabels(doc);
   const counts = new Map(labels.map((l) => [l, captionsOf(doc, sequenceOf(doc, l)).length]));
@@ -199,11 +200,11 @@ export function showCaptionListDialog(host: ReferenceDialogHost): void {
   const label = select(labels.map((l) => ({ value: l, label: `${l} (${count(l)})` })), labels.find((l) => count(l) > 0));
   const preview = note("cw-ref-prev");
   const hint = note("cw-ref-note");
-  hint.textContent = "It goes where the caret is, with page numbers. Ctrl+click an entry to go there.";
-  shell.body.append(field("List every", label), preview, hint);
+  hint.textContent = say("references.itGoesWhereTheCaretIs");
+  shell.body.append(field(say("references.listEvery"), label), preview, hint);
   const refresh = (): void => {
     const captions = captionsOf(doc, sequenceOf(doc, label.value));
-    preview.textContent = captions.length > 0 ? captions.map((c) => c.text).join("\n") : "Nothing has a caption with this label yet. You can update the list later.";
+    preview.textContent = captions.length > 0 ? captions.map((c) => c.text).join("\n") : say("references.nothingHasACaptionWithThis");
     ok.disabled = tried(host.state(), insertCaptionListCmd(label.value)) === null;
   };
   label.addEventListener("change", refresh);
@@ -212,17 +213,17 @@ export function showCaptionListDialog(host: ReferenceDialogHost): void {
 }
 
 const KINDS: [ReferenceKind, string][] = [
-  ["heading", "Heading"], ["numbered", "Numbered item"], ["caption", ""], ["footnote", "Footnote"], ["endnote", "Endnote"], ["bookmark", "Bookmark"],
+  ["heading", say("references.heading")], ["numbered", say("references.numberedItem")], ["caption", ""], ["footnote", say("references.footnote")], ["endnote", say("references.endnote")], ["bookmark", say("references.bookmark")],
 ];
 
 function formLabel(target: ReferenceTarget, form: ReferenceForm): string {
   switch (form) {
-    case "labelAndNumber": return "Label and number";
-    case "number": return target.kind === "heading" ? "Heading number" : target.kind === "footnote" || target.kind === "endnote" ? "Note number" : "Only the number";
-    case "page": return "Page number";
-    case "position": return "“above” or “below”";
+    case "labelAndNumber": return say("references.labelAndNumber");
+    case "number": return target.kind === "heading" ? say("references.headingNumber") : target.kind === "footnote" || target.kind === "endnote" ? say("references.noteNumber") : say("references.onlyTheNumber");
+    case "page": return say("references.pageNumber");
+    case "position": return say("references.aboveOrBelow");
     case "text":
-      return target.kind === "caption" ? "Whole caption" : target.kind === "heading" ? "Heading text" : target.kind === "bookmark" ? "Text of the bookmark" : "Text of the paragraph";
+      return target.kind === "caption" ? say("references.wholeCaption") : target.kind === "heading" ? say("references.headingText") : target.kind === "bookmark" ? say("references.textOfTheBookmark") : say("references.textOfTheParagraph");
   }
 }
 
@@ -233,7 +234,7 @@ export function showCrossReferenceDialog(host: ReferenceDialogHost): void {
     const target = list.value === "" ? undefined : chosen();
     return target ? insertCrossReferenceCmd(target, form.value as ReferenceForm, host.pageOf) : null;
   };
-  const { shell, ok } = open(host, "Insert cross-reference", () => { const cmd = command(); if (cmd) host.dispatch(cmd); });
+  const { shell, ok } = open(host, say("references.insertCrossReference"), () => { const cmd = command(); if (cmd) host.dispatch(cmd); });
 
   // One entry for each label, each a kind of its own to the person who chooses.
   const kinds = KINDS.flatMap(([kind, label]) =>
@@ -243,18 +244,18 @@ export function showCrossReferenceDialog(host: ReferenceDialogHost): void {
   const kind = select(kinds, kinds.find((k) => targets.some((t) => kindOf(t) === k.value))?.value);
   const filter = document.createElement("input");
   filter.type = "search";
-  filter.placeholder = "Type to find it";
+  filter.placeholder = say("references.typeToFindIt");
   const list = document.createElement("select");
   list.size = 8;
   const form = document.createElement("select");
   const empty = note("cw-ref-note");
   const preview = note("cw-ref-prev");
-  shell.body.append(row(field("Refer to", kind), field("Find", filter)), field("Which one", list), empty, field("Show", form), preview);
+  shell.body.append(row(field(say("references.referTo"), kind), field(say("common.find"), filter)), field(say("references.whichOne"), list), empty, field(say("references.show"), form), preview);
 
   const labelOf = (t: ReferenceTarget): string => {
     const indent = t.kind === "heading" ? "  ".repeat((t.level ?? 1) - 1) : "";
     const number = t.number && t.kind !== "caption" ? `${t.number}  ` : "";
-    return indent + number + (t.text || "(no text)");
+    return indent + number + (t.text || say("references.text2"));
   };
   const refresh = (): void => {
     const cmd = command();
@@ -276,9 +277,9 @@ export function showCrossReferenceDialog(host: ReferenceDialogHost): void {
     setOptions(list, found.map(({ t, i }) => ({ value: String(i), label: labelOf(t) })));
     if (found[0]) list.value = String(found[0].i);
     const isCaption = kind.value.startsWith("caption:");
-    empty.textContent = found.length > 0 ? "" : ofKind.length > 0 ? "Nothing matches."
-      : isCaption ? `There is no “${kind.selectedOptions[0]?.text ?? ""}” with a caption yet. Use References ▸ Insert caption first.`
-      : "There are none in this document yet.";
+    empty.textContent = found.length > 0 ? "" : ofKind.length > 0 ? say("references.nothingMatches")
+      : isCaption ? say("references.thereIsNoWithACaption", { label: kind.selectedOptions[0]?.text ?? "" })
+      : say("references.thereAreNoneInThisDocument");
     form.value = ""; // the usual form of this kind
     showForms();
   };

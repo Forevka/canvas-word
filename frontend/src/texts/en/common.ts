@@ -49,6 +49,13 @@ export const common = {
   "common.reject": "Reject",
   "common.resolve": "Resolve",
   "common.windowNotLoaded": "This window could not be loaded. Check the connection and try again, or reload the page.",
+  "common.lineSingle": "single",
+  "common.lineDouble": "double",
+  "common.lineDashed": "dashed",
+  "common.lineDotted": "dotted",
+  "common.lineThick": "thick",
+  "common.inches": "inches",
+  "common.cm": "cm",
 } as const;
 
 export const say = reader(common);

@@ -24,6 +24,8 @@ import { createDialogShell } from "./dialogShell";
 import { NUM_FMTS } from "./fieldConstructor";
 import type { SurfaceManager } from "./surfaceManager";
 import { formatUnit, lengthUnit, parseLength, setLengthUnit, type LengthUnit } from "./units";
+import { say } from "../texts/en/pageLayout";
+import { borderLineName } from "./borderLines";
 
 /** The slice of the editor the dialog needs (the full Editor satisfies it). */
 export interface PageLayoutEditor {
@@ -192,9 +194,9 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   // ---- scaffold -------------------------------------------------------------
   const unitWrap = el("div", "cw-pl-unit");
   const unitSel = el("select");
-  unitSel.append(option("in", "inches"), option("cm", "cm"));
+  unitSel.append(option("in", say("common.inches")), option("cm", say("common.cm")));
   unitSel.value = unit;
-  unitWrap.append(el("span", undefined, "Units"), unitSel);
+  unitWrap.append(el("span", undefined, say("pageLayout.units")), unitSel);
   // The unit dropdown is excluded from drag — otherwise the header's mousedown
   // preventDefault swallows the native <select> open.
   const shell = createDialogShell({
@@ -202,7 +204,7 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
     prefix: "cw-pl",
     cssId: "cw-pl-styles",
     css: CSS,
-    title: "Page layout",
+    title: say("pageLayout.pageLayout"),
     headExtras: [unitWrap],
     extraNoDrag: ".cw-pl-unit",
     ...(opts.onClose ? { onClose: opts.onClose } : {}),
@@ -212,7 +214,7 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   const mainCol = el("div", "cw-pl-main");
   const tabsBar = el("div", "cw-pl-tabs");
   const right = el("div", "cw-pl-right");
-  const prevTtl = el("div", "cw-pl-prev-ttl", "Preview");
+  const prevTtl = el("div", "cw-pl-prev-ttl", say("pageLayout.preview"));
   const prevHost = el("div", "cw-pl-prev");
   const prevCanvas = el("canvas");
   prevHost.append(prevCanvas);
@@ -239,12 +241,12 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   };
 
   // Page tab: size preset + orientation + custom W×H.
-  const pagePane = addTab("page", "Page");
+  const pagePane = addTab("page", say("pageLayout.page"));
   const sizeSel = el("select");
   for (const k of Object.keys(SIZES)) sizeSel.append(option(k, k));
-  sizeSel.append(option("Custom", "Custom"));
+  sizeSel.append(option("Custom", say("pageLayout.custom")));
   const orientSel = el("select");
-  orientSel.append(option("portrait", "Portrait"), option("landscape", "Landscape"));
+  orientSel.append(option("portrait", say("pageLayout.portrait")), option("landscape", say("pageLayout.landscape")));
   const widthNum = makeNum(draft.pageWidthPx, (px) => { draft.pageWidthPx = px; sizeSel.value = "Custom"; syncOrient(); });
   const heightNum = makeNum(draft.pageHeightPx, (px) => { draft.pageHeightPx = px; sizeSel.value = "Custom"; syncOrient(); });
   const syncOrient = (): void => { orientSel.value = draft.pageWidthPx > draft.pageHeightPx ? "landscape" : "portrait"; };
@@ -268,13 +270,13 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
     }
   });
   pagePane.append(
-    labelled("Paper size", sizeSel),
-    labelled("Orientation", orientSel),
-    rowOf(relabel(widthNum, "Width"), relabel(heightNum, "Height")),
+    labelled(say("pageLayout.paperSize"), sizeSel),
+    labelled(say("pageLayout.orientation"), orientSel),
+    rowOf(relabel(widthNum, say("pageLayout.width")), relabel(heightNum, say("pageLayout.height"))),
   );
 
   // Margins tab.
-  const marginsPane = addTab("margins", "Margins");
+  const marginsPane = addTab("margins", say("pageLayout.margins"));
   const mTop = makeNum(draft.margin.top, (px) => { draft.margin.top = px; });
   const mBottom = makeNum(draft.margin.bottom, (px) => { draft.margin.bottom = px; });
   const mLeft = makeNum(draft.margin.left, (px) => { draft.margin.left = px; });
@@ -293,19 +295,19 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   }
   marginsPane.append(
     marginPresets,
-    rowOf(relabel(mTop, "Top"), relabel(mBottom, "Bottom")),
-    rowOf(relabel(mLeft, "Left"), relabel(mRight, "Right")),
+    rowOf(relabel(mTop, say("pageLayout.top")), relabel(mBottom, say("pageLayout.bottom"))),
+    rowOf(relabel(mLeft, say("pageLayout.left")), relabel(mRight, say("pageLayout.right"))),
   );
 
   // Columns tab.
-  const columnsPane = addTab("columns", "Columns");
+  const columnsPane = addTab("columns", say("pageLayout.columns"));
   const countInput = el("input");
   countInput.type = "number";
   countInput.min = "1";
   countInput.max = "6";
   countInput.value = String(draft.columns?.count ?? 1);
-  const equalCheck = checkbox("Equal column width");
-  const sepCheck = checkbox("Line between columns");
+  const equalCheck = checkbox(say("pageLayout.equalColumnWidth"));
+  const sepCheck = checkbox(say("pageLayout.lineBetweenColumns"));
   const gapHost = el("div");
   const colsHost = el("div", "cw-pl-cols");
   const rebuildColumns = (): void => {
@@ -320,7 +322,7 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
     if (equal) {
       const gap = draft.columns?.gapPx ?? 24;
       const gapNum = makeNum(gap, (px) => { if (draft.columns) draft.columns.gapPx = px; });
-      gapHost.append(relabel(gapNum, "Spacing between columns"));
+      gapHost.append(relabel(gapNum, say("pageLayout.spacingBetweenColumns")));
       draft.columns = { count, gapPx: gap, sep: sepCheck.input.checked };
     } else {
       // Per-column widths: seed from current content width split evenly.
@@ -339,8 +341,8 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
         const sNum = makeNum(c.spaceAfterPx, (px) => { c.spaceAfterPx = px; });
         colsHost.append(
           i < count - 1
-            ? rowOf(relabel(wNum, `Col ${i + 1} width`), relabel(sNum, `Col ${i + 1} spacing`))
-            : relabel(wNum, `Col ${i + 1} width`),
+            ? rowOf(relabel(wNum, say("pageLayout.colWidth", { n: i + 1 })), relabel(sNum, say("pageLayout.colSpacing", { n: i + 1 })))
+            : relabel(wNum, say("pageLayout.colWidth", { n: i + 1 })),
         );
       });
     }
@@ -350,10 +352,10 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   sepCheck.input.addEventListener("change", () => { if (draft.columns) draft.columns.sep = sepCheck.input.checked; redrawPreview(); });
   equalCheck.input.checked = !draft.columns?.cols;
   sepCheck.input.checked = !!draft.columns?.sep;
-  columnsPane.append(labelled("Number of columns", countInput), equalCheck.row, gapHost, colsHost, sepCheck.row);
+  columnsPane.append(labelled(say("pageLayout.numberOfColumns"), countInput), equalCheck.row, gapHost, colsHost, sepCheck.row);
 
   // Layout tab: header/footer distance + page-number restart + band variants.
-  const layoutPane = addTab("layout", "Layout");
+  const layoutPane = addTab("layout", say("pageLayout.layout"));
   const headerNum = makeNum(draft.headerDistancePx ?? 48, (px) => { draft.headerDistancePx = px; });
   const footerNum = makeNum(draft.footerDistancePx ?? 48, (px) => { draft.footerDistancePx = px; });
   const startInput = el("input");
@@ -366,14 +368,14 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
     draft.pageNumberStart = t === "" ? null : Math.max(0, Number(t) || 0);
   });
   const formatSel = el("select");
-  formatSel.setAttribute("aria-label", "Page number format");
+  formatSel.setAttribute("aria-label", say("pageLayout.pageNumberFormat"));
   for (const f of NUM_FMTS) formatSel.append(option(f.value, f.label));
   formatSel.value = draft.pageNumberFormat ?? "arabic";
   formatSel.disabled = opts.oldServer === true;
   formatSel.addEventListener("change", () => { draft.pageNumberFormat = formatSel.value === "arabic" ? null : (formatSel.value as PageNumFmt); });
   const sec = editor.getDocument().section;
-  const firstCheck = checkbox("Different first page");
-  const evenCheck = checkbox("Different odd & even pages");
+  const firstCheck = checkbox(say("pageLayout.differentFirstPage"));
+  const evenCheck = checkbox(say("pageLayout.differentOddEvenPages"));
   firstCheck.input.checked = sec.headerFirst !== undefined || sec.footerFirst !== undefined;
   evenCheck.input.checked = sec.headerEven !== undefined || sec.footerEven !== undefined;
   firstCheck.input.addEventListener("change", () => editor.dispatch(setBandVariantEnabled("first", firstCheck.input.checked)));
@@ -382,13 +384,13 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   // Section start (w:sectPr/w:type): on a new page, an even or odd one, or right below
   // the section before.
   const sectionStartSel = el("select");
-  sectionStartSel.append(option("nextPage", "New page"), option("continuous", "Continuous"), option("evenPage", "Even page"), option("oddPage", "Odd page"));
+  sectionStartSel.append(option("nextPage", say("pageLayout.newPage")), option("continuous", say("pageLayout.continuousSection")), option("evenPage", say("pageLayout.evenPage")), option("oddPage", say("pageLayout.oddPage")));
   sectionStartSel.value = draft.breakType ?? "nextPage";
   sectionStartSel.addEventListener("change", () => { draft.breakType = sectionStartSel.value as SectionBreakType; });
 
   // Line numbering (w:sectPr/w:lnNumType): an on/off toggle revealing count-by,
   // start-at, restart and the gap from the text edge.
-  const lineNumCheck = checkbox("Line numbering");
+  const lineNumCheck = checkbox(say("pageLayout.lineNumbering"));
   lineNumCheck.input.checked = draft.lineNumbering !== null;
   const lnCountBy = el("input");
   lnCountBy.type = "number";
@@ -399,13 +401,13 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   lnStart.min = "0";
   lnStart.value = String(draft.lineNumbering?.start ?? 1);
   const lnRestartSel = el("select");
-  lnRestartSel.append(option("newPage", "Each page"), option("newSection", "Each section"), option("continuous", "Continuous"));
+  lnRestartSel.append(option("newPage", say("pageLayout.eachPage")), option("newSection", say("pageLayout.eachSection")), option("continuous", say("pageLayout.continuousNumbers")));
   lnRestartSel.value = draft.lineNumbering?.restart ?? "newPage";
   const lnDistance = makeNum(draft.lineNumbering?.distancePx ?? 0, () => syncLineNumbering(), 0);
   const lnDetail = el("div", "cw-pl-cols");
   lnDetail.append(
-    rowOf(labelled("Count by", lnCountBy), labelled("Start at", lnStart)),
-    rowOf(labelled("Restart", lnRestartSel), relabel(lnDistance, "Distance from text")),
+    rowOf(labelled(say("pageLayout.countBy"), lnCountBy), labelled(say("pageLayout.startAt"), lnStart)),
+    rowOf(labelled(say("pageLayout.restart"), lnRestartSel), relabel(lnDistance, say("pageLayout.distanceFromText"))),
   );
   const syncLineNumbering = (): void => {
     if (!lineNumCheck.input.checked) {
@@ -432,9 +434,9 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   lnRestartSel.addEventListener("change", syncLineNumbering);
 
   layoutPane.append(
-    rowOf(relabel(headerNum, "Header from top"), relabel(footerNum, "Footer from bottom")),
-    rowOf(labelled("Page number format", formatSel), labelled("Start page number at", startInput)),
-    labelled("Section start", sectionStartSel),
+    rowOf(relabel(headerNum, say("pageLayout.headerFromTop")), relabel(footerNum, say("pageLayout.footerFromBottom"))),
+    rowOf(labelled(say("pageLayout.pageNumberFormat"), formatSel), labelled(say("pageLayout.startPageNumberAt"), startInput)),
+    labelled(say("pageLayout.sectionStart"), sectionStartSel),
     firstCheck.row,
     evenCheck.row,
     lineNumCheck.row,
@@ -442,8 +444,8 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   );
 
   // Background tab: page color + page borders.
-  const bgPane = addTab("background", "Background");
-  const colorCheck = checkbox("Page color");
+  const bgPane = addTab("background", say("pageLayout.background"));
+  const colorCheck = checkbox(say("pageLayout.pageColor"));
   const colorInput = el("input");
   colorInput.type = "color";
   colorInput.value = draft.pageColorHex ?? "#ffffff";
@@ -456,16 +458,16 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   colorCheck.input.addEventListener("change", onColor);
   colorInput.addEventListener("input", onColor);
 
-  const borderCheck = checkbox("Page border");
+  const borderCheck = checkbox(say("pageLayout.pageBorder"));
   const borderStyleSel = el("select");
-  for (const s of BORDER_STYLES) borderStyleSel.append(option(s, s[0]!.toUpperCase() + s.slice(1)));
+  for (const s of BORDER_STYLES) borderStyleSel.append(option(s, borderLineName(s, true)));
   const borderWidthNum = makeNum((draft.pageBorders?.top?.widthPx ?? 1), (_px) => updateBorders(), 0);
   const borderColorInput = el("input");
   borderColorInput.type = "color";
   borderColorInput.value = draft.pageBorders?.top?.color ?? "#000000";
   borderColorInput.style.cssText = "height:30px;width:60px;padding:2px;border:1px solid #d0d4d9;border-radius:6px;";
   const offsetSel = el("select");
-  offsetSel.append(option("page", "From page edge"), option("text", "From text"));
+  offsetSel.append(option("page", say("pageLayout.fromPageEdge")), option("text", say("pageLayout.fromText")));
   offsetSel.value = draft.pageBorders?.offsetFrom ?? "page";
   const edges = draft.pageBorders; // none at all where a section says that it has no border
   borderCheck.input.checked = !!(edges?.top ?? edges?.right ?? edges?.bottom ?? edges?.left);
@@ -493,10 +495,10 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   borderCheck.input.addEventListener("change", updateBorders);
   bgPane.append(
     colorCheck.row,
-    labelled("Color", colorInput),
+    labelled(say("pageLayout.color"), colorInput),
     borderCheck.row,
-    rowOf(labelled("Style", borderStyleSel), relabel(borderWidthNum, "Width")),
-    rowOf(labelled("Color", borderColorInput), labelled("Measure", offsetSel)),
+    rowOf(labelled(say("pageLayout.style"), borderStyleSel), relabel(borderWidthNum, say("pageLayout.width"))),
+    rowOf(labelled(say("pageLayout.color"), borderColorInput), labelled(say("pageLayout.measure"), offsetSel)),
   );
 
   // ---- preview --------------------------------------------------------------
@@ -589,15 +591,15 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
 
   // ---- footer ---------------------------------------------------------------
   const spacer = el("div", "spacer");
-  const cancel = el("button", "cw-pl-btn", "Cancel");
-  const apply = el("button", "cw-pl-btn primary", "Apply");
+  const cancel = el("button", "cw-pl-btn", say("common.cancel"));
+  const apply = el("button", "cw-pl-btn primary", say("common.apply"));
   const scopeSel = el("select");
   const selection = editor.getSelection();
   const selected = !!selection && !isCollapsed(selection);
-  scopeSel.append(option("section", "This section"), ...(selected ? [option("selection", "Selected text")] : []), option("fromHere", "From here on"), option("document", "Whole document"));
+  scopeSel.append(option("section", say("pageLayout.thisSection")), ...(selected ? [option("selection", say("pageLayout.selectedText"))] : []), option("fromHere", say("pageLayout.fromHereOn")), option("document", say("pageLayout.wholeDocument")));
   scopeSel.value = selected && opts.columns ? "selection" : "section";
   const scopeWrap = el("label", "cw-pl-scope");
-  scopeWrap.append(el("span", undefined, "Apply to"), scopeSel);
+  scopeWrap.append(el("span", undefined, say("pageLayout.applyTo")), scopeSel);
   foot.append(scopeWrap, spacer, cancel, apply);
 
   bodyWrap.append(mainCol, right);

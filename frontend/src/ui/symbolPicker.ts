@@ -8,6 +8,7 @@
 import { injectCssOnce } from "./styles";
 import { makeFloatingDialog } from "./floatingDialog";
 import type { SurfaceManager } from "./surfaceManager";
+import { say } from "../texts/en/symbols";
 
 export interface SymbolPickerOptions {
   surfaces: SurfaceManager;
@@ -96,7 +97,7 @@ export function showSymbolPicker(opts: SymbolPickerOptions): SymbolPickerHandle 
   const modal = document.createElement("div");
   modal.className = "cw-symp";
   modal.setAttribute("role", "dialog");
-  modal.setAttribute("aria-label", "Insert symbol");
+  modal.setAttribute("aria-label", say("symbols.insertSymbol"));
   // Keep canvas selection/focus from being stolen when interacting with the panel.
   modal.addEventListener("mousedown", (e) => e.stopPropagation());
 
@@ -106,8 +107,8 @@ export function showSymbolPicker(opts: SymbolPickerOptions): SymbolPickerHandle 
   const x = document.createElement("button");
   x.className = "cw-symp-x";
   x.textContent = "×";
-  x.title = "Close";
-  x.setAttribute("aria-label", "Close");
+  x.title = say("common.close");
+  x.setAttribute("aria-label", say("common.close"));
   head.appendChild(x);
 
   const body = document.createElement("div");
@@ -117,7 +118,7 @@ export function showSymbolPicker(opts: SymbolPickerOptions): SymbolPickerHandle 
   const fontRow = document.createElement("div");
   fontRow.className = "cw-symp-row";
   const fontLabel = document.createElement("label");
-  fontLabel.textContent = "Font";
+  fontLabel.textContent = say("common.font");
   const fontSel = document.createElement("select");
   for (const f of FONTS) {
     const o = document.createElement("option");
@@ -132,7 +133,7 @@ export function showSymbolPicker(opts: SymbolPickerOptions): SymbolPickerHandle 
   recentWrap.className = "cw-symp-recent-wrap";
   const recentLabel = document.createElement("div");
   recentLabel.className = "cw-symp-label";
-  recentLabel.textContent = "Recently used";
+  recentLabel.textContent = say("symbols.recentlyUsed");
   const recentRow = document.createElement("div");
   recentRow.className = "cw-symp-recent";
   recentWrap.append(recentLabel, recentRow);
@@ -140,7 +141,7 @@ export function showSymbolPicker(opts: SymbolPickerOptions): SymbolPickerHandle 
   // Glyph grid.
   const gridLabel = document.createElement("div");
   gridLabel.className = "cw-symp-label";
-  gridLabel.textContent = "Symbols";
+  gridLabel.textContent = say("symbols.symbols");
   const grid = document.createElement("div");
   grid.className = "cw-symp-grid";
 

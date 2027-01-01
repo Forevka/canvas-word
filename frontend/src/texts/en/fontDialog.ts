@@ -1,0 +1,40 @@
+import { reader } from "../texts";
+import { common } from "./common";
+
+export const fontDialog = {
+  "fontDialog.none": "(none)",
+  "fontDialog.single": "Single",
+  "fontDialog.double": "Double",
+  "fontDialog.thick": "Thick",
+  "fontDialog.dotted": "Dotted",
+  "fontDialog.dashed": "Dashed",
+  "fontDialog.dotDash": "Dot dash",
+  "fontDialog.dotDotDash": "Dot dot dash",
+  "fontDialog.wave": "Wave",
+  "fontDialog.dot": "Dot (above)",
+  "fontDialog.comma": "Comma (above)",
+  "fontDialog.circle": "Circle (above)",
+  "fontDialog.dotBelow": "Dot (below)",
+  "fontDialog.allCaps": "All caps",
+  "fontDialog.smallCaps": "Small caps",
+  "fontDialog.doubleStrikethrough": "Double strikethrough",
+  "fontDialog.outline": "Outline",
+  "fontDialog.shadow": "Shadow",
+  "fontDialog.emboss": "Emboss",
+  "fontDialog.engrave": "Engrave (imprint)",
+  "fontDialog.effects": "Effects",
+  "fontDialog.underlineStyle": "Underline style",
+  "fontDialog.underlineColor": "Underline color",
+  "fontDialog.automatic": "Automatic",
+  "fontDialog.underline": "Underline",
+  "fontDialog.spacingPosition": "Spacing & position",
+  "fontDialog.position": "Position (raise/lower)",
+  "fontDialog.scale": "Scale (width)",
+  "fontDialog.characterSpacing": "Character spacing",
+  "fontDialog.kerningAtAbove": "Kerning at/above",
+  "fontDialog.fitTextWidth": "Fit text width",
+  "fontDialog.emphasisMark": "Emphasis mark",
+  "fontDialog.mark": "Mark",
+} as const;
+
+export const say = reader({ ...common, ...fontDialog });

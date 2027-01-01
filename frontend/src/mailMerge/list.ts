@@ -3,6 +3,7 @@
 // and in the document they would go to everybody who can open it.
 
 import { decodeText, guessEncoding, MAX_RECIPIENT_FIELDS, parseDelimited, toRecipients, type Recipients, type TextEncoding } from "@cw/shared";
+import { say } from "../texts/en/mailMerge";
 
 export interface RecipientList extends Recipients {
   /** Whether the row with the same number gets a letter. */
@@ -30,8 +31,8 @@ export const readText = (bytes: Uint8Array, encoding: TextEncoding): RecipientLi
 export const readPasted = (text: string): RecipientList => checked(listOf(toRecipients(parseDelimited(text))));
 
 function checked(list: RecipientList): RecipientList {
-  if (list.fields.length === 0) throw new Error("There is nothing in it.");
-  if (list.rows.length === 0) throw new Error("There is only one row in it. The first row has the names of the fields, and the recipients come below.");
+  if (list.fields.length === 0) throw new Error(say("mailMerge.thereIsNothingInIt"));
+  if (list.rows.length === 0) throw new Error(say("mailMerge.thereIsOnlyOneRowIn"));
   return list;
 }
 
@@ -39,7 +40,7 @@ function checked(list: RecipientList): RecipientList {
 export function tidy(list: RecipientList): RecipientList | undefined {
   const kept = list.rows.flatMap((row, i) => (row.some((c) => c.trim()) ? [i] : []));
   if (kept.length === 0) return undefined;
-  const names = list.fields.map((name, i) => (name.trim() || !kept.some((r) => list.rows[r]![i]?.trim()) ? name : `Column ${i + 1}`));
+  const names = list.fields.map((name, i) => (name.trim() || !kept.some((r) => list.rows[r]![i]?.trim()) ? name : say("mailMerge.column", { number: i + 1 })));
   return { ...list, ...toRecipients([names, ...kept.map((i) => list.rows[i]!)]), on: kept.map((i) => list.on[i]!) };
 }
 

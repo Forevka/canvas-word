@@ -8,6 +8,8 @@ import type { CellBorder, CellMargin, RowProps, TableCell } from "@cw/shared";
 import type { BorderEdgeFlags } from "../editor/commands";
 import { createDialogShell } from "./dialogShell";
 import type { SurfaceManager } from "./surfaceManager";
+import { say } from "../texts/en/tableDialog";
+import { borderLineName } from "./borderLines";
 
 export type BorderStyleName = NonNullable<CellBorder["style"]> | "single";
 
@@ -162,16 +164,16 @@ export function showTableProperties(init: TablePropertiesInit, cb: TableProperti
     prefix: "cw-tbl",
     cssId: "cw-tbl-styles",
     css: TBL_CSS,
-    title: "Borders & Shading",
+    title: say("tableDialog.bordersShading"),
     headExtras: [badge],
   });
-  shell.closeBtn.title = "Close (Esc)";
+  shell.closeBtn.title = say("tableDialog.close");
   const { body, foot } = shell;
 
   // ---- Borders section ----------------------------------------------------
   const bSection = el("div");
   const bTitle = el("div", "cw-tbl-section-title");
-  bTitle.textContent = "Borders";
+  bTitle.textContent = say("tableDialog.borders");
   bSection.appendChild(bTitle);
 
   // Spec controls: color, width, style + a live preview.
@@ -180,9 +182,9 @@ export function showTableProperties(init: TablePropertiesInit, cb: TableProperti
   colorInput.type = "color";
   colorInput.className = "cw-tbl-swatch";
   colorInput.value = toHexColor(color);
-  colorInput.title = "Line color";
+  colorInput.title = say("tableDialog.lineColor");
   const colorLabel = el("label");
-  colorLabel.append("Color", colorInput);
+  colorLabel.append(say("tableDialog.color"), colorInput);
 
   const widthInput = el("input");
   widthInput.type = "number";
@@ -191,18 +193,18 @@ export function showTableProperties(init: TablePropertiesInit, cb: TableProperti
   widthInput.step = "0.25";
   widthInput.value = String(widthPx);
   const widthLabel = el("label");
-  widthLabel.append("Width (px)", widthInput);
+  widthLabel.append(say("tableDialog.widthPx"), widthInput);
 
   const styleSelect = el("select");
   for (const s of STYLES) {
     const opt = el("option");
     opt.value = s;
-    opt.textContent = s[0]!.toUpperCase() + s.slice(1);
+    opt.textContent = borderLineName(s, true);
     if (s === styleName) opt.selected = true;
     styleSelect.appendChild(opt);
   }
   const styleLabel = el("label");
-  styleLabel.append("Style", styleSelect);
+  styleLabel.append(say("tableDialog.style"), styleSelect);
 
   const preview = el("div", "cw-tbl-preview");
   const previewBox = el("div", "box");
@@ -242,10 +244,10 @@ export function showTableProperties(init: TablePropertiesInit, cb: TableProperti
     return b;
   };
   presetRow.append(
-    presetBtn("All", () => doBorders(spec(), allFlags)),
-    presetBtn("Outside", () => doBorders(spec(), { top: true, right: true, bottom: true, left: true })),
-    presetBtn("Inside", () => doBorders(spec(), { insideH: true, insideV: true }), init.multiCell),
-    presetBtn("None", () => doBorders(null, allFlags)),
+    presetBtn(say("tableDialog.all"), () => doBorders(spec(), allFlags)),
+    presetBtn(say("tableDialog.outside"), () => doBorders(spec(), { top: true, right: true, bottom: true, left: true })),
+    presetBtn(say("tableDialog.inside"), () => doBorders(spec(), { insideH: true, insideV: true }), init.multiCell),
+    presetBtn(say("common.none"), () => doBorders(null, allFlags)),
   );
 
   // Individual edges.
@@ -253,26 +255,26 @@ export function showTableProperties(init: TablePropertiesInit, cb: TableProperti
   const edgeBtn = (label: string, flag: BorderEdgeFlags, enabled = true): HTMLButtonElement =>
     presetBtn(label, () => doBorders(spec(), flag), enabled);
   edgeRow.append(
-    edgeBtn("Top", { top: true }),
-    edgeBtn("Bottom", { bottom: true }),
-    edgeBtn("Left", { left: true }),
-    edgeBtn("Right", { right: true }),
-    edgeBtn("Inside H", { insideH: true }, init.multiCell),
-    edgeBtn("Inside V", { insideV: true }, init.multiCell),
+    edgeBtn(say("tableDialog.top"), { top: true }),
+    edgeBtn(say("tableDialog.bottom"), { bottom: true }),
+    edgeBtn(say("tableDialog.leftEdge"), { left: true }),
+    edgeBtn(say("tableDialog.rightEdge"), { right: true }),
+    edgeBtn(say("tableDialog.insideH"), { insideH: true }, init.multiCell),
+    edgeBtn(say("tableDialog.insideV"), { insideV: true }, init.multiCell),
   );
 
   const hint = el("div", "cw-tbl-hint");
-  hint.textContent = "Pick a target to apply now — or set the options above and click Done.";
+  hint.textContent = say("tableDialog.pickATargetToApplyNow");
   const applyToCap = el("div", "cw-tbl-caption");
-  applyToCap.textContent = "Apply borders to";
+  applyToCap.textContent = say("tableDialog.applyBordersTo");
   const edgesCap = el("div", "cw-tbl-caption");
-  edgesCap.textContent = "Individual edges";
+  edgesCap.textContent = say("tableDialog.individualEdges");
   bSection.append(specRow, hint, applyToCap, presetRow, edgesCap, edgeRow);
 
   // ---- Shading section ----------------------------------------------------
   const sSection = el("div");
   const sTitle = el("div", "cw-tbl-section-title");
-  sTitle.textContent = "Shading (fill)";
+  sTitle.textContent = say("tableDialog.shading");
   const sRow = el("div", "cw-tbl-row");
   const fillInput = el("input");
   fillInput.type = "color";
@@ -280,9 +282,9 @@ export function showTableProperties(init: TablePropertiesInit, cb: TableProperti
   fillInput.value = toHexColor(init.shading ?? "#ffffff");
   fillInput.addEventListener("input", () => { fillTouched = true; });
   const fillLabel = el("label");
-  fillLabel.append("Fill", fillInput);
-  const applyFill = presetBtn("Apply Fill", () => doShading(fillInput.value));
-  const noFill = presetBtn("No Fill", () => doShading(null));
+  fillLabel.append(say("tableDialog.fill"), fillInput);
+  const applyFill = presetBtn(say("tableDialog.applyFill"), () => doShading(fillInput.value));
+  const noFill = presetBtn(say("tableDialog.noFill"), () => doShading(null));
   sRow.append(fillLabel, applyFill, noFill);
   sSection.append(sTitle, sRow);
 
@@ -291,11 +293,11 @@ export function showTableProperties(init: TablePropertiesInit, cb: TableProperti
   // undo step. Width is offered as % of page or inches; "Full width" clears it.
   const zSection = el("div");
   const zTitle = el("div", "cw-tbl-section-title");
-  zTitle.textContent = "Table size";
+  zTitle.textContent = say("tableDialog.tableSize");
 
   const zRow = el("div", "cw-tbl-spec");
   const unitSelect = el("select");
-  for (const [val, lbl] of [["full", "Full width"], ["pct", "% of page"], ["in", lengthUnit() === "cm" ? "Centimetres" : "Inches"]] as const) {
+  for (const [val, lbl] of [["full", say("tableDialog.fullWidth")], ["pct", say("tableDialog.ofPage")], ["in", lengthUnit() === "cm" ? say("tableDialog.centimetres") : say("tableDialog.inches")]] as const) {
     const o = el("option");
     o.value = val;
     o.textContent = lbl;
@@ -332,11 +334,11 @@ export function showTableProperties(init: TablePropertiesInit, cb: TableProperti
   });
   widthValInput.addEventListener("change", applyWidth);
   const zWidthLabel = el("label");
-  zWidthLabel.append("Width", widthValInput, unitSelect);
+  zWidthLabel.append(say("tableDialog.width"), widthValInput, unitSelect);
   zRow.append(zWidthLabel);
 
   const alignCap = el("div", "cw-tbl-caption");
-  alignCap.textContent = "Alignment";
+  alignCap.textContent = say("tableDialog.alignment");
   const alignRow = el("div", "cw-tbl-row");
   let curAlign: "left" | "center" | "right" = init.tableAlign;
   const alignBtns: Partial<Record<"left" | "center" | "right", HTMLButtonElement>> = {};
@@ -352,16 +354,16 @@ export function showTableProperties(init: TablePropertiesInit, cb: TableProperti
     alignBtns[a] = b;
     return b;
   };
-  alignRow.append(alignBtn("Left", "left"), alignBtn("Center", "center"), alignBtn("Right", "right"));
+  alignRow.append(alignBtn(say("common.left"), "left"), alignBtn(say("common.center"), "center"), alignBtn(say("common.right"), "right"));
   refreshAlign();
   zSection.append(zTitle, zRow, alignCap, alignRow);
 
   // ---- Cell section (vAlign + text direction) — applies live ----------------
   const cSection = el("div");
   const cTitle = el("div", "cw-tbl-section-title");
-  cTitle.textContent = "Cell";
+  cTitle.textContent = say("tableDialog.cell");
   const vCap = el("div", "cw-tbl-caption");
-  vCap.textContent = "Vertical alignment";
+  vCap.textContent = say("tableDialog.verticalAlignment");
   const vRow = el("div", "cw-tbl-row");
   let curVAlign: CellVAlign = init.vAlign;
   const vBtns: Partial<Record<CellVAlign, HTMLButtonElement>> = {};
@@ -377,14 +379,14 @@ export function showTableProperties(init: TablePropertiesInit, cb: TableProperti
     vBtns[a] = b;
     return b;
   };
-  vRow.append(vBtn("Top", "top"), vBtn("Center", "center"), vBtn("Bottom", "bottom"));
+  vRow.append(vBtn(say("common.top"), "top"), vBtn(say("tableDialog.center"), "center"), vBtn(say("common.bottom"), "bottom"));
   refreshVAlign();
 
   const dCap = el("div", "cw-tbl-caption");
-  dCap.textContent = "Text direction";
+  dCap.textContent = say("tableDialog.textDirection");
   const dRow = el("div", "cw-tbl-row");
   const dirSelect = el("select");
-  for (const [val, lbl] of [["lrTb", "Horizontal"], ["tbRl", "Rotate 90°"], ["btLr", "Rotate 270°"]] as const) {
+  for (const [val, lbl] of [["lrTb", say("tableDialog.horizontal")], ["tbRl", say("tableDialog.rotate90")], ["btLr", say("tableDialog.rotate270")]] as const) {
     const o = el("option");
     o.value = val;
     o.textContent = lbl;
@@ -393,17 +395,17 @@ export function showTableProperties(init: TablePropertiesInit, cb: TableProperti
   }
   dirSelect.addEventListener("change", () => cb.applyTextDir(dirSelect.value as CellTextDir));
   const dLabel = el("label");
-  dLabel.append("Direction", dirSelect);
+  dLabel.append(say("tableDialog.direction"), dirSelect);
   dRow.append(dLabel);
   cSection.append(cTitle, vCap, vRow, dCap, dRow);
 
   // ---- Row section (height + cant-split + repeat-header) — applies live ------
   const rSection = el("div");
   const rTitle = el("div", "cw-tbl-section-title");
-  rTitle.textContent = "Row";
+  rTitle.textContent = say("tableDialog.row");
   const hRow = el("div", "cw-tbl-spec");
   const heightRule = el("select");
-  for (const [val, lbl] of [["none", "Auto"], ["atLeast", "At least"], ["exact", "Exactly"]] as const) {
+  for (const [val, lbl] of [["none", say("tableDialog.auto")], ["atLeast", say("tableDialog.atLeast")], ["exact", say("tableDialog.exactly")]] as const) {
     const o = el("option");
     o.value = val;
     o.textContent = lbl;
@@ -434,7 +436,7 @@ export function showTableProperties(init: TablePropertiesInit, cb: TableProperti
   });
   heightVal.addEventListener("change", applyRowHeight);
   const hLabel = el("label");
-  hLabel.append("Height (px)", heightVal, heightRule);
+  hLabel.append(say("tableDialog.heightPx"), heightVal, heightRule);
   hRow.append(hLabel);
 
   const flagRow = el("div", "cw-tbl-row");
@@ -448,15 +450,15 @@ export function showTableProperties(init: TablePropertiesInit, cb: TableProperti
     return lab;
   };
   flagRow.append(
-    flagCheck("Keep row together", init.cantSplit, "cantSplit"),
-    flagCheck("Repeat as header row", init.repeatHeader, "repeatHeader"),
+    flagCheck(say("tableDialog.keepRowTogether"), init.cantSplit, "cantSplit"),
+    flagCheck(say("tableDialog.repeatAsHeaderRow"), init.repeatHeader, "repeatHeader"),
   );
   rSection.append(rTitle, hRow, flagRow);
 
   // ---- Table defaults (indent + table-level borders/shading/margins) ---------
   const dfSection = el("div");
   const dfTitle = el("div", "cw-tbl-section-title");
-  dfTitle.textContent = "Table defaults";
+  dfTitle.textContent = say("tableDialog.tableDefaults");
   const indRow = el("div", "cw-tbl-spec");
   const indInput = el("input");
   indInput.type = "number";
@@ -468,36 +470,36 @@ export function showTableProperties(init: TablePropertiesInit, cb: TableProperti
     cb.applyTableIndent(Number.isFinite(v) && v > 0 ? v : 0);
   });
   const indLabel = el("label");
-  indLabel.append("Indent (px)", indInput);
+  indLabel.append(say("tableDialog.indentPx"), indInput);
   indRow.append(indLabel);
 
   const dbCap = el("div", "cw-tbl-caption");
   dbCap.textContent = init.hasTableDefaultBorders
-    ? "Default borders — all edges, from the Borders spec above (currently set)"
-    : "Default borders — all edges, from the Borders spec above";
+    ? say("tableDialog.defaultBordersAllEdgesFromThe")
+    : say("tableDialog.defaultBordersAllEdgesFromThe2");
   const dbRow = el("div", "cw-tbl-row");
   dbRow.append(
-    presetBtn("Apply", () => cb.applyTableDefaultBorders(spec())),
-    presetBtn("Clear", () => cb.applyTableDefaultBorders(null)),
+    presetBtn(say("common.apply"), () => cb.applyTableDefaultBorders(spec())),
+    presetBtn(say("tableDialog.clear"), () => cb.applyTableDefaultBorders(null)),
   );
 
   const dsCap = el("div", "cw-tbl-caption");
-  dsCap.textContent = "Default shading";
+  dsCap.textContent = say("tableDialog.defaultShading");
   const dsRow = el("div", "cw-tbl-row");
   const dsInput = el("input");
   dsInput.type = "color";
   dsInput.className = "cw-tbl-swatch";
   dsInput.value = toHexColor(init.tableDefaultShading ?? "#ffffff");
   const dsLabel = el("label");
-  dsLabel.append("Fill", dsInput);
+  dsLabel.append(say("tableDialog.fill"), dsInput);
   dsRow.append(
     dsLabel,
-    presetBtn("Apply", () => cb.applyTableDefaultShading(dsInput.value)),
-    presetBtn("Clear", () => cb.applyTableDefaultShading(null)),
+    presetBtn(say("common.apply"), () => cb.applyTableDefaultShading(dsInput.value)),
+    presetBtn(say("tableDialog.clear"), () => cb.applyTableDefaultShading(null)),
   );
 
   const dmCap = el("div", "cw-tbl-caption");
-  dmCap.textContent = "Default cell margins (px)";
+  dmCap.textContent = say("tableDialog.cellMarginsPx");
   const dmRow = el("div", "cw-tbl-spec");
   const m0 = init.tableDefaultCellMargin;
   const mkMargin = (lbl: string, v: number | undefined): HTMLInputElement => {
@@ -524,14 +526,14 @@ export function showTableProperties(init: TablePropertiesInit, cb: TableProperti
   };
   for (const i of [mTop, mRight, mBottom, mLeft]) i.addEventListener("change", applyMargins);
   const dmBtnRow = el("div", "cw-tbl-row");
-  dmBtnRow.append(presetBtn("Clear margins", () => cb.applyTableDefaultCellMargin(null)));
+  dmBtnRow.append(presetBtn(say("tableDialog.clearMargins"), () => cb.applyTableDefaultCellMargin(null)));
   dfSection.append(dfTitle, indRow, dbCap, dbRow, dsCap, dsRow, dmCap, dmRow, dmBtnRow);
 
   body.append(bSection, sSection, zSection, cSection, rSection, dfSection);
 
   // Footer
   const doneBtn = el("button", "cw-tbl-btn primary");
-  doneBtn.textContent = "Done";
+  doneBtn.textContent = say("common.done");
   foot.append(doneBtn);
 
   const handle: TablePropertiesHandle = { close: shell.close };
