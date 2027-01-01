@@ -52,21 +52,38 @@ const nameKey = (n: SourceName): string => [keyOf(surname(n)), keyOf(!n.family &
 
 const title = (s: Source): string => (s.title ?? "").replace(/^(?:an?|the)\s+/i, "");
 
-/** Languages that are written in Cyrillic letters, besides Ukrainian. */
-const OTHERS = /^(?:ab|av|ba|be|bg|ce|cv|kk|ky|mk|mn|os|ru|sr|tg|tt|udm)\b/i;
+/** "uk", "uk-UA", "uk_UA", "ukr". */
+const UKRAINIAN = /^(?:uk|ukr|ukrainian)(?![a-z])/i;
+/** Other languages that are written in Cyrillic letters. */
+const OTHERS = /^(?:ab|av|ba|be|bel|belarusian|bg|bul|bulgarian|ce|cv|kk|kaz|ky|kir|mk|mkd|macedonian|mn|os|ru|rus|russian|sr|srp|serbian|tg|tt|udm)(?![a-z])/i;
+const HAS_UKRAINIAN = /[іїєґ]/iu;
 /** Letters that Ukrainian hasn't got, "и" as a word, and endings such as those of "теория" and "издание". */
 const NOT_UKRAINIAN = /[ыэъёўјљњћџђѓќѕәғқңөұүһ]|(?<!\p{L})и(?!\p{L})|[нцтрсзлгд]и[яею](?!\p{L})/iu;
+/** What is quoted can be in another language, as in a work about a foreign novel. */
+const QUOTED = /«(?:[^«»]|«[^«»]*»)*»|“[^“”]*”|„[^„“”]*[“”]|"[^"]*"/g;
+
+/** Whether a text in Cyrillic letters is Ukrainian, or undefined if its letters don't tell. */
+function looksUkrainian(text: string | undefined): boolean | undefined {
+  const all = (text ?? "").normalize("NFC");
+  const own = all.replace(QUOTED, " ");
+  const t = IS_CYRILLIC.test(own) ? own : all;
+  return NOT_UKRAINIAN.test(t) ? false : HAS_UKRAINIAN.test(t) ? true : undefined;
+}
+
+const count = (text: string, letters: RegExp): number => text.match(new RegExp(letters, "gu"))?.length ?? 0;
 
 /** 0 Ukrainian, 1 other Cyrillic, 2 Latin, 3 the rest. */
-function groupOf(s: Source, heading: string): number {
-  const first = /\p{L}/u.exec(heading)?.[0];
-  const word = first && /\p{L}[\p{L}\p{M}'’ʼ]*/u.exec(heading)![0];
-  if (!first || !word) return 3;
-  if (!IS_CYRILLIC.test(word)) return LATIN.test(first) ? 2 : 3;
+function groupOf(s: Source, name: string | undefined, heading: string): number {
+  const first = /\p{L}[\p{L}\p{M}'’ʼ]*/u.exec(name ?? heading)?.[0];
+  if (!first) return 3;
+  // "XX століття" and "COVID-19 в Україні" are Ukrainian titles all the same.
+  const cyrillic = IS_CYRILLIC.test(first) || (name === undefined && count(heading, IS_CYRILLIC) > count(heading, LATIN));
+  if (!cyrillic) return LATIN.test(first) ? 2 : 3;
   const language = s.language ?? "";
-  if (/^uk\b/i.test(language)) return 0;
+  if (UKRAINIAN.test(language)) return 0;
+  if (OTHERS.test(language)) return 1;
   // Any other language may only be what Word was set to.
-  return OTHERS.test(language) || NOT_UKRAINIAN.test([heading, s.title, s.containerTitle].filter(Boolean).join(" ").normalize("NFC")) ? 1 : 0;
+  return (looksUkrainian(s.title) ?? looksUkrainian(s.containerTitle) ?? looksUkrainian(name)) === false ? 1 : 0;
 }
 
 interface Place {
@@ -84,7 +101,7 @@ function placeOf(s: Source, style: CitationStyleId): Place {
   const names = (style === "dstu" ? dstuFront(s) : creators(s).names).filter((n) => !isOthers(n)).slice(0, MAX_COMPARED);
   const heading = names.length ? "" : style === "dstu" ? dstuHeading(s) : title(s);
   return {
-    group: groupOf(s, names[0] ? surname(names[0]) : heading),
+    group: groupOf(s, names[0] && surname(names[0]), heading),
     heading: names.length ? names.map(nameKey).join(NAME) : keyOf(heading),
     year: keyOf(s.year ?? ""),
     title: keyOf(title(s)),

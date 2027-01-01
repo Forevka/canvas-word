@@ -262,6 +262,20 @@ describe("numbers by the alphabet", () => {
 
   it("is undone without taking back the style that somebody else chose since, and the other way round", () => {
     const set = (settings: Document["citationSettings"] | null): Op => ({ type: "setCitationSettings", settings: settings ?? null });
+    // In a document without a style, the host's comes along in the same step.
+    for (const cmd of [setCitationOrderCmd("alphabet"), setCitationStyleCmd("dstu")]) {
+      const doc: Document = { ...blankDocument(), blocks: [] };
+      const trn = withStyle(cmd, "ieee")({ doc, selection: null } as unknown as EditorState)!;
+      const replay = (from: Document, ops: readonly Op[]): { doc: Document; inverses: Op[] } => {
+        const inverses: Op[] = [];
+        return { doc: ops.reduce((d, op) => { const r = applyOp(d, op); inverses.unshift(r.inverse); return r.doc; }, from), inverses };
+      };
+      const done = replay(doc, trn.ops);
+      const undone = replay(done.doc, onlyOwnEdits(done.doc, done.inverses, trn.ops));
+      expect(undone.doc.citationSettings).toBeUndefined();
+      const again = replay(undone.doc, onlyOwnEdits(undone.doc, undone.inverses, done.inverses));
+      expect(again.doc.citationSettings).toEqual(done.doc.citationSettings);
+    }
     const now = (citationSettings: Document["citationSettings"]): Document => ({ ...blankDocument(), blocks: [], ...(citationSettings ? { citationSettings } : {}) });
     const undo = (doc: Document, from: Document["citationSettings"] | null, to: Document["citationSettings"] | null): unknown =>
       (onlyOwnEdits(doc, [set(to)], [set(from)])[0] as Extract<Op, { type: "setCitationSettings" }>).settings;

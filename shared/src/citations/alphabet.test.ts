@@ -52,6 +52,20 @@ describe("the languages", () => {
   it("don't count where a title begins with a number or a quotation mark", () => {
     expectOrder([src("", "100 років потому"), src("", "«Кобзар» у школі"), src("", "Мости"), src("", "2 rivers"), src("", "10 rivers"), src("", "The bridge"), src("", "A city")]);
   });
+  it("are told by the title before the journal, and not by what it quotes", () => {
+    expectOrder([
+      src("Бойко, А.", "Образ Раскольникова в романі «Преступление и наказание»"), src("Гай, О.", "Поезія Тичини", "2001", { containerTitle: "Вопросы литературы" }), src("Яр, О.", "Мова"),
+      src("Агеев, О.", "Роман", "2001", { containerTitle: "Вопросы литературы" }), src("Бунин, О.", "О романе «Тіні забутих предків» и его авторе"),
+    ]);
+  });
+  it("are known however a list of sources writes them", () => {
+    for (const language of ["ru", "ru-RU", "ru_RU", "rus", "Russian"]) expectOrder([src("Яр, О.", "Закон"), src("Агеев, О.", "Закон", "2001", { language })]);
+    for (const language of ["uk", "uk_UA", "ukr", "Ukrainian"]) expectOrder([src("Яр, О.", "Слово и дело", "2001", { language }), src("Smith, J.")]);
+  });
+  it("count for a title that only begins with Latin letters", () => {
+    expectOrder([src("", "Ярмарок"), src("", "COVID-19 в Україні"), src("", "XX століття в історії України"), src("", "ABC"), src("", "Zoo в словах"), src("Xylo, A.", "Річки України", "2001", { language: "uk" })].slice(0, 4));
+    expectOrder([src("", "Ярмарок"), src("Xylo, A.", "Річки України", "2001", { language: "uk" })]);
+  });
   it("sorts Latin letters without their marks", () => {
     expectOrder([src("Łukasz, A."), src("Lund, A."), src("Müller, A."), src("Mullins, A."), src("Øberg, A."), src("O'Brien, A."), src("Ofner, A."), src("Zola, É.")]);
   });

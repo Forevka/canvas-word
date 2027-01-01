@@ -245,11 +245,11 @@ export function mergeSourcesCmd(groups: readonly (readonly string[])[], merged: 
 export function onlyOwnEdits(doc: Document, ops: Op[], opposite: readonly Op[]): Op[] {
   const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
   const goes = (tag: string): boolean => ops.some((op) => op.type === "setSource" && !op.source && op.tag === tag);
-  return ops.map((op) => {
-    if (op.type === "setCitationSettings") {
-      const from = opposite.find((o) => o.type === "setCitationSettings");
-      return from ? { ...op, settings: ownSettings(doc.citationSettings, from.settings, op.settings) } : op;
-    }
+  // The host's style and the user's choice are two ops of one step: what counts is what they made together.
+  const settings = (list: readonly Op[]): Extract<Op, { type: "setCitationSettings" }> | undefined => list.filter((op) => op.type === "setCitationSettings").at(-1);
+  const [last, were] = [settings(ops), settings(opposite)];
+  return ops.filter((op) => op.type !== "setCitationSettings" || op === last).map((op) => {
+    if (op.type === "setCitationSettings") return were ? { ...op, settings: ownSettings(doc.citationSettings, were.settings, op.settings) } : op;
     if (op.type !== "setSource" || !op.source) return op;
     const to = op.source;
     // With another tag it is one source all the same.
