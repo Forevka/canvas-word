@@ -5,10 +5,10 @@ All notable changes to **`@forevka/wordcanvas`** are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.19.0] — 2027-01-01
 
 Phones, tablets and trackpads: every corner of a page can be reached, zooming stays where your fingers are, text can be selected with a finger, and
-the tools are in a bar above the keyboard.
+the tools are in a bar above the keyboard. The server stays at 0.5.1, which works with it.
 
 ### Added
 
