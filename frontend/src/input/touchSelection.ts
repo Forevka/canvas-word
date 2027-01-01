@@ -392,7 +392,7 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
   };
 
   const onStart = (ev: TouchEvent): void => {
-    isFinger = true;
+    isFinger = isLastHere = true;
     touching = ev.touches.length;
     tap = null;
     if (touching > 1) {
@@ -539,7 +539,10 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
   window.addEventListener("pointerdown", (ev) => {
     if (menu.contains(ev.target as Node)) return;
     const isInside = ev.composedPath().includes(container);
-    isLastHere = isInside;
+    // The ribbon is ours as well. A list or a dialog belongs to whoever opened it.
+    const path = ev.composedPath().filter((e) => e instanceof Element);
+    const editor = path.find((e) => e.classList.contains("wordcanvas-root"));
+    if (isInside || editor || !path.some((e) => /(^|\s)cw-/.test(e.getAttribute("class") ?? ""))) isLastHere = isInside || (!!editor && editor.contains(container));
     if (isInside && ev.pointerType !== "touch") {
       isFinger = hasHandles = false;
       menuFor = null;

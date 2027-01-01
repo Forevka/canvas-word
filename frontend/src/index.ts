@@ -67,6 +67,7 @@ import { bandRegionRect, createBandHoverController } from "./input/bandHoverCont
 import { clipOf, createImeProxy, type Clip } from "./input/imeProxy";
 import { createHeldTyping } from "./input/heldTyping";
 import { createKeymapHandler, inField, type StyleKey } from "./input/keymap";
+import { contentBetween } from "./input/sameContent";
 import { copyCells, copyObjects, copyRange, type DocFragment, type Flavors } from "./input/clipboard";
 import { copyIn, isLast, putOn, recall, recallCopy, remember, type Copied } from "./input/ownClipboard";
 import { hasMath, parsePasted, type MathReader, type Pasted } from "./input/pasteHtml";
@@ -3685,17 +3686,18 @@ export function createEditor(
   /** Copy or cut from a menu for fingers. What couldn't be copied stays, and that is said. */
   const copyByFinger = async (cut = false): Promise<void> => {
     // Somebody else's edit elsewhere gives us a new selection that says the same.
-    const says = (): string => {
-      const range = orderedSelection();
-      const { tableId, anchor: a, focus: f } = cellSelection ?? {};
-      const text = selectedObject ? "" : tableId && a && f ? copyCells(doc, review, tableId, { r0: a.row, c0: a.col, r1: f.row, c1: f.col })?.text : range && copyRange(doc, review, range[0], range[1])?.text;
-      return JSON.stringify([selectedObject, cellSelection, range?.map((p) => p.blockId), text]);
+    const says = (): string | null => {
+      const ids = selectedObject ? allSelectedObjectIds() : [];
+      const ends = selectedObject ? ids : cellSelection ? [cellSelection.tableId] : orderedSelection()?.map((p) => p.blockId) ?? [];
+      const contents = selectedObject ? ids.map((id) => contentBetween(doc, id, id)) : ends.length > 0 ? [contentBetween(doc, ends[0]!, ends.at(-1)!)] : [null];
+      return contents.includes(null) ? null : JSON.stringify([ids, selectedObject ? null : cellSelection ?? orderedSelection(), contents]);
     };
-    const said = cut ? says() : "";
+    const said = cut ? says() : null;
+    const before = doc;
     const isCopied = await copySelection(cut, true);
     if (!isCopied) return options.onNotice?.(`The browser didn't let us copy${cut ? ", so nothing was cut" : ""}. Allow this page to use the clipboard.`);
     if (!cut) return;
-    if (says() === said) deleteSelected();
+    if (says() === said && (said !== null || doc === before)) deleteSelected();
     else options.onNotice?.("The text was copied, but not cut: it changed at the same time.");
   };
 
@@ -5180,7 +5182,7 @@ export function createEditor(
     const word = caret && spelling.at(caret.blockId, caret.offset);
     const para = caret && blockById(doc, caret.blockId);
     const isOther = word && selection && !isCollapsed(selection) && selectedText() !== textOfRuns(para!.runs).slice(word.start, word.end);
-    if (!caret || !word || !para || isOther || isLocked(para, word)) return show([]);
+    if (finger?.offered === null || !caret || !word || !para || isOther || isLocked(para, word)) return show([]);
     offerCorrections({ ...word, blockId: caret.blockId }, para, show);
   };
 
