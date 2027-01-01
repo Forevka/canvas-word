@@ -189,6 +189,7 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
       bar: {
         pinned: "acme.sign",   // a button of the ribbon, yours or ours, that is always in view (not for those who only read)
         opens: "writing",      // the keyboard comes with the first tap; default "reading"
+        zoomsToWrite: false,   // the page keeps its size when somebody begins to write on a phone; default true
         forReaders: [{ id: "acme.keep", label: "Keep a copy", onClick: () => keep() }], // behind "..." for those who only read
       },
       // bar: false            the ribbon and the status bar as with a mouse
@@ -198,8 +199,14 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
 
   With `view.toolbar: false` there is no bar either. `view.ruler: true` brings the ruler back. Where the editor is as tall as its document and your page
   scrolls, the bars stay where one looks. A header of yours that stays at the top of the screen covers the upper one: give the editor a height of its own
-  then. The colours are `--cw-tb-bg`, `--cw-tb-fg`, `--cw-tb-line` and `--cw-tb-accent` on `.wordcanvas-root`. What fits is decided by the width of the
+  then. The colours are `--cw-tb-bg`, `--cw-tb-fg`, `--cw-tb-line` and `--cw-tb-accent` on `.wordcanvas-root`; what you set is also used in the dark, so
+  set it there too if you have both. What fits is decided by the width of the
   editor, not of the screen: under 600 points it is a phone's. A narrow one leaves some buttons to "...", never the one in `pinned`.
+
+  When somebody begins to write on a phone, the page goes from the whole width to a size at which its text can be read, and back when they tap "Done". It
+  doesn't where you gave a `view.zoom`, or somebody zoomed. In an iframe the tools are in the bar at the top, as nothing tells a frame how much the
+  keyboard covers. Inside a dialog of yours, also a `<dialog>`, what the editor opens is in front of it. Without `review.comments`, "..." still has
+  "Comments and suggestions", as the header has it on a computer.
 
   Where the bar is, everything that opens from it has buttons of at least 44 points too, also what you put into our panels. On a phone a dialog has the
   whole width, and it ends above the keyboard. With `data-theme="dark"` on `<html>`, set before the editor is made, all of it is dark; the web component
