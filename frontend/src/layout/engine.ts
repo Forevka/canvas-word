@@ -772,11 +772,12 @@ function markerLeft({ id, style, runs }: Paragraph, x: number, line: LineBox | u
 }
 
 /** How far the text is behind the start of its number if a tab is between them: at its level's indent, or behind a longer
- *  number at the next tab stop. */
-function tabbedFrom({ style }: Paragraph, level: ListLevel, width: number): number {
+ *  number at the next tab stop. One that is far away or aligns the text otherwise would leave it no room: then it's a space. */
+function tabbedFrom({ style }: Paragraph, level: ListLevel, width: number, space: number): number {
   if (width <= level.hangingPx) return level.hangingPx;
   const start = style.indentLeftPx + level.indentLeftPx - level.hangingPx;
-  return resolveTabStop(start + width, (style.tabStops ?? []).filter((t) => !t.cleared), Infinity, 0).posPx - start;
+  const stop = resolveTabStop(start + width, (style.tabStops ?? []).filter((t) => !t.cleared), Infinity, 0);
+  return stop.align === "left" && stop.posPx - start - width <= DEFAULT_TAB_STOP_PX ? stop.posPx - start : width + space;
 }
 
 /** What those of a table move their lines by. */
@@ -1864,7 +1865,7 @@ function layoutDocument(
       return;
     }
     const taken = measureTextWidth(suffix === "space" ? `${text} ` : text, charStyleToFont(style));
-    const width = suffix === "tab" ? tabbedFrom(p, lvl, taken) : taken;
+    const width = suffix === "tab" ? tabbedFrom(p, lvl, taken, measureTextWidth(" ", charStyleToFont(style))) : taken;
     markers.set(p.id, { text, style, hangingPx: width, inLine: true });
     activeInLine.set(p.id, { text, style, width: width - lvl.hangingPx });
   };

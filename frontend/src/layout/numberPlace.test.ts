@@ -60,6 +60,14 @@ describe("the number of a centred paragraph", () => {
     }
   });
 
+  it("has its text a space behind it where the next tab stop is far away", () => {
+    for (const align of ["left", "right"] as const) {
+      const { number, lines } = places(doc({}, para("Theory of bridges", { align: "center", tabStops: [{ posPx: WIDTH, align, leader: "none" }] })));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]! - number).toBeCloseTo(wide("CHAPTER 1. "), 1);
+    }
+  });
+
   it("is in the middle alone while there is no text", () => {
     const placed = engine.layout(doc({ carried: SPACE }, para("", { align: "center" }))).pages[0]!.blocks[0] as PlacedBlock;
     expect(placed.marker!.x - LEFT + wide("CHAPTER 1. ") / 2).toBeCloseTo(WIDTH / 2, 1);
