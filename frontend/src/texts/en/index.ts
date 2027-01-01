@@ -11,7 +11,7 @@ import { dateDialog } from "./dateDialog";
 import { equation } from "./equation";
 import { fields } from "./fields";
 import { find } from "./find";
-import { fontDialog } from "./fontDialog";
+import { font } from "./font";
 import { history } from "./history";
 import { identity } from "./identity";
 import { keys } from "./keys";
@@ -55,7 +55,7 @@ export const english = {
   ...equation,
   ...fields,
   ...find,
-  ...fontDialog,
+  ...font,
   ...history,
   ...identity,
   ...keys,

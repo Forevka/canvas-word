@@ -1,6 +1,6 @@
 // "Sources": everything the document can cite, to search, correct, merge, import and export.
-import { deriveCitations, duplicateSources, findSource, matchesSource, mergeSources, readSources, sourcesOf, toBibtex, Works, type CitationStyleId, type Source } from "@cw/shared";
-import { addSourceOps, addSourcesCmd, citationCounts, citeInsteadCmd, editSourceCmd, mergeSourcesCmd, missingSources, removeSourcesCmd, setCitationStyleCmd } from "../../editor/citations";
+import { byAlphabet, CITATION_STYLES, deriveCitations, duplicateSources, findSource, matchesSource, mergeSources, readSources, sourcesOf, toBibtex, Works, type CitationOrder, type CitationStyleId, type Source } from "@cw/shared";
+import { addSourceOps, addSourcesCmd, citationCounts, citeInsteadCmd, editSourceCmd, mergeSourcesCmd, missingSources, removeSourcesCmd, setCitationOrderCmd, setCitationStyleCmd } from "../../editor/citations";
 import { createDialogShell } from "../dialogShell";
 import { cleanSources, stylesFor, type CitationEnv } from "./host";
 import { button, CSS, el, field, link, shortName, sourceRow } from "./parts";
@@ -27,6 +27,10 @@ export function showSources(env: CitationEnv, tag?: string): void {
   const style = el("select");
   style.setAttribute("aria-label", "Citation style");
   style.title = "Citation style";
+  const order = el("select");
+  order.setAttribute("aria-label", "Order of the numbers");
+  order.title = "Order of the numbers";
+  order.append(new Option("Numbered as cited", "cited"), new Option("Numbered by the alphabet", "alphabet"));
   const doubles = el("div", "cw-cite-warn");
   const missing = el("div", "cw-cite-list");
   let drawn: unknown;
@@ -58,7 +62,11 @@ export function showSources(env: CitationEnv, tag?: string): void {
   const draw = (): void => {
     const all = sources();
     const counts = citationCounts(doc());
-    const shown = all.filter((s) => matchesSource(s, search.value)).sort((a, b) => shortName(a).localeCompare(shortName(b)));
+    const { style: current, order: now } = deriveCitations(doc());
+    const { numbered } = CITATION_STYLES.find((s) => s.id === current)!;
+    const found = all.filter((s) => matchesSource(s, search.value));
+    // As in the document's own list, if that goes by the alphabet.
+    const shown = numbered && now === "alphabet" ? byAlphabet(found, current) : found.sort((a, b) => shortName(a).localeCompare(shortName(b)));
     const groups = duplicateSources(all);
     doubles.hidden = groups.length === 0;
     doubles.replaceChildren(
@@ -72,9 +80,10 @@ export function showSources(env: CitationEnv, tag?: string): void {
     );
     if (doc() !== drawn) drawMissing(all);
     drawn = doc();
-    const { style: current } = deriveCitations(doc());
     style.replaceChildren(...stylesFor(env.host, doc()).map((s) => new Option(s.name, s.id)));
     style.value = current;
+    order.hidden = !numbered;
+    order.value = now;
     list.replaceChildren(...shown.map((s) => {
       const cited = counts.get(s.tag) ?? 0;
       if (asked === s.tag) {
@@ -128,7 +137,7 @@ export function showSources(env: CitationEnv, tag?: string): void {
   const main = (note = ""): void => {
     titleEl.textContent = "Sources";
     status.textContent = note;
-    body.replaceChildren(el("div", "cw-cite-bar", el("div", "grow", search), style), missing, doubles, list, status);
+    body.replaceChildren(el("div", "cw-cite-bar", el("div", "grow", search), style, order), missing, doubles, list, status);
     foot.replaceChildren(
       button("Add a source", () => edit()), button("Import…", importView), ...(env.host.library ? [button("My library…", libraryView)] : []), exportBtn,
       el("div", "spacer"), button("Close", shell.close, "cw-cite-btn primary"),
@@ -259,8 +268,9 @@ export function showSources(env: CitationEnv, tag?: string): void {
 
   search.addEventListener("input", draw);
   style.addEventListener("change", () => env.dispatch(setCitationStyleCmd(style.value as CitationStyleId)));
+  order.addEventListener("change", () => env.dispatch(setCitationOrderCmd(order.value as CitationOrder)));
   // Drawing anew takes the focus from a button and closes an open list, so not when somebody types.
-  const shows = (): string => JSON.stringify([sources(), [...citationCounts(doc())], missingSources(doc()), deriveCitations(doc()).style]);
+  const shows = (): string => JSON.stringify([sources(), [...citationCounts(doc())], missingSources(doc()), deriveCitations(doc()).style, deriveCitations(doc()).order]);
   let shown = shows();
   env.watch(() => {
     if (shown === (shown = shows())) return;

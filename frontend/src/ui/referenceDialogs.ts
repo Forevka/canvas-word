@@ -212,9 +212,9 @@ export function showCaptionListDialog(host: ReferenceDialogHost): void {
   setTimeout(() => label.focus(), 0);
 }
 
-const KINDS: [ReferenceKind, string][] = [
-  ["heading", say("references.heading")], ["numbered", say("references.numberedItem")], ["caption", ""], ["footnote", say("references.footnote")], ["endnote", say("references.endnote")], ["bookmark", say("references.bookmark")],
-];
+const KINDS = [
+  ["heading", "references.heading"], ["numbered", "references.numberedItem"], ["caption", undefined], ["footnote", "references.footnote"], ["endnote", "references.endnote"], ["bookmark", "references.bookmark"],
+] as const satisfies readonly (readonly [ReferenceKind, string | undefined])[];
 
 function formLabel(target: ReferenceTarget, form: ReferenceForm): string {
   switch (form) {
@@ -238,7 +238,7 @@ export function showCrossReferenceDialog(host: ReferenceDialogHost): void {
 
   // One entry for each label, each a kind of its own to the person who chooses.
   const kinds = KINDS.flatMap(([kind, label]) =>
-    kind !== "caption" ? [{ value: kind as string, label }]
+    label ? [{ value: kind as string, label: say(label) }]
     : captionLabels(host.state().doc).map((l) => ({ value: `caption:${labelKey(l)}`, label: l })));
   const kindOf = (t: ReferenceTarget): string => (t.kind === "caption" ? `caption:${labelKey(t.sequence!)}` : t.kind);
   const kind = select(kinds, kinds.find((k) => targets.some((t) => kindOf(t) === k.value))?.value);

@@ -38,6 +38,9 @@ public enum SectionBreakType { NextPage, EvenPage, OddPage, Continuous }
 public enum PageNumberFormat { Decimal, LowerRoman, UpperRoman, LowerLetter, UpperLetter }
 /// <summary>How sources are cited and listed.</summary>
 public enum CitationStyle { Apa, Mla, Chicago, Harvard, Ieee, Vancouver, Dstu }
+/// <summary>How a numbered style numbers: as the sources are cited, or by the alphabet (Ukrainian sources
+/// first, then others in Cyrillic letters, then those in Latin ones).</summary>
+public enum CitationOrder { Cited, Alphabet }
 /// <summary>What kind of work a source is.</summary>
 public enum SourceType { Book, Chapter, Article, Conference, Thesis, Report, Webpage, Standard, Law, Other }
 /// <summary>When line numbering restarts (OOXML w:lnNumType/@w:restart).</summary>
@@ -164,6 +167,7 @@ internal static class EnumJs
         SectionBreakType.Continuous => "continuous",
         _ => "nextPage",
     };
+    public static string Citation(CitationOrder o) => o.ToString().ToLowerInvariant();
     public static string Citation(CitationStyle s) => s.ToString().ToLowerInvariant();
     /// <summary>The model's name of a page number format: "arabic", "roman", "Roman", "alpha", "Alpha".</summary>
     public static string PageNumber(PageNumberFormat f) => f switch

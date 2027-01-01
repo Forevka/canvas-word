@@ -154,7 +154,7 @@ export const everyPlace = (): Document => {
         number: "7", genre: "Essay", language: "en", guid: "{1}", carried: ["<b:Comments>x</b:Comments>"],
       },
     },
-    citationSettings: { style: "apa", word: { selectedStyle: "\\\\APA.XSL", styleName: "APA", version: "6" } },
+    citationSettings: { style: "apa", order: "alphabet", word: { selectedStyle: "\\\\APA.XSL", styleName: "APA", version: "6" } },
   };
   return structuredClone(doc);
 };

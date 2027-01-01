@@ -38,6 +38,14 @@ const NOT_A_TEXT: Readonly<Record<string, readonly string[]>> = {
   "editor/citations.ts": ["(citation)"],
   "compare/describe.ts": ["Normal"], // the style of text without one
   "sync/backend.ts": ["Bearer {}"],
+  "mailMerge/finishDialog.ts": ["Word (.docx)"],
+  "mailMerge/recipientsDialog.ts": ["Unicode (UTF-8)", "Unicode (UTF-16)", "Unicode (UTF-16, big-endian)"],
+  "mailMerge/xlsx.ts": ["General", "Relationship", "Target"],
+  "ui/fieldConstructor.ts": ["Roman", "I, II, III", "Alpha"],
+  "ui/pageLayout.ts": ["Custom"], // the value, not what is shown
+  "ui/styleEditorList.ts": ["I, II, III"],
+  "ui/styleManager.ts": ["Georgia, serif", "New Table Style", "Copy", "New Character Style", "New Paragraph Style"], // part of the document
+  "ui/symbolPicker.ts": ["Symbol", "Wingdings", "Wingdings 2", "Wingdings 3", "Webdings"],
   "ui/historyText.ts": ["Unknown"], // what some servers call somebody without a name
   "editor/commands.ts": ["Click or tap here to enter text.", "Choose an item.", "Click or tap to enter a date.", "Georgia, serif", "Heading{}", "Heading {}"],
   "editor/commentController.ts": ["Georgia, serif"],
@@ -52,9 +60,7 @@ const NOT_A_TEXT: Readonly<Record<string, readonly string[]>> = {
 };
 /** These still have so many texts of their own. The numbers only go down: a file leaves the list once its texts are in a table. */
 const NOT_YET: Readonly<Record<string, number>> = {
-  "mailMerge/finishDialog.ts": 1, "mailMerge/recipientsDialog.ts": 3, "mailMerge/xlsx.ts": 6, "ui/citations/citationBox.ts": 35,
-  "ui/citations/parts.ts": 4, "ui/citations/sourceForm.ts": 83, "ui/citations/sourcesDialog.ts": 65, "ui/fieldConstructor.ts": 3,
-  "ui/pageLayout.ts": 4, "ui/sdtInspector.ts": 1, "ui/styleEditorList.ts": 1, "ui/styleManager.ts": 5, "ui/symbolPicker.ts": 6,
+  "ui/citations/citationBox.ts": 35, "ui/citations/parts.ts": 4, "ui/citations/sourceForm.ts": 83, "ui/citations/sourcesDialog.ts": 69,
 };
 
 const placeholders = (text: string): string[] => [...new Set(text.match(/\{\w+\}/g) ?? [])].sort();

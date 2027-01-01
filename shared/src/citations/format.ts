@@ -1,11 +1,12 @@
 // Citations in the text, and the list of sources with its order, numbers and year letters.
 // Pure: the same sources, cited in the same order, always read the same.
 
+import { byAlphabet } from "./alphabet";
 import { clip, knownStyle, own, tidySources, type SourceMap } from "./clean";
 import { ENTRY } from "./entries";
 import { creators, familyFirstInFull, initials, isOrganisation, isPart, list, OTHERS, surname } from "./names";
 import { isEmpty, italic, joined, plain, rich, shortRange, shortTitle, titleCase, withPageLabel } from "./text";
-import type { BibliographyEntry, CitationItem, CitationStyleId, RichText, Source } from "./types";
+import type { BibliographyEntry, CitationItem, CitationOrder, CitationStyleId, RichText, Source } from "./types";
 
 export type Sources = Readonly<Record<string, Source>>;
 
@@ -17,6 +18,8 @@ export interface FormatOptions {
   cited?: readonly string[];
   /** Also list the sources that nothing cites. */
   all?: boolean;
+  /** How a numbered style numbers them (default "cited"). */
+  order?: CitationOrder;
 }
 
 export interface CitationFormatter {
@@ -114,7 +117,7 @@ export function formatterOf(sources: SourceMap, options: FormatOptions): Citatio
   const rest = options.all ? [...sources.values()].filter((s) => !cited.has(s.tag)).sort(compareSources) : [];
   const context = options.language ? { language: options.language } : {};
   return isNumbered(style)
-    ? numbered(style, [...listed, ...rest], options.language, context)
+    ? numbered(style, options.order === "alphabet" ? byAlphabet([...listed, ...rest], style) : [...listed, ...rest], options.language, context)
     : named(style, sources, [...listed, ...rest].sort(compareSources), context);
 }
 

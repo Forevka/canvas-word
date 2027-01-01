@@ -40,4 +40,5 @@ export const controls = {
   "controls.noPlaceholder": "ні",
   "controls.paragraphs": { one: "{n} абзац", few: "{n} абзаци", many: "{n} абзаців", other: "{n} абзацу" },
   "controls.chars": { one: "{n} знак", few: "{n} знаки", many: "{n} знаків", other: "{n} знака" },
+  "controls.empty": "(порожньо)",
 } satisfies Translation<typeof english>;

@@ -103,7 +103,7 @@ export function showSymbolPicker(opts: SymbolPickerOptions): SymbolPickerHandle 
 
   const head = document.createElement("div");
   head.className = "cw-symp-head";
-  head.innerHTML = `<span class="t">Insert symbol</span>`;
+  head.innerHTML = `<span class="t">${say("symbols.insertSymbol")}</span>`;
   const x = document.createElement("button");
   x.className = "cw-symp-x";
   x.textContent = "×";

@@ -9,7 +9,7 @@ import { dom } from "../input/test-dom";
 import { intercept } from "../review/intercept";
 import {
   addSourceOps, addSourcesCmd, bibliographyOf, citationAtPosition, citationCounts, citationsWithoutSource, citeInsteadCmd, editCitationCmd, editSourceCmd, insertBibliographyCmd,
-  insertCitationCmd, citingNow, keepingCited, mergeSourcesCmd, onlyOwnEdits, missingSources, outsideCitations, previewCitation, removeCitationCmd, removeSourcesCmd, setBibliographyCmd, setCitationStyleCmd,
+  insertCitationCmd, citingNow, keepingCited, mergeSourcesCmd, onlyOwnEdits, missingSources, outsideCitations, previewCitation, removeCitationCmd, removeSourcesCmd, setBibliographyCmd, setCitationOrderCmd, setCitationStyleCmd,
   suggestCitationCmd, withStyle,
 } from "./citations";
 import { deleteBackward, deleteForward, insertText, splitParagraph } from "./commands";
@@ -224,6 +224,65 @@ describe("the list of sources", () => {
     expect(b.shown.slice(0, 2)).toEqual(["x(A, 2020)", "References"]);
     b.at(b.state.doc.blocks[1]!.id, 0).run(insertText("My ")).run(setCitationStyleCmd("mla"));
     expect(b.shown[1]).toBe("My References");
+  });
+});
+
+describe("numbers by the alphabet", () => {
+  const list: Block = { kind: "custom", id: "bib", revision: 0, customType: "wordcanvas:bibliography", data: {} };
+  const bench = (): Bench => {
+    const b = new Bench([para("p", "x"), list], ["Їжак", "Ґудзь", "Гущак"]);
+    for (const tag of ["Їжак", "Ґудзь", "Гущак"]) b.at("p", textOfRuns((b.state.doc.blocks[0] as Paragraph).runs).length).run(insertCitationCmd(cites(tag)));
+    return b;
+  };
+  const cited = ["x[1][2][3]", "[1]\tA. Їжак", "[2]\tA. Ґудзь", "[3]\tA. Гущак"];
+  const sorted = ["x[3][2][1]", "[1]\tA. Гущак", "[2]\tA. Ґудзь", "[3]\tA. Їжак"];
+  const shown = (b: Bench): string[] => b.shown.map((t) => t.split(",")[0]!);
+
+  it("is off at first, goes on in one step and can be undone", () => {
+    const b = bench();
+    expect(shown(b)).toEqual(cited);
+    b.run(setCitationOrderCmd("alphabet"));
+    expect(shown(b)).toEqual(sorted);
+    expect(setCitationOrderCmd("alphabet")(b.state)).toBeNull();
+    b.undo();
+    expect(shown(b)).toEqual(cited);
+    expect(b.state.doc.citationSettings).toEqual({ style: "ieee" });
+  });
+
+  it("stays when another style is chosen, and keeps what the Word file said of the style", () => {
+    const b = bench().run(setCitationOrderCmd("alphabet")).run(setCitationStyleCmd("apa")).run(setCitationStyleCmd("vancouver"));
+    expect(b.state.doc.citationSettings).toEqual({ style: "vancouver", order: "alphabet" });
+    const word = { selectedStyle: "\\IEEE.XSL" };
+    b.state = { ...b.state, doc: { ...b.state.doc, citationSettings: { style: "ieee", word } } };
+    b.run(setCitationOrderCmd("alphabet"));
+    expect(b.state.doc.citationSettings).toEqual({ style: "ieee", word, order: "alphabet" });
+    b.run(setCitationOrderCmd("cited"));
+    expect(b.state.doc.citationSettings).toEqual({ style: "ieee", word });
+  });
+
+  it("is undone without taking back the style that somebody else chose since, and the other way round", () => {
+    const set = (settings: Document["citationSettings"] | null): Op => ({ type: "setCitationSettings", settings: settings ?? null });
+    // In a document without a style, the host's comes along in the same step.
+    for (const cmd of [setCitationOrderCmd("alphabet"), setCitationStyleCmd("dstu")]) {
+      const doc: Document = { ...blankDocument(), blocks: [] };
+      const trn = withStyle(cmd, "ieee")({ doc, selection: null } as unknown as EditorState)!;
+      const replay = (from: Document, ops: readonly Op[]): { doc: Document; inverses: Op[] } => {
+        const inverses: Op[] = [];
+        return { doc: ops.reduce((d, op) => { const r = applyOp(d, op); inverses.unshift(r.inverse); return r.doc; }, from), inverses };
+      };
+      const done = replay(doc, trn.ops);
+      const undone = replay(done.doc, onlyOwnEdits(done.doc, done.inverses, trn.ops));
+      expect(undone.doc.citationSettings).toBeUndefined();
+      const again = replay(undone.doc, onlyOwnEdits(undone.doc, undone.inverses, done.inverses));
+      expect(again.doc.citationSettings).toEqual(done.doc.citationSettings);
+    }
+    const now = (citationSettings: Document["citationSettings"]): Document => ({ ...blankDocument(), blocks: [], ...(citationSettings ? { citationSettings } : {}) });
+    const undo = (doc: Document, from: Document["citationSettings"] | null, to: Document["citationSettings"] | null): unknown =>
+      (onlyOwnEdits(doc, [set(to)], [set(from)])[0] as Extract<Op, { type: "setCitationSettings" }>).settings;
+    expect(undo(now({ style: "dstu", order: "alphabet" }), { style: "ieee", order: "alphabet" }, { style: "ieee" })).toEqual({ style: "dstu" });
+    expect(undo(now({ style: "dstu", order: "alphabet" }), { style: "dstu" }, { style: "ieee" })).toEqual({ style: "ieee", order: "alphabet" });
+    expect(undo(now({ style: "dstu" }), { style: "dstu" }, null)).toBeNull();
+    expect(undo(now({ style: "dstu", order: "alphabet" }), { style: "dstu" }, null)).toEqual({ style: "apa", order: "alphabet" });
   });
 });
 

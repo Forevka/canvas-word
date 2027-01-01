@@ -232,6 +232,15 @@ public sealed class DocumentBuilder : StoryBuilderBase<DocumentBuilder>
         return this;
     }
 
+    /// <summary>The same, with the order in which a numbered style numbers the sources.</summary>
+    public DocumentBuilder CitationStyle(CitationStyle style, CitationOrder order)
+    {
+        var o = Js.Obj(Engine);
+        Js.Set(o, "order", EnumJs.Citation(order));
+        JsScope.InvokeMethod("citationStyle", EnumJs.Citation(style), o);
+        return this;
+    }
+
     /// <summary>Insert the list of sources, under a heading in the document's language. It lists
     /// what is cited, also after this call. Call <see cref="CitationStyle"/> first, since the
     /// heading goes by it.</summary>

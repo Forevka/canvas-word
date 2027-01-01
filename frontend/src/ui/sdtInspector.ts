@@ -248,7 +248,7 @@ export function showSdtInspector(
   // measurable width here — paint the content (read-only) or mount the
   // canvas-native editor (editable).
   if (data.text.trim() === "" && !editable) {
-    preview.innerHTML = `<span class="cw-sdt-empty">(empty)</span>`;
+    preview.innerHTML = `<span class="cw-sdt-empty">${say("controls.empty")}</span>`;
   } else if (editable && opts.mountEditor) {
     childEditor = opts.mountEditor(preview);
   } else {

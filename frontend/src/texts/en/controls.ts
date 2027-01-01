@@ -40,6 +40,7 @@ export const controls = {
   "controls.noPlaceholder": "no",
   "controls.paragraphs": { one: "{n} paragraph", other: "{n} paragraphs" },
   "controls.chars": { one: "{n} chars", other: "{n} chars" },
+  "controls.empty": "(empty)",
 } as const;
 
 export const say = reader({ ...common, ...controls });
