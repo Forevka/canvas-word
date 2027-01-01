@@ -48,6 +48,18 @@ describe("the number of a centred paragraph", () => {
     }
   });
 
+  it("isn't under the text where it is longer than its level has room for: the tab goes to the next stop", () => {
+    for (const align of ["center", "right"] as const) {
+      const style = { align, tabStops: [{ posPx: 130, align: "left" as const, leader: "none" as const }] };
+      for (const [own, gap] of [[{}, 96], [style, 130]] as const) {
+        const { number, lines, end } = places(doc({}, para(TEXT, { align, ...own })));
+        expect(lines[0]! - number).toBeCloseTo(gap, 1);
+        expect(gap).toBeGreaterThan(wide("CHAPTER 1."));
+        expect(align === "center" ? number : 0).toBeCloseTo(WIDTH - end, 1);
+      }
+    }
+  });
+
   it("is in the middle alone while there is no text", () => {
     const placed = engine.layout(doc({ carried: SPACE }, para("", { align: "center" }))).pages[0]!.blocks[0] as PlacedBlock;
     expect(placed.marker!.x - LEFT + wide("CHAPTER 1. ") / 2).toBeCloseTo(WIDTH / 2, 1);
@@ -69,6 +81,32 @@ describe("a number without a tab behind it", () => {
       expect(lines[0]).toBeCloseTo(wide(`${text.replace("%1", "1")} `), 1);
     }
     expect(places(doc({ text: "%1.", carried: { "w:suff": '<w:suff w:val="nothing"/>' } }, para(TEXT))).lines[0]).toBeCloseTo(wide("1."), 1);
+  });
+
+  it("is where the line begins if the text has a tab of its own", () => {
+    const { number, lines } = places(doc({ text: "%1.", carried: { "w:suff": '<w:suff w:val="nothing"/>' } }, para(`\t${TEXT}`)));
+    expect(number).toBeCloseTo(0, 1);
+    expect(lines[0]).toBeCloseTo(48, 1);
+  });
+
+  it("is beside its text from right to left, also in a cell, and on the page while it is empty beside a picture", () => {
+    const p = para("שלום", { direction: "rtl", align: "right" });
+    const table = { kind: "table", id: "t", revision: 0, rows: [{ cells: [{ blocks: [p] }] }] } as unknown as Block;
+    for (const b of [p, table]) {
+      const placed = JSON.parse(JSON.stringify(engine.layout(doc({ carried: SPACE }, b)))) as unknown;
+      const found: PlacedBlock[] = [];
+      const walk = (v: unknown): void => { if (v && typeof v === "object") { if ((v as PlacedBlock).blockId === "p" && "lines" in v) found.push(v as PlacedBlock); else Object.values(v).forEach(walk); } };
+      walk(placed);
+      const [text] = found[0]!.lines[0]!.fragments;
+      expect(found[0]!.marker!.x).toBeGreaterThanOrEqual(found[0]!.x + text!.x + text!.width - 0.1);
+      expect(found[0]!.marker!.x + wide("CHAPTER 1.")).toBeLessThanOrEqual(LEFT + WIDTH + 1);
+    }
+    const picture = { kind: "image", id: "pic", revision: 0, src: "x", widthPx: 100, heightPx: 100, align: "left", wrap: "square" } as unknown as Block;
+    for (const align of ["left", "center", "right"] as const) {
+      const placed = engine.layout(doc({ carried: SPACE }, picture, para("", { align }))).pages[0]!.blocks.find((b): b is PlacedBlock => "lines" in b && b.blockId === "p")!;
+      expect(placed.marker!.x).toBeGreaterThanOrEqual(LEFT - 0.1);
+      expect(placed.marker!.x + wide("CHAPTER 1. ")).toBeLessThanOrEqual(LEFT + WIDTH + 0.1);
+    }
   });
 
   it("starts further in where its level says so, and the other lines don't", () => {

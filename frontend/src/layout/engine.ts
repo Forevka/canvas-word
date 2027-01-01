@@ -92,7 +92,7 @@ interface Marker {
   inLine?: true;
 }
 
-/** By block id: the numbers that the first line goes on behind, without a tab. `width` is what they move it by. */
+/** By block id: the numbers that are in the first line, which goes on behind them. `width` is what they move it by. */
 let activeInLine = new Map<string, NoteMark>();
 
 /** By block id: whether a paragraph's box goes on from the one above it, or into the one below.
@@ -759,12 +759,24 @@ const markerStyleOf = (p: Paragraph, level: ListLevel): CharStyle | undefined =>
 
 /** Where the number of a paragraph whose text starts at `x` stands: that far before its first line, which needn't start
  *  there if it is centred or on the right. `width` is that of a line. */
-function markerLeft({ id, style }: Paragraph, x: number, line: LineBox | undefined, { hangingPx, inLine }: Marker, width: number): number {
-  if (!inLine && style.align !== "center" && style.align !== "right") return x - hangingPx;
-  const [first] = (line?.fragments ?? []).map((f) => f.x).sort((a, b) => a - b);
-  if (first !== undefined) return x + first - hangingPx;
+function markerLeft({ id, style, runs }: Paragraph, x: number, line: LineBox | undefined, { text, style: look, hangingPx, inLine }: Marker, width: number): number {
+  if (!inLine) return x - hangingPx;
   const indent = activeInLine.get(id)?.width ?? 0;
-  return x + (style.align === "center" ? (indent + width) / 2 : style.align === "right" ? width : indent) - hangingPx;
+  const at = line?.fragments ?? [];
+  const alone = style.align === "center" ? (indent + width) / 2 : style.align === "right" ? width : indent;
+  // From right to left it is after the first letter, which is the last from the left.
+  if (style.direction === "rtl") return x + (at.length > 0 ? Math.max(...at.map((f) => f.x + f.width)) : width - alone) + hangingPx - measureTextWidth(text, charStyleToFont(look));
+  // A tab at the start of the text comes between them.
+  if (style.align !== "center" && style.align !== "right" && textOfRuns(runs).startsWith("\t")) return x + style.indentFirstLinePx + indent - hangingPx;
+  return x + (at.length > 0 ? Math.min(...at.map((f) => f.x)) : alone) - hangingPx;
+}
+
+/** How far the text is behind the start of its number if a tab is between them: at its level's indent, or behind a longer
+ *  number at the next tab stop. */
+function tabbedFrom({ style }: Paragraph, level: ListLevel, width: number): number {
+  if (width <= level.hangingPx) return level.hangingPx;
+  const start = style.indentLeftPx + level.indentLeftPx - level.hangingPx;
+  return resolveTabStop(start + width, (style.tabStops ?? []).filter((t) => !t.cleared), Infinity, 0).posPx - start;
 }
 
 /** What those of a table move their lines by. */
@@ -1846,11 +1858,13 @@ function layoutDocument(
     const style = markerStyleOf(p, lvl);
     if (!style) return;
     const suffix = numberSuffix(lvl);
-    if (suffix === "tab") {
+    // With a tab, only what is centred or on the right has it in its line: there the two are moved together.
+    if (suffix === "tab" && (p.style.direction === "rtl" || (p.style.align !== "center" && p.style.align !== "right"))) {
       markers.set(p.id, { text, style, hangingPx: lvl.hangingPx });
       return;
     }
-    const width = measureTextWidth(suffix === "space" ? `${text} ` : text, charStyleToFont(style));
+    const taken = measureTextWidth(suffix === "space" ? `${text} ` : text, charStyleToFont(style));
+    const width = suffix === "tab" ? tabbedFrom(p, lvl, taken) : taken;
     markers.set(p.id, { text, style, hangingPx: width, inLine: true });
     activeInLine.set(p.id, { text, style, width: width - lvl.hangingPx });
   };
@@ -2862,7 +2876,7 @@ function layoutDocument(
             const markerW = measureTextWidth(marker.text, charStyleToFont(marker.style));
             mx = placed.x + rightEdge + Math.max(0, marker.hangingPx - markerW);
           } else {
-            mx = placed.x + (frags[0]?.frag.x ?? 0) - marker.hangingPx;
+            mx = frags.length > 0 ? placed.x + frags[0]!.frag.x - marker.hangingPx : markerLeft(p, placed.x, undefined, marker, colWidth - indentOf(p) - rightIndentOf(p));
           }
           placed.marker = { text: marker.text, style: marker.style, x: mx };
         }

@@ -34,8 +34,13 @@ function levelXml(lvl: ListLevel, i: number, styleId: string | undefined, sheet:
   // Its tabs and the like hold as long as it hasn't been moved.
   const pPr = all.find((x) => x.startsWith("<w:pPr"));
   const kept = all.filter((x) => x !== pPr);
-  const was = pPr !== undefined ? levelIndent(rootEl(parseXml(pPr, "numbering.xml"), "w:pPr"), i, numberSuffix(lvl) === "tab") : undefined;
-  if (was?.indentLeftPx === lvl.indentLeftPx && was.hangingPx === lvl.hangingPx) c.push(pPr!);
+  // Documents opened by earlier versions have the place of a number with a tab even where there is none.
+  const read = pPr !== undefined ? rootEl(parseXml(pPr, "numbering.xml"), "w:pPr") : undefined;
+  const moved = ![numberSuffix(lvl) === "tab", true].some((tab) => {
+    const was = levelIndent(read, i, tab);
+    return was.indentLeftPx === lvl.indentLeftPx && was.hangingPx === lvl.hangingPx;
+  });
+  if (pPr !== undefined && !moved) c.push(pPr);
   else c.push(el("w:pPr", undefined, el("w:ind", { "w:left": pxToTwips(lvl.indentLeftPx), ...(lvl.hangingPx < 0 ? { "w:firstLine": pxToTwips(-lvl.hangingPx) } : { "w:hanging": pxToTwips(lvl.hangingPx) }) })));
   const pStyle = kept.find((x) => x.startsWith("<w:pStyle"));
   const elsewhere = pStyle !== undefined && sheet?.styles.some((s) => s.para.list && pStyle.includes(`w:val="${s.id}"`));
