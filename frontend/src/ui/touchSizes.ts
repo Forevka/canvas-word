@@ -107,7 +107,8 @@ export const SIZES_INSIDE = `${sizes(":where(.cw-touched) ", ":where(.cw-touched
   .cw-touched .cw-review-body{overflow:visible;}
   .cw-touched .cw-comment-bubble .cw-bubble-row{flex:1 1 120px;min-width:97px;align-items:center;}
   .cw-touched .cw-comment-bubble:has(.cw-draft-why){width:640px;}
-  .cw-touched .cw-comment-bubble .cw-draft-why{flex:0 1 200px;min-width:90px;max-height:60px;}
+  .cw-touched .cw-comment-bubble .cw-draft-why{flex:0 20 200px;min-width:60px;max-height:60px;} /* it can scroll, so it gets smaller before the buttons do */
+  .cw-touched .cw-comment-bubble .cw-bubble-actions{min-width:96px;}
   .cw-touched .cw-comment-bubble textarea{min-width:60px;max-height:60px;box-sizing:border-box;padding:10px 0;}
 }
 .cw-touched .cw-comment-chip{z-index:30;} /* under the panels, which lie over the pages here */
