@@ -9,6 +9,9 @@
 // events fire; when omitted, the editor runs fully offline. Multiple WordCanvas
 // instances can coexist on one page (class-scoped chrome, per-instance runtime).
 
+import type { LanguageId, LanguageOptions, SomeTexts } from "./texts/language";
+import type { TextKey } from "./texts/en";
+import type { Plural } from "./texts/texts";
 import type { SpellcheckOptions } from "./spellcheck/spellcheck";
 import type { CitationsOptions } from "./ui/citations/host";
 import type { AvatarContext, AvatarRenderer } from "./review/avatar";
@@ -41,6 +44,7 @@ export type { EditorCommand, CommandContext };
 export type { DecorationSpec, RangeDecoration, BadgeDecoration };
 export type { CustomBlockType, CustomBlockBox, CustomBlockMeasureCtx, CustomBlockSize };
 export type { SpellcheckOptions };
+export type { LanguageId, LanguageOptions, SomeTexts, TextKey, Plural };
 export type { AvatarRenderer, AvatarContext };
 export type { Feature, FeatureOptions };
 export type { AuthTokenRequest, GetAuthToken, ConnectionState };
@@ -136,6 +140,11 @@ export interface WordCanvasOptions {
    *  starts collapsed), the status bar, and the initial zoom. Omit any field to
    *  keep its default. */
   view?: WordCanvasViewOptions;
+  /** The language of the interface: "en" (default), "uk", which is only loaded when chosen, or texts of your own:
+   *  `{ locale: "pl", texts: { "common.close": "Zamknij" } }`. What is missing is in English. It has nothing to do with the
+   *  language of the document: captions, for example, go by that. It counts for all editors on the page, and is chosen
+   *  when an editor is made. See docs/EMBEDDING.md. */
+  language?: LanguageId | LanguageOptions;
   /** Color theme — pass a (partial) `EditorTheme` to recolor the editor chrome:
    *  the gray canvas/gutter, gridlines, hyperlink/accent colors, formatting marks,
    *  TOC leaders, rulers, caret, etc. Omit any field to keep its built-in value.
@@ -344,8 +353,10 @@ export class WordCanvas {
       // be byte-measured, so report 0 here and snap to BUNDLE_SHARE on resolve;
       // mountEditorApp then drives the measurable fonts → ready progress.
       opts.onLoadProgress?.({ phase: "bundle", percent: 0, loaded: 0, total: 0 });
-      void import("./editorApp").then((m) => {
+      const speaks = opts.language && import("./texts/language").then((m) => m.loadLanguage(opts.language!));
+      void Promise.all([import("./editorApp"), speaks]).then(([m, speak]) => {
         if (this.life.signal.aborted) return;
+        speak?.();
         opts.onLoadProgress?.({ phase: "bundle", percent: BUNDLE_SHARE, loaded: 0, total: 0 });
         return m.mountEditorApp(runtime);
       }).catch((e: unknown) => {

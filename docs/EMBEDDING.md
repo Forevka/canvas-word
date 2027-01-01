@@ -114,7 +114,7 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
 - **Several editors.** Each instance keeps its own dialogs, undo history and
   shortcuts. A shortcut goes to the editor that has focus, or to the one used last.
 - **What is shared by all instances on a page.** Stylesheets, registered fonts,
-  registered custom block types, the notice area, the `data-theme` attribute on
+  registered custom block types, the language of the interface, the notice area, the `data-theme` attribute on
   `<html>`, and some UI preferences in `localStorage` (keys starting `cw:`).
 - **Fonts.** Bundled fonts load from the package itself. Check
   [`fonts/LICENSES.md`](../frontend/src/export/shared/fonts/LICENSES.md) before
@@ -212,6 +212,42 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
   Where the bar is, everything that opens from it has buttons of at least 44 points too, also what you put into our panels. On a phone a dialog has the
   whole width, and it ends above the keyboard. With `data-theme="dark"` on `<html>`, set before the editor is made, all of it is dark; the web component
   stays light. Your own page and its dialogs are left alone.
+
+## The language of the interface
+
+The editor speaks English. `language` chooses another one:
+
+```ts
+new WordCanvas({ container, language: "uk" });
+```
+
+Ukrainian comes with the package and is loaded only when it is chosen. **It is being built:** so far the save indicator, the messages around saving and
+printing, and the question about outdated contents are in Ukrainian, and the rest is in English.
+
+Any other language, or your own words, go in as a table. What is missing in it is as the editor has it, or else in English:
+
+```ts
+new WordCanvas({
+  container,
+  language: {
+    locale: "pl", // dates, numbers and plural forms go by it
+    texts: () => import("./wordcanvas.pl").then((m) => m.texts), // or the table itself
+  },
+});
+
+// A single text in another way
+new WordCanvas({ container, language: { locale: "en", texts: { "common.close": "Done" } } });
+```
+
+- All keys with their English texts are in `types/texts.d.ts` of the package, and `TextKey` is their type. `{name}` in a text stands for what the editor
+  puts in. A text that counts something has plural forms: `{ one: "{n} plik", few: "{n} pliki", many: "{n} plików", other: "{n} pliku" }`.
+- Keys can come and go with a new minor version. One that no longer exists is ignored, and TypeScript tells you.
+- The language is **chosen when an editor is made**. To change it, `destroy()` the editor and make it again.
+- It counts for the page: if there are several editors, all speak the language that was chosen last. One without `language` changes nothing.
+- If a table can't be loaded, the editor is in English and says so in the console.
+- **It is not the language of the document.** The label of a caption, the heading of the contents and everything else that is written into a document go
+  by the document. So does spelling.
+- Ids of tabs, groups and buttons in `customizeRibbon` are the same in every language. Texts that you pass yourself are shown as they are.
 
 ## Showing people your way
 
