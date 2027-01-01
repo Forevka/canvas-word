@@ -21,6 +21,7 @@ export function madeUpKeyboard() {
 export async function mountBar({ html = `<div id="c" style="position:fixed;inset:0"></div>`, host, empty, ...options } = {}) {
   window.wc?.destroy();
   await keys(0);
+  scrollTo(0, 0); // WebKit keeps it when the page gets shorter
   document.body.innerHTML = html;
   document.querySelector("dialog:not([data-late])")?.showModal();
   window.pressed = [];

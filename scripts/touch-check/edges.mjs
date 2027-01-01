@@ -57,6 +57,8 @@ export async function checkEdges({ page, step, fingers, engine, at, size, shot }
         h = await wc.whenReady();
         window.ed = __cw.editor;
         window.composing = "";
+        // The pages of a browser share its clipboard, and another one copies and pastes at the same time.
+        Object.defineProperty(navigator, "clipboard", { value: { write: async () => {}, writeText: async () => {} }, configurable: true });
       }, [String(mountText), WORDS]);
     /** With "hello" in front of "charlie", still underlined. `after` gives where that letter was before. */
     const start = async ({ writes = false, after = 0 } = {}) => {
@@ -689,7 +691,6 @@ export async function checkEdges({ page, step, fingers, engine, at, size, shot }
         assert(c.top >= top.bottom - 1 && c.bottom <= low.top + 1, `${height}: the letter is at ${c.top}, between bars at ${top.bottom} and ${low.top}`);
       }
       // Somebody who zooms has chosen.
-      await page.evaluate(() => scrollTo(0, 0)); // WebKit keeps it when the page gets shorter
       await restart();
       await page.evaluate(() => ed.setZoom(0.6));
       await write();

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 async function mountText({ html = `<div id="c" style="position:fixed;inset:0"></div>`, ...options } = {}) {
   window.wc?.destroy();
   await window.keys?.(0); // what an earlier step has left
+  scrollTo(0, 0); // WebKit keeps it when the page gets shorter
   document.body.innerHTML = html;
   document.querySelector("dialog:not([data-late])")?.showModal();
   window.notices = [];
@@ -65,7 +66,10 @@ async function mountText({ html = `<div id="c" style="position:fixed;inset:0"></
 }
 export { mountText };
 
-const wait = (page, fn, arg) => page.waitForFunction(fn, arg, { timeout: 15_000 });
+const wait = (page, fn, arg) =>
+  page.waitForFunction(fn, arg, { timeout: 15_000 }).catch(async (error) => {
+    throw new Error(`never came true: ${fn} (the menu: ${JSON.stringify(await page.evaluate(() => menu()).catch(() => "?"))}) ${error.message.split("\n")[0]}`);
+  });
 
 /** `fingers`: press, move and lift. `restart`: opens the document anew, with these options. */
 export async function checkSelection({ page, step, fingers, engine, at, shot }) {
