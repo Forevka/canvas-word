@@ -9,7 +9,8 @@ describe("how the tools are laid out for fingers", () => {
   it("leaves out what a keyboard covers, unless hardly anything would be left", () => {
     expect(unseen({ top: 0, bottom: 664 }, { top: 0, bottom: 374 })).toEqual({ top: 0, bottom: 290 });
     expect(unseen({ top: 0, bottom: 664 }, { top: 60, bottom: 434 })).toEqual({ top: 60, bottom: 230 });
-    expect(unseen({ top: 300, bottom: 700 }, { top: 0, bottom: 374 })).toEqual({ top: 0, bottom: 0 });
+    expect(unseen({ top: 310, bottom: 700 }, { top: 0, bottom: 374 })).toEqual({ top: 0, bottom: 0 });
+    expect(unseen({ top: 0, bottom: 342 }, { top: 0, bottom: 122 })).toEqual({ top: 0, bottom: 220 }); // sideways, with a high keyboard
   });
 
   it("puts a list under its button, over it, or where there is room for neither over all", () => {

@@ -187,7 +187,7 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
     container,
     touch: {
       bar: {
-        pinned: "acme.sign",   // a button of the ribbon, yours or ours, that is always in view
+        pinned: "acme.sign",   // a button of the ribbon, yours or ours, that is always in view (not for those who only read)
         opens: "writing",      // the keyboard comes with the first tap; default "reading"
         forReaders: [{ id: "acme.keep", label: "Keep a copy", onClick: () => keep() }], // behind "..." for those who only read
       },

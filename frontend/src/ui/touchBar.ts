@@ -38,6 +38,8 @@ export interface TouchBarDeps {
   items(): { id: string; el: HTMLElement; tab: string }[];
   commands(): { label: string; run(): void }[];
   styles(): { name: string; isCurrent: boolean; apply(): void }[];
+  /** Tools that the ribbon has beside its tabs. */
+  others: { label: string; el: HTMLButtonElement }[];
   /** The id of a host's button that is always in view. */
   pinned: string | undefined;
   /** What a host offers to those who only read. */
@@ -51,6 +53,8 @@ export interface TouchBarDeps {
   setKeyboard(isWanted: boolean): void;
   /** Does something that makes the pages' part of the editor smaller, and keeps the caret in it. */
   keepCaretSeen(change: () => void): void;
+  /** The bars, or what is seen of the page, are somewhere else. */
+  onPlaced(): void;
   startsWriting: boolean;
   signal: AbortSignal;
 }
@@ -58,6 +62,8 @@ export interface TouchBarDeps {
 export interface TouchBar {
   /** Another document, other rights, other tools. */
   render(): void;
+  /** Goes there by key. */
+  focus(): void;
   /** What is at the caret. */
   sync(): void;
   /** The keyboard came or went. */
@@ -88,7 +94,7 @@ const CSS = `
 .cw-touched{--cw-tb-bg:#fff;--cw-tb-fg:#25262a;--cw-tb-soft:#5f6368;--cw-tb-line:#dfe1e5;--cw-tb-press:#eceef1;--cw-tb-accent:#1a5fb4;--cw-tb-on:#dce8fa;}
 :root[data-theme="dark"] .cw-touched{--cw-tb-bg:#202124;--cw-tb-fg:#e8eaed;--cw-tb-soft:#a8adb4;--cw-tb-line:#3c4043;--cw-tb-press:#35373b;--cw-tb-accent:#8ab4f8;--cw-tb-on:#2f415c;}
 .cw-tb{flex:0 0 auto;display:flex;align-items:center;box-sizing:border-box;height:44px;padding:0 2px;background:var(--cw-tb-bg);color:var(--cw-tb-fg);z-index:45;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;position:relative;}
-.cw-tb[hidden]{display:none;}
+.cw-tb[hidden],.cw-tb-away .cw-tb{display:none;}
 .cw-tb-top{border-bottom:1px solid var(--cw-tb-line);}
 .cw-tb-low{border-top:1px solid var(--cw-tb-line);height:48px;}
 [data-cw-bar=sideways] .cw-tb-low{height:44px;}
@@ -111,6 +117,7 @@ const CSS = `
 .cw-tb-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:92px;}
 [data-cw-bar=tablet] .cw-tb-chip span{max-width:130px;}
 .cw-tb-chip::after{content:"";flex:0 0 auto;width:6px;height:6px;margin:-4px 1px 0 8px;border:solid currentColor;border-width:0 1.500px 1.500px 0;transform:rotate(45deg);}
+.cw-tb .cw-tb-out{display:none;}
 .cw-tb-tight{gap:0 !important;padding:0 2px !important;}.cw-tb-tight .cw-tb-sep{display:none;}.cw-tb-tight .cw-tb-chip{margin:0 2px;padding:0 7px;}.cw-tb-tight .cw-tb-chip span{max-width:74px;}
 .cw-tb-role{display:flex;align-items:center;gap:8px;padding-left:12px;color:var(--cw-tb-soft);font-size:16px;min-width:0;}
 .cw-tb-role svg{width:20px;height:20px;flex:0 0 auto;}
@@ -255,7 +262,9 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
     sheet.hidden = true;
     openedBy?.setAttribute("aria-expanded", "false");
     openedBy = null;
-    if (owesKeyboard) deps.focus();
+    // A tool may have gone to a field of its own.
+    const at = active() ?? document.activeElement;
+    if (owesKeyboard && (!at || at === document.body || sheet.contains(at))) deps.focus();
     owesKeyboard = false;
   };
   const headWith = (title: string, back: boolean): void => {
@@ -299,6 +308,8 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
     b.addEventListener("click", () => run(b));
     return b;
   };
+  /** Left out by a class that is on the editor, such as `.cw-commenter`. */
+  const isOffered = (e: HTMLElement): boolean => getComputedStyle(e).display !== "none";
   const isShown = (e: HTMLElement): boolean => !e.classList.contains("cw-off") && !e.closest(".cw-off") && getComputedStyle(e).display !== "none";
 
   /** Goes to a tool in its tab, and presses it unless it is a field. */
@@ -337,6 +348,7 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
         else found.push(r);
       }
     }
+    for (const { label, el: tool } of deps.others) if (isOffered(tool) && isMatch(label)) found.push(row(label, "", () => (leave(), press(tool))));
     for (const { label, run } of deps.commands()) if (isMatch(label)) found.push(row(label, "", () => (close(), run())));
     return found;
   };
@@ -396,13 +408,27 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
       ...(formats.length > 0 ? [row("Download", svg('<path d="M12 4v11m-5-4.5 5 4.5 5-4.500M5 20h14"/>'), () => showGroup("file", "file.export"), formats.join(", "))] : []),
       ...(pinned ? [row(nameOf(pinned), iconOf(pinned), () => (close(), press(pinned)))] : []),
       ...(deps.item(REVIEW) ? [reviewRow()] : []),
+      ...deps.others.filter((o) => isOffered(o.el)).map((o) => row(o.label, ICONS.pageSetup ?? "", () => (leave(), press(o.el)))),
       ...(isWriter && deps.modes.options.length > 1 ? [modes] : []),
     ];
     return out;
   };
+  /** As in the status bar, for those who have no tab for it. */
+  const zoomRow = (): HTMLElement => {
+    const r = el("div", "cw-tb-row");
+    const [name, now] = [el("span", ""), el("small", "")];
+    name.textContent = "Zoom";
+    const say = (): void => void (now.textContent = deps.statusbar.querySelector(".sb-zoom")?.textContent ?? "");
+    const by = (sign: string, title: string): HTMLElement => button(sign, title, () => (press(deps.statusbar.querySelector<HTMLElement>(`[title="${title}"]`)!), say()));
+    now.setAttribute("aria-live", "polite");
+    say();
+    r.append(name, by(svg('<path d="M5 12h14"/>'), "Zoom out"), now, by(PLUS, "Zoom in"));
+    return r;
+  };
   const readerRows = (): HTMLElement[] => [
     row("Find", FIND, () => (leave(), deps.find())),
     row("Headings and pages", ICONS.outline ?? "", () => (leave(), deps.toggleNavigator())),
+    ...(deps.statusbar.style.display === "none" ? [] : [zoomRow(), row("Word count", "", () => (leave(), press(deps.statusbar.querySelector<HTMLElement>(".sb-words")!)))]),
     ...deps.forReaders.map((b) => row(b.label, b.icon ?? "", () => (leave(), b.run()))),
   ];
   const showGroup = (tab: string, group: string, by: HTMLElement | null = null): void => {
@@ -414,6 +440,8 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
     const b = (e.target as Element).closest("button");
     if (b && !isHalf && !b.querySelector(".caret") && !sheet.hidden) close();
   }, { signal });
+  // So is one in a list, such as a font.
+  bodies.addEventListener("change", () => !isHalf && close(), { signal });
   root.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || sheet.hidden || e.defaultPrevented) return;
     e.preventDefault();
@@ -459,7 +487,7 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
     mirrors.push({ b, of: face, was: opts.icon === undefined ? "" : "fixed" });
     return [b];
   };
-  const chips: (() => void)[] = [];
+  const chips: (() => boolean)[] = [];
   const chip = (name: string, now: () => string, run: (b: HTMLButtonElement) => void, tool = ""): HTMLButtonElement => {
     const b = button("<span></span>", name, run);
     b.dataset["tool"] = tool;
@@ -467,12 +495,15 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
     b.setAttribute("aria-haspopup", "menu");
     chips.push(() => {
       const text = now();
+      if (b.firstElementChild!.textContent === text) return false;
       b.firstElementChild!.textContent = text;
       b.setAttribute("aria-label", `${name}: ${text}`);
+      return true;
     });
     return b;
   };
-  const pinnedTool = (): HTMLElement | null => (deps.pinned ? deps.item(deps.pinned) : null);
+  /** As in the ribbon: who reads has none, and who comments not all of its tabs. */
+  const pinnedTool = (): HTMLElement | null => (deps.pinned && deps.role() !== "read" && deps.tabs().some((t) => t.id === deps.tabOf(deps.pinned!)) ? deps.item(deps.pinned) : null);
   const separator = (): HTMLElement => el("span", "cw-tb-sep");
   const space = (): HTMLElement => el("span", "cw-tb-space");
 
@@ -514,7 +545,7 @@ opener(MORE, "All tools", (b) => showAll(b));
     isWriting = true;
     deps.setKeyboard(true); // in the tap itself: later a phone doesn't open it
     deps.focus();
-    deps.keepCaretSeen(render);
+    deps.keepCaretSeen(() => render());
   };
   const stopWriting = (): void => {
     isWriting = false;
@@ -524,7 +555,10 @@ opener(MORE, "All tools", (b) => showAll(b));
     render();
   };
 
-  const render = (): void => {
+  /** `isTurned`: nothing else is new, so that what is open stays. */
+  const render = (isTurned = false): void => {
+    const opener = isTurned && !sheet.hidden ? openedBy?.getAttribute("aria-label") : null;
+    if (!opener) close();
     const role = deps.role();
     const isEditing = role === "write" && !deps.isViewing();
     layout = touchLayoutOf(root);
@@ -548,7 +582,7 @@ opener(MORE, "All tools", (b) => showAll(b));
     if (role === "none") above = [];
     else if (role !== "write") {
       const comments = role === "comment" && deps.item(REVIEW) ? [button(COMMENTS, "Comments", () => (leave(), deps.toggleReview()))] : [];
-      above = [role_(role === "comment" ? "You can comment" : "You can read"), space(), ...pin(), ...find(), ...comments, more()];
+      above = [role_(role === "comment" ? "You can comment" : "You can read"), deps.identity, space(), ...pin(), ...find(), ...comments, more()];
     } else if (layout === "tablet" && isEditing) {
       above = [...undoRedo(), separator(), ...styleChip(), ...fontChips(), separator(), ...["bold", "italic", "underline"].flatMap((id) => tool(FONT + id)), ...colour(), separator(), ...tool(`${PARA}bulleted-list`), ...tool(`${PARA}numbered-list`), separator(), ...insert(), space(), deps.identity, ...pin(), ...find(), more()];
     } else if (!isOpen) {
@@ -567,11 +601,11 @@ opener(MORE, "All tools", (b) => showAll(b));
     }
     top.hidden = above.length === 0;
     low.hidden = below.length === 0;
-    for (const bar of [top, low]) bar.classList.toggle("cw-tb-writing", isOpen || layout === "tablet");
+    for (const bar of [top, low]) bar.classList.toggle("cw-tb-writing", isOpen || role !== "write" || layout === "tablet");
     top.replaceChildren(...above);
     low.replaceChildren(...below);
     openedBy = null;
-    sheet.hidden = true;
+    if (opener) show([...root.querySelectorAll<HTMLElement>(".cw-tb-btn[aria-expanded]")].find((b) => b.getAttribute("aria-label") === opener) ?? null, isHalf);
     sync();
     for (const bar of [top, low]) fit(bar);
     place();
@@ -581,11 +615,12 @@ opener(MORE, "All tools", (b) => showAll(b));
   const fit = (bar: HTMLElement): void => {
     if (bar.hidden) return;
     const isTooWide = (): boolean => bar.scrollWidth > bar.clientWidth;
-    bar.classList.toggle("cw-tb-tight", false);
+    bar.classList.remove("cw-tb-tight");
+    for (const b of bar.querySelectorAll(".cw-tb-out")) b.classList.remove("cw-tb-out");
     bar.classList.toggle("cw-tb-tight", isTooWide());
     for (const name of DISPENSABLE) {
       if (!isTooWide()) return;
-      for (const b of bar.querySelectorAll<HTMLElement>(".cw-tb-btn")) if (b.dataset["tool"]?.includes(name)) b.remove();
+      for (const b of bar.querySelectorAll<HTMLElement>(".cw-tb-btn")) if (b.dataset["tool"]?.includes(name)) b.classList.add("cw-tb-out");
     }
   };
 
@@ -599,7 +634,8 @@ opener(MORE, "All tools", (b) => showAll(b));
       m.was = m.of.innerHTML;
       m.b.innerHTML = iconOf(m.of);
     }
-    for (const update of chips) update();
+    // A longer name may take the room of something else.
+    if (chips.map((update) => update()).includes(true)) for (const bar of [top, low]) fit(bar);
   };
 
   // ---- its place, and the keyboard's --------------------------------------
@@ -619,12 +655,14 @@ opener(MORE, "All tools", (b) => showAll(b));
     root.style.paddingBottom = !isTall && away.bottom ? `${away.bottom}px` : "";
     top.style.transform = up ? `translateY(${Math.min(up, box.height - 100)}px)` : "";
     low.style.transform = down ? `translateY(${-Math.min(down, box.height - 100)}px)` : "";
+    deps.onPlaced();
   };
   const placeSoon = (): void => void requestAnimationFrame(() => signal.aborted || place());
   window.visualViewport?.addEventListener("scroll", placeSoon, { signal });
   window.addEventListener("scroll", placeSoon, { capture: true, passive: true, signal });
   const sizes = new ResizeObserver(() => {
-    if (touchLayoutOf(root) !== layout) render();
+    if (touchLayoutOf(root) !== layout) return render(true);
+    for (const bar of [top, low]) fit(bar);
   });
   sizes.observe(root);
 
@@ -655,7 +693,8 @@ opener(MORE, "All tools", (b) => showAll(b));
   }, { once: true });
 
   return {
-    render,
+    render: () => render(),
+    focus: () => root.querySelector<HTMLElement>(".cw-tb:not([hidden]) .cw-tb-btn:not(:disabled, .cw-tb-out)")?.focus(),
     sync,
     place,
     standIn: () => (pressed?.isConnected ? pressed : null),
@@ -665,7 +704,7 @@ opener(MORE, "All tools", (b) => showAll(b));
     isWriting: () => isWriting,
     room: () => {
       const seen = seenOfWindow();
-      return { top: top.hidden ? seen.top : Math.max(seen.top, top.getBoundingClientRect().bottom), bottom: low.hidden ? seen.bottom : Math.min(seen.bottom, low.getBoundingClientRect().top) };
+      return { top: !top.offsetHeight ? seen.top : Math.max(seen.top, top.getBoundingClientRect().bottom), bottom: !low.offsetHeight ? seen.bottom : Math.min(seen.bottom, low.getBoundingClientRect().top) };
     },
   };
 }

@@ -16,7 +16,7 @@ export const touchLayoutOf = (root: HTMLElement): TouchLayout => touchLayoutFor(
 export function unseen(root: { top: number; bottom: number }, seen: { top: number; bottom: number }): { top: number; bottom: number } {
   const [top, bottom] = [Math.max(0, seen.top - root.top), Math.max(0, root.bottom - seen.bottom)];
   // Not where hardly anything would be left of it: then it is scrolled away.
-  return root.bottom - root.top - top - bottom < 150 ? { top: 0, bottom: 0 } : { top: Math.round(top), bottom: Math.round(bottom) };
+  return root.bottom - root.top - top - bottom < 80 ? { top: 0, bottom: 0 } : { top: Math.round(top), bottom: Math.round(bottom) };
 }
 
 /** Where a list goes that `from` opens: under it or over it, so that it stays in view. Where
