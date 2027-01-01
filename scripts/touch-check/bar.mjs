@@ -69,7 +69,7 @@ async function mountBar({ html = `<div id="c" style="position:fixed;inset:0"></d
 export async function checkBar({ page, step, at, size, shot }) {
   const isTablet = size.startsWith("tablet");
   const isSideways = size === "phone sideways";
-  const KEYS = { phone: 290, "phone sideways": 180, tablet: 330, "tablet sideways": 380 }[size];
+  const KEYS = { phone: 290, "phone sideways": 210, tablet: 330, "tablet sideways": 380 }[size];
   const name = (what) => `${at}: ${what}`;
   const restart = (options) => page.evaluate(mountBar, options);
   const state = () => page.evaluate(() => state());
@@ -205,11 +205,11 @@ export async function checkBar({ page, step, at, size, shot }) {
     if (!isTablet) assert.equal((await state()).isInText, false, "the keyboard is over the list");
     await shot("bar-all");
     const all = await page.evaluate(() => rows());
-    assert.deepEqual(all, ["Save", "Download", "Comments and suggestions", "Mode", "File", "Home", "Insert", "Layout", "References", "Mailings", "Review", "View"]);
+    assert.deepEqual(all, ["Save", "Download", "Comments and suggestions", "Inspector", "Mode", "File", "Home", "Insert", "Layout", "References", "Mailings", "Review", "View"]);
     // What the ribbon has, tab by tab.
     const missing = [];
     const search = page.locator(".cw-tb-search");
-    for (const tab of all.slice(4)) {
+    for (const tab of all.slice(5)) {
       await page.locator(".cw-tb-list .cw-tb-row", { hasText: new RegExp(`^${tab}$`) }).tap();
       const tools = await page.evaluate(() => {
         const panel = root.querySelector(".cw-tb-sheet .rib-panel.active");
@@ -248,6 +248,21 @@ export async function checkBar({ page, step, at, size, shot }) {
     await page.locator(".cw-menu-touch, .cw-pop").first().waitFor();
     while (await page.locator(".cw-menu-touch, .cw-pop").count()) await page.keyboard.press("Escape"); // it listens a moment after it has opened
     if ((await state()).sheet) await page.locator(".cw-tb-sheet [aria-label=Close]").tap();
+    // What is typed into a field that a tool opened isn't for the text, and a font that is chosen is seen.
+    await page.evaluate(() => select(3, 9));
+    await openAll();
+    await page.locator(".cw-tb-list .cw-tb-row", { hasText: /^Home$/ }).tap();
+    const words = () => page.evaluate(() => JSON.stringify(h.getDocument().blocks.map((b) => b.runs?.map((r) => r.text))));
+    const text = await words();
+    await page.locator('.cw-tb-sheet [data-ribbon-item="home.editing.find-replace"]').first().tap();
+    await until(() => !state().sheet && document.activeElement.tagName === "INPUT");
+    await page.keyboard.type("budget");
+    assert.equal(await words(), text, "the word to search for went into the document");
+    await page.keyboard.press("Escape");
+    await openAll();
+    await page.locator(".cw-tb-list .cw-tb-row", { hasText: /^Home$/ }).tap();
+    await page.locator('.cw-tb-sheet [data-ribbon-item="home.font.font-family"]').selectOption({ index: 1 });
+    await until(() => !state().sheet);
     // In a table there is a tab more, first of all.
     await page.evaluate(async () => {
       const doc = h.getDocument();
@@ -258,6 +273,35 @@ export async function checkBar({ page, step, at, size, shot }) {
     await until(() => [...root.querySelectorAll(".rib-tab-ctx")].some((t) => getComputedStyle(t).display !== "none"));
     await openAll();
     assert.match((await page.evaluate(() => rows()))[0], /Table/);
+  });
+
+  await step(name("searching stays above the keyboard, and the panels don't cover each other"), async () => {
+    for (const writes of isTablet ? [true] : isSideways ? [false] : [false, true]) {
+      await restart();
+      if (writes) await write();
+      await tap("Find");
+      await until(() => document.activeElement.getAttribute("aria-label") === "Find");
+      for (const moved of isTablet ? [0] : [0, 60]) {
+        await page.evaluate(([n, by]) => keys(n, by), [KEYS, moved]);
+        const [panel, top, low, app, from, to] = await page.evaluate(() => [box(".cw-float-panel"), box(".cw-tb-top"), box(".cw-tb-low"), box(".cw-app"), visualViewport.offsetTop, visualViewport.offsetTop + visualViewport.height]);
+        assert(panel.top >= (top?.bottom ?? from) && panel.bottom <= (low?.top ?? to), `the search is at ${panel.top} to ${panel.bottom}, and seen is ${top?.bottom ?? from} to ${low?.top ?? to}`);
+        if (!isTablet) assert(app.top >= panel.bottom, "the search is over the text");
+      }
+      await page.keyboard.type("line 50");
+      await until(() => ed.getSelection()?.anchor.blockId === "line50" || /1\/1/.test(document.querySelector(".cw-float-panel").textContent));
+      await shot("bar-find");
+      await page.locator(".cw-float-panel [title^=Close]").tap();
+      await until(() => !box(".cw-float-panel") && root.querySelector(".cw-workarea").style.paddingTop === "");
+      assert.equal((await state()).keyboard, writes ? "text" : "none");
+    }
+    await restart();
+    for (const [row, panel, other] of [["Comments and suggestions", ".cw-review.open", ".cw-inspector.open"], ["Inspector", ".cw-inspector.open", ".cw-review.open"], ["Comments and suggestions", ".cw-review.open", ".cw-inspector.open"]]) {
+      await openAll();
+      await page.locator(".cw-tb-list .cw-tb-row", { hasText: new RegExp(`^${row}`) }).tap();
+      await until((p) => box(p), panel);
+      if (isTablet) break;
+      assert.equal(await page.evaluate((p) => box(p), other), null);
+    }
   });
 
   await step(name("what a host adds, leaves out and keeps in view is the same here"), async () => {
@@ -286,12 +330,15 @@ export async function checkBar({ page, step, at, size, shot }) {
   });
 
   await step(name("who only reads, and who only looks, gets what they may do"), async () => {
-    await restart({ readonly: true, touch: { bar: { forReaders: [{ id: "own.copy", label: "Save to my files" }] } } });
+    await restart({ readonly: true, host: true, touch: { bar: { pinned: "own.sign", forReaders: [{ id: "own.copy", label: "Save to my files" }] } } });
     let now = await state();
     assert.deepEqual([now.top, now.low, now.ribbon], [["Find", "All tools"], [], false]);
     assert.match(await page.locator(".cw-tb-top").textContent(), /You can read/);
     await openAll();
-    assert.deepEqual(await page.evaluate(() => rows()), ["Find", "Headings and pages", "Save to my files"]);
+    assert.deepEqual(await page.evaluate(() => rows()), ["Find", "Headings and pages", "Zoom", "Word count", "Save to my files"]);
+    const zoom = await page.evaluate(() => ed.getZoom());
+    await page.locator('.cw-tb-row [aria-label="Zoom in"]').tap();
+    await until((z) => ed.getZoom() > z && parseInt(root.querySelector(".cw-tb-row small").textContent) === Math.round(ed.getZoom() * 100), zoom);
     await shot("bar-reader");
     await page.locator(".cw-tb-row", { hasText: "Save to my files" }).tap();
     assert.deepEqual(await page.evaluate(() => pressed), ["own.copy"]);
@@ -373,6 +420,39 @@ export async function checkBar({ page, step, at, size, shot }) {
     assert.deepEqual([now.isInText, now.selection.focus.offset, now.ribbon], [true, 3, false]);
     await page.setViewportSize({ width, height });
     await until((to) => root.dataset.cwBar === to, was);
+    // In a part of the screen as well: what matters most stays in view, and what had to go comes back.
+    await restart({ host: true, touch: { bar: { pinned: "own.sign", opens: "writing" } } });
+    const all = await state();
+    for (const [w, tools] of isTablet ? [[620, null], [width, all]] : [[320, null], [width, all]]) {
+      await page.setViewportSize({ width: w, height });
+      await until((w) => root.clientWidth === w, w);
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      const now = await state();
+      const out = await page.evaluate(() => [...root.querySelectorAll(".cw-tb:not([hidden]) .cw-tb-btn:not(.cw-tb-out)")].filter((b) => b.getBoundingClientRect().right > innerWidth + 0.5 || b.getBoundingClientRect().width < (b.matches(".cw-tb-chip") ? 30 : 44)).map((b) => b.title));
+      assert.deepEqual(out, [], `off the screen, or too small, at ${w} points`);
+      for (const name of ["Send for signature", "All tools", "Bold", "Insert"]) assert([...now.top, ...now.low].includes(name), `${name} is missing at ${w} points`);
+      if (tools) assert.deepEqual([now.top, now.low], [tools.top, tools.low]);
+    }
+    // What is being looked for stays there.
+    await openAll();
+    await page.locator(".cw-tb-search").fill("table");
+    await page.setViewportSize({ width: height, height: width });
+    await until((was) => root.dataset.cwBar !== was || was === "tablet", was);
+    assert.deepEqual([(await state()).sheet, await page.locator(".cw-tb-search").inputValue()], [true, "table"]);
+    await page.setViewportSize({ width, height });
+  });
+
+  await step(name("if the bar can't be loaded the ribbon is there, and a tap calls the keyboard up"), async () => {
+    await page.route(/touchBar/, (r) => r.abort());
+    await page.reload();
+    await until(() => window.WordCanvas);
+    await page.evaluate(async () => {
+      document.body.innerHTML = `<div id="c" style="position:fixed;inset:0"></div>`;
+      window.wc = new WordCanvas({ container: document.getElementById("c") });
+      await wc.whenReady();
+    });
+    await until(() => document.querySelector(".cw-toolbar").getClientRects().length > 0 && document.querySelector('[aria-label="Document editor"]').getAttribute("inputmode") === "text");
+    await page.unroute(/touchBar/);
   });
 
   await page.evaluate(() => wc.destroy());
