@@ -107,4 +107,6 @@ Before a release that changes any of this, on an iPhone and an Android phone:
 29. With an Apple Pencil: hold a word and pull its handles. Write with it over the text (Scribble): nothing is lost.
 30. On a computer, with the Japanese, Chinese or Korean keyboard of the system, in Chrome, Safari and Firefox: choose another way to write a word with the arrows
     and Tab, and click elsewhere or press Ctrl+B in the middle of one. Each word is there once.
+    On a Mac, Ctrl+J, K and L convert a Japanese word and do nothing else. In Korean, press ⌘B or Ctrl+B in the middle of a syllable: the syllable is complete and
+    there once, and what comes after it is bold. An arrow in the middle of one takes no second press.
 31. On a tablet, make the app narrow (Split View) in the middle of a sentence, or close a foldable: the keyboard stays and you can go on.
