@@ -126,7 +126,8 @@ export function* listsOfSources(blocks: readonly Block[]): Generator<CustomBlock
 
 /** Whether somebody locked a citation or a list in Word. */
 export function hasOwnLocks(doc: Document): boolean {
-  if (Object.values(doc.fields ?? {}).some((def) => def.locked)) return true;
+  const cites = citingFields(doc);
+  if (Object.values(doc.fields ?? {}).some((def) => def.locked && (def.spec?.type !== "CITATION" || cites.has(def.id)))) return true;
   for (const list of listsOfSources(doc.blocks)) if ((list.data as BibliographyData | undefined)?.locked) return true;
   return false;
 }
@@ -281,7 +282,8 @@ export function newBibliography(doc: Document, all: boolean, id: () => string): 
   };
 }
 
-const EMPTY_LIST = "Sources you cite will be listed here.";
+/** What a list says that has nothing to list. */
+export const EMPTY_LIST = "Sources you cite will be listed here.";
 const REPEATED_LIST = "The first list of sources has the same.";
 
 /** The paragraphs of a list of sources. */

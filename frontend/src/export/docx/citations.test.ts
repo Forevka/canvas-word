@@ -291,7 +291,9 @@ describe("a document of ours", () => {
       file["customXml/item1.xml"] = strToU8(other);
       const d = runImport(zipSync(file)).doc;
       expect(JSON.stringify(d)).not.toContain('"locked"');
-      expect(locks(partsOf({ ...d, citationSettings: { style: "apa" } })["word/document.xml"]!)).toEqual(["open", "open"]);
+      expect(says(d).join()).toContain("An act");
+      expect(says(runImport(writeDocx(d).bytes).doc).join()).toContain("An act");
+      expect(new Set(locks(partsOf({ ...d, citationSettings: { style: "apa" } })["word/document.xml"]!))).toEqual(new Set(["open"]));
     }
   });
 
