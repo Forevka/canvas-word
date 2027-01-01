@@ -319,7 +319,7 @@ export interface PaintScheduler {
   getPageElement(pageIndex: number): HTMLElement | null;
   /** Scroll the container, and the page around it, to reveal the caret. "nearest" (default)
    *  scrolls only if it can't be seen; "center" vertically centers the target in the container. */
-  ensureVisible(caret: CaretRect, align?: "nearest" | "center", room?: Room | null): void;
+  ensureVisible(caret: CaretRect, align?: "nearest" | "center", room?: () => Room | null): void;
   /** Where a caret is in the window, or null if its page isn't there. */
   caretInWindow(caret: CaretRect): { left: number; right: number; top: number; bottom: number } | null;
   /** Presentational zoom (1 = 100%). Scales pages, canvases, caret — NOT the
@@ -2215,7 +2215,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       };
     },
 
-    ensureVisible(caret: CaretRect, align: "nearest" | "center" = "nearest", room?: Room | null): void {
+    ensureVisible(caret: CaretRect, align: "nearest" | "center" = "nearest", room?: () => Room | null): void {
       if (placeholders[caret.pageIndex]) bringIntoView(container, () => this.caretInWindow(caret)!, align, room);
     },
 

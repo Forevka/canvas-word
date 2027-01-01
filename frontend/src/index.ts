@@ -1479,7 +1479,7 @@ export function createEditor(
    *  the user does by keyboard; a click or somebody else's edit must not move the page. */
   const followCaret = (): void => {
     const caret = selection && caretRect(tree, selection.focus, scope());
-    if (caret) paint.ensureVisible(caret, "nearest", options.room?.());
+    if (caret) paint.ensureVisible(caret, "nearest", options.room);
   };
 
   /** Page Up and Page Down: what is seen goes on by nearly its height, and the caret with it.
@@ -5657,7 +5657,7 @@ export function createEditor(
     const was = caretSeen(seenOfText());
     change();
     const caret = selection && caretRect(tree, selection.focus, scope());
-    if (was && caret && !caretSeen(seenOfText())) paint.ensureVisible(caret, "nearest", options.room?.());
+    if (was && caret && !caretSeen(seenOfText())) paint.ensureVisible(caret, "nearest", options.room);
   };
   const zoomInPlace = (next: number): void => {
     const area = seenOfText();
@@ -5674,7 +5674,7 @@ export function createEditor(
     container.style.paddingBottom = vv!.scale < 1.01 && covered > 1 ? `${Math.round(covered)}px` : "";
     const caret = selection && caretRect(tree, selection.focus, scope());
     const at = caret && paint.caretInWindow(caret);
-    if (at && proxy.hasFocus() && seen.bottom - seen.top < was.bottom - was.top && at.top >= was.top && at.bottom <= was.bottom) paint.ensureVisible(caret, "nearest", options.room?.());
+    if (at && proxy.hasFocus() && seen.bottom - seen.top < was.bottom - was.top && at.top >= was.top && at.bottom <= was.bottom) paint.ensureVisible(caret, "nearest", options.room);
   };
   vv?.addEventListener("resize", onViewportResize);
 

@@ -441,7 +441,20 @@ export async function checkEdges({ page, step, fingers, engine, at, size, shot }
       await page.evaluate(() => keys(0));
       const [after, top] = await spot();
       assert(Math.abs((await zoom()) - all) < 0.01 && after.top >= top.bottom && after.bottom <= 664, `"Done" left the text at ${after.top}, and the upper bar at ${top.top}`);
+      // Who scrolls up to read something of the host's and types on sees what they type.
+      for (const height of ["560px", "auto"]) {
+        await restart({ html: `<div style="height:900px">Above</div><div id="c" style="height:${height}"></div><div style="height:900px">Below</div>` });
+        await page.evaluate(() => scrollTo(0, 850));
+        await write();
+        await page.evaluate(() => (scrollTo(0, 0), new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))));
+        await page.keyboard.type("x");
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        const [c, top, low] = await spot();
+        assert(c.top >= top.bottom - 1 && c.bottom <= low.top + 1, `${height}: the letter is at ${c.top}, between bars at ${top.bottom} and ${low.top}`);
+      }
       // Somebody who zooms has chosen.
+      await page.evaluate(() => scrollTo(0, 0)); // WebKit keeps it when the page gets shorter
+      await restart();
       await page.evaluate(() => ed.setZoom(0.6));
       await write();
       assert.equal(await zoom(), 0.6);
