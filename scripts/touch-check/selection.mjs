@@ -4,8 +4,9 @@ import assert from "node:assert/strict";
 /** Runs in the page: a document with paragraphs, a table and more pages, and what the checks ask for. */
 async function mountText({ html = `<div id="c" style="position:fixed;inset:0"></div>`, ...options } = {}) {
   window.wc?.destroy();
+  await window.keys?.(0); // what an earlier step has left
   document.body.innerHTML = html;
-  document.querySelector("dialog")?.showModal();
+  document.querySelector("dialog:not([data-late])")?.showModal();
   window.notices = [];
   window.wc = new WordCanvas({ container: document.getElementById("c"), view: { zoom: 1 }, ...options });
   window.h = await wc.whenReady();

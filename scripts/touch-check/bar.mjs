@@ -22,7 +22,7 @@ export async function mountBar({ html = `<div id="c" style="position:fixed;inset
   window.wc?.destroy();
   await keys(0);
   document.body.innerHTML = html;
-  document.querySelector("dialog")?.showModal();
+  document.querySelector("dialog:not([data-late])")?.showModal();
   window.pressed = [];
   // Functions can't be handed over from outside the page.
   const own = !host ? {} : {

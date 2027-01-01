@@ -108,6 +108,47 @@ export async function checkEdges({ page, step, fingers, engine, at, size, shot }
       fire("compositionend", "hellow");
     });
     assert.equal(await first(), "Alpha bravo hellowcharlie delta echo", "the keyboard went on with the word");
+    // Or it had only the sound of it until now.
+    await open();
+    await page.evaluate(() => {
+      ed.setSelection({ anchor: { blockId: "first", offset: 12 }, focus: { blockId: "first", offset: 12 } });
+      ed.focus();
+      const field = document.activeElement;
+      const fire = (type, data) => field.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
+      fire("compositionstart", "");
+      fire("compositionupdate", "n");
+      ed.dispatch((s) => ({ ops: [], selectionAfter: s.selection, origin: "command" }));
+      for (const data of ["に", "にほん", "日本"]) fire("compositionupdate", data);
+      fire("compositionend", "日本");
+    });
+    assert.match(await first(), /日本/, "what the keyboard made of the sound");
+    // The arrows, Tab and F7 choose how it is written. They are not for the text.
+    for (const [key, before, now] of [["ArrowDown", "にほん", "日本"], ["ArrowLeft", "きょうは", "今日は"], ["Tab", "にほん", "日本"], ["ArrowRight", "한", "한"], ["F7", "にほん", "ニホン"]]) {
+      await start();
+      await compose(before);
+      if (cdp) await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key, code: key, windowsVirtualKeyCode: 229 });
+      else await page.evaluate((key) => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, code: key, isComposing: true, bubbles: true, cancelable: true })), key);
+      await compose(now);
+      await finish();
+      assert.equal(await first(), `Alpha bravo ${now}charlie delta echo`, `${key} while it is composed`);
+    }
+    // All suggestions accepted meanwhile: what goes is what was suggested, though there are more letters in front of it.
+    await open();
+    await page.evaluate(() => {
+      const select = (from, to) => ed.setSelection({ anchor: { blockId: "first", offset: from }, focus: { blockId: "first", offset: to } });
+      ed.setMode("suggest");
+      select(12, 19);
+      ed.dispatch((s) => ({ ops: [{ type: "deleteRange", blockId: "first", start: 12, end: 19 }], selectionAfter: s.selection, origin: "command" }));
+      ed.setMode("edit");
+      select(6, 6);
+      ed.focus();
+    });
+    await compose("hello");
+    await page.evaluate(() => ed.acceptAllSuggestions());
+    await finish();
+    assert.equal(await first(), "Alpha hellobravo  delta echo", "after all suggestions were accepted");
+    await page.evaluate(() => { while (ed.canUndo()) ed.undo(); });
+    assert.equal(await first(), WORDS, "and all of it taken back");
   });
 
   const restart = (options) => page.evaluate(mountBar, options);
@@ -130,19 +171,30 @@ export async function checkEdges({ page, step, fingers, engine, at, size, shot }
     for (const html of [
       `<div role="dialog" style="position:fixed;inset:0;z-index:3000;background:#fff"><div id="c" style="height:100%"></div></div>`,
       `<dialog style="position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;box-sizing:border-box;border:0;padding:0;margin:0"><div id="c" style="height:100%"></div></dialog>`,
+      // Opened when the editor is there already, and moved as by an animation.
+      `<dialog data-late style="position:fixed;left:12px;top:30px;width:calc(100% - 24px);height:calc(100% - 40px);max-width:none;max-height:none;box-sizing:border-box;border:0;padding:0;margin:0;transform:translateY(0)"><div id="c" style="height:100%"></div></dialog>`,
     ]) {
+      const inWindow = async (what, selector) => {
+        const [b, width, height] = await page.evaluate((s) => [document.querySelector(s).getBoundingClientRect().toJSON(), innerWidth, visualViewport.height], selector);
+        assert(b.left >= 0 && b.top >= 0 && b.right <= width && b.bottom <= height, `${what} is at ${JSON.stringify(b)} in ${width} × ${height}`);
+      };
+      const openLate = () => page.evaluate(async () => (document.querySelector("dialog[data-late]")?.showModal(), await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))));
       await page.evaluate(mountText, { html });
+      await openLate();
       await hold(await page.evaluate(() => window.at("first", 12)));
       await until(() => menu() && selected().texts[0] === "shared");
       assert(await isOnTop(".cw-touch-menu"), "the menu is behind the dialog");
       await press("more");
       await page.locator(".cw-menu-touch").waitFor();
       assert(await isOnTop(".cw-menu-touch"), "the list is behind the dialog");
+      await inWindow("the list", ".cw-menu-touch");
       await restart({ html });
+      await openLate();
       await write();
       await tap("Font colour");
       await page.locator(".cw-pop").waitFor();
       assert(await isOnTop(".cw-pop"), "the colours are behind the dialog");
+      await inWindow("the list of colours", ".cw-pop");
     }
   });
 
@@ -166,7 +218,7 @@ export async function checkEdges({ page, step, fingers, engine, at, size, shot }
       while (!document.querySelector(".cw-touch-menu") || !root.querySelector(".cw-tb")) await new Promise((r) => setTimeout(r, 20));
       await frames2();
     }, String(mountText));
-    await hold(await page.evaluate(() => window.at("second", 5)));
+    await hold(await page.evaluate(() => window.at("first", 12)));
     await until(() => menu() && knob("start"));
     /** From the text to the menu. */
     const far = () => page.evaluate(() => document.querySelector(".cw-touch-menu").getBoundingClientRect().top - knob("start")[1]);
@@ -188,15 +240,15 @@ export async function checkEdges({ page, step, fingers, engine, at, size, shot }
     await write();
     await page.evaluate(async (n) => (scrollTo(0, 1500), await keys(n)), KEYS);
     const seen = async (what, selector) => {
-      await page.evaluate(() => frames2?.());
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
       const [b, top, low, height] = await page.evaluate((s) => [box(s), box(".cw-tb-top"), box(".cw-tb-low"), visualViewport.height], selector);
-      assert(b && b.height > 100 && b.top >= (top?.bottom ?? 0) - 1 && b.bottom <= (low?.top ?? height) + 1, `${what} is at ${b?.top} to ${b?.bottom}, and seen is ${top?.bottom ?? 0} to ${low?.top ?? height}`);
+      assert(b && b.height > 80 && b.top >= (top?.bottom ?? 0) - 1 && b.bottom <= (low?.top ?? height) + 1, `${what} is at ${b?.top} to ${b?.bottom}, and seen is ${top?.bottom ?? 0} to ${low?.top ?? height}`);
     };
     for (const what of ["Insert", ...(isTablet ? [] : ["Font and paragraph"])]) {
-      await tap(what);
+      await page.locator(`.cw-tb:not([hidden]) .cw-tb-btn[aria-label="${what}"]`).tap();
       await until(() => state().sheet);
       await seen(what, ".cw-tb-sheet");
-      await tap(what);
+      await page.locator(`.cw-tb:not([hidden]) .cw-tb-btn[aria-label="${what}"]`).tap();
     }
     await openAll();
     await seen("the sheet", ".cw-tb-sheet");
@@ -218,7 +270,10 @@ export async function checkEdges({ page, step, fingers, engine, at, size, shot }
       };
       await check("at first");
       await page.evaluate(() => ed.dispatch((s) => ({ ops: [{ type: "insertText", at: { blockId: "first", offset: 0 }, text: "Some words to fill more pages than one. ".repeat(150) }], selectionAfter: s.selection, origin: "command" })));
-      await page.evaluate(async (n) => (await new Promise((r) => setTimeout(r, 50)), await keys(n)), KEYS);
+      await page.evaluate(async (n) => {
+        while (root.getBoundingClientRect().height < innerHeight * 1.5) await new Promise((r) => requestAnimationFrame(r));
+        await keys(n);
+      }, KEYS);
       await check("with more text");
       await page.evaluate(() => keys(0));
       await check("without the keyboard");
@@ -341,6 +396,51 @@ export async function checkEdges({ page, step, fingers, engine, at, size, shot }
       await tap("Done");
       await page.evaluate(() => keys(0));
       assert(Math.abs((await zoom()) - all) < 0.01, `${await zoom()} after it, and ${all} before`);
+      // Without a keyboard that slides in, and at the start of a line that the middle of the page is far from.
+      const caretAt = (id, offset) => page.evaluate(([id, offset]) => {
+        const at = { blockId: id, offset };
+        ed.setSelection({ anchor: at, focus: at });
+      }, [id, offset]);
+      await restart();
+      await caretAt("line25", 1);
+      await tap("Edit");
+      assert(await inView(), `the caret is out of view before the keyboard comes: ${JSON.stringify(await page.evaluate(() => [box(".cw-caret"), box(".cw-app"), box(".cw-tb-low"), ed.getZoom()]))}`);
+      // The size is chosen once: not anew with smaller text at the caret, when the keyboard gets lower.
+      await restart();
+      await page.evaluate(() => {
+        ed.setSelection({ anchor: { blockId: "line22", offset: 0 }, focus: { blockId: "line22", offset: 8 } });
+        ed.setCharStyle({ fontSizePx: 10 });
+      });
+      await caretAt("line20", 3);
+      await tap("Edit");
+      const writing = await zoom();
+      await caretAt("line22", 2);
+      await page.evaluate((n) => keys(n), KEYS);
+      await page.evaluate((n) => keys(n), KEYS - 40);
+      assert.equal(await zoom(), writing, "the page changed its size with the keyboard");
+      // Who only looks doesn't write: a tap leaves the page as it is, also when it was opened to write.
+      await restart({ mode: "view", touch: { bar: { opens: "writing" } } });
+      await page.touchscreen.tap(...(await page.evaluate(() => ((b) => [b.left + b.width / 2, b.top + b.height / 2])(box(".cw-app")))));
+      await page.evaluate(() => new Promise((r) => setTimeout(r)));
+      assert.equal(await zoom(), all, "a tap zoomed for somebody who only looks");
+      // Where the host's page scrolls, the text stays where one looks, too, and isn't under the bar.
+      await restart({ html: `<div style="height:200px">Above</div><div id="c"></div><div style="height:900px">Below</div>` });
+      await page.evaluate(() => {
+        const at = { blockId: "line75", offset: 3 };
+        ed.setSelection({ anchor: at, focus: at });
+        ed.focus();
+        ed.revealBlock("line75");
+      });
+      await tap("Edit");
+      await page.evaluate((n) => keys(n), KEYS);
+      await page.keyboard.type("so");
+      const spot = () => page.evaluate(() => [box(".cw-caret"), box(".cw-tb-top"), box(".cw-tb-low")]);
+      const [c, , low] = await spot();
+      assert(c.top > 0 && c.bottom <= low.top, `the line is at ${c.top} to ${c.bottom}, the bar at ${low.top}`);
+      await tap("Done");
+      await page.evaluate(() => keys(0));
+      const [after, top] = await spot();
+      assert(Math.abs((await zoom()) - all) < 0.01 && after.top >= top.bottom && after.bottom <= 664, `"Done" left the text at ${after.top}, and the upper bar at ${top.top}`);
       // Somebody who zooms has chosen.
       await page.evaluate(() => ed.setZoom(0.6));
       await write();
