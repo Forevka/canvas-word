@@ -919,6 +919,8 @@ export function createEditor(
   /** The same once it was recorded in the middle of it, as something else was done to the text: where it is, as long as
    *  nobody has changed it. The keyboard goes on with it, so what comes takes its place. */
   let kept: { start: DocPosition; end: DocPosition; text: string } | null = null;
+  /** What is being recorded of it, and where it ends if that isn't at the caret. */
+  let keeping: { text: string; end?: DocPosition } | null = null;
   let clickedObject = false; // by somebody who can't select it
   let cellSelection: CellSelection | null = null; // rectangular table-cell selection
   let pendingStyle: Partial<CharStyle> | null = null;
@@ -2577,6 +2579,12 @@ export function createEditor(
     const reviewOps = numbering.length === 0 ? unnumbered : unnumbered.map((op): ReviewOp =>
       op.type === "addSuggestion" ? { ...op, s: numbering.reduce(mapSuggestion, op.s) } : op.type === "addThread" ? { ...op, t: numbering.reduce(mapThread, op.t) } : op);
     const selectionAfter = movedBy(numbered, trn.selectionAfter) ?? (bare && !selectedObject ? endOfStory() : null);
+    if (keeping && trn.origin !== "transient") {
+      // Before anybody hears of it, who may change more: then it moves along.
+      const { text, end = selectionAfter?.focus } = keeping;
+      keeping = null;
+      kept = end && blockText(end.blockId)?.slice(Math.max(0, end.offset - text.length), end.offset) === text ? { start: { ...end, offset: end.offset - text.length }, end, text } : null;
+    }
     // A preview always reverts itself with another transient edit before the real one
     // is committed; back at the start means it is over.
     let previewAfter: Document | null = null;
@@ -3266,8 +3274,10 @@ export function createEditor(
     if (!heldTyping?.takes(text) && text.trim() !== "") options.onUnplaced?.(text);
   };
 
-  /** As much of the word as is in the text for good, and can't be found there any more. */
+  /** All that the keyboard had when a part of the word was left in the text for good, because it can't be found there any more. */
   let taken = "";
+  /** All that the keyboard has of the word now. */
+  let had = "";
   /** The word is put into the text, which nobody asked to see: the page stays where it is. */
   let isTaking = false;
   const inPlace = (take: () => void): void => {
@@ -3280,24 +3290,27 @@ export function createEditor(
     }
   };
   /** Somebody goes elsewhere, and the word is over. */
-  const endWord = (): void => inPlace(() => proxy.settle());
+  const endWord = (): void => {
+    inPlace(() => proxy.settle());
+    kept = null;
+    taken = "";
+  };
   /** The word is recorded as it is now, and the keyboard goes on with it. */
   const takeWord = (): void => {
-    if (!transient?.len) return;
-    const [text, before] = [composed, doc];
-    inPlace(() => onCompositionEnd(text));
-    const end = selection?.focus;
-    if (end && blockText(end.blockId)?.slice(end.offset - text.length, end.offset) === text && doc !== before) kept = { start: { ...end, offset: end.offset - text.length }, end, text };
-    else taken = text;
+    if (!transient?.len || composed === "") return;
+    const text = composed;
+    inPlace(() => record(text, true));
+    if (!kept) taken = had;
   };
   const blockText = (id: string): string | undefined => ((b) => b && textOfRuns(b.runs))(blockById(doc, id));
   /** What the keyboard has now takes the place of what was recorded of the word. False if that isn't there any more. */
-  const goOn = (data: string): boolean => {
+  const goOn = (data: string, before: string): boolean => {
     const { start, end, text } = kept!;
     if (data === text) return true;
-    const at = [start, { ...end, offset: end.offset - text.length }].find((p) => p.offset >= 0 && blockText(p.blockId)?.slice(p.offset, p.offset + text.length) === text);
+    const isGone = text !== "" && start.blockId === end.blockId && start.offset === end.offset; // what reads the same there is somebody else's
+    const at = isGone ? undefined : [start, { ...end, offset: end.offset - text.length }].find((p) => p.offset >= 0 && blockText(p.blockId)?.slice(p.offset, p.offset + text.length) === text);
     if (!at) {
-      [kept, taken] = [null, text];
+      [kept, taken] = [null, before];
       return false;
     }
     let same = 0;
@@ -3310,7 +3323,8 @@ export function createEditor(
     // What was chosen for the next letters is for those, not for what the word had already.
     const style = { ...typingStyleAt(runs, from.offset + (isNew ? 0 : 1)), ...(isNew ? pendingStyle : {}) } as CharStyle;
     const moved = (p: DocPosition): DocPosition => (p.blockId !== at.blockId || p.offset <= from.offset && p.offset !== was ? p : { ...p, offset: p.offset >= was ? p.offset + now - was : Math.min(p.offset, now) });
-    const before = doc;
+    heldTyping?.takes("");
+    keeping = { text: data, end: { ...at, offset: now } };
     commit({
       ops: [
         ...(isNew ? [] : [{ type: "deleteRange", blockId: at.blockId, start: from.offset, end: was } as const]),
@@ -3319,13 +3333,13 @@ export function createEditor(
       selectionAfter: selection && { ...selection, anchor: moved(selection.anchor), focus: moved(selection.focus) },
       origin: "typing",
     });
-    if (doc !== before) kept = { start: at, end: { ...at, offset: now }, text: data };
+    keeping = null; // nobody may write here any more
     return true;
   };
 
   const onCompositionStart = (): void => {
     if (kept || transient?.len) return; // without an end before it, it is the same word
-    taken = "";
+    taken = had = "";
     homeless = heldTyping?.takes("") ?? false;
     if (!homeless && mode === "view") return; // it isn't written here anyway, so nothing of it can be lost
     heldTyping?.composing(true);
@@ -3336,7 +3350,9 @@ export function createEditor(
   };
 
   const onCompositionUpdate = (all: string): void => {
-    if (kept && goOn(all)) return;
+    const before = had;
+    had = all;
+    if (kept && goOn(restOf(all, taken), before)) return;
     const data = restOf(all, taken);
     if (taken && !transient && !homeless) transient = selection ? { at: selection.focus, len: 0 } : null;
     if (transient || homeless) composed = data;
@@ -3372,41 +3388,42 @@ export function createEditor(
 
   const onCompositionEnd = (all: string): void => {
     if (destroyed) return;
-    if (kept && goOn(all)) {
-      const { text } = kept;
-      kept = null;
-      if (text !== all) keepUnplaced(restOf(all, text)); // nobody may write here any more
-      return;
-    }
+    const part = restOf(all, taken);
+    const isWritten = kept !== null && goOn(part, had);
     const data = restOf(all, taken);
-    composed = taken = "";
+    const unwritten = isWritten && kept && kept.text !== part ? restOf(part, kept.text) : ""; // nobody may write here any more
+    kept = null;
+    composed = taken = had = "";
     heldTyping?.composing(false);
+    if (isWritten) return keepUnplaced(unwritten);
+    record(data);
+  };
+
+  /** Puts the word into the text in place of its preview. `goesOn`: the keyboard isn't done with it. */
+  const record = (data: string, goesOn = false): void => {
     if (!transient) {
       if (homeless) keepUnplaced(data);
       else if (data !== "" && !heldTyping?.takes(data)) insertWithAutoCorrect(data);
       return;
     }
-    const shown = transient.len > 0;
+    const { at, len } = transient;
+    transient = null; // whoever hears of it and does something finds the text without it
+    const shown = len > 0;
+    composed = "";
     heldTyping?.takes(""); // others' edits have waited for this, and can take the place now
     // Remove the transient preview, then commit the final text as ONE undoable insert.
-    if (transient.len > 0) {
+    if (len > 0) {
       commit({
-        ops: [
-          {
-            type: "deleteRange",
-            blockId: transient.at.blockId,
-            start: transient.at.offset,
-            end: transient.at.offset + transient.len,
-          },
-        ],
-        selectionAfter: { anchor: transient.at, focus: transient.at },
+        ops: [{ type: "deleteRange", blockId: at.blockId, start: at.offset, end: at.offset + len }],
+        selectionAfter: { anchor: at, focus: at },
         origin: "transient",
       });
     }
-    transient = null;
     if (data === "" || heldTyping?.takes(data)) return;
     const before = doc;
+    if (goesOn) keeping = { text: data };
     dispatch(insertText(data));
+    keeping = null;
     if (shown && doc === before) keepUnplaced(data); // nobody may write here any more
   };
 
