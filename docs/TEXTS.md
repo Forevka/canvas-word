@@ -27,6 +27,7 @@ badge.textContent = say("saving.offlineWith", { n: pending });
 - **Dates and numbers** go through `Intl` with `textLocale()`, or `formatNumber()`.
 - **Not when the code is loaded.** The language isn't known then: `const LABEL = say(…)` outside of a function stays English. Keep the key, or a function.
 - **What is written into the document isn't here.** "Figure" in a caption and the heading of the contents go by the language of the document.
+- **A tool's name comes before a dash:** `"Font — effects, caps"`. On phones only what is in front of " — " is shown, in every language.
 - **Ids don't change with the language.** Tabs, groups and buttons of the ribbon have theirs from the English text.
 - Keys may be used by hosts that replace a text. Rename one only with a good reason, and say so in the changelog.
 

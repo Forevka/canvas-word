@@ -175,7 +175,6 @@ export const ribbon = {
   "ribbon.dropDownListContentControl": "Drop-down list content control",
   "ribbon.dropDownList": "Drop-down list",
   "ribbon.listItems": "List items (comma-separated)",
-  "ribbon.yesNoNA": "Yes, No, N/A",
   "ribbon.enterAtLeastOneItem": "Enter at least one item.",
   "ribbon.datePickerContentControl": "Date picker content control",
   "ribbon.controlProperties": "Content control properties & content (inspect the control at the caret)",

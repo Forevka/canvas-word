@@ -492,10 +492,10 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
     const [name, now] = [el("span", ""), el("small", "")];
     name.textContent = "Zoom";
     const show = (): void => void (now.textContent = deps.statusbar.querySelector(".sb-zoom")?.textContent ?? "");
-    const by = (sign: string, title: string): HTMLElement => button(sign, title, () => (press(deps.statusbar.querySelector<HTMLElement>(`[title="${title}"]`)!), show()));
+    const by = (sign: string, title: string, does: string): HTMLElement => button(sign, title, () => (press(deps.statusbar.querySelector<HTMLElement>(`.${does}`)!), show()));
     now.setAttribute("aria-live", "polite");
     show();
-    r.append(name, by(svg('<path d="M5 12h14"/>'), say("ribbon.zoomOut")), now, by(PLUS, say("ribbon.zoomIn")));
+    r.append(name, by(svg('<path d="M5 12h14"/>'), say("ribbon.zoomOut"), "sb-zoom-out"), now, by(PLUS, say("ribbon.zoomIn"), "sb-zoom-in"));
     return r;
   };
   const readerRows = (): HTMLElement[] => [

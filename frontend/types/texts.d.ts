@@ -266,7 +266,6 @@ export declare const english: {
   readonly "ribbon.dropDownListContentControl": "Drop-down list content control";
   readonly "ribbon.dropDownList": "Drop-down list";
   readonly "ribbon.listItems": "List items (comma-separated)";
-  readonly "ribbon.yesNoNA": "Yes, No, N/A";
   readonly "ribbon.enterAtLeastOneItem": "Enter at least one item.";
   readonly "ribbon.datePickerContentControl": "Date picker content control";
   readonly "ribbon.controlProperties": "Content control properties & content (inspect the control at the caret)";

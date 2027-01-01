@@ -7,6 +7,7 @@ import { onlineBadge } from "../sync/onlineBadge";
 import { english } from "./en";
 import { say } from "./en/common";
 import { loadLanguage } from "./language";
+import { shortName } from "../ui/touchLayout";
 import { ENGLISH, formatNumber, reader, textLocale, useTexts, type Plural, type Text } from "./texts";
 import { ukrainian } from "./uk";
 import { readTooEarly, writtenTexts } from "./written";
@@ -32,7 +33,7 @@ const NOT_THE_INTERFACE: readonly RegExp[] = [
 const NOT_A_TEXT: Readonly<Record<string, readonly string[]>> = {
   "app/identityPopup.ts": ["Anonymous"], // the id is made from it
   // Glyphs, what goes into the document, and the names under which the inspector remembers its sections.
-  "editorApp.ts": ["Aa", "Ab", "Normal", "Check Box", "Drop-Down List", "Date", "Text", "Paragraph", "Page", "Table", "Shape", "Image", "Custom"],
+  "editorApp.ts": ["Aa", "Ab", "Normal", "Check Box", "Drop-Down List", "Date", "Text", "Paragraph", "Page", "Table", "Shape", "Image", "Custom", "Yes, No, N/A", "Так, Ні, Не стосується", "this document", "the other document"],
   "child/childDocument.ts": ["Georgia, serif", "Head {}", "List item at level {}"], // a sample of a style
   "input/pasteHtml.ts": ["Consolas, monospace"],
   "sync/collab.ts": ["/docs/{}/changes?{}"],
@@ -84,6 +85,17 @@ describe("the tables", () => {
 
   it("use one apostrophe and one kind of quotes in Ukrainian", () => {
     for (const [key, text] of Object.entries(ukrainian)) for (const form of forms(text)) expect(form, key).not.toMatch(/['"ʼ“”]/);
+  });
+});
+
+describe("the name of a tool without its explanation", () => {
+  it("can be cut out of the Ukrainian text where it can out of the English one", () => {
+    const whole = (Object.entries(english) as [keyof typeof english, Text][]).filter(([key, text]) => {
+      const own: Text = ukrainian[key];
+      // Of a message only a tool's name is ever cut.
+      return typeof text === "string" && typeof own === "string" && !/[.!?]$/.test(text) && shortName(text) !== text && shortName(own) === own;
+    });
+    expect(whole.map(([key]) => key)).toEqual([]);
   });
 });
 

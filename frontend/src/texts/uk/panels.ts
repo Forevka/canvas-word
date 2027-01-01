@@ -116,7 +116,7 @@ export const panels = {
   "panels.inline": "У тексті",
   "panels.inLineWithText": "В одному рядку з текстом",
   "panels.float": "Навколо",
-  "panels.floatTip": "Текст обтікає об’єкт (квадрат)",
+  "panels.floatTip": "Обтікання — текст іде навколо об’єкта (квадрат)",
   "panels.rotation": "Поворот°",
   "panels.page": "Сторінка",
   "panels.notes": { one: "⚠ {n} зауваження", few: "⚠ {n} зауваження", many: "⚠ {n} зауважень", other: "⚠ {n} зауваження" },

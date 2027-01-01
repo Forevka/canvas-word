@@ -178,6 +178,7 @@ import { headingNumberingOf, isHiddenBookmark, listMarkers, shownSuggestions, su
 import { defaultStylesheet, styleById, styleType, WORD_COMPAT } from "@cw/shared";
 import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
 import { blockById, containerListOf, containerOf, locateParagraph, withTableLines } from "@cw/shared";
+import { documentLanguage } from "@cw/shared";
 import type { RowProps, TableBlock, TableCell } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import { readRecent, pushRecent } from "./ui/recentList";
@@ -1454,11 +1455,11 @@ const showComparison = async (before: Version, after: Version): Promise<CompareR
 const changesBetween = async (before: Document, after: Document, signal: AbortSignal): Promise<{ count: number; mount(host: HTMLElement): () => void }> =>
   (await import("./compare/inPreview")).changesBetween(before, after, signal, mountReadonly);
 /** The document as it would be with every suggestion accepted, which is also how a file is read. */
-const documentNow = (): Version => ({ doc: bakeReview(editor.getDocument(), editor.getReview(), "accept"), name: say("messages.thisDocument") });
+const documentNow = (): Version => ({ doc: bakeReview(editor.getDocument(), editor.getReview(), "accept"), name: say("messages.thisDocument"), author: "this document" });
 const compareWith = async (other: Document | ArrayBuffer | File): Promise<CompareResult> => {
-  if (other instanceof ArrayBuffer) return showComparison(documentNow(), { doc: (await importDocx(other.slice(0))).doc, name: say("messages.theOtherDocument") });
+  if (other instanceof ArrayBuffer) return showComparison(documentNow(), { doc: (await importDocx(other.slice(0))).doc, name: say("messages.theOtherDocument"), author: "the other document" });
   if (other instanceof Blob) return showComparison(documentNow(), { doc: (await importDocx(other)).doc, name: other.name });
-  return showComparison(documentNow(), { doc: other, name: say("messages.theOtherDocument") });
+  return showComparison(documentNow(), { doc: other, name: say("messages.theOtherDocument"), author: "the other document" });
 };
 const reportCompare = (e: unknown): void => {
   if (!teardown.signal.aborted) showNotice(say("messages.couldNotCompare", { why: e instanceof Error ? e.message : String(e) }), "warning");
@@ -3454,7 +3455,8 @@ if (toolbar) {
       surfaces,
       title: say("ribbon.dropDownList"),
       label: say("ribbon.listItems"),
-      initial: say("ribbon.yesNoNA"),
+      // They go into the document, so they are in its language.
+      initial: documentLanguage(editor.getDocument()) === "uk" ? "Так, Ні, Не стосується" : "Yes, No, N/A",
       okLabel: say("common.insert"),
       validate: (v) => (v.split(",").some((s) => s.trim().length > 0) ? null : say("ribbon.enterAtLeastOneItem")),
       onSubmit: (raw) => {
@@ -5530,11 +5532,11 @@ if (toolbar) {
       Object.keys(PL_SIZES).find((k) => {
         const s = PL_SIZES[k]!;
         return (s.w === geo.pageWidthPx && s.h === geo.pageHeightPx) || (s.h === geo.pageWidthPx && s.w === geo.pageHeightPx);
-      }) ?? say("panels.customSize");
+      }) ?? "Custom";
     const pageSummary = (geo: ReturnType<typeof pageSetupAt>): string => {
       const orient = geo.pageWidthPx > geo.pageHeightPx ? say("panels.landscape") : say("panels.portrait");
       const cm = Math.round((geo.marginPx.top / PX_PER_INCH) * 2.54 * 10) / 10;
-      return say("panels.cm", { size: pageSizeName(geo), orientation: orient, cm });
+      return say("panels.cm", { size: pageSizeName(geo) === "Custom" ? say("panels.customSize") : pageSizeName(geo), orientation: orient, cm });
     };
     const buildPageSection = (): void => {
       const geo = pageSetupAt({ doc: editor.getDocument(), selection: editor.getSelection() });
@@ -6466,15 +6468,15 @@ if (toolbar) {
     wordItem.addEventListener("click", () => openWordCount());
     left.append(wordItem);
 
-    const zBtn = (label: string, title: string, onClick: () => void): void => {
+    const zBtn = (label: string, title: string, does: string, onClick: () => void): void => {
       const b = document.createElement("button");
-      b.className = "sb-btn";
+      b.className = `sb-btn ${does}`;
       b.textContent = label;
       b.title = title;
       b.addEventListener("click", onClick);
       right.appendChild(b);
     };
-    zBtn("−", say("ribbon.zoomOut"), () => editor.setZoom(editor.getZoom() / config.behavior.zoomStep));
+    zBtn("−", say("ribbon.zoomOut"), "sb-zoom-out", () => editor.setZoom(editor.getZoom() / config.behavior.zoomStep));
     const slider = document.createElement("input");
     slider.type = "range";
     slider.min = "50";
@@ -6483,7 +6485,7 @@ if (toolbar) {
     slider.title = say("ribbon.zoom");
     slider.addEventListener("input", () => editor.setZoom(Number(slider.value) / 100));
     right.appendChild(slider);
-    zBtn("+", say("ribbon.zoomIn"), () => editor.setZoom(editor.getZoom() * config.behavior.zoomStep));
+    zBtn("+", say("ribbon.zoomIn"), "sb-zoom-in", () => editor.setZoom(editor.getZoom() * config.behavior.zoomStep));
     const zLabel = document.createElement("span");
     zLabel.className = "sb-item sb-zoom";
     right.appendChild(zLabel);
