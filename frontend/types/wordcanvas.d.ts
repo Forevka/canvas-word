@@ -4,10 +4,12 @@
 
 import type { CitationStyleId, Source } from "./citations.js";
 import type { ImportWarning } from "./import.js";
+import type { TextKey } from "./texts.js";
 import type { Block, CharStyle, DocPosition, Document, ParaStyle, Run } from "./model.js";
 
 export type { CitationStyleId, Source } from "./citations.js";
 export type { Document } from "./model.js";
+export type { TextKey } from "./texts.js";
 
 /** Caller-supplied identity, used for change attribution and presence. */
 export interface UserInfo {
@@ -684,6 +686,30 @@ export type ConnectionState = "connecting" | "online" | "reconnecting" | "offlin
 
 // ===========================================================================
 
+/** The languages of the interface that come with the editor. */
+export type LanguageId = "en" | "uk";
+
+/** A text by the number `{n}` in it, in the forms that `Intl.PluralRules` names for the language. */
+export interface Plural {
+  zero?: string;
+  one?: string;
+  two?: string;
+  few?: string;
+  many?: string;
+  other: string;
+}
+
+/** Some texts of the interface, by their keys. All keys with their English texts are in `types/texts.d.ts` of the package. */
+export type SomeTexts = { readonly [K in TextKey]?: string | Plural };
+
+export interface LanguageOptions {
+  /** A language tag, "pl" or "en-GB": dates, numbers and plural forms go by it. If the editor has texts in this language,
+   *  it uses them. */
+  locale: string;
+  /** Your own texts, or a function that loads them. What is missing is as the editor has it, or else in English. */
+  texts?: SomeTexts | (() => Promise<SomeTexts>);
+}
+
 /** Spelling, from whatever source you like: a service, a dictionary, the browser's extension.
  *  `language` is a tag like "en-US": the text's own, or else `language` below. */
 export interface SpellcheckOptions {
@@ -797,6 +823,11 @@ export interface WordCanvasOptions {
    *  panels, ribbon, status bar, the Export buttons, zoom). Omit any field to keep
    *  its default. See WordCanvasViewOptions. */
   view?: WordCanvasViewOptions;
+  /** The language of the interface: "en" (default), "uk", which is only loaded when chosen, or texts of your own:
+   *  `{ locale: "pl", texts: { "common.close": "Zamknij" } }`. What is missing is in English. It has nothing to do with the
+   *  language of the document: captions, for example, go by that. It counts for all editors on the page, and is chosen
+   *  when an editor is made; without it, the page keeps the language it has. See docs/EMBEDDING.md. */
+  language?: LanguageId | LanguageOptions;
   /** Color theme — pass a (partial) `EditorTheme` to recolor the editor chrome:
    *  the gray canvas/gutter, gridlines, hyperlink/accent colors, formatting marks,
    *  TOC leaders, rulers, caret, etc. Omit any field to keep its built-in value.

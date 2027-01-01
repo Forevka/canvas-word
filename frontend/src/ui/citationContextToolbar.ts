@@ -4,6 +4,7 @@
 import type { CitationOrder } from "@cw/shared";
 import { createFloatingBar, injectCtxBarCss, type ContextToolbar } from "./contextToolbar";
 import type { AnchorRect } from "./floatingBarPosition";
+import { say } from "../texts/en/citationBar";
 
 /** A citation at the caret, or a list of sources that is selected. */
 export type CitedAtCaret =
@@ -28,7 +29,7 @@ export interface CitationContextToolbarDeps {
 /** The citation bar as a ContextToolbar (priority 25 — below the review bar, above notes). */
 export function createCitationContextToolbar(deps: CitationContextToolbarDeps): ContextToolbar {
   injectCtxBarCss();
-  const fb = createFloatingBar({ className: "cw-ctxbar", ariaLabel: "Citation" });
+  const fb = createFloatingBar({ className: "cw-ctxbar", ariaLabel: say("citationBar.citation") });
   const button = (label: string, title: string, onClick: () => void, cls = ""): void => {
     const b = document.createElement("button");
     b.type = "button";
@@ -53,17 +54,17 @@ export function createCitationContextToolbar(deps: CitationContextToolbarDeps): 
       if (shown === JSON.stringify(t)) return fb.place(anchor, viewport);
       shown = JSON.stringify(t);
       fb.el.replaceChildren();
-      fb.el.setAttribute("aria-label", t.kind === "citation" ? "Citation" : "List of sources");
+      fb.el.setAttribute("aria-label", t.kind === "citation" ? say("citationBar.citation") : say("citationBar.listOfSources"));
       if (t.kind === "citation") {
-        button("Edit", "Change the pages, add a source or leave out the author", () => deps.actions.edit(t.fieldId));
-        if (t.tag) button("Open source", "See and correct what is known of this source", () => deps.actions.openSource(t.tag));
-        button("Remove", "Remove this citation", () => deps.actions.remove(t.fieldId), "danger");
+        button(say("common.edit"), say("citationBar.editTip"), () => deps.actions.edit(t.fieldId));
+        if (t.tag) button(say("citationBar.openSource"), say("citationBar.openSourceTip"), () => deps.actions.openSource(t.tag));
+        button(say("common.remove"), say("citationBar.removeThisCitation"), () => deps.actions.remove(t.fieldId), "danger");
       } else {
-        button(t.all ? "List only cited sources" : "List all sources", t.all ? "Leave out the sources that the text doesn't cite" : "Also list the sources that the text doesn't cite", () => deps.actions.listAll(t.blockId, !t.all));
-        if (t.order === "cited") button("Number by the alphabet", "Sort the list by the alphabet; the numbers in the text follow", () => deps.actions.numberBy("alphabet"));
-        else if (t.order) button("Number as cited", "Sort the list in the order in which the text cites the sources", () => deps.actions.numberBy("cited"));
-        button("Sources", "Open the document's sources", () => deps.actions.openSource());
-        button("Remove", "Remove this list", () => deps.actions.removeList(t.blockId), "danger");
+        button(t.all ? say("citationBar.listOnlyCitedSources") : say("citationBar.listAllSources"), t.all ? say("citationBar.listCitedTip") : say("citationBar.listAllTip"), () => deps.actions.listAll(t.blockId, !t.all));
+        if (t.order === "cited") button(say("citationBar.numberByTheAlphabet"), say("citationBar.byAlphabetTip"), () => deps.actions.numberBy("alphabet"));
+        else if (t.order) button(say("citationBar.numberAsCited"), say("citationBar.asCitedTip"), () => deps.actions.numberBy("cited"));
+        button(say("citationBar.sources"), say("citationBar.openTheDocumentsSources"), () => deps.actions.openSource());
+        button(say("common.remove"), say("citationBar.removeThisList"), () => deps.actions.removeList(t.blockId), "danger");
       }
       fb.place(anchor, viewport);
     },

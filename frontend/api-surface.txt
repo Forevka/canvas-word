@@ -281,6 +281,10 @@
 . interface FontsConfig.fonts?
 . type Fragment
 . type GetAuthToken
+. type LanguageId
+. interface LanguageOptions
+. interface LanguageOptions.locale
+. interface LanguageOptions.texts?
 . interface LoadProgress
 . interface LoadProgress.loaded
 . interface LoadProgress.percent
@@ -289,6 +293,13 @@
 . interface Participant
 . interface Participant.siteId
 . interface Participant.user?
+. interface Plural
+. interface Plural.few?
+. interface Plural.many?
+. interface Plural.one?
+. interface Plural.other
+. interface Plural.two?
+. interface Plural.zero?
 . interface RangeDecoration
 . interface RangeDecoration.color
 . interface RangeDecoration.id?
@@ -393,6 +404,7 @@
 . interface SaveEvent.warnings
 . type SaveFormat
 . type SaveHandler
+. type SomeTexts
 . interface Source
 . interface Source.DOI?
 . interface Source.ISBN?
@@ -444,6 +456,7 @@
 . interface Suggestion.structural?
 . type SuggestionKind
 . type TextFormat
+. type TextKey
 . type ThreadStatus
 . interface ToolbarContext
 . interface ToolbarContext.format
@@ -539,6 +552,7 @@
 . interface WordCanvasOptions.fonts?
 . interface WordCanvasOptions.getAuthToken?
 . interface WordCanvasOptions.knownUsers?
+. interface WordCanvasOptions.language?
 . interface WordCanvasOptions.manageUrl?
 . interface WordCanvasOptions.mode?
 . interface WordCanvasOptions.onFeatureUsed?
