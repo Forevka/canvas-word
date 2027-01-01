@@ -211,6 +211,99 @@ export async function checkEdges({ page, step, fingers, engine, at, size, shot }
     assert.equal(await first(), WITH, "its place was deleted");
   });
 
+  await step(name("whatever a host and others do with every change, a word is there once and nothing else goes"), async () => {
+    /** A host that hears of every change, and may answer each with one of its own. */
+    const openHeard = () =>
+      page.evaluate(async (mount) => {
+        window.heard = () => {};
+        await (0, eval)(`(${mount})`)({ customizeRibbon: (api) => api.addButton("home.font", { id: "own.ear", label: "x", tooltip: "x", onClick() {}, enabled: () => (heard(), true) }) });
+        window.ed = __cw.editor;
+        window.put = (id, offset) => ed.setSelection({ anchor: { blockId: id, offset }, focus: { blockId: id, offset } });
+        const long = h.getDocument().blocks[0].runs.map((r) => r.text).join("").length;
+        ed.dispatch((s) => ({ ops: [{ type: "deleteRange", blockId: "first", start: 0, end: long }, { type: "insertText", at: { blockId: "first", offset: 0 }, text: "ABCDEFGHIJ" }], selectionAfter: s.selection, origin: "command" }));
+        window.edit = (op, by = 0) => ed.dispatch((s) => ({ ops: [op], selectionAfter: { anchor: { ...s.selection.anchor, offset: s.selection.anchor.offset + by }, focus: { ...s.selection.focus, offset: s.selection.focus.offset + by } }, origin: "command" }));
+        /** `answer` to each of them, but not to what it changes itself. */
+        window.answering = (answer) => {
+          let busy = false;
+          heard = () => {
+            if (busy) return;
+            busy = true;
+            try { answer(); } finally { busy = false; }
+          };
+        };
+        put("first", 3);
+        ed.focus();
+        const field = document.activeElement;
+        window.fire = (type, data = "") => field.dispatchEvent(new CompositionEvent(`composition${type}`, { data, bubbles: true }));
+        window.words = () => h.getDocument().blocks.slice(0, 1).map((b) => b.runs.map((r) => r.text).join(""))[0];
+      }, String(mountText));
+    // While the word ends, and the next one is somewhere else.
+    await openHeard();
+    assert.deepEqual(await page.evaluate(() => {
+      fire("start");
+      fire("update", "hello");
+      answering(() => { heard = () => {}; ed.align("center"); });
+      fire("end", "hello");
+      const one = words();
+      put("first", 12);
+      fire("start");
+      fire("update", "zz");
+      fire("end", "zz");
+      return [one, words()];
+    }), ["ABChelloDEFGHIJ", "ABChelloDEFGzzHIJ"]);
+    // Text in front of it, with every change.
+    await openHeard();
+    assert.match(await page.evaluate(() => {
+      answering(() => edit({ type: "insertText", at: { blockId: "first", offset: 0 }, text: "." }, 1));
+      fire("start");
+      for (const data of ["ㅎ", "하", "한"]) fire("update", data);
+      fire("end", "한");
+      heard = () => {};
+      return words();
+    }), /^\.+ABC한DEFGHIJ$/);
+    // Somebody writes in the middle of it, and there is a second command.
+    await openHeard();
+    assert.equal(await page.evaluate(() => {
+      fire("start");
+      fire("update", "he");
+      ed.align("center");
+      edit({ type: "insertText", at: { blockId: "first", offset: 4 }, text: "X" }, 1);
+      fire("update", "hel");
+      ed.align("right");
+      fire("update", "hello");
+      fire("end", "hello");
+      return words();
+    }), "ABChXelloDEFGHIJ");
+    // What was recorded of it is deleted, beside a letter that is the same.
+    await openHeard();
+    assert.equal(await page.evaluate(() => {
+      edit({ type: "insertText", at: { blockId: "first", offset: 3 }, text: "하" });
+      fire("start");
+      fire("update", "하");
+      ed.align("center");
+      edit({ type: "deleteRange", blockId: "first", start: 3, end: 4 }, -1);
+      fire("update", "한");
+      fire("end", "한");
+      return words();
+    }), "ABC한하DEFGHIJ");
+    // Somebody else deletes the paragraph, long after the command: what comes then isn't put into the next one.
+    await openHeard();
+    const next = await page.evaluate(async () => {
+      fire("start");
+      fire("update", "にほ");
+      ed.align("center");
+      fire("update", "にほん");
+      await new Promise((r) => setTimeout(r, 1700)); // longer than somebody who types waits, which is what is measured
+      const doc = ed.getDocument();
+      ed.applyRemote({ ...doc, blocks: doc.blocks.slice(1) }, [{ type: "removeBlock", blockId: "first" }]);
+      fire("update", "日本語");
+      fire("end", "日本語");
+      return JSON.stringify(h.getDocument().blocks);
+    });
+    assert(!next.includes("日本語"), "it went into another paragraph");
+    await page.getByText("日本語").first().waitFor();
+  });
+
   await step(name("bold, chosen in the middle of a word, is for the letters after it"), async () => {
     for (const [key, chord] of [["bold", "b"], ["underline", "u"], ["italic", "i"]]) {
       await openThere();
