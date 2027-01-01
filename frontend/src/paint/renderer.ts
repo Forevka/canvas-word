@@ -62,7 +62,7 @@ import type { RunPaint, BulletShape } from "./paintStyle";
 import type { UnderlineStyle } from "@cw/shared";
 import { DEFAULT_THEME, type ResolvedTheme } from "../config";
 import { ZOOM_MAX, ZOOM_MIN } from "../uiConstants";
-import { bringIntoView, seenOf } from "./intoView";
+import { bringIntoView, seenOf, shadowsAround, type Room } from "./intoView";
 import { ALL_PIXELS, coarseScale, detailOf, holds, type Area, type Detail } from "./canvasSize";
 
 /** Paint a default-bullet marker as a vector shape (disc / ring / square), the
@@ -319,7 +319,7 @@ export interface PaintScheduler {
   getPageElement(pageIndex: number): HTMLElement | null;
   /** Scroll the container, and the page around it, to reveal the caret. "nearest" (default)
    *  scrolls only if it can't be seen; "center" vertically centers the target in the container. */
-  ensureVisible(caret: CaretRect, align?: "nearest" | "center"): void;
+  ensureVisible(caret: CaretRect, align?: "nearest" | "center", room?: () => Room | null): void;
   /** Where a caret is in the window, or null if its page isn't there. */
   caretInWindow(caret: CaretRect): { left: number; right: number; top: number; bottom: number } | null;
   /** Presentational zoom (1 = 100%). Scales pages, canvases, caret — NOT the
@@ -604,8 +604,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     else lookAround();
   };
   // An event of scrolling doesn't leave a web component, so each one around is asked as well.
-  const scrolling: EventTarget[] = [window, container];
-  for (let r = container.getRootNode(); r instanceof ShadowRoot; r = r.host.getRootNode()) scrolling.push(r);
+  const scrolling: EventTarget[] = [window, container, ...shadowsAround(container)];
   for (const e of scrolling) e.addEventListener("scroll", onMove, { capture: true, passive: true });
   window.addEventListener("resize", onMove);
   // More can be seen without either: a keyboard goes away, a panel beside the editor closes.
@@ -2216,8 +2215,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       };
     },
 
-    ensureVisible(caret: CaretRect, align: "nearest" | "center" = "nearest"): void {
-      if (placeholders[caret.pageIndex]) bringIntoView(container, () => this.caretInWindow(caret)!, align);
+    ensureVisible(caret: CaretRect, align: "nearest" | "center" = "nearest", room?: () => Room | null): void {
+      if (placeholders[caret.pageIndex]) bringIntoView(container, () => this.caretInWindow(caret)!, align, room);
     },
 
     caretInWindow(caret: CaretRect): { left: number; right: number; top: number; bottom: number } | null {

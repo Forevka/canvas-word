@@ -8,7 +8,8 @@
 import type { DocPosition, DocSelection } from "@cw/shared";
 import type { CellHit } from "../layout/geometry";
 import type { CellSelection } from "../editor/state";
-import { scrollAlong, seenOf } from "../paint/intoView";
+import { isWithin, scrollAlong, seenOf, shadowsAround } from "../paint/intoView";
+import { putAbove, zeroOf } from "../ui/aboveHost";
 import { injectCssOnce } from "../ui/styles";
 
 /** How long a finger rests until it counts as holding, as on phones themselves. */
@@ -64,8 +65,12 @@ export interface TouchSelectionDeps {
   items(held: Held): TouchMenuItem[];
   /** What opens the rest, where there is more than has room. */
   more(held: Held): TouchMenuItem;
+  /** Takes the word that the keyboard is still composing. */
+  settle(): void;
   /** Puts the keyboard to the text. */
   focus(): void;
+  /** How often a tap or a click has put the caret somewhere. */
+  taps(): number;
   /** The menu came or went. */
   onMenu(): void;
 }
@@ -127,9 +132,11 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
   injectCssOnce("cw-touch-selection", CSS);
   const life = new AbortController();
   const { signal } = life;
-  // An iPhone's own answer to holding would come on top.
-  const callout = container.style.getPropertyValue("-webkit-touch-callout");
-  container.style.setProperty("-webkit-touch-callout", "none");
+  // An iPhone's own answer to holding would come on top: a menu, a magnifier, a selection of its
+  // own. The field that takes the keys says for itself that it can be written in.
+  const OWN = ["-webkit-touch-callout", "-webkit-user-select"];
+  const before = OWN.map((name) => container.style.getPropertyValue(name));
+  for (const name of OWN) container.style.setProperty(name, "none");
 
   let isFinger = false;
   /** The last tap was in the text, and not on something else of the page, whose keys aren't ours. */
@@ -197,7 +204,7 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
   menu.setAttribute("aria-label", "Selected text");
   // The keyboard and the selection stay with the text.
   for (const type of ["mousedown", "contextmenu"]) menu.addEventListener(type, (e) => e.preventDefault());
-  document.body.appendChild(menu);
+  putAbove(menu, container, 42);
 
   const showMenu = (isWanted: boolean): void => {
     if (isShown === isWanted) return;
@@ -231,6 +238,7 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
     }
     current = items;
     const seen = seenOf(container);
+    if (!isShown) putAbove(menu, container, 42);
     menu.style.display = "flex";
     menu.style.left = menu.style.top = "0";
     // What has no room is behind "...", which stays.
@@ -246,8 +254,9 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
       menu.style.display = "none";
       return showMenu(false);
     }
-    menu.style.left = `${at.left}px`;
-    menu.style.top = `${at.top}px`;
+    const zero = zeroOf(menu);
+    menu.style.left = `${at.left - zero.left}px`;
+    menu.style.top = `${at.top - zero.top}px`;
     showMenu(true);
   };
   let current: TouchMenuItem[] = [];
@@ -353,7 +362,7 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
   }
   let finger: Finger | null = null;
   /** The tap that a click will follow. */
-  let tap: { before: DocPosition | null; hadMenu: Held | null; at: number } | null = null;
+  let tap: { before: DocPosition | null; hadMenu: Held | null; at: number; taps: number } | null = null;
 
   const endFinger = (): void => {
     if (!finger) return;
@@ -409,7 +418,8 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
     const hadMenu = menuFor;
     hideMenu();
     // Fields, buttons and the handles of pictures have ways of their own.
-    if (target.closest("input, textarea, select, button, a, [role=dialog], .cw-obj-handle")) return;
+    const own = target.closest("input, textarea, select, button, a, [role=dialog], .cw-obj-handle");
+    if (own && own !== container && container.contains(own)) return; // not a dialog that the whole editor is in
     const end = new AbortController();
     finger = { id: t.identifier, x: t.clientX, y: t.clientY, timer: setTimeout(onHold, HOLD_MS), isHeld: false, from: null, before: isRange() ? null : (deps.getSelection()?.focus ?? null), hadMenu, end };
     const [x, y] = [t.clientX, t.clientY];
@@ -436,7 +446,7 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
       if (f.isHeld) {
         if (e.cancelable) e.preventDefault(); // no click after it
         update();
-      } else tap = { before: f.before, hadMenu: f.hadMenu, at: Date.now() };
+      } else tap = { before: f.before, hadMenu: f.hadMenu, at: Date.now(), taps: deps.taps() };
     }, { passive: false, signal: end.signal });
     target.addEventListener("touchcancel", (e) => {
       touching = e.touches.length;
@@ -452,6 +462,7 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
     const t = tap;
     tap = null;
     if (!t || Date.now() - t.at > 1000 || deps.hasObject()) return;
+    if (deps.taps() === t.taps) return; // on a margin or the line of a table, where no caret goes
     if (isRange()) return offer("text");
     const at = deps.getSelection()?.focus;
     if (same(at, t.before) && t.hadMenu !== "caret") offer("caret");
@@ -474,6 +485,7 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
     el.addEventListener("touchstart", (e) => {
       if (e.cancelable) e.preventDefault();
       if (e.touches.length > 1) return;
+      deps.settle();
       const [t, ends, sel, cells] = [e.touches[0]!, deps.ends(), deps.getSelection(), deps.getCells()];
       if (!ends || !sel) return;
       const other = which === "start" ? "end" : "start";
@@ -521,12 +533,12 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
     }, 150);
   };
   const onScroll = (ev: Event): void => {
-    if (!menuFor || !(ev.target as Node).contains?.(container)) return;
+    if (!menuFor || !isWithin(ev.target, container)) return;
     later();
     placeTheMenu();
   };
   window.addEventListener("scroll", onScroll, { capture: true, passive: true, signal });
-  container.addEventListener("scroll", onScroll, { passive: true, signal }); // from a web component it doesn't reach the window
+  for (const around of shadowsAround(container)) around.addEventListener("scroll", onScroll, { capture: true, passive: true, signal });
   const onResize = (): void => {
     if (hasHandles) placeHandles();
     if (menuFor) later();
@@ -543,7 +555,7 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
     const path = ev.composedPath().filter((e) => e instanceof Element);
     const editor = path.find((e) => e.classList.contains("wordcanvas-root"));
     if (isInside || editor || !path.some((e) => /(^|\s)cw-/.test(e.getAttribute("class") ?? ""))) isLastHere = isInside || (!!editor && editor.contains(container));
-    if (isInside && ev.pointerType !== "touch") {
+    if (isInside && ev.pointerType === "mouse") { // a pencil is as good as a finger
       isFinger = hasHandles = false;
       menuFor = null;
       update();
@@ -577,8 +589,7 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
       sizes.disconnect();
       menu.remove();
       for (const el of Object.values(handles)) el.remove();
-      if (callout) container.style.setProperty("-webkit-touch-callout", callout);
-      else container.style.removeProperty("-webkit-touch-callout");
+      OWN.forEach((name, i) => (before[i] ? container.style.setProperty(name, before[i]) : container.style.removeProperty(name)));
     },
   };
 }

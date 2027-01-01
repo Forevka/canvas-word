@@ -7,6 +7,7 @@
 // reverts the preview and commits ONE undoable op — same pattern as IME
 // composition, so a whole drag is a single undo step.
 
+import { zeroOfFixed } from "../paint/intoView";
 import type { Rect } from "../layout/geometry";
 import { ICONS } from "../ui/icons";
 
@@ -590,7 +591,7 @@ export function createObjectFrame(deps: ObjectFrameDeps): ObjectFrame {
     // Anchor the angle badge just above the (fixed) object box and seed it with the
     // current rotation — subsequent moves repaint it via applyRotatePreview.
     rotateBadge.style.left = `${centerX}px`;
-    rotateBadge.style.top = `${box.top - 8}px`;
+    rotateBadge.style.top = `${box.top - 8 - zeroOfFixed()}px`;
     if (rotateBadge.parentElement !== document.body) document.body.appendChild(rotateBadge);
     paintBadge(current.rotation);
     rotateBadge.style.display = "block";

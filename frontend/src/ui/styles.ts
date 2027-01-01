@@ -19,12 +19,16 @@ const CSS = `
   color: #323130;
 }
 
+.cw-app :is(input, textarea) { user-select: text; -webkit-user-select: text; } /* where a phone's own way to select is off (input/touchSelection.ts) */
 .cw-off { display: none !important; } /* a feature that the host leaves out */
 .cw-viewing .cw-changes { display: none !important; } /* what only does something where the text can be changed */
 
 /* The bar for fingers is there instead (ui/touchBar.ts). */
 .cw-touched > :is(.cw-toolbar, .cw-statusbar, .cw-skip) { display: none !important; }
-.cw-touched :is(.cw-review, .cw-inspector, .cw-outline) { top: var(--cw-find, 0px) !important; } /* under the search, where they are over the pages */
+/* Its room until it has loaded, or the text would move under a finger that is held on it. */
+.cw-touched:not([data-cw-bar])::before { content: ""; flex: 0 0 44px; }
+@media (min-width: 600px) and (min-height: 500px) { .cw-touched:not([data-cw-bar])::before { flex-basis: 52px; } }
+.cw-touched :is(.cw-review, .cw-inspector, .cw-outline) { top: calc(var(--cw-find, 0px) + var(--cw-tb-above, 0px)) !important; bottom: var(--cw-tb-below, 0px) !important; } /* under the search, where they are over the pages */
 
 /* ===== Word-style ribbon ============================================ */
 /* Someone who may only read the document: pages, find and zoom, nothing to edit with. */

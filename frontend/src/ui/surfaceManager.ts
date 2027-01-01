@@ -19,6 +19,8 @@
 //   - nextFieldId (ui/inputDialog.ts), shells (ui/dialogShell.ts): element ids must be
 //     unique per page.
 
+import { isForComposing } from "../input/keymap";
+
 export interface ManagedSurface {
   /** The positioned root whose z-index the manager controls (a dialog backdrop
    *  or the find bar). */
@@ -86,6 +88,7 @@ export function createSurfaceManager(root: HTMLElement, focus: () => void, win: 
   active ??= self;
 
   const ownsEvent = (e: Event): boolean => {
+    if (e.type === "keydown" && isForComposing(e as KeyboardEvent)) return false; // Escape gives up the word, not the dialog
     const owner = live.find((m) => m.contains(e.target));
     if (owner) return owner === self;
     const dialog = (e.target as Element | null)?.closest?.("dialog, [role=dialog], [role=alertdialog]");

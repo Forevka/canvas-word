@@ -7,8 +7,9 @@
 //
 // In Chromium the fingers are real input, with the browser's own scrolling. Playwright's WebKit has
 // no such input, so there the events are made by script. CHROMIUM_PATH selects a browser binary;
-// BROWSERS=chromium leaves WebKit out, SIZE=phone the other sizes, PARTS=text, zoom, bar or sizes the other parts.
+// BROWSERS=chromium leaves WebKit out, SIZE=phone the other sizes, PARTS=text, zoom, bar, edges, sizes or iphone the other parts.
 // STEP="over pages" only what has that in its name. SHOTS=dir keeps pictures.
+// SLOW=6 makes Chromium as slow as a phone that is so many times slower than this machine.
 import assert from "node:assert/strict";
 import { createReadStream, existsSync, readdirSync, statSync } from "node:fs";
 import { createServer } from "node:http";
@@ -17,6 +18,8 @@ import { createRequire } from "node:module";
 import { dirname, extname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkBar, checkNoBar, madeUpKeyboard } from "./bar.mjs";
+import { checkEdges } from "./edges.mjs";
+import { checkIphone } from "./iphone.mjs";
 import { checkSizes } from "./sizes.mjs";
 import { checkLaptop, checkSelection } from "./selection.mjs";
 
@@ -121,12 +124,25 @@ const step = async (name, fn) => {
   }
 };
 
+const slowDown = async (page, engine, times = Number(process.env.SLOW ?? 1)) => {
+  if (engine === "chromium" && times > 1) await (await page.context().newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: times });
+};
+
 /** Fingers: `press`, `move` and `lift` take where all fingers are. */
 const fingersOf = async (page, isReal) => {
   if (isReal) {
     const cdp = await page.context().newCDPSession(page);
     const send = (type, points) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
-    return { press: (at) => send("touchStart", at), move: (at) => send("touchMove", at), lift: () => send("touchEnd", []) };
+    let down = 0; // still, from a step that failed: the next one would only go on with it
+    return {
+      press: async (at) => {
+        if (down >= at.length) await send("touchCancel", []);
+        down = at.length;
+        await send("touchStart", at);
+      },
+      move: (at) => send("touchMove", at),
+      lift: () => ((down = 0), send("touchEnd", [])),
+    };
   }
   const send = (type, points) =>
     page.evaluate(([type, points]) => {
@@ -151,6 +167,7 @@ async function checkText(browser, engine, { name, width, height, ratio }) {
   page.on("pageerror", (e) => errors.push(String(e)));
   await page.goto(origin);
   await page.waitForFunction(() => window.WordCanvas);
+  await slowDown(page, engine);
   const shot = async (what) => process.env.SHOTS && void (await page.screenshot({ path: join(process.env.SHOTS, `${engine}-${name}-${what}.png`.replaceAll(" ", "-")) }));
   await checkSelection({ page, step, fingers: await fingersOf(page, engine === "chromium"), engine, at: `${engine}, ${name}`, shot });
   assert.deepEqual(errors, []);
@@ -158,15 +175,16 @@ async function checkText(browser, engine, { name, width, height, ratio }) {
 }
 
 async function checkTools(browser, engine, size, check) {
-  const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: size.ratio, hasTouch: true, isMobile: true });
+  const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: size.ratio, hasTouch: true, isMobile: true, ...(engine === "chromium" ? { permissions: ["clipboard-read", "clipboard-write"] } : {}) });
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   await page.addInitScript(madeUpKeyboard);
   await page.goto(origin);
   await page.waitForFunction(() => window.WordCanvas);
+  await slowDown(page, engine);
   const shot = async (what) => process.env.SHOTS && void (await page.screenshot({ path: join(process.env.SHOTS, `${engine}-${size.name}-${what}.png`.replaceAll(" ", "-")) }));
-  await check({ page, step, at: `${engine}, ${size.name}`, size: size.name, shot });
+  await check({ page, step, engine, fingers: await fingersOf(page, engine === "chromium"), at: `${engine}, ${size.name}`, size: size.name, shot });
   assert.deepEqual(errors, []);
   await context.close();
 }
@@ -571,7 +589,7 @@ async function checkDesktop() {
 }
 
 const only = (process.env.BROWSERS ?? "chromium,webkit").split(",");
-const parts = (process.env.PARTS ?? "zoom,text,bar,sizes").split(",");
+const parts = (process.env.PARTS ?? "zoom,text,bar,sizes,edges,iphone").split(",");
 /** As many pages at a time as there are processors: with more, a finger that rests half a second does so in a page that stands still. */
 let free = Math.max(2, availableParallelism());
 const queue = [];
@@ -594,7 +612,7 @@ try {
     only.map(async (engine) => {
       const browser = await playwright[engine].launch(engine === "chromium" && process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
       try {
-        await Promise.all(sizes.flatMap((size) => [...(parts.includes("zoom") ? [inTurn(() => check(browser, engine, size))] : []), ...(parts.includes("text") ? [inTurn(() => checkText(browser, engine, size))] : []), ...(parts.includes("bar") ? [inTurn(() => checkTools(browser, engine, size, checkBar))] : []), ...(parts.includes("sizes") ? [inTurn(() => checkTools(browser, engine, size, checkSizes))] : [])]));
+        await Promise.all(sizes.flatMap((size) => [...(parts.includes("zoom") ? [inTurn(() => check(browser, engine, size))] : []), ...(parts.includes("text") ? [inTurn(() => checkText(browser, engine, size))] : []), ...(parts.includes("bar") ? [inTurn(() => checkTools(browser, engine, size, checkBar))] : []), ...(parts.includes("sizes") ? [inTurn(() => checkTools(browser, engine, size, checkSizes))] : []), ...(parts.includes("edges") ? [inTurn(() => checkTools(browser, engine, size, checkEdges))] : []), ...(parts.includes("iphone") ? [inTurn(() => checkTools(browser, engine, size, checkIphone))] : [])]));
       } finally {
         await browser.close();
       }

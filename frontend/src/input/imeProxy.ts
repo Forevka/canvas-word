@@ -29,6 +29,11 @@ export const clipOf = (data: DataTransfer | null): Clip => ({
   own: data?.getData(OWN_TYPE) || null,
 });
 
+/** What is new in `data`, if `taken` of it is in the text already: a keyboard that doesn't notice goes on with all of
+ *  the word. If it has changed it, as from "n" to "に", nobody can tell where the word is by now: rather a letter too
+ *  many than a word too few. */
+export const restOf = (data: string, taken: string): string => (data.startsWith(taken) ? data.slice(taken.length) : taken.startsWith(data) ? "" : data);
+
 export interface ImeProxyDeps {
   /** View-only mode: keep the proxy focusable (so the copy/keyboard path still
    *  works) but suppress the soft keyboard and announce read-only to AT. The
@@ -58,6 +63,8 @@ export interface ImeProxy {
   /** Whether a phone's own keyboard comes with the focus. */
   setKeyboard(isWanted: boolean): void;
   hasFocus(): boolean;
+  /** Ends the word that is being composed as it is now, because somebody goes elsewhere. What else the keyboard has of it is a new one. */
+  settle(): void;
   /** Position the proxy at the caret (container-relative CSS pixels). */
   moveTo(left: number, top: number, height: number): void;
   destroy(): void;
@@ -101,10 +108,13 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
   // (it has no visible text, but Safari still applies the <16px zoom-on-focus rule).
   el.style.cssText =
     "position:absolute;left:0;top:0;width:2px;height:1em;opacity:0;overflow:hidden;" +
-    "white-space:pre;outline:none;user-select:text;z-index:1;font-size:16px;";
+    "white-space:pre;outline:none;user-select:text;-webkit-user-select:text;z-index:1;font-size:16px;";
   container.appendChild(el);
 
   let composing = false;
+  /** What there is of the word, and how much of it was taken already (see `settle`). */
+  let composed = "";
+  let settled = "";
 
   // Re-assert the sentinel and pin the caret AFTER it, so every Backspace has a
   // char to delete (and the caret can't drift before the sentinel, which would
@@ -183,15 +193,25 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
 
   const onCompositionStart = (): void => {
     composing = true;
+    composed = settled = "";
     deps.onInput();
     deps.onCompositionStart();
   };
   const onCompositionUpdate = (ev: CompositionEvent): void => {
-    deps.onCompositionUpdate(ev.data ?? "");
+    const data = ev.data ?? "";
+    if (!composing) {
+      if (!restOf(data, settled)) return;
+      composing = true;
+      deps.onInput();
+      deps.onCompositionStart();
+    }
+    composed = restOf(data, settled);
+    deps.onCompositionUpdate(composed);
   };
   const onCompositionEnd = (ev: CompositionEvent): void => {
+    if (!composing) return; // it was taken
     composing = false;
-    deps.onCompositionEnd(ev.data ?? "");
+    deps.onCompositionEnd(restOf(ev.data ?? "", settled));
     // Discard whatever the browser staged in the proxy; on touch, restore the
     // sentinel (re-arming Backspace) instead of leaving it empty.
     if (coarse) seed();
@@ -222,6 +242,16 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
       if (mode !== "text" || !el.matches(":focus")) return;
       el.blur();
       this.focus();
+    },
+    settle(): void {
+      if (!composing) return;
+      composing = false;
+      settled += composed;
+      deps.onCompositionEnd(composed);
+      composed = "";
+      // Without its text the browser ends it as well.
+      el.textContent = "";
+      if (el.matches(":focus")) seed();
     },
     hasFocus(): boolean {
       return document.activeElement === el;

@@ -6,6 +6,8 @@
 // (filtered to mentions still present in the text) for Comment.mentions.
 
 import { userDisplayName, type UserInfo } from "@cw/shared";
+import { seenOfWindow, zeroOfFixed } from "../paint/intoView";
+import { isFingerFirst, isShownByUs, placeForList } from "../ui/touchLayout";
 import { avatarOf, type AvatarRenderer } from "./avatar";
 
 export interface MentionAutocomplete {
@@ -59,8 +61,13 @@ export function attachMentionAutocomplete(ta: HTMLTextAreaElement, getUsers: () 
     });
     const r = ta.getBoundingClientRect();
     menu.style.left = `${r.left}px`;
-    menu.style.top = `${r.bottom + 4}px`;
     menu.style.width = `${Math.max(200, r.width)}px`;
+    menu.style.top = `${r.bottom + 4 - zeroOfFixed()}px`;
+    if (!isFingerFirst()) return;
+    // A phone's keyboard may be over what is under the field.
+    menu.style.maxHeight = "";
+    const { top, maxHeight } = placeForList(menu.offsetHeight, r, seenOfWindow());
+    Object.assign(menu.style, { top: `${top - zeroOfFixed()}px`, maxHeight: `${maxHeight}px`, overflowY: "auto", boxSizing: "border-box" });
   };
 
   const update = (): void => {
@@ -87,7 +94,7 @@ export function attachMentionAutocomplete(ta: HTMLTextAreaElement, getUsers: () 
     ta.setSelectionRange(pos, pos);
     chosen.set(u.id, u);
     close();
-    ta.focus();
+    ta.focus({ preventScroll: isShownByUs() });
     ta.dispatchEvent(new Event("input")); // re-enable the composer's submit button
   };
 

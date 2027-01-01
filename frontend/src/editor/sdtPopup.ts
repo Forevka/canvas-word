@@ -24,6 +24,8 @@ export interface SdtPopupDeps {
   dispatch: (cmd: Command) => void;
   /** Return focus to the IME proxy after a choice. */
   focusProxy: () => void;
+  /** It is open, and may be out of view. */
+  onShown: (el: HTMLElement) => void;
 }
 
 export interface SdtPopupController {
@@ -38,7 +40,7 @@ export interface SdtPopupController {
 }
 
 export function createSdtPopup(deps: SdtPopupDeps): SdtPopupController {
-  const { container, caretToContainer, getDoc, getTree, scope, dispatch, focusProxy } = deps;
+  const { container, caretToContainer, getDoc, getTree, scope, dispatch, focusProxy, onShown } = deps;
   let popup: HTMLDivElement | null = null;
 
   const close = (): void => {
@@ -57,6 +59,7 @@ export function createSdtPopup(deps: SdtPopupDeps): SdtPopupController {
     const at = caretToContainer(rect);
     if (!at) return;
     const panel = document.createElement("div");
+    panel.className = "cw-sdt-list";
     panel.style.cssText =
       `position:absolute;left:${at.left}px;top:${at.top + rect.height + 4}px;z-index:30;` +
       "background:#fff;border:1px solid #c8c8c8;border-radius:6px;box-shadow:0 4px 12px rgba(0,0,0,.22);" +
@@ -107,6 +110,7 @@ export function createSdtPopup(deps: SdtPopupDeps): SdtPopupController {
     }
     container.appendChild(panel);
     popup = panel;
+    onShown(panel);
   };
 
   /** Whether the press is on what the control shows, and not in the empty space beside it. */

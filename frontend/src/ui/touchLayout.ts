@@ -10,6 +10,10 @@ export function touchLayoutFor(width: number, shortSideOfScreen: number): TouchL
 }
 
 export const isFingerFirst = (): boolean => typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+/** In somebody else's page the window doesn't say what the keyboard covers: there only the browser can bring a field into view. */
+export const isFramed = (): boolean => window.parent !== window;
+/** An iPhone moves the whole page for a field that gets the focus, and the bars with it. So we bring ours into view ourselves. */
+export const isShownByUs = (): boolean => isFingerFirst() && !isFramed();
 export const touchLayoutOf = (root: HTMLElement): TouchLayout => touchLayoutFor(root.getBoundingClientRect().width || innerWidth, Math.min(screen.width, screen.height));
 
 /** How much of the editor's top and bottom can't be seen while the keyboard is open. */

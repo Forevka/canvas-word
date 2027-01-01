@@ -9,6 +9,7 @@
 import { placeForList } from "./touchLayout";
 import type { Feature } from "../features";
 import { seenOfWindow } from "../paint/intoView";
+import { putAbove, zeroOf } from "./aboveHost";
 import { injectCssOnce } from "./styles";
 
 export interface MenuItem {
@@ -83,7 +84,7 @@ export function showContextMenu(
   clientX: number,
   clientY: number,
   entries: MenuEntry[],
-  { focus = pressedByKey(), onClose, isTouch = false, from }: { focus?: boolean; onClose?: (menu: HTMLElement, chosen: boolean) => void; isTouch?: boolean; from?: { top: number; bottom: number } | undefined } = {},
+  { focus = pressedByKey(), onClose, isTouch = false, from, over }: { focus?: boolean; onClose?: (menu: HTMLElement, chosen: boolean) => void; isTouch?: boolean; from?: { top: number; bottom: number } | undefined; over?: Element | undefined } = {},
 ): ContextMenuHandle {
   injectCssOnce("cw-menu-styles", MENU_CSS);
   let submenuEl: HTMLElement | null = null;
@@ -91,12 +92,13 @@ export function showContextMenu(
 
   const root = buildPanel(entries, () => close(true), true);
   if (isTouch) root.classList.add("cw-menu-touch");
-  document.body.appendChild(root);
+  if (over) putAbove(root, over, 1300);
+  else document.body.appendChild(root);
   placeAt(root, clientX, clientY);
   if (from) {
     // Beside the button that opened it, which stays in view.
     const { top, maxHeight } = placeForList(root.scrollHeight + 2, from, seenOfWindow());
-    Object.assign(root.style, { top: `${top}px`, maxHeight: `${maxHeight}px` });
+    Object.assign(root.style, { top: `${top - zeroOf(root).top}px`, maxHeight: `${maxHeight}px` });
   }
 
   function close(chosen = false): void {
@@ -181,7 +183,8 @@ export function showContextMenu(
         root.scrollTop = Math.max(root.scrollTop, Math.min(row.offsetTop - 5, panel.offsetTop + panel.offsetHeight + 5 - root.clientHeight));
         return panel;
       }
-      document.body.appendChild(panel);
+      panel.style.zIndex = root.style.zIndex;
+      (root.parentElement ?? document.body).appendChild(panel);
       const r = row.getBoundingClientRect();
       placeAt(panel, r.right - 4, r.top - 5, r);
       return panel;
@@ -301,6 +304,7 @@ function placeAt(el: HTMLElement, x: number, y: number, avoid?: DOMRect): void {
     left = avoid ? avoid.left - r.width + 4 : vw - r.width - 6;
   }
   if (top + r.height > vh - 6) top = Math.max(seen.top + 6, vh - r.height - 6);
-  el.style.left = `${Math.max(6, left)}px`;
-  el.style.top = `${Math.max(seen.top + 6, top)}px`;
+  const zero = zeroOf(el);
+  el.style.left = `${Math.max(6, left) - zero.left}px`;
+  el.style.top = `${Math.max(seen.top + 6, top) - zero.top}px`;
 }

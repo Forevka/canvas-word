@@ -5,7 +5,7 @@
 import type { CharStyle, ParaStyle } from "@cw/shared";
 import type { Command } from "../editor/state";
 import { applyHeading, applyNamedStyle, CLEARED_FORMAT, cycleCase, insertColumnBreak, insertEndnoteCmd, insertFootnoteCmd, insertPageBreak, toggleList } from "../editor/commands";
-import { keyMatches } from "../commands";
+import { isMac, keyMatches } from "../commands";
 
 export type StyleKey = "bold" | "italic" | "underline" | "strikethrough" | "caps" | "smallCaps" | "doubleStrikethrough";
 
@@ -126,9 +126,15 @@ const pressed = (chord: string, ev: KeyboardEvent): boolean => {
 /** In a field over the page, such as the box of a comment: not for the document. */
 export const inField = (ev: Event): boolean => (ev.target as Element | null)?.matches?.("input, textarea, select") ?? false;
 
+/** Is this key for the word that is being composed? Arrows, Tab and F7 choose how it is written in Japanese or Chinese.
+ *  A letter with the key for shortcuts is still one: in Korean a syllable is nearly always open. On a Mac that is only ⌘,
+ *  as Ctrl+J, K and L belong to the Japanese keyboard. */
+export const isForComposing = (ev: Pick<KeyboardEvent, "isComposing" | "keyCode" | "ctrlKey" | "metaKey" | "key">, onMac = isMac): boolean =>
+  (ev.isComposing || ev.keyCode === 229) && !((ev.metaKey || (ev.ctrlKey && !onMac)) && ev.key.length === 1);
+
 export function createKeymapHandler(deps: KeymapDeps): (ev: KeyboardEvent) => void {
   return (ev: KeyboardEvent): void => {
-    if (inField(ev)) return;
+    if (inField(ev) || isForComposing(ev)) return;
     if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !/^F\d/.test(ev.key)) return; // typing
     const s = KEYMAP_ENTRIES.find((e) => pressed(e.chord, ev) || (e.also !== undefined && pressed(e.also, ev)));
     if (!s || (!s.ours && deps.isHostShortcut?.(ev))) return;

@@ -461,6 +461,9 @@ export interface TouchBarOptions {
   /** On a phone a document opens to be read: a tap doesn't call up the keyboard, the pencil and a
    *  double tap do. With "writing" a tap does. Default "reading". */
   opens?: "reading" | "writing";
+  /** On a phone the page goes to a size at which its text can be read when somebody begins to write, and
+   *  back when they are done. Not where you or they have chosen a zoom. Default true. */
+  zoomsToWrite?: boolean;
   /** Your buttons for those who can only read, behind "...". */
   forReaders?: RibbonButtonSpec[];
 }

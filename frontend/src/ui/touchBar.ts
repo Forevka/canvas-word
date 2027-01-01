@@ -4,11 +4,10 @@
 // is the main way to point.
 
 import { ICONS } from "./icons";
-import { seenOfWindow } from "../paint/intoView";
-import { injectCssOnce } from "./styles";
+import { seenOfWindow, shadowsAround, zeroOfFixed } from "../paint/intoView";
 import type { MenuEntry } from "./contextMenu";
-import { TOUCH_SIZES } from "./touchSizes";
-import { shortName, touchLayoutOf, unseen, type TouchLayout } from "./touchLayout";
+import { SIZES_BESIDE, SIZES_INSIDE } from "./touchSizes";
+import { isFramed as isInFrame, shortName, touchLayoutOf, unseen, type TouchLayout } from "./touchLayout";
 
 /** Who uses it: may change the text, only comment, or only read. None where nothing could be opened. */
 export type TouchRole = "write" | "comment" | "read" | "none";
@@ -27,6 +26,8 @@ export interface TouchBarDeps {
   undo: HTMLButtonElement;
   redo: HTMLButtonElement;
   save: HTMLButtonElement;
+  /** Opens the comments and suggestions, in the ribbon's header. */
+  review: HTMLButtonElement;
   role(): TouchRole;
   isViewing(): boolean;
   isEmpty(): boolean;
@@ -51,6 +52,8 @@ export interface TouchBarDeps {
   toggleNavigator(): void;
   openMenu(at: HTMLElement, entries: MenuEntry[]): void;
   focus(): void;
+  /** Somebody begins to write on a small screen, or is done. */
+  onWriting(isWriting: boolean): void;
   /** Whether the keyboard comes with the focus. */
   setKeyboard(isWanted: boolean): void;
   /** Does something that makes the pages' part of the editor smaller, and keeps the caret in it. */
@@ -75,8 +78,12 @@ export interface TouchBar {
   /** Something in a list that a tool had opened was chosen. */
   chosen(): void;
   isWriting(): boolean;
+  /** What is open has taken the keyboard away, and nothing may call it back meanwhile. */
+  isInTheWay(): boolean;
   /** What is left between the bars. */
   room(): { top: number; bottom: number };
+  /** The same right after something has scrolled, before the bars have followed. */
+  roomAnew(): { top: number; bottom: number };
 }
 
 const svg = (d: string): string => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -93,8 +100,8 @@ const CLOSE = svg('<path d="m6 6 12 12M18 6 6 18"/>');
 const GO = svg('<path d="m9.5 6 6 6-6 6"/>');
 
 const CSS = `
-.cw-touched{--cw-tb-bg:#fff;--cw-tb-fg:#25262a;--cw-tb-soft:#5f6368;--cw-tb-line:#dfe1e5;--cw-tb-press:#eceef1;--cw-tb-accent:#1a5fb4;--cw-tb-on:#dce8fa;}
-:root[data-theme="dark"] .cw-touched{--cw-tb-bg:#202124;--cw-tb-fg:#e8eaed;--cw-tb-soft:#a8adb4;--cw-tb-line:#3c4043;--cw-tb-press:#35373b;--cw-tb-accent:#8ab4f8;--cw-tb-on:#2f415c;}
+:where(.cw-touched){--cw-tb-bg:#fff;--cw-tb-fg:#25262a;--cw-tb-soft:#5f6368;--cw-tb-line:#dfe1e5;--cw-tb-press:#eceef1;--cw-tb-accent:#1a5fb4;--cw-tb-on:#dce8fa;}
+:where(:root[data-theme="dark"] .cw-touched){--cw-tb-bg:#202124;--cw-tb-fg:#e8eaed;--cw-tb-soft:#a8adb4;--cw-tb-line:#3c4043;--cw-tb-press:#35373b;--cw-tb-accent:#8ab4f8;--cw-tb-on:#2f415c;}
 .cw-tb{flex:0 0 auto;display:flex;align-items:center;box-sizing:border-box;height:44px;padding:0 2px;background:var(--cw-tb-bg);color:var(--cw-tb-fg);z-index:45;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;position:relative;}
 .cw-tb[hidden],.cw-tb-away .cw-tb{display:none;}
 .cw-tb-top{border-bottom:1px solid var(--cw-tb-line);}
@@ -132,10 +139,11 @@ const CSS = `
 .cw-touched .cw-fidelity{min-height:32px;}
 /* What it takes the place of */
 .cw-touched > :is(.cw-toolbar,.cw-statusbar,.cw-skip){display:none !important;}
-.cw-tb-sheet{position:absolute;inset:0;z-index:60;display:flex;flex-direction:column;background:var(--cw-tb-bg);color:var(--cw-tb-fg);font-size:16px;}
+.cw-tb-high{border-top:0;border-bottom:1px solid var(--cw-tb-line);}
+.cw-tb-sheet{position:absolute;inset:var(--cw-tb-above,0px) 0 var(--cw-tb-below,0px);z-index:60;display:flex;flex-direction:column;background:var(--cw-tb-bg);color:var(--cw-tb-fg);font-size:16px;}
 .cw-tb-sheet[hidden]{display:none;}
-.cw-tb-sheet.cw-tb-half{top:auto;height:max(56%,min(230px,100%));border-top:1px solid var(--cw-tb-line);border-radius:12px 12px 0 0;box-shadow:0 -6px 24px rgba(0,0,0,.18);}
-[data-cw-bar=tablet] .cw-tb-sheet{inset:4px 8px auto auto;width:400px;height:auto;max-height:calc(100% - 12px);border:1px solid var(--cw-tb-line);border-radius:12px;box-shadow:0 10px 36px rgba(0,0,0,.24);overflow:hidden;}
+.cw-tb-sheet.cw-tb-half{top:auto;height:max(56% - .56*(var(--cw-tb-above,0px) + var(--cw-tb-below,0px)),min(230px,100%));border-top:1px solid var(--cw-tb-line);border-radius:12px 12px 0 0;box-shadow:0 -6px 24px rgba(0,0,0,.18);}
+[data-cw-bar=tablet] .cw-tb-sheet{inset:calc(var(--cw-tb-above,0px) + 4px) 8px auto auto;width:400px;height:auto;max-height:calc(100% - 12px - var(--cw-tb-above,0px) - var(--cw-tb-below,0px));border:1px solid var(--cw-tb-line);border-radius:12px;box-shadow:0 10px 36px rgba(0,0,0,.24);overflow:hidden;}
 .cw-tb-head{flex:0 0 auto;display:flex;align-items:center;min-height:48px;padding:0 4px;border-bottom:1px solid var(--cw-tb-line);}
 .cw-tb-head h2{flex:1 1 auto;margin:0;padding:0 8px;font-size:17px;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .cw-tb-search{flex:1 1 auto;min-width:0;height:44px;margin:0 4px 0 8px;padding:0 12px;box-sizing:border-box;border:1px solid var(--cw-tb-line);border-radius:10px;background:none;color:inherit;font:inherit;font-size:16px;}
@@ -183,7 +191,7 @@ const CSS = `
 .cw-tb-found{animation:cw-tb-found 1.600s;}
 @keyframes cw-tb-found{0%,60%{box-shadow:inset 0 0 0 2px var(--cw-tb-accent);}}
 @media (prefers-reduced-motion:reduce){.cw-tb-found{outline:2px solid var(--cw-tb-accent);animation:none;}}
-.cw-tb-page{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);z-index:35;padding:6px 12px;border-radius:14px;background:rgba(32,33,36,.82);color:#fff;font-size:13px;white-space:nowrap;pointer-events:none;opacity:0;transition:opacity .2s;}
+.cw-tb-page{position:absolute;left:50%;bottom:calc(12px + var(--cw-tb-below,0px));transform:translateX(-50%);z-index:35;padding:6px 12px;border-radius:14px;background:rgba(32,33,36,.82);color:#fff;font-size:13px;white-space:nowrap;pointer-events:none;opacity:0;transition:opacity .2s;}
 .cw-tb-page.shown{opacity:1;}
 `;
 
@@ -199,31 +207,57 @@ const DOWNLOADS: [string, string][] = [["file.export.export-to-docx", "Word"], [
 const FONT = "home.font.";
 const PARA = "home.paragraph.";
 
-const STYLE_ID = "cw-touch-bar";
+/** A sheet of ours in the page or in a web component, for as long as an editor there needs it. */
+const uses = new WeakMap<Node, Map<string, { el: HTMLStyleElement; times: number }>>();
+function useSheet(place: Document | ShadowRoot, id: string, css: string, signal: AbortSignal): void {
+  const all = uses.get(place) ?? uses.set(place, new Map()).get(place)!;
+  let sheet = all.get(id);
+  if (!sheet) {
+    // The host may have copied one into its web component itself.
+    sheet = { el: (place.getElementById(id) as HTMLStyleElement | null) ?? Object.assign(document.createElement("style"), { id }), times: 0 };
+    all.set(id, sheet);
+    sheet.el.textContent = css;
+    (place instanceof Document ? place.head : place).append(sheet.el);
+  }
+  const used = sheet;
+  used.times++;
+  signal.addEventListener("abort", () => {
+    if (--used.times) return;
+    used.el.remove();
+    all.delete(id);
+  }, { once: true });
+}
 const SEEN_ID = "cw-touch-seen";
+const BESIDE_ID = "cw-touch-beside";
 /** What the keyboard leaves of the window, for the dialogs beside the editor. In a sheet of ours: nothing is set on the host's elements. */
 export function setSeen(top: number, height: number): void {
-  injectCssOnce(SEEN_ID, "");
   const css = `:root{--cw-seen-top:${top}px;--cw-seen-height:${height}px;}`;
-  const sheet = document.getElementById(SEEN_ID)!;
-  if (sheet.textContent !== css) sheet.textContent = css;
+  const sheet = document.getElementById(SEEN_ID);
+  if (sheet && sheet.textContent !== css) sheet.textContent = css;
 }
-/** How many there are in the page. The styles go with the last, as the host may make an editor for a mouse next. */
-let bars = 0;
+
+/** Nothing can be put above the keyboard there. */
+const isFramed = isInFrame();
 
 export function createTouchBar(deps: TouchBarDeps): TouchBar {
   const { root, workarea, bodies, signal } = deps;
-  injectCssOnce(STYLE_ID, CSS + TOUCH_SIZES);
-  bars++;
-  signal.addEventListener("abort", () => {
-    if (--bars) return;
-    for (const id of [STYLE_ID, SEEN_ID]) document.getElementById(id)?.remove();
-  }, { once: true });
+  useSheet(document, "cw-touch-bar", CSS + SIZES_INSIDE, signal);
+  useSheet(document, SEEN_ID, "", signal);
+  useSheet(document, BESIDE_ID, SIZES_BESIDE, signal);
   // A web component has its own copy of the styles, made before this was loaded.
-  const around = root.getRootNode();
-  if (around instanceof ShadowRoot && !around.getElementById(STYLE_ID)) around.append(Object.assign(document.createElement("style"), { id: STYLE_ID, textContent: CSS + TOUCH_SIZES }));
+  const [around] = shadowsAround(root);
+  if (around) useSheet(around, "cw-touch-bar", CSS + SIZES_INSIDE, signal);
+  // What opens beside an editor doesn't say whose it is. It belongs to the one that was used last, which may have the ribbon.
+  const onUse = (e: Event): void => {
+    const used = e.composedPath().find((n) => n instanceof Element && n.classList.contains("wordcanvas-root")) as Element | undefined;
+    const sheet = document.getElementById(BESIDE_ID) as HTMLStyleElement | null;
+    if (used && sheet) sheet.disabled = !used.classList.contains("cw-touched");
+  };
+  for (const type of ["pointerdown", "focusin"]) window.addEventListener(type, onUse, { capture: true, signal });
   let layout: TouchLayout = touchLayoutOf(root);
   let isWriting = deps.startsWriting;
+  /** False after somebody only looked at it for a while: then they go on writing. */
+  let wasOpen: false | undefined;
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string): HTMLElementTagNameMap[K] => Object.assign(document.createElement(tag), { className: cls });
 
   /** In a web component the document only knows its host. */
@@ -240,7 +274,9 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
   const pill = el("div", "cw-tb-page");
   pill.setAttribute("aria-hidden", "true"); // the page is in the word count, too
   root.prepend(top);
-  root.append(low);
+  if (isFramed) top.after(low);
+  else root.append(low);
+  low.classList.toggle("cw-tb-high", isFramed);
   workarea.append(pill, sheet);
   // The text keeps the keyboard and the selection, whatever is pressed.
   for (const part of [top, low, sheet]) {
@@ -422,6 +458,8 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
     bodies.hidden = true;
     show(by, false);
   };
+  /** The header has a button for it as well, so a host that takes the one in the ribbon out doesn't close it. */
+  const canReview = (): boolean => !!deps.item(REVIEW) || isOffered(deps.review);
   const reviewRow = (): HTMLElement => row("Comments and suggestions", COMMENTS, () => (leave(), deps.toggleReview()));
   /** Closes the sheet for something that opens over the pages, without the keyboard. */
   const leave = (): void => {
@@ -441,7 +479,7 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
       ...(isShown(deps.save) ? [row("Save", ICONS.save, () => (close(), deps.save.click()), deps.identity.querySelector(".cw-save-text")?.textContent ?? "")] : []),
       ...(formats.length > 0 ? [row("Download", svg('<path d="M12 4v11m-5-4.5 5 4.5 5-4.500M5 20h14"/>'), () => showGroup("file", "file.export"), formats.join(", "))] : []),
       ...(pinned ? [row(nameOf(pinned), iconOf(pinned), () => (close(), press(pinned)))] : []),
-      ...(deps.item(REVIEW) ? [reviewRow()] : []),
+      ...(canReview() ? [reviewRow()] : []),
       ...deps.others.filter((o) => isOffered(o.el)).map((o) => row(o.label, ICONS.pageSetup ?? "", () => (leave(), press(o.el)))),
       ...(isWriter && deps.modes.options.length > 1 ? [modes] : []),
     ];
@@ -575,14 +613,17 @@ opener(MORE, "All tools", (b) => showAll(b));
   const find = (): HTMLButtonElement[] => (deps.role() !== "write" || deps.item("home.editing.find-replace") ? [button(FIND, "Find", () => (leave(), deps.find()))] : []);
 
   const startWriting = (): void => {
-    if (isWriting || deps.role() !== "write" || deps.isViewing()) return;
+    if (deps.role() !== "write" || deps.isViewing()) return;
+    if (isWriting) return deps.onWriting(true); // it was opened to write
     isWriting = true;
     deps.setKeyboard(true); // in the tap itself: later a phone doesn't open it
     deps.focus();
     deps.keepCaretSeen(() => render());
+    deps.onWriting(true);
   };
   const stopWriting = (): void => {
     isWriting = false;
+    deps.onWriting(false); // as long as the caret is there: where it is, one goes on reading
     leave();
     deps.setKeyboard(false);
     active()?.blur();
@@ -595,7 +636,10 @@ opener(MORE, "All tools", (b) => showAll(b));
     if (!opener) close();
     const role = deps.role();
     const isEditing = role === "write" && !deps.isViewing();
+    const before = layout;
     layout = touchLayoutOf(root);
+    // A tablet has no state of its own for writing. Made narrow, or folded up, it goes on with what somebody does.
+    if (before === "tablet" && layout !== "tablet") isWriting = isEditing && deps.app.contains(active());
     root.dataset["cwBar"] = layout;
     // A tablet has room for everything, and its keyboard comes with a tap.
     deps.setKeyboard(isEditing ? layout === "tablet" || isWriting : false);
@@ -615,7 +659,7 @@ opener(MORE, "All tools", (b) => showAll(b));
     let [above, below]: [HTMLElement[], HTMLElement[]] = [[], []];
     if (role === "none") above = [];
     else if (role !== "write") {
-      const comments = role === "comment" && deps.item(REVIEW) ? [button(COMMENTS, "Comments", () => (leave(), deps.toggleReview()))] : [];
+      const comments = role === "comment" && canReview() ? [button(COMMENTS, "Comments", () => (leave(), deps.toggleReview()))] : [];
       above = [role_(role === "comment" ? "You can comment" : "You can read"), deps.identity, space(), ...pin(), ...find(), ...comments, more()];
     } else if (layout === "tablet" && isEditing) {
       above = [...undoRedo(), separator(), ...styleChip(), ...fontChips(), separator(), ...["bold", "italic", "underline"].flatMap((id) => tool(FONT + id)), ...colour(), separator(), ...tool(`${PARA}bulleted-list`), ...tool(`${PARA}numbered-list`), separator(), ...insert(), space(), deps.identity, ...pin(), ...find(), more()];
@@ -643,6 +687,8 @@ opener(MORE, "All tools", (b) => showAll(b));
     sync();
     for (const bar of [top, low]) fit(bar);
     place();
+    if (!isOpen || (before === "tablet" && layout !== before) || wasOpen === false) deps.onWriting(isOpen);
+    wasOpen = isOpen || deps.role() !== "write" || !deps.isViewing() ? undefined : false;
   };
   /** What a narrow one leaves to "...": the last of these first. */
   const DISPENSABLE = ["insert-image", "numbered-list", "underline", "new-comment", "redo", "font-size", "font-family", "bulleted-list", "undo"];
@@ -674,40 +720,92 @@ opener(MORE, "All tools", (b) => showAll(b));
 
   // ---- its place, and the keyboard's --------------------------------------
 
+  /** As tall as its document, it can't become less tall. Found out when it matters, and again when its size changes. */
+  let isGrowing: boolean | null = null;
+  const pad = (top: number, bottom: number): void => void Object.assign(root.style, { paddingTop: top ? `${top}px` : "", paddingBottom: bottom ? `${bottom}px` : "" });
+  /** Where what is seen was then, and the page. */
+  let placedFor: number[] = [];
   const place = (): void => {
     const seen = seenOfWindow();
+    placedFor = [seen.top, seen.bottom, zeroOfFixed()];
     const [v, height] = [window.visualViewport, document.documentElement.clientHeight];
-    // Zooming the page with two fingers makes the seen part smaller as well.
-    const isCovered = !!v && v.scale < 1.01 && height - v.height > 100;
+    // Zooming the page with two fingers makes the seen part smaller as well. With keys of its own a phone
+    // only shows a strip, and then it is sure that somebody writes.
+    const isCovered = !!v && v.scale < 1.01 && height - (seen.bottom - seen.top) > (root.contains(active()) ? 30 : 100);
     const box = root.getBoundingClientRect();
     const away = isCovered ? unseen(box, seen) : { top: 0, bottom: 0 };
-    // As tall as its document, it can't become less tall: then the bars go to where one looks.
-    const isTall = deps.app.scrollHeight <= deps.app.clientHeight + 1 && box.height > height;
-    const [up, down] = isTall ? [Math.max(0, seen.top - box.top), Math.max(0, box.bottom - seen.bottom)] : [0, 0];
     root.style.boxSizing = "border-box";
-    root.style.paddingTop = !isTall && away.top ? `${away.top}px` : "";
-    root.style.paddingBottom = !isTall && away.bottom ? `${away.bottom}px` : "";
-    top.style.transform = up ? `translateY(${Math.min(up, box.height - 100)}px)` : "";
-    low.style.transform = down ? `translateY(${-Math.min(down, box.height - 100)}px)` : "";
+    const canScroll = deps.app.scrollHeight > deps.app.clientHeight + 1;
+    if (isGrowing === null && !canScroll && (away.top || away.bottom)) {
+      pad(0, 0);
+      const { height: before } = root.getBoundingClientRect();
+      pad(away.top, away.bottom);
+      isGrowing = root.getBoundingClientRect().height > before + 1;
+    }
+    // Then the bars go to where one looks.
+    const isTall = !canScroll && (isGrowing ?? box.height > height);
+    if (isTall) pad(0, 0);
+    else pad(away.top, away.bottom);
+    const at = isTall ? root.getBoundingClientRect() : box;
+    const most = Math.max(0, at.height - 100);
+    const [up, down] = isTall ? [Math.min(most, Math.max(0, seen.top - at.top)), Math.min(most, Math.max(0, at.bottom - seen.bottom))] : [0, 0];
+    top.style.transform = up ? `translateY(${up}px)` : "";
+    low.style.transform = isFramed ? top.style.transform : down ? `translateY(${-down}px)` : "";
+    // And so does what opens between them.
+    const room = isTall ? roomNow() : null;
+    const pages = workarea.getBoundingClientRect();
+    const least = Math.max(0, pages.height - 120);
+    const [above, below] = room ? [Math.min(least, Math.max(0, room.top - pages.top)), Math.min(least, Math.max(0, pages.bottom - room.bottom))] : [0, 0];
+    for (const [name, px] of [["--cw-tb-above", above], ["--cw-tb-below", below]] as const) {
+      if (px) workarea.style.setProperty(name, `${Math.round(px)}px`);
+      else workarea.style.removeProperty(name);
+    }
     deps.onPlaced();
   };
-  const placeSoon = (): void => void requestAnimationFrame(() => signal.aborted || place());
+  const roomNow = (): { top: number; bottom: number } => {
+    const seen = seenOfWindow();
+    const under = [top, low].filter((b) => b.offsetHeight && (b === top || isFramed)).map((b) => b.getBoundingClientRect().bottom);
+    return { top: Math.max(seen.top, ...under), bottom: !low.offsetHeight || isFramed ? seen.bottom : Math.min(seen.bottom, low.getBoundingClientRect().top) };
+  };
+  const placeSoon = (): void => {
+    // An iPhone moves the page for the keyboard, and back: a frame later the bars would be seen elsewhere first.
+    const { top, bottom } = seenOfWindow();
+    if ([top, bottom, zeroOfFixed()].some((y, i) => Math.abs(y - (placedFor[i] ?? y)) >= 1)) place();
+    else requestAnimationFrame(() => signal.aborted || place());
+  };
   window.visualViewport?.addEventListener("scroll", placeSoon, { signal });
-  window.addEventListener("scroll", placeSoon, { capture: true, passive: true, signal });
-  const sizes = new ResizeObserver(() => {
+  for (const e of [window, ...shadowsAround(root)]) e.addEventListener("scroll", placeSoon, { capture: true, passive: true, signal });
+  const onSize = (): void => {
+    if (signal.aborted) return;
     if (touchLayoutOf(root) !== layout) return render(true);
     for (const bar of [top, low]) fit(bar);
-  });
+    if (isGrowing === null) return;
+    isGrowing = null;
+    place();
+  };
+  // In the next frame: another size in answer to one is an error in the same moment, which the page is told of.
+  const sizes = new ResizeObserver(() => void requestAnimationFrame(onSize));
   for (const e of [root, top, low]) sizes.observe(e);
 
   // Which page it is, while it moves.
   let pillTimer: ReturnType<typeof setTimeout> | undefined;
+  /** A finger moves it, or has given it a push. When the keyboard opens, or a caret comes into view, the text beside it matters more. */
+  let isPushed = false;
+  const notPushed = (): void => void (isPushed = false);
+  deps.app.addEventListener("touchstart", notPushed, { capture: true, passive: true, signal });
+  deps.app.addEventListener("touchmove", () => void (isPushed = true), { capture: true, passive: true, signal });
+  window.visualViewport?.addEventListener("resize", notPushed, { signal });
+  deps.app.addEventListener("beforeinput", notPushed, { capture: true, signal });
   deps.app.addEventListener("scroll", () => {
+    if (!isPushed) return;
     const [page, zoom] = [".sb-item", ".sb-zoom"].map((s) => deps.statusbar.querySelector(s)?.textContent ?? "");
     pill.textContent = [page, zoom].filter(Boolean).join(" · ");
     pill.classList.add("shown");
     clearTimeout(pillTimer);
-    pillTimer = setTimeout(() => pill.classList.remove("shown"), 900);
+    pillTimer = setTimeout(() => {
+      pill.classList.remove("shown");
+      isPushed = false;
+    }, 900);
   }, { passive: true, signal });
 
   // A tap in the text reads on. The second one right after it writes, as does one in an empty document.
@@ -716,7 +814,9 @@ opener(MORE, "All tools", (b) => showAll(b));
     // Counted here: Safari calls each tap the first one.
     const isSecond = e.timeStamp - last.at < 450 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 30;
     last = { at: e.timeStamp, x: e.clientX, y: e.clientY };
-    if (layout !== "tablet" && (isSecond || deps.isEmpty())) startWriting();
+    if (layout === "tablet") return;
+    if (isSecond || deps.isEmpty()) startWriting();
+    else if (isWriting) startWriting();
   }, { signal });
 
   root.classList.add("cw-touched");
@@ -736,9 +836,8 @@ opener(MORE, "All tools", (b) => showAll(b));
       if (!isHalf) close();
     },
     isWriting: () => isWriting,
-    room: () => {
-      const seen = seenOfWindow();
-      return { top: !top.offsetHeight ? seen.top : Math.max(seen.top, top.getBoundingClientRect().bottom), bottom: !low.offsetHeight ? seen.bottom : Math.min(seen.bottom, low.getBoundingClientRect().top) };
-    },
+    isInTheWay: () => owesKeyboard && !sheet.hidden,
+    room: roomNow,
+    roomAnew: () => (place(), roomNow()),
   };
 }

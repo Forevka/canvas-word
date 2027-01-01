@@ -5,7 +5,7 @@
 // exactly why it survived, so these tests synthesise non-Latin events explicitly.
 
 import { describe, it, expect, vi } from "vitest";
-import { createKeymapHandler, KEYMAP_ENTRIES, type KeymapDeps } from "./keymap";
+import { createKeymapHandler, isForComposing, KEYMAP_ENTRIES, type KeymapDeps } from "./keymap";
 
 function setup() {
   const deps: KeymapDeps = {
@@ -193,5 +193,23 @@ describe("the shortcuts of a word processor", () => {
   it("never takes the same keys for two things", () => {
     const chords = KEYMAP_ENTRIES.flatMap((e) => [e.chord, ...(e.also ? [e.also] : [])]);
     expect(new Set(chords).size).toBe(chords.length);
+  });
+});
+
+describe("keys while a word is composed", () => {
+  const press = (key: string, more: Partial<KeyboardEvent> = {}) => ({ key, isComposing: true, keyCode: 229, ctrlKey: false, metaKey: false, ...more });
+  it("leaves Ctrl+J, K and L to the Japanese keyboard of a Mac, and ⌘ to us", () => {
+    for (const key of ["j", "k", "l", "u"]) {
+      expect(isForComposing(press(key, { ctrlKey: true }), true)).toBe(true);
+      expect(isForComposing(press(key, { metaKey: true }), true)).toBe(false);
+      expect(isForComposing(press(key, { ctrlKey: true }), false)).toBe(false);
+    }
+  });
+  it("leaves arrows and the like to it everywhere, and nothing once the word is over", () => {
+    for (const onMac of [true, false]) {
+      expect(isForComposing(press("ArrowDown", { ctrlKey: true }), onMac)).toBe(true);
+      expect(isForComposing(press("Tab"), onMac)).toBe(true);
+      expect(isForComposing(press("j", { ctrlKey: true, isComposing: false, keyCode: 74 }), onMac)).toBe(false);
+    }
   });
 });
