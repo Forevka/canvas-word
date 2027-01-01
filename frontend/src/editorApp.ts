@@ -1463,7 +1463,6 @@ const reportCompare = (e: unknown): void => {
 // One function assigned by the find-bar block below; the ribbon's Find button
 // and the global Ctrl+F shortcut share it.
 let openFind: (text?: string | null) => void = () => {};
-/** Under the bar for fingers, whatever the keyboard covers. */
 /** Scrolls a panel at the side until all of what `field` is in can be seen between the bars. */
 const intoPane = (field: Element): void => {
   let pane = field.parentElement;
@@ -1483,6 +1482,7 @@ const intoPane = (field: Element): void => {
 };
 /** Whether the field in a panel is kept in view. */
 let followsPaneField = false;
+/** Under the bar for fingers, whatever the keyboard covers. */
 let placeFind: () => void = () => {};
 let closeFind: () => void = () => {};
 
