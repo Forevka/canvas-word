@@ -327,8 +327,8 @@ export async function checkIphone({ page, step, fingers, at, size, shot }) {
   });
 
   await step(name("a comment is all to be seen with wide buttons, large letters and the reason why it wasn't sent"), async () => {
-    for (const isReading of [false, true]) for (const why of [undefined, "Not saved: you may have to sign in again, or can't open it any more. ".repeat(3)]) for (const letters of ["", "font-size:22px !important"]) {
-      await restart();
+    for (const isReading of [false, true]) for (const why of [undefined, "Not saved: you may have to sign in again, or can't open it any more. ".repeat(3)]) for (const [letters, wide] of [["", 0], ["font-size:22px !important", 0], ["", 320]]) {
+      await restart(wide ? { html: `<div id="c" style="height:100vh;width:${wide}px"></div>` } : undefined);
       if (!isReading && !isTablet) await page.locator('.cw-tb .cw-tb-btn[aria-label^="Edit"]').first().tap();
       await page.evaluate(([isReading, why, letters]) => {
         const at = (offset) => ({ blockId: "line20", offset });
@@ -340,14 +340,18 @@ export async function checkIphone({ page, step, fingers, at, size, shot }) {
         for (const e of box.querySelectorAll("textarea, button, .cw-draft-why")) e.style.cssText += letters;
         box.querySelector("textarea").focus({ preventScroll: true });
       }, [isReading, why, letters]);
-      await page.evaluate((n) => keys(n), KEYS);
-      const when = `${isReading ? "reading" : "writing"}${why ? ", not sent" : ""}${letters && ", large letters"}`;
-      await free(when);
-      await shot(`comment-wide${why ? "-why" : ""}${letters && "-large"}`);
+      // Sideways a narrow one has both bars, with 40 points between them above the keyboard: nothing fits there. So only what is in the box counts.
+      if (!wide) await page.evaluate((n) => keys(n), KEYS);
+      const when = `${isReading ? "reading" : "writing"}${why ? ", not sent" : ""}${letters && ", large letters"}${wide ? ", a narrow editor" : ""}`;
+      if (!wide) await free(when);
+      else await page.evaluate(() => root.querySelector(".cw-comment-bubble").scrollIntoView({ block: "center" }));
+      await shot(`comment-wide${why ? "-why" : ""}${letters && "-large"}${wide ? "-narrow" : ""}`);
       const [box, field, ...others] = await page.evaluate(() => [".cw-comment-bubble", ".cw-comment-bubble textarea", ".cw-comment-bubble .cw-btn:first-child", ".cw-comment-bubble .cw-btn:last-child", ".cw-comment-bubble .cw-draft-why"].map(part).filter(Boolean));
       assert.equal(others.length, why ? 3 : 2);
       assert(field.width >= 60 && field.height >= 40, `${when}: the field is ${field.width} x ${field.height}`);
       for (const r of [field, ...others]) assert(r.width >= 44 && r.height > 12 && r.left >= box.left && r.right <= box.right && r.top >= box.top && r.bottom <= box.bottom, `${when}: ${JSON.stringify(r)} isn't in the box at ${JSON.stringify(box)}`);
+      const all = [field, ...others];
+      for (const a of all) for (const b of all) assert(a === b || a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5, `${when}: ${JSON.stringify(a)} lies over ${JSON.stringify(b)}`);
     }
   });
 }
