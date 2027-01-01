@@ -20,8 +20,8 @@ const files = ts.sys.readDirectory(src, [".ts"], ["**/*.test.ts", "**/*.testutil
 /** Nothing here is shown to people as the interface. */
 const NOT_THE_INTERFACE: readonly RegExp[] = [
   /^(layout|mathml|model|perf|spellcheck)\//,
-  /^(export|recalc|review\/ooxml)\//, // what is written into files goes by the document
-  /^import\//, // warnings have a code; the editor says them in its own words
+  /^(export|recalc)\//, // what is written into files goes by the document
+  /^(import|review\/ooxml)\//, // the same; but the warnings about a file are shown, and are only in English so far
   /^(builder|clearscript|codegen|agent)\//, // for programs
   /^ui\/dev(panel\/|Panel\.ts$)/, // for developers of the editor, in English like the code
   /^(fidelity|fonts)\/|^media\/oldPictures/, // names of fonts and formats
@@ -35,23 +35,25 @@ const NOT_A_TEXT: Readonly<Record<string, readonly string[]>> = {
   "input/pasteHtml.ts": ["Consolas, monospace"],
   "sync/collab.ts": ["/docs/{}/changes?{}"],
 };
-/** These still have texts of their own. Nothing is added here: a file leaves the list once its texts are in a table. */
-const NOT_YET = new Set([
-  "a11y/caret.ts", "a11y/mirror.ts", "a11y/shapeAnnounce.ts", "commands.ts", "compare/compareView.ts", "compare/describe.ts",
-  "compare/openComparison.ts", "editor/commands.ts", "editor/commentController.ts", "editor/referenceCommands.ts", "editorApp.ts", "index.ts",
-  "input/bandHoverController.ts", "input/imeProxy.ts", "input/keymap.ts", "input/objectController.ts", "input/selectionController.ts",
-  "input/touchSelection.ts", "mailMerge/finishDialog.ts", "mailMerge/list.ts", "mailMerge/mailings.ts", "mailMerge/previewView.ts",
-  "mailMerge/recipientsDialog.ts", "mailMerge/ruleDialog.ts", "mailMerge/xlsx.ts", "paint/renderer.ts", "sync/SyncClient.ts", "sync/backend.ts",
-  "ui/citations/citationBox.ts", "ui/citations/parts.ts", "ui/citations/sourceForm.ts", "ui/citations/sourcesDialog.ts", "ui/colourName.ts",
-  "ui/commandPalette.ts", "ui/dateDialog.ts", "ui/equationContextToolbar.ts", "ui/equationEditor.ts", "ui/fieldConstructor.ts",
-  "ui/floatingFormatBar.ts", "ui/fontDialog.ts", "ui/historyList.ts", "ui/historyText.ts", "ui/imageContextToolbar.ts", "ui/inputDialog.ts",
-  "ui/insertMenuToolbar.ts", "ui/languageDialog.ts", "ui/layoutMenus.ts", "ui/lazyDialog.ts", "ui/linkContextToolbar.ts", "ui/listContextToolbar.ts",
-  "ui/noteContextToolbar.ts", "ui/organizePages.ts", "ui/pageLayout.ts", "ui/paragraphDialog.ts", "ui/referenceDialogs.ts",
-  "ui/reviewContextToolbar.ts", "ui/sdtInspector.ts", "ui/settingsDialog.ts", "ui/shapeContextToolbar.ts", "ui/shapeSizePosition.ts",
-  "ui/shortcutsCheatsheet.ts", "ui/styleEditorList.ts", "ui/styleEditorTable.ts", "ui/styleEditorText.ts", "ui/styleManager.ts", "ui/symbolPicker.ts",
-  "ui/tableContextToolbar.ts", "ui/tableProperties.ts", "ui/tocContextToolbar.ts", "ui/tocProperties.ts", "ui/touchBar.ts", "ui/versionHistory.ts",
-  "ui/watermarkDialog.ts", "ui/when.ts", "ui/wordCount.ts",
-]);
+/** These still have so many texts of their own. The numbers only go down: a file leaves the list once its texts are in a table. */
+const NOT_YET: Readonly<Record<string, number>> = {
+  "a11y/caret.ts": 3, "a11y/mirror.ts": 7, "a11y/shapeAnnounce.ts": 17, "commands.ts": 11, "compare/compareView.ts": 15, "compare/describe.ts": 23,
+  "compare/openComparison.ts": 3, "editor/citations.ts": 1, "editor/commands.ts": 10, "editor/commentController.ts": 5,
+  "editor/referenceCommands.ts": 3, "editorApp.ts": 700, "index.ts": 211, "input/bandHoverController.ts": 2, "input/imeProxy.ts": 3,
+  "input/keymap.ts": 66, "input/objectController.ts": 1, "input/selectionController.ts": 1, "input/touchSelection.ts": 1,
+  "mailMerge/finishDialog.ts": 27, "mailMerge/list.ts": 1, "mailMerge/mailings.ts": 8, "mailMerge/previewView.ts": 12,
+  "mailMerge/recipientsDialog.ts": 32, "mailMerge/ruleDialog.ts": 14, "mailMerge/xlsx.ts": 6, "paint/renderer.ts": 5, "sync/SyncClient.ts": 6,
+  "sync/backend.ts": 2, "ui/citations/citationBox.ts": 35, "ui/citations/parts.ts": 4, "ui/citations/sourceForm.ts": 83,
+  "ui/citations/sourcesDialog.ts": 65, "ui/colourName.ts": 26, "ui/commandPalette.ts": 4, "ui/dateDialog.ts": 6, "ui/equationContextToolbar.ts": 7,
+  "ui/equationEditor.ts": 26, "ui/fieldConstructor.ts": 50, "ui/floatingFormatBar.ts": 30, "ui/fontDialog.ts": 39, "ui/historyList.ts": 12,
+  "ui/historyText.ts": 16, "ui/imageContextToolbar.ts": 7, "ui/inputDialog.ts": 2, "ui/insertMenuToolbar.ts": 2, "ui/languageDialog.ts": 8,
+  "ui/layoutMenus.ts": 22, "ui/lazyDialog.ts": 1, "ui/linkContextToolbar.ts": 9, "ui/listContextToolbar.ts": 5, "ui/noteContextToolbar.ts": 7,
+  "ui/organizePages.ts": 12, "ui/pageLayout.ts": 66, "ui/paragraphDialog.ts": 33, "ui/referenceDialogs.ts": 49, "ui/reviewContextToolbar.ts": 9,
+  "ui/sdtInspector.ts": 37, "ui/settingsDialog.ts": 2, "ui/shapeContextToolbar.ts": 16, "ui/shapeSizePosition.ts": 13,
+  "ui/shortcutsCheatsheet.ts": 35, "ui/styleEditorList.ts": 14, "ui/styleEditorTable.ts": 19, "ui/styleEditorText.ts": 31, "ui/styleManager.ts": 38,
+  "ui/symbolPicker.ts": 12, "ui/tableContextToolbar.ts": 8, "ui/tableProperties.ts": 63, "ui/tocContextToolbar.ts": 4, "ui/tocProperties.ts": 15,
+  "ui/touchBar.ts": 38, "ui/versionHistory.ts": 28, "ui/watermarkDialog.ts": 23, "ui/when.ts": 2, "ui/wordCount.ts": 19,
+};
 
 const placeholders = (text: string): string[] => [...new Set(text.match(/\{\w+\}/g) ?? [])].sort();
 const forms = (text: Text): string[] => (typeof text === "string" ? [text] : Object.values(text as Plural));
@@ -89,8 +91,8 @@ describe("the code", () => {
       .filter((f) => !NOT_THE_INTERFACE.some((r) => r.test(f.name)))
       .map((f) => [f.name, writtenTexts(f.name, f.read()).filter((text) => !NOT_A_TEXT[f.name]?.includes(text))] as const)
       .filter(([, texts]) => texts.length > 0);
-    expect(Object.fromEntries(found.filter(([name]) => !NOT_YET.has(name)))).toEqual({});
-    expect([...NOT_YET].filter((name) => !found.some(([f]) => f === name)), "done: take them out of NOT_YET").toEqual([]);
+    expect(Object.fromEntries(found.filter(([name]) => !(name in NOT_YET)))).toEqual({});
+    expect(Object.fromEntries(found.filter(([name]) => name in NOT_YET).map(([name, texts]) => [name, texts.length]))).toEqual(NOT_YET);
   });
 
   it("asks for no text while it is loaded, as the language isn't known then", () => {
@@ -104,7 +106,10 @@ describe("the code", () => {
       el.className = "cw-a cw-b"; el.style.cssText = "color: red; margin: 0"; if (e.key === "Enter") return;
       throw new Error("Nobody reads this"); console.warn("Nor this one"); say("common.close"); el.closest(".Some .thing");`;
     expect(writtenTexts("a.ts", code)).toEqual(["Close", "Insert a row below", "Page {} of {}", "one more…"]);
-    expect(readTooEarly("a.ts", `const A = say("a.b"); const B = () => say("c.d");`)).toEqual([`say("a.b")`]);
+    const missed = ["Delete", "Home", "OK", "{} unsent changes", "{} words", "no results", "(optional)", "+ Add row", "<b>Who are you?</b>", "Fit to 100px wide"]
+      .filter((text) => writtenTexts("a.ts", `f(\`${text.replaceAll("{}", "${n}")}\`)`).length === 0);
+    expect(missed).toEqual([]);
+    expect(readTooEarly("a.ts", `const A = say("a.b"); const B = () => say("c.d"); const C = [1].map(() => say("e.f")); const D = (() => say("g.h"))();`)).toEqual([`say("a.b")`, `say("e.f")`, `say("g.h")`]);
   });
 });
 
@@ -142,6 +147,7 @@ describe("the language", () => {
     for (const wrong of [
       { locale: "pl", texts: () => Promise.reject(new Error("no connection")) },
       { locale: "pl" },
+      { locale: "pl", texts: { "common.close": { one: 5, other: "x" } } as never },
       { locale: "not a language" },
       { locale: "pl", texts: { "common.close": 5, "common.cancel": null } as never },
     ]) {
@@ -149,6 +155,16 @@ describe("the language", () => {
       (await loadLanguage(wrong))();
       expect([say("common.close"), textLocale(), warn.mock.calls.length > 0]).toEqual(["Close", ENGLISH, true]);
     }
+  });
+
+  it("doesn't wait for ever", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const loading = loadLanguage({ locale: "pl", texts: () => new Promise(() => {}) });
+    await vi.advanceTimersByTimeAsync(10_000);
+    vi.useRealTimers();
+    (await loading)();
+    expect(say("common.close")).toBe("Close");
   });
 
   it("puts what is known into a text as it is", () => {

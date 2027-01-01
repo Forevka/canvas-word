@@ -826,7 +826,7 @@ export interface WordCanvasOptions {
   /** The language of the interface: "en" (default), "uk", which is only loaded when chosen, or texts of your own:
    *  `{ locale: "pl", texts: { "common.close": "Zamknij" } }`. What is missing is in English. It has nothing to do with the
    *  language of the document: captions, for example, go by that. It counts for all editors on the page, and is chosen
-   *  when an editor is made. See docs/EMBEDDING.md. */
+   *  when an editor is made; without it, the page keeps the language it has. See docs/EMBEDDING.md. */
   language?: LanguageId | LanguageOptions;
   /** Color theme — pass a (partial) `EditorTheme` to recolor the editor chrome:
    *  the gray canvas/gutter, gridlines, hyperlink/accent colors, formatting marks,

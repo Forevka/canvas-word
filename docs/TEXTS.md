@@ -1,7 +1,8 @@
 # The texts of the interface
 
-Everything people read in the editor is in tables in [`frontend/src/texts`](../frontend/src/texts): the ribbon, menus, dialogs, messages, tooltips, names
+Everything people read in the editor belongs into tables in [`frontend/src/texts`](../frontend/src/texts): the ribbon, menus, dialogs, messages, tooltips, names
 for screen readers, what is drawn on the canvas. English comes with the code, Ukrainian is a file of its own that is only loaded where it is chosen.
+Files whose texts are still in the code are listed as `NOT_YET` in `texts.test.ts`; the list only gets shorter.
 How somebody who embeds the editor chooses a language is in [EMBEDDING.md](EMBEDDING.md#the-language-of-the-interface).
 
 ## Adding or changing a text
@@ -21,7 +22,8 @@ badge.textContent = say("saving.offlineWith", { n: pending });
 - **Whole sentences.** No text is joined from pieces: word order and endings are different in every language. What is only known later gets a name:
   `"{name} has left"`. Two sentences may follow each other.
 - **A number that counts something** makes the text an object with its plural forms, and is called `n`:
-  `{ one: "{n} page", other: "{n} pages" }`. Ukrainian has `one` (1, 21), `few` (2, 23), `many` (5, 11) and `other` (1,5).
+  `{ one: "{n} page", other: "{n} pages" }`. "One" is not exactly 1: Ukrainian has `one` (1, 21), `few` (2, 23), `many` (5, 11) and `other` (1,5).
+  A text that doesn't show its number gets two keys instead, for one and for several.
 - **Dates and numbers** go through `Intl` with `textLocale()`, or `formatNumber()`.
 - **Not when the code is loaded.** The language isn't known then: `const LABEL = say(…)` outside of a function stays English. Keep the key, or a function.
 - **What is written into the document isn't here.** "Figure" in a caption and the heading of the contents go by the language of the document.

@@ -221,8 +221,8 @@ The editor speaks English. `language` chooses another one:
 new WordCanvas({ container, language: "uk" });
 ```
 
-Ukrainian comes with the package and is loaded only when it is chosen. **It is being built:** so far the save indicator, the messages around saving and
-printing, and the question about outdated contents are in Ukrainian, and the rest is in English.
+Ukrainian comes with the package and is loaded only when it is chosen. **It is being built:** so far the save indicator, the question about outdated
+contents, the bar at a citation and the question for a name are in Ukrainian, and the rest is in English.
 
 Any other language, or your own words, go in as a table. What is missing in it is as the editor has it, or else in English:
 
@@ -243,8 +243,9 @@ new WordCanvas({ container, language: { locale: "en", texts: { "common.close": "
   puts in. A text that counts something has plural forms: `{ one: "{n} plik", few: "{n} pliki", many: "{n} plików", other: "{n} pliku" }`.
 - Keys can come and go with a new minor version. One that no longer exists is ignored, and TypeScript tells you.
 - The language is **chosen when an editor is made**. To change it, `destroy()` the editor and make it again.
-- It counts for the page: if there are several editors, all speak the language that was chosen last. One without `language` changes nothing.
-- If a table can't be loaded, the editor is in English and says so in the console.
+- It counts for the page. If there are several editors, give all the same: what opens later in any of them is in the language of the one made last. An
+  editor without `language` keeps the language the page has.
+- If a table can't be loaded within 10 seconds, the editor is in English and says so in the console.
 - **It is not the language of the document.** The label of a caption, the heading of the contents and everything else that is written into a document go
   by the document. So does spelling.
 - Ids of tabs, groups and buttons in `customizeRibbon` are the same in every language. Texts that you pass yourself are shown as they are.

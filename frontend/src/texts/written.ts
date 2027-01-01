@@ -3,14 +3,17 @@ import ts from "typescript";
 
 /** What reads like words, and isn't a class, a colour, a key or the like. */
 const isProse = (text: string): boolean => {
+  if (/^\s*<|<\/?[a-z][^>]*>/.test(text)) return [...text.matchAll(/(?:^|>)([^<>]+)(?=<|$)/g)].some(([, inside]) => isProse(inside!));
   const words = text.replace(/\{\}/g, " ").trim();
   if (!/[A-Za-z]{2}|…/.test(words)) return false;
-  if (/^(#|\.|--|https?:|[\w-]+:\/\/|<)|[{};]\s*[\w-]+\s*:|^[\w-]+:\s*[\w#-][^.]*;|var\(|calc\(|rgba?\(|\bpx\b|\d(px|em|rem)\b|^[MLHVCAZ][\d .,-]+/.test(words)) return false;
-  if (/^(Arrow(Left|Right|Up|Down)|Enter|Escape|Tab|Backspace|Delete|Home|End|Page(Up|Down)|Insert|Control|Shift|Alt|Meta|Process|Dead|Unidentified|Mod(\+\w+)+|Ctrl(\+\S+)+|[A-Z]\w*Error)$/.test(words)) return false;
+  if (/^(#|\.|--|https?:|[\w-]+:\/\/)|[{};]\s*[\w-]+\s*:|^[\w-]+:\s*[\w#-][^.]*;|var\(|calc\(|rgba?\(|^[MLHVCAZ][\d .,-]+/.test(words)) return false;
+  if (/^(Arrow(Left|Right|Up|Down)|Enter|Escape|Tab|Backspace|Page(Up|Down)|Control|Shift|Alt|Meta|Process|Dead|Unidentified|Mod(\+\w+)+|Ctrl(\+\S+)+|[A-Z]\w*Error)$/.test(words)) return false;
+  if (words === "OK" || /^\([a-z]+\)$/.test(words)) return true;
+  if (text.startsWith("{} ") && /^[a-z]{2,}( [a-z]{2,})*$/.test(words)) return true; // "3 pages"
   // One word is only a text if it starts like a sentence: "Close", and not "close" or "offsetWidth".
   if (!/\s/.test(words)) return /^[A-Z][a-z]+(-[a-z]+)*[.…!?:]?$/.test(words) || /[a-z]…$/.test(words);
   // Several words: a sentence or a label. Class lists and the like have small letters, digits and hyphens only.
-  return /^[“"(]?[A-Z]/.test(words) || /[.…!?:]$/.test(words) || /[a-z] (the|a|an|of|to|in|is|for|and|with|by|from|on|at|not) [a-z]/i.test(words);
+  return /^[“"(+]?\s?[A-Z]/.test(words) || /[.…!?:]$/.test(words) || /[a-z] (the|a|an|of|to|in|is|for|and|with|by|from|on|at|not) [a-z]/i.test(words) || /^no [a-z]+/.test(words);
 };
 
 const nameOf = (e: ts.Node): string =>
@@ -49,7 +52,11 @@ export function writtenTexts(file: string, source: string): string[] {
 export function readTooEarly(file: string, source: string): string[] {
   const found: string[] = [];
   const visit = (node: ts.Node): void => {
-    if (ts.isFunctionLike(node)) return; // runs later
+    if (ts.isFunctionLike(node)) {
+      const called = ts.isParenthesizedExpression(node.parent) && ts.isCallExpression(node.parent.parent);
+      const forEach = ts.isCallExpression(node.parent) && /\.(map|flatMap|forEach|filter|reduce|from|some|every|find|sort)$/.test(nameOf(node.parent.expression) || `.${node.parent.expression.getText().split(".").pop()}`);
+      if (!called && !forEach) return; // runs later
+    }
     if (ts.isCallExpression(node) && /^say\w*$/.test(nameOf(node.expression))) found.push(node.getText());
     ts.forEachChild(node, visit);
   };

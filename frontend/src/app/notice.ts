@@ -3,7 +3,6 @@
 // (inline styles, no dependency on ui/styles.ts) so it renders identically no
 // matter how the editor is embedded, and stacks bottom-right without stealing focus.
 import { say } from "../texts/en/common";
-import { markLanguage } from "../texts/texts";
 
 export type NoticeKind = "warning" | "info";
 
@@ -101,7 +100,6 @@ function show(open: Set<() => void>, message: string, kind: NoticeKind = "warnin
     cursor: keep === undefined ? "pointer" : "auto",
   } satisfies Partial<CSSStyleDeclaration>);
   card.setAttribute("role", "status");
-  markLanguage(card);
   if (keep === undefined) card.title = say("common.dismiss");
 
   const icon = document.createElement("span");

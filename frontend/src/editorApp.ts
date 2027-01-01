@@ -1378,15 +1378,17 @@ const withCurrentLists = (go: () => void): void => {
   const outdated = look();
   if (!outdated || outdated.state === knownOutdated) return go();
   const { contents, lists } = outdated;
-  const n = lists.length;
+  const what = contents
+    ? (["outdatedContents", "outdatedContentsAndList", "outdatedContentsAndLists"] as const)[Math.min(lists.length, 2)]!
+    : lists.length === 1 ? "outdatedList" : "outdatedLists";
   if (editor.getMode() === "view") {
     knownOutdated = outdated.state;
-    showNotice(n === 0 ? say("app.outdatedContentsInPdf") : contents ? say("app.outdatedBothInPdf", { n }) : say("app.outdatedListsInPdf", { n }), "info");
+    showNotice(say(`app.${what}InPdf`), "info");
     return go();
   }
   withOutdatedDialog(({ openOutdatedDialog }) => openOutdatedDialog({
     surfaces,
-    says: n === 0 ? say("app.outdatedContents") : contents ? say("app.outdatedBoth", { n }) : say("app.outdatedLists", { n }),
+    says: say(`app.${what}`),
     onUpdate: () => {
       editor.dispatch(updateOutdatedCmd(outdated));
       const left = look();
