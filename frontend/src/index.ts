@@ -5838,7 +5838,7 @@ export function createEditor(
     follows = true;
     // Typing goes on in a comment that was scrolled away.
     const box = ev.type === "input" && openBox();
-    if (box) showBox(box);
+    if (box && (vv?.scale ?? 1) < 1.01) showBox(box);
   };
   if (vv) window.addEventListener("scroll", onViewportMove, { passive: true });
   if (vv) for (const by of ["touchstart", "wheel"]) window.addEventListener(by, onByHand, { capture: true, passive: true });
