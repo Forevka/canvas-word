@@ -26,7 +26,8 @@ Chromium as slow as a phone. "Phone" in the last column means that only a real o
 | **In an iframe nobody says that the keyboard is there**: the [visual viewport](https://developer.mozilla.org/en-US/docs/Web/API/VisualViewport) of a frame is the frame itself | Inside an iframe the tools are in the bar at the top. What of the text the keyboard covers can't be known there | `check:touch`: where they are; phone |
 | **A real keyboard leaves a strip** of 50 to 70 points at the bottom | While the text or a field of ours has the focus, everything from 30 points on counts as covered | `check:touch`: a strip of 55 |
 | **A page that is as wide as a phone is too small to write in**: text of 11 points is 5 on the screen | When somebody begins to write, the page goes to a size at which its text can be read, with the caret in view, and back when they are done. Not when a zoom was chosen | `check:touch` |
-| **An iPhone moves the page up under the keyboard**, so what is fixed at the top leaves the screen ([MDN: offsetTop](https://developer.mozilla.org/en-US/docs/Web/API/VisualViewport/offsetTop)) | Fixed: the bars follow what is seen | `check:touch`; phone |
+| **An iPhone moves the page up for a field under the keyboard**, so what is fixed at the top leaves the screen ([MDN: offsetTop](https://developer.mozilla.org/en-US/docs/Web/API/VisualViewport/offsetTop)). `offsetTop` and the rects then both contain the move: see [below](#what-was-measured-on-an-iphone) | Fixed: what is seen begins at `pageTop - scrollY` (`seenOfWindow`), and what is set as `top` on something fixed takes `zeroOfFixed` away. Fields of ours in the pages get the focus with `preventScroll`, and we bring them into view | `check:touch`: the page moved as it was measured; phone |
+| **Chrome on an iPhone floats buttons of its own over the page**, above the keyboard. After another app and back `visualViewport.height` counts them as seen for some seconds | Fixed: until the browser tells of another size later on, we go by the height from before (`paint/keyboardHeight.ts`). Only in Chrome: Safari has no such buttons and is believed | `check:touch`, `keyboardHeight.test.ts`; phone |
 | **A tap on a button takes the focus**, and with it the keyboard and the selection | Fixed: the buttons keep it where it is | `check:touch`: the field never loses it |
 | **The keyboard only opens within a tap**, not in a timeout after it, and a phone looks at [`inputmode`](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Global_attributes/inputmode) only when the focus comes | The pencil sets it and gives the focus anew, in the tap itself. So does "Comment" with its field. To read, it is `none` | `check:touch`; phone |
 | **`100vh` is higher than what is seen** while the browser's bars are there ([web.dev](https://web.dev/blog/viewport-units)) | The editor takes the size of its container. One dialog used it: now `dvh` | Phone |
@@ -59,11 +60,34 @@ Chromium as slow as a phone. "Phone" in the last column means that only a real o
    can't be reached at all. The menu at the text, lists and colours are in front, but not in a `<dialog>` inside a web component.
 9. **`viewport-fit=cover`**: the bar lies under the bar at the bottom of the screen, unless the host leaves room.
 
+## What was measured on an iPhone
+
+With iOS 27.3 and Chrome 159 at 393 × 852, on a page that reported its positions. The window was 671 high without the keyboard, and the editor in something
+with `position: fixed; inset: 0`. `check:touch` makes both up (`madeUpKeyboard` in `scripts/touch-check/bar.mjs`).
+
+**The page moves up for a field.** After a field low on the screen had got the focus:
+
+| | |
+|---|---|
+| `visualViewport` | `height` 340, `offsetTop` 213.7, `pageTop` 213.7 |
+| Window | `scrollY` 214, `innerHeight` 457, `clientHeight` of `html` 671 |
+| Rect of what is fixed | -214 to 457 |
+
+0 in rects is the top of what is seen. So there are two systems of coordinates: rects begin where one sees something, and `top: 0` of something fixed is at
+-214 in them. In a browser that follows the specification both are the same. It comes in two steps, "resize" of the visual viewport and then "scroll" of the
+window, and what is read in between is wrong. With `preventScroll` the page doesn't move, but coming back from another app it does, by 34.
+
+**Another app and back, with the keyboard open.** The height was 340 before, 411 as the page was left, 671 while it was hidden and for the first 100 ms after
+it, and then 394.8, though the buttons of the browser still began at 340. That lasted 5 to 6 seconds, until the next "resize" said 340.
+
 ## What only a real phone can show
 
 Playwright's WebKit is Safari's engine on Linux. It has no fingers of its own, so the check makes the events by script, and it has neither the limits for
 canvases nor the gestures, keyboard, menus and memory of an iPhone. In Chromium the fingers are real input, but no version without a window refreshes a page when it is pulled.
 Before a release that changes any of this, on an iPhone and an Android phone:
+
+Done on that iPhone on 1 January 2027, in Chrome: the basic steps (selecting, zooming, the bars, writing and commenting), except pasting, which needs a page with
+https. They found the two faults above. Step 26 and 32 are to be done again with their repair. Safari, an iPad and Android haven't been tried.
 
 1. Open a document of ten pages. Pull down at its top, on the page and on the bar: nothing is loaded again.
 2. Zoom in as far as it goes with two fingers, and go to all four corners of the first and the last page: nothing blank, and sharp a moment after you stop.
@@ -100,7 +124,8 @@ Before a release that changes any of this, on an iPhone and an Android phone:
     there once. The same with B, with "Undo", and by swiping over the keys.
 25. On a phone, tap the pencil: the text gets large enough to read, with the caret in view, and the page doesn't jump as the keyboard slides in. Type to the
     end of a long line: the view goes along. Tap "Done": the whole page is back. Zoom by hand first, and your zoom stays.
-26. Hold a word, tap "Comment": the keyboard comes at once, for the comment.
+26. Hold a word low on the screen, tap "Comment": the keyboard comes at once, for the comment. The bar stays at the top with no gap over it, and all of the
+    comment's box is seen, with both buttons. The same when reading, in the last line of the document, and for a reply in the panel.
 27. Connect a keyboard to a phone or a tablet and type: the bar is right above the strip at the bottom, not behind it.
 28. In a page that has the editor in an iframe: the tools are at the top. Write in the last line that is seen: does the browser bring the caret over the
     keyboard?
@@ -110,3 +135,5 @@ Before a release that changes any of this, on an iPhone and an Android phone:
     On a Mac, Ctrl+J, K and L convert a Japanese word and do nothing else. In Korean, press ⌘B or Ctrl+B in the middle of a syllable: the syllable is complete and
     there once, and what comes after it is bold. An arrow in the middle of one takes no second press.
 31. On a tablet, make the app narrow (Split View) in the middle of a sentence, or close a foldable: the keyboard stays and you can go on.
+32. With the keyboard open, go to another app and come back, in Chrome and in Safari: the lower bar isn't under the browser's own buttons (passwords, cards,
+    addresses), and the comment that was being written is still seen. Then hide the row of suggestions: the bar goes down with the keyboard.
