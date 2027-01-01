@@ -178,7 +178,7 @@ export async function checkSizes({ page, step, at, size, shot }) {
     const at = await page.evaluate(() => ({ ...box(".cw-notices"), to: innerHeight }));
     assert(at.top >= 0 && at.bottom <= at.to, JSON.stringify(at));
     await page.evaluate(() => wc.destroy());
-    assert.deepEqual(await page.evaluate(() => [document.getElementById("cw-touch-bar"), document.documentElement.getAttribute("style")?.trim() || null]), [null, null]);
+    assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("#cw-touch-bar, #cw-touch-seen")].length + (document.documentElement.getAttribute("style") ?? "")), "0");
     await page.evaluate(() => other.destroy());
   });
 }
