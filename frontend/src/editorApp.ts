@@ -333,7 +333,7 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
   // control" path the old guard protected — preserved here, just below the user pin.
   const de0 = document.documentElement;
   const hostPinnedTheme =
-    de0.dataset["themeAuto"] == null && de0.dataset["theme"] ? de0.dataset["theme"] : null;
+    (de0.dataset["themeAuto"] ?? "host") === "host" && de0.dataset["theme"] ? de0.dataset["theme"] : null;
   // The Theme picker is shown only when dark is ready AND the embedder hasn't hidden
   // the surface / pane. When it isn't shown we don't read a stored user choice (dark
   // must not leak back in via an old cw:pref:theme), so the default holds.
@@ -4288,7 +4288,6 @@ if (toolbar) {
     closeBtn.innerHTML = "×";
     closeBtn.title = "Close navigator";
     closeBtn.setAttribute("aria-label", "Close navigator");
-    closeBtn.setAttribute("aria-label", "Close navigator");
     head.append(title, closeBtn);
     const panels = el("div", "cw-nav-panels");
     content.append(head, panels);
@@ -5281,7 +5280,6 @@ if (toolbar) {
     closeBtn.innerHTML = "×";
     closeBtn.title = "Close inspector";
     closeBtn.setAttribute("aria-label", "Close inspector");
-    closeBtn.setAttribute("aria-label", "Close inspector");
     closeBtn.addEventListener("click", () => toggleInspector());
     head.append(title, closeBtn);
     const bodyEl = el("div", "cw-insp-body");
@@ -6185,12 +6183,20 @@ if (toolbar) {
       if (teardown.signal.aborted) return;
       const placeOthers = (): void => {
         placeFind();
-        if (!touchBar) return;
-        raiseNotices(teardown.signal, Math.max(0, document.documentElement.clientHeight - touchBar.room().bottom));
+        if (!touchBar || teardown.signal.aborted) return;
+        const seen = seenOfWindow();
+        // Over the lower bar, if that is where the keyboard or the window ends. An editor in a long page can be anywhere.
+        const { bottom } = touchBar.room();
+        raiseNotices(teardown.signal, document.documentElement.clientHeight - (bottom < seen.bottom && seen.bottom - bottom < 64 ? bottom : seen.bottom));
         // What the keyboard leaves of the window, for the dialogs beside the editor.
-        const seen = window.visualViewport;
-        document.documentElement.style.setProperty("--cw-seen-top", `${seen?.offsetTop ?? 0}px`);
-        document.documentElement.style.setProperty("--cw-seen-height", `${seen?.height ?? window.innerHeight}px`);
+        document.documentElement.style.setProperty("--cw-seen-top", `${seen.top}px`);
+        document.documentElement.style.setProperty("--cw-seen-height", `${seen.bottom - seen.top}px`);
+        for (const e of document.querySelectorAll<HTMLElement>(".cw-pop, .cw-floating")) {
+          const r = e.getBoundingClientRect();
+          if (r.bottom <= seen.bottom) continue;
+          if (e === activePop) e.style.maxHeight = `${seen.bottom - seen.top - 12}px`;
+          e.style.top = `${Math.max(seen.top + 6, seen.bottom - e.offsetHeight - 6)}px`;
+        }
       };
       touchBar = createTouchBar({
         root: shell.root, workarea: shell.workarea, app, statusbar: shell.statusbar, bodies, identity: docIdent, modes: modeSel, undo: undoQat, redo: redoQat, save: saveQat,
@@ -6239,6 +6245,9 @@ if (toolbar) {
         signal: teardown.signal,
       });
       placeOthers();
+      teardown.signal.addEventListener("abort", () => {
+        for (const name of ["--cw-seen-top", "--cw-seen-height"]) document.documentElement.style.removeProperty(name);
+      }, { once: true });
       applyResponsive(shell.root.getBoundingClientRect().width);
     }).catch((e: unknown) => {
       // Without a connection, for example. Then the ribbon is there, and a tap calls the keyboard up.

@@ -42,7 +42,7 @@ const raised = new Map<AbortSignal, number>();
 export function raiseNotices(editor: AbortSignal, px: number): void {
   const place = (): void => { if (host) host.style.bottom = fromBelow(); };
   if (!raised.has(editor)) editor.addEventListener("abort", () => { raised.delete(editor); place(); }, { once: true });
-  if (!editor.aborted) raised.set(editor, px);
+  if (!editor.aborted) raised.set(editor, Math.max(0, px));
   place();
 }
 

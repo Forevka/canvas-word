@@ -1,14 +1,16 @@
 // Lists, colours, panels and dialogs for fingers: nothing to press is under 44 points. In the page
-// only where the bar for fingers is (touchBar.ts), so that nothing of it is there with a mouse.
+// only as long as an editor with the bar for fingers is (touchBar.ts), so that nothing of it is there with a mouse.
 
-/** Ours, wherever it is: in the editor, or a dialog beside it. */
-const OURS = ':is([class^="cw-"], [class*=" cw-"])';
-const FIELD = 'input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"])';
+/** What an editor opens beside itself, in the page of the host. */
+const BESIDE = ".cw-floating, .cw-pop, .cw-menu, .cw-float-panel, .cw-ctxbar, .cw-fmtbar, .cw-linkbar, .cw-palette, .cw-mention-menu, .cw-dialog";
+/** Ours, and nothing of the host or of an editor that has the ribbon. */
+const OURS = `:is(.cw-touched, ${BESIDE})`;
+const FIELD = 'textarea, input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"])';
 
 /** Small explanations and headings, which are too pale to read outdoors. */
-const QUIET = ".cw-dd-note, .cw-eqe-hint, .cw-eqe-hint label, .cw-menu-header, .cw-menu-arrow, .cw-pdlg-section-title, .cw-pl-field > label, .cw-pl-unit span, .cw-review-empty, .cw-review-empty *, .cw-se-grp > h3, .cw-set-group-ttl, .cw-set-row-hint, .cw-sm-sec > h4, .cw-sm-body .ttl, .cw-symp-label, .cw-symp-row > label, .cw-insp-sec-title, .cw-sug-meta, .cw-comment-when, .head, .outline-empty, [class$='-x'], .cw-review-close";
+const QUIET = ".cw-dd-note, .cw-eqe-hint, .cw-eqe-hint label, .cw-menu-header, .cw-menu-arrow, .cw-pdlg-section-title, .cw-pl-field > label, .cw-pl-unit span, .cw-review-empty, .cw-review-empty *, .cw-se-grp > h3, .cw-pl-modal .ttl, .cw-pl-prev-ttl, .cw-set-group-ttl, .cw-set-row-hint, .cw-sm-sec > h4, .cw-sm-body .ttl, .cw-symp-label, .cw-symp-row > label, .cw-insp-sec-title, .cw-sug-meta, .cw-comment-when, .head, .outline-empty, [class$='-x'], .cw-review-close";
 /** What opens over the pages, where the host has chosen dark (the theme is its choice, editorApp.ts). */
-const DARK = ':root[data-theme="dark"] :is([role="dialog"], .cw-pop, .cw-menu, .cw-review, .cw-inspector, .cw-outline, .cw-float-panel, .cw-comment-bubble, .cw-ctxbar, .cw-fmtbar, .cw-linkbar)';
+const DARK = `:root[data-theme="dark"] :is(${BESIDE}, .cw-touched :is(.cw-review, .cw-inspector, .cw-outline, .cw-comment-bubble, [role="dialog"]))`;
 
 export const TOUCH_SIZES = `
 ${OURS} :is(button, select, ${FIELD}, summary, [role="menuitem"], [role="tab"], [role="option"]):not(.cw-tb *, .cw-tb-sheet *, .cw-touch-menu *){min-height:44px !important;min-width:44px !important;box-sizing:border-box;}
@@ -22,18 +24,19 @@ ${OURS} input:is([type="checkbox"], [type="radio"]){width:20px;height:20px;flex:
 .cw-grid .cell{width:44px !important;height:44px !important;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;}
 .cw-symp-grid{grid-template-columns:repeat(auto-fill, minmax(44px, 1fr));}
 .cw-symp-grid button{height:44px;}
-.cw-nav-rail{width:44px;flex-basis:44px;}
-.cw-nav-tab{width:44px;height:44px;}
+.cw-touched .cw-nav-rail{width:44px;flex-basis:44px;}
+.cw-touched .cw-nav-tab{width:44px;height:44px;}
 :is(.cw-ctxbar, .cw-fmtbar){max-width:calc(100vw - 12px);overflow-x:auto;box-sizing:border-box;}
 :is(.cw-ctxbar, .cw-fmtbar) > *{flex:0 0 auto;}
 .cw-float-panel{row-gap:4px;}
-.cw-comment-bubble{box-sizing:border-box;}
-.cw-comment-chip{z-index:30;} /* under the panels, which lie over the pages here */
+.cw-touched .cw-comment-bubble{box-sizing:border-box;}
+.cw-touched .cw-comment-chip{z-index:30;} /* under the panels, which lie over the pages here */
 .cw-insertbar{display:none !important;} /* wants a margin beside the page; the bar has a button for it */
 .cw-eqe-body{overflow-y:auto;min-height:0;}
 .cw-eqe-body > *{flex:0 0 auto;}
+.cw-floating{max-height:calc(var(--cw-seen-height, 100vh) - 12px) !important;}
 @media (max-width:600px), (max-height:500px){
-  .cw-floating{box-sizing:border-box;top:calc(var(--cw-seen-top, 0px) + 6px) !important;left:50% !important;transform:translateX(-50%);height:auto !important;max-height:calc(var(--cw-seen-height, 100vh) - 12px) !important;}
+  .cw-floating{box-sizing:border-box;top:calc(var(--cw-seen-top, 0px) + 6px) !important;left:50% !important;transform:translateX(-50%);height:auto !important;}
   .cw-floating .cw-drag-handle{cursor:default;}
   .cw-floating .cw-drag-handle::before{content:none;}
 }
@@ -54,7 +57,7 @@ ${OURS} input:is([type="checkbox"], [type="radio"]){width:20px;height:20px;flex:
   .cw-sm-btn{white-space:nowrap;}
 }
 ${OURS} :is(${QUIET}){color:#5f6368;}
-.cw-pill{color:#174ea6 !important;}
+.cw-touched .cw-pill{color:#174ea6 !important;}
 .cw-sm-card .nm .def{color:#174ea6 !important;border-color:#174ea6 !important;}
 .cw-pop .cw-dialog > .row > button[style*="26, 115, 232"]{color:#174ea6 !important;}
 ${DARK} .cw-pill{color:#d7dade !important;}

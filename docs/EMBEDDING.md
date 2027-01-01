@@ -201,8 +201,9 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
   then. The colours are `--cw-tb-bg`, `--cw-tb-fg`, `--cw-tb-line` and `--cw-tb-accent` on `.wordcanvas-root`. What fits is decided by the width of the
   editor, not of the screen: under 600 points it is a phone's. A narrow one leaves some buttons to "...", never the one in `pinned`.
 
-  Where the bar is, everything that opens from it has buttons of at least 44 points too, also your own menus and panels inside ours. On a phone a dialog
-  has the whole width and ends above the keyboard. With `data-theme="dark"` on `<html>`, set before the editor is made, all of it is dark.
+  Where the bar is, everything that opens from it has buttons of at least 44 points too, also what you put into our panels. On a phone a dialog has the
+  whole width, and it ends above the keyboard. With `data-theme="dark"` on `<html>`, set before the editor is made, all of it is dark; the web component
+  stays light. Your own page and its dialogs are left alone.
 
 ## Showing people your way
 

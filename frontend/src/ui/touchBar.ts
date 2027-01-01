@@ -199,12 +199,18 @@ const DOWNLOADS: [string, string][] = [["file.export.export-to-docx", "Word"], [
 const FONT = "home.font.";
 const PARA = "home.paragraph.";
 
+const STYLE_ID = "cw-touch-bar";
+/** How many there are in the page. The styles go with the last, as the host may make an editor for a mouse next. */
+let bars = 0;
+
 export function createTouchBar(deps: TouchBarDeps): TouchBar {
   const { root, workarea, bodies, signal } = deps;
-  injectCssOnce("cw-touch-bar", CSS + TOUCH_SIZES);
+  injectCssOnce(STYLE_ID, CSS + TOUCH_SIZES);
+  bars++;
+  signal.addEventListener("abort", () => --bars || document.getElementById(STYLE_ID)?.remove(), { once: true });
   // A web component has its own copy of the styles, made before this was loaded.
   const around = root.getRootNode();
-  if (around instanceof ShadowRoot && !around.getElementById("cw-touch-bar")) around.append(Object.assign(document.createElement("style"), { id: "cw-touch-bar", textContent: CSS + TOUCH_SIZES }));
+  if (around instanceof ShadowRoot && !around.getElementById(STYLE_ID)) around.append(Object.assign(document.createElement("style"), { id: STYLE_ID, textContent: CSS + TOUCH_SIZES }));
   let layout: TouchLayout = touchLayoutOf(root);
   let isWriting = deps.startsWriting;
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string): HTMLElementTagNameMap[K] => Object.assign(document.createElement(tag), { className: cls });

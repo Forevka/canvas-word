@@ -40,6 +40,7 @@ the tools are in a bar above the keyboard.
 - Handles of pictures and the markers of the rulers can be dragged with a finger. Fields no longer make an iPhone zoom in. The button that deletes pages
   under "Organize pages" is there without a mouse.
 - The keyboard, comments and menus of fields open in the right place when the page is scrolled sideways.
+- `data-theme="dark"`, set by your page, stays when a second editor is made or the first is made again. It used to become light.
 - After a while in the background, a lost connection is taken up again as soon as the tab is seen.
 
 ## [0.18.0] — 2026-12-31
