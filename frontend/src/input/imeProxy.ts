@@ -34,6 +34,8 @@ export interface ImeProxyDeps {
    *  works) but suppress the soft keyboard and announce read-only to AT. The
    *  editor core already drops every edit, so input events here are harmless. */
   readonly?: boolean;
+  /** Whether a phone's own keyboard comes with the focus. Absent ⇒ it does. */
+  hasKeyboard?: (() => boolean) | undefined;
   /** Whether Alt+F10 has a toolbar to go to. */
   hasToolbar?: boolean;
   /** Before anything that is typed, pasted or composed: it can come sooner after the focus than the first caret. */
@@ -53,6 +55,8 @@ export interface ImeProxy {
   focus(): void;
   /** While a key is going down: it is meant for the text, though it was pressed elsewhere. */
   focusForKey(): void;
+  /** Whether a phone's own keyboard comes with the focus. */
+  setKeyboard(isWanted: boolean): void;
   hasFocus(): boolean;
   /** Position the proxy at the caret (container-relative CSS pixels). */
   moveTo(left: number, top: number, height: number): void;
@@ -86,6 +90,7 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
   el.setAttribute("autocorrect", coarse ? "off" : "on");
   // View-only: inputmode=none keeps the on-screen keyboard from opening on focus
   // while leaving the element focusable for selection/copy and keyboard nav.
+  if (deps.hasKeyboard?.() === false) el.setAttribute("inputmode", "none");
   if (deps.readonly) {
     el.setAttribute("inputmode", "none");
     el.setAttribute("aria-readonly", "true");
@@ -208,6 +213,15 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
     focus(): void {
       el.focus({ preventScroll: true });
       seed(); // arm Backspace on touch the moment we take focus
+    },
+    setKeyboard(isWanted: boolean): void {
+      const mode = isWanted && !deps.readonly ? "text" : "none";
+      if (el.getAttribute("inputmode") === mode) return;
+      el.setAttribute("inputmode", mode);
+      // A phone only looks at it when the focus comes.
+      if (mode !== "text" || !el.matches(":focus")) return;
+      el.blur();
+      this.focus();
     },
     hasFocus(): boolean {
       return document.activeElement === el;

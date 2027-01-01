@@ -452,8 +452,13 @@
 . interface ToolbarContext.objectRect
 . interface ToolbarContext.selection
 . interface ToolbarContext.selectionRect
+. interface TouchBarOptions
+. interface TouchBarOptions.forReaders?
+. interface TouchBarOptions.opens?
+. interface TouchBarOptions.pinned?
 . type TouchMenuBuiltin
 . interface TouchOptions
+. interface TouchOptions.bar?
 . interface TouchOptions.menu?
 . interface TouchOptions.selection?
 . type TrackedExport

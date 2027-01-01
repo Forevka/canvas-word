@@ -162,6 +162,8 @@ export interface ContextToolbarManager {
 }
 
 export interface ContextToolbarManagerDeps {
+  /** What is left between the bars for fingers and the keyboard. Null with a mouse. */
+  room?: () => { top: number; bottom: number } | null;
   /** The scroll container to reposition against (the editor's page canvas). */
   scrollEl: HTMLElement;
   /** Aborted on editor teardown — detaches listeners + destroys the toolbars. */
@@ -179,7 +181,8 @@ export function createContextToolbarManager(deps: ContextToolbarManagerDeps): Co
     // hide (not hover over the ribbon) once their anchor scrolls above it, and never
     // place above it. Clamp to >= 0 in case the whole editor is scrolled off-screen.
     const contentTop = Math.max(0, deps.scrollEl.getBoundingClientRect().top);
-    const viewport: Viewport = { width: window.innerWidth, height: window.innerHeight, top: contentTop };
+    const room = deps.room?.();
+    const viewport: Viewport = { width: window.innerWidth, height: room?.bottom ?? window.innerHeight, top: Math.max(contentTop, room?.top ?? 0) };
     const pick = pickActive(toolbars.filter((t) => !deps.suppressed?.(t)), viewport);
     for (const t of toolbars) if (t !== pick?.toolbar) t.hide();
     active = pick?.toolbar ?? null;

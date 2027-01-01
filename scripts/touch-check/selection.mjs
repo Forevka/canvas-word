@@ -6,7 +6,7 @@ async function mountText(options = {}) {
   window.wc?.destroy();
   document.body.innerHTML = `<div id="c" style="position:fixed;inset:0"></div>`;
   window.notices = [];
-  window.wc = new WordCanvas({ container: document.getElementById("c"), view: { zoom: 1 }, ...(innerHeight < 400 ? { chrome: "minimal" } : {}), ...options });
+  window.wc = new WordCanvas({ container: document.getElementById("c"), view: { zoom: 1 }, ...options });
   window.h = await wc.whenReady();
   const doc = h.getDocument();
   const p = doc.blocks.find((b) => b.kind === "paragraph" && b.runs.length);
@@ -176,7 +176,7 @@ export async function checkSelection({ page, step, fingers, engine, at, shot }) 
     assert.deepEqual(now.s.slice(0, 2), ["first", 10]);
     assert((await page.evaluate((id) => ed.getBlockPage(id), now.s[2])) > 1, `selected to ${now.s[2]}`);
     // The handle may hang below what is seen: a little further, as anybody would.
-    await page.evaluate(() => scrollDown(40));
+    await page.evaluate(() => scrollDown(90));
     await wait(page, () => menu());
     Object.assign(now, await seen());
     const back = await page.evaluate(() => ((b) => [b.left + 60, b.top + 8])(app.getBoundingClientRect()));
@@ -247,7 +247,7 @@ export async function checkSelection({ page, step, fingers, engine, at, shot }) 
       document.body.innerHTML = `<div id="host" style="position:fixed;inset:0"></div>`;
       const root = document.getElementById("host").attachShadow({ mode: "open" });
       root.innerHTML = `<div id="c" style="height:100%"></div>`;
-      window.wc = new WordCanvas({ container: root.getElementById("c"), view: { zoom: 1 }, chrome: "minimal" });
+      window.wc = new WordCanvas({ container: root.getElementById("c"), view: { zoom: 1 } });
       window.h = await wc.whenReady();
       root.prepend(...[...document.querySelectorAll("style")].map((s) => s.cloneNode(true)));
       window.ed = __cw.editor;
@@ -323,12 +323,12 @@ export async function checkSelection({ page, step, fingers, engine, at, shot }) 
     await page.keyboard.type("hello");
     await wait(page, () => selected().s?.[3] === 8);
     assert.equal(await start(), "On hello we wa");
-    // Also after a tap on the ribbon, and in the list behind "...".
-    for (const bold of ["ribbon", "more"]) {
-      await restart();
+    // Also after a tap on the bar, and in the list behind "...".
+    for (const bold of ["bar", "more"]) {
+      await restart({ touch: { bar: { opens: "writing" } } });
       await page.evaluate(() => document.activeElement?.blur());
       await holdFor(await place("second", 5));
-      if (bold === "ribbon") await page.locator(".cw-toolbar button[title^=Bold]:visible").first().tap();
+      if (bold === "bar") await page.locator(".cw-tb [aria-label=Bold]").tap();
       else await press("more"), await page.locator(".cw-menu-touch [role=menuitem]", { hasText: /^Bold/ }).tap();
       await wait(page, () => h.getDocument().blocks.find((b) => b.id === "second").runs.some((r) => r.text === "Tuesday" && r.style.bold));
       await page.keyboard.type("hello");

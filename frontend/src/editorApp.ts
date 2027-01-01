@@ -27,6 +27,9 @@ import { createFontRegistry, normalizeFamily } from "./fonts/customRegistry";
 import { forgetWidths } from "./layout/prepareCache";
 import type { CompareResult, EditorHandle, Participant, TextFormat, TrackedExport, WordCanvasRuntime } from "./app/runtime";
 import { buildShell } from "./app/shell";
+import { seenOfWindow } from "./paint/intoView";
+import { isFingerFirst, placeForList, touchLayoutOf } from "./ui/touchLayout";
+import type { TouchBar } from "./ui/touchBar";
 import { ensureWordCanvasStyles } from "./ui/styles";
 import { pressedByKey, showContextMenu, type MenuEntry } from "./ui/contextMenu";
 import { columnsMenu, pageNumberMenu, sectionBreakMenu, watermarkMenu } from "./ui/layoutMenus";
@@ -515,11 +518,18 @@ mounted = true;
 const readonly = runtime.readonly ?? false;
 /** Someone who may only read gets the same bare view. Unlike `readonly` this goes with
  *  the document: a different one, or new rights, brings the chrome back. */
+/** The tools are laid out for fingers instead of the ribbon. */
+const hasTouchBar = isFingerFirst() && runtime.touch?.bar !== false && runtime.view?.toolbar !== false;
+const touchBarOptions = typeof runtime.touch?.bar === "object" ? runtime.touch.bar : {};
+let touchBar: TouchBar | null = null;
+/** The bar couldn't be loaded. */
+let isRibbonBack = false;
 const showChromeForAccess = (): void => {
   shell.root.classList.toggle("cw-reader", access === "read");
   shell.root.classList.toggle("cw-commenter", access === "comment"); // without what changes the text
   shell.root.classList.toggle("cw-no-history", !rights.history);
   shell.root.classList.toggle("cw-no-comments", !rights.comments);
+  queueMicrotask(() => touchBar?.render());
 };
 showChromeForAccess();
 
@@ -738,6 +748,11 @@ const editorOpts = {
     formatting: config.floatingToolbar.enabled ? config.floatingToolbar.buttons.flatMap((b) => (typeof b === "string" ? [] : [touchButton(b)])) : [],
     isFormattingAtCaret: config.floatingToolbar.onCaret,
   },
+  hasKeyboard: () => !hasTouchBar || isRibbonBack || touchLayoutOf(shell.root) === "tablet" || (touchBar?.isWriting() ?? touchBarOptions.opens === "writing"),
+  onKeyboard: () => {
+    touchBar?.place();
+    if (touchBar) scheduleRefreshContextToolbars();
+  },
   onTouchMenu: () => scheduleRefreshContextToolbars(),
   onFind: (text: string | null) => openFind(text),
   onCommentLeft: ({ text, onSettled }: CommentDraft) => void showNotice(NOT_SENT, "warning", 0, text, onSettled),
@@ -810,6 +825,7 @@ const accessOpts = () =>
   access === "write" ? {}
   : access === "comment" ? { mode: "view" as const, allowedModes: ["view" as const], commentOnly: true }
   : { mode: "view" as const, allowedModes: ["view" as const] };
+if (hasTouchBar) shell.root.classList.add("cw-touched"); // or the ribbon would be there until it is loaded
 let editor = createEditor(app, doc, { ...editorOpts, ...hostOpts(), ...accessOpts() });
 let leaveStyles: () => void = () => {};
 /** While the text can't be changed, what changes it isn't offered beside it either. */
@@ -817,6 +833,7 @@ const showMode = (): void => {
   const viewing = editor.getMode() === "view";
   shell.root.classList.toggle("cw-viewing", viewing);
   if (viewing) leaveStyles();
+  queueMicrotask(() => touchBar?.render()); // once the rest knows of it
 };
 showMode();
 // A click on the tools, the outline, a ruler or the status bar leaves the keyboard with the
@@ -911,8 +928,8 @@ applyGridView();
 // Initial ruler visibility (both default on; always hidden in readonly, whose
 // only ruler interaction — indent drag — is an edit). Shared by the ruler blocks
 // and the View-tab toggle buttons below.
-const showHRuler = !readonly && (runtime.view?.ruler ?? true);
-const showVRuler = !readonly && (runtime.view?.verticalRuler ?? true);
+const showHRuler = !readonly && (runtime.view?.ruler ?? !hasTouchBar);
+const showVRuler = !readonly && (runtime.view?.verticalRuler ?? !hasTouchBar);
 
 // Initial zoom (what the reader opens at). One-time at mount — later docx opens
 // reset to 100%, like a fresh document.
@@ -1441,6 +1458,9 @@ const reportCompare = (e: unknown): void => {
 // One function assigned by the find-bar block below; the ribbon's Find button
 // and the global Ctrl+F shortcut share it.
 let openFind: (text?: string | null) => void = () => {};
+/** Under the bar for fingers, whatever the keyboard covers. */
+let placeFind: () => void = () => {};
+let closeFind: () => void = () => {};
 
 // View-only (or an embedder that opts out via view.toolbar): visually hide the
 // editing ribbon, but keep the block running so the side drawers it wires up
@@ -1510,7 +1530,7 @@ if (toolbar) {
     // With few controls (`chrome: "minimal"`) there are no tabs.
     return tabs.find((b) => b.classList.contains("active")) ?? tabs[0] ?? reach(toolbar.querySelector<HTMLElement>(".cw-minibar") ?? toolbar)[0];
   };
-  focusToolbar = () => entrance()?.focus();
+  focusToolbar = () => (touchBar ? touchBar.focus() : entrance()?.focus());
   toolbar.setAttribute("role", "toolbar");
   toolbar.setAttribute("aria-label", "Editing tools");
   toolbar.setAttribute("aria-description", "The arrow keys go along the tools. Escape goes to the document.");
@@ -1846,8 +1866,11 @@ if (toolbar) {
     if (tabsBar.querySelector(".rib-tab.active.cw-off")) showTab("home");
     setCollapsed(collapsed);
     applyResponsive(shell.root.getBoundingClientRect().width);
+    touchBar?.render();
   };
 
+  /** What was pressed: a tool of the ribbon that isn't shown has one that stands in for it. */
+  const shownOf = (tool: HTMLElement): HTMLElement => (tool.offsetParent ? tool : touchBar?.standIn() ?? tool);
   // ---- anchored popovers (palettes, menus, pickers, dialogs) --------------
   let activePop: HTMLElement | null = null;
   const closePop = (): void => {
@@ -1874,14 +1897,19 @@ if (toolbar) {
     pop.addEventListener("mousedown", (e) => e.preventDefault()); // keep editor focus
     pop.appendChild(content);
     document.body.appendChild(pop);
-    const b = anchor instanceof HTMLElement ? anchor.getBoundingClientRect() : anchor;
+    const b = anchor instanceof HTMLElement ? shownOf(anchor).getBoundingClientRect() : anchor;
     const aTop = b.top;
     const aBottom = "bottom" in b ? b.bottom : b.top + b.height;
     pop.style.left = `${Math.round(b.left)}px`;
     pop.style.top = `${Math.round(aBottom + 3)}px`;
     const pr = pop.getBoundingClientRect();
     if (pr.right > window.innerWidth - 6) pop.style.left = `${Math.round(window.innerWidth - pr.width - 6)}px`;
-    if (pr.bottom > window.innerHeight - 6) pop.style.top = `${Math.round(aTop - pr.height - 3)}px`;
+    if (touchBar) {
+      // A phone's keyboard may be over the rest.
+      const { top, maxHeight } = placeForList(pr.height, { top: aTop, bottom: aBottom }, seenOfWindow());
+      Object.assign(pop.style, { top: `${top}px`, maxHeight: `${maxHeight}px`, overflowY: "auto", boxSizing: "border-box" });
+      pop.addEventListener("click", () => activePop !== pop && touchBar?.chosen());
+    } else if (pr.bottom > window.innerHeight - 6) pop.style.top = `${Math.round(aTop - pr.height - 3)}px`;
     activePop = pop;
     if (pressedByKey()) pop.querySelector<HTMLElement>("button, input, select, [tabindex='0']")?.focus();
     setTimeout(() => {
@@ -1893,11 +1921,17 @@ if (toolbar) {
   /** The rows of a menu; `current` ticks the one that is in use. */
   const menu = (items: { label: string; current?: boolean; onClick: () => void }[]): MenuEntry[] =>
     items.map(({ current, ...it }) => ({ kind: "item", ...it, ...(current ? { shortcut: "✓" } : {}) }));
-  const menuUnder = (b: HTMLElement, entries: MenuEntry[]): void => {
+  const menuUnder = (from: HTMLElement, entries: MenuEntry[]): void => {
+    const b = shownOf(from);
     const r = b.offsetParent ? b.getBoundingClientRect() : editor.getSelectionAnchorRect(); // hidden: the command palette
     showContextMenu(r?.left ?? 120, (r ? r.top + r.height : 90) + 2, entries, {
       focus: pressedByKey() || b.contains(document.activeElement), // by key, but it had to load first
-      onClose: surfaces.focusText,
+      onClose: (menu, isChosen) => {
+        surfaces.focusText(menu);
+        if (isChosen) touchBar?.chosen();
+      },
+      isTouch: !!touchBar,
+      from: touchBar && r ? { top: r.top, bottom: r.top + r.height } : undefined,
     });
   };
 
@@ -5199,6 +5233,7 @@ if (toolbar) {
 
     let open = false;
     const setOpen = (v: boolean): void => {
+      if (v && touchBar && touchLayoutOf(shell.root) !== "tablet" && shell.root.querySelector(".cw-inspector.open")) toggleInspector();
       open = v;
       reviewEl.classList.toggle("open", v);
       reviewBtn.classList.toggle("active", v);
@@ -5705,6 +5740,8 @@ if (toolbar) {
       rebuild();
     };
     const setInspectorOpen = (v: boolean): void => {
+      // On a phone the two are in the same place.
+      if (v && touchBar && touchLayoutOf(shell.root) !== "tablet" && shell.root.querySelector(".cw-review.open")) toggleReview();
       inspOpen = v;
       inspectorEl.classList.toggle("open", v);
       inspectorBtn.classList.toggle("active", v);
@@ -6135,6 +6172,67 @@ if (toolbar) {
     applyChrome(persistedChrome ?? config.chrome);
   }
 
+  // ---- phones and tablets ---------------------------------------------------
+  if (hasTouchBar) {
+    void import("./ui/touchBar").then(({ createTouchBar }) => {
+      if (teardown.signal.aborted) return;
+      touchBar = createTouchBar({
+        root: shell.root, workarea: shell.workarea, app, statusbar: shell.statusbar, bodies, identity: docIdent, modes: modeSel, undo: undoQat, redo: redoQat, save: saveQat,
+        role: () => (access === "none" ? access : readonly ? "read" : access),
+        isViewing: () => editor.getMode() === "view",
+        isEmpty: () => {
+          const { blocks } = editor.getDocument();
+          return blocks.length === 1 && blocks[0]!.kind === "paragraph" && blocks[0]!.runs.every((r) => !r.text);
+        },
+        tabs: () => [...tabScroll.querySelectorAll<HTMLElement>(".rib-tab")].filter((b) => getComputedStyle(b).display !== "none").map((b) => ({ id: b.dataset["ribbonTab"]!, label: b.textContent ?? "", isPassing: b.classList.contains("rib-tab-ctx") })),
+        showTab,
+        tabOf: (id) => ribGroupsById.get(ribItemsById.get(id)?.groupId ?? "")?.tabId,
+        item: (id) => {
+          const item = ribItemsById.get(id);
+          return item && !item.el.closest(".cw-off") ? item.el : null;
+        },
+        items: () => [...ribItemsById].flatMap(([id, { el, groupId }]) => {
+          const group = ribGroupsById.get(groupId);
+          return !group || getComputedStyle(group.groupEl).display === "none" || (!rights.history && el.classList.contains("cw-history-btn")) ? [] : [{ id, el, tab: group.tabId }];
+        }),
+        commands: () => [...commandRegistry].map(([id, cmd]) => ({ label: cmd.label ?? id, run: () => runRegisteredCommand(id) })),
+        styles: () => {
+          const now = editor.currentFormat().styleId;
+          return stylesheet().styles.map((s) => ({
+            name: s.name,
+            isCurrent: s.id === now,
+            apply: () => {
+              editor.dispatch(styleType(s) === "character" ? applyCharStyle(s.id) : applyNamedStyle(s.id));
+              editor.focus();
+            },
+          }));
+        },
+        others: [{ label: "Inspector", el: inspectorBtn }],
+        pinned: touchBarOptions.pinned,
+        forReaders: (touchBarOptions.forReaders ?? []).map((b) => ({ label: b.label ?? b.tooltip ?? b.id, icon: b.icon, run: () => runCustomButton(b) })),
+        find: () => openFind(),
+        toggleReview: () => toggleReview(),
+        toggleNavigator: () => setOutlineOpen(!isOutlineOpen()),
+        openMenu: menuUnder,
+        focus: () => editor.focus(),
+        setKeyboard: (isWanted) => editor.setKeyboard(isWanted),
+        keepCaretSeen: (change) => editor.keepCaretSeen(change),
+        onPlaced: () => placeFind(),
+        closeFind: () => closeFind(),
+        startsWriting: touchBarOptions.opens === "writing",
+        signal: teardown.signal,
+      });
+      applyResponsive(shell.root.getBoundingClientRect().width);
+    }).catch((e: unknown) => {
+      // Without a connection, for example. Then the ribbon is there, and a tap calls the keyboard up.
+      console.warn("[canvas-word] the bar for fingers couldn't be loaded", e);
+      if (teardown.signal.aborted) return;
+      isRibbonBack = true;
+      shell.root.classList.remove("cw-touched");
+      editor.setKeyboard(true);
+    });
+  }
+
   // ---- toolbar controls mirror the caret formatting -----------------------
   let lastStylesheet = editor.getDocument().stylesheet ?? null;
   let lastUsedSig = ""; // signature of the in-use style set (for the gallery filter)
@@ -6181,6 +6279,7 @@ if (toolbar) {
       e.el.setAttribute("aria-label", t); // keep the accessible name in step with the tooltip
     }
     for (const item of ribItemsById.values()) if (item.stays) item.el.classList.toggle("cw-off", isLeftOut(item));
+    queueMicrotask(() => touchBar?.sync()); // after all of this
     syncQat(); // grey the quick-access undo/redo to match the stack
     // Reveal/hide contextual tabs by selection; if the active tab just hid, fall
     // back to Home so the user is never stranded on an invisible tab.
@@ -6706,8 +6805,11 @@ if (!readonly) {
   const manager = createContextToolbarManager({
     scrollEl: app,
     signal: teardown.signal,
+    room: () => touchBar?.room() ?? null,
     // A finger gets a menu at the text instead of the bar, and nothing over or under that menu.
-    suppressed: (t) => (editor.getMode() === "view" && FORMATTING.has(t.id)) || ((touch) => !!touch && (touch.isShown || t.id === "text-format"))(editor.touchMenu()),
+    suppressed: (t) => (editor.getMode() === "view" && FORMATTING.has(t.id)) || ((touch) => !!touch && (touch.isShown || t.id === "text-format"))(editor.touchMenu()) ||
+      // A phone has the same tools in its bar. A tablet with a keyboard is used as with a mouse.
+      (t.id === "text-format" && !!touchBar && runtime.touch?.menu !== false && runtime.touch?.selection !== false && touchLayoutOf(shell.root) !== "tablet"),
   });
 
   // Image bar (priority 30) — the highest, so a selected image always wins.
@@ -7140,6 +7242,7 @@ if (!readonly) {
   let findSurface: SurfaceHandle | null = null;
   const close = (): void => {
     bar.style.display = "none";
+    placeFind();
     editor.searchClear();
     findSurface?.release();
     findSurface = null;
@@ -7149,11 +7252,29 @@ if (!readonly) {
   document.body.appendChild(bar);
   detachables.push(bar);
 
+  placeFind = (): void => {
+    if (!touchBar) return;
+    const isOpen = bar.style.display === "flex";
+    const layout = touchLayoutOf(shell.root);
+    // Sideways there is hardly room for the text: while somebody searches the bars make some.
+    shell.root.classList.toggle("cw-tb-away", isOpen && layout === "sideways");
+    const { top, bottom } = touchBar.room();
+    bar.style.setProperty("top", `${top + 6}px`, "important");
+    bar.style.setProperty("bottom", "auto", "important");
+    // It is as wide as a phone: the text makes room for it, unless that would leave none.
+    const room = isOpen && layout !== "tablet" && bottom - top > 120 ? `${bar.offsetHeight + 12}px` : "";
+    shell.workarea.style.paddingTop = room;
+    shell.workarea.style.setProperty("--cw-find", room || null); // and so do the panels at the side
+  };
+  closeFind = (): void => {
+    if (bar.style.display === "flex") close();
+  };
   openFind = (text): void => {
     if (text) findInput.value = text;
     const wasOpen = bar.style.display === "flex";
     bar.style.display = "flex";
     for (const part of replaceParts) part.hidden = editor.getMode() === "view";
+    placeFind();
     findInput.select();
     findInput.focus();
     reSearch();

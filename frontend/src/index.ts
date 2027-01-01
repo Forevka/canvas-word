@@ -469,6 +469,10 @@ export interface Editor {
   /** Does the menu at the text for fingers stand in for the bar beside a selection, and is it
    *  seen now? Null where a mouse is used. */
   touchMenu(): { isShown: boolean } | null;
+  /** Whether a phone's own keyboard comes with the focus. */
+  setKeyboard(isWanted: boolean): void;
+  /** Does what gives the pages less room, and scrolls to the caret if that took it out of view. */
+  keepCaretSeen(change: () => void): void;
   /** Viewport bounding rect of a MULTI-cell table selection (2+ rows/columns), or
    *  null. Anchors the table context toolbar. */
   getCellSelectionRect(): { left: number; top: number; width: number; height: number } | null;
@@ -773,6 +777,10 @@ export interface EditorOptions {
   features?: Features;
   /** Selecting with a finger, and the menu at the text. Absent ⇒ both, as they come. */
   touch?: { selection: boolean; menu?: (TouchMenuBuiltin | TouchMenuItem)[] | null; formatting?: TouchMenuItem[]; isFormattingAtCaret?: boolean };
+  /** The keyboard of a phone came or went: what the host's page lays out for it is done here. */
+  onKeyboard?: () => void;
+  /** Whether it comes with the focus, to begin with. Absent ⇒ it does. */
+  hasKeyboard?: () => boolean;
   /** That menu came or went. */
   onTouchMenu?: () => void;
   /** Search the document, for a text if one is selected. */
@@ -3324,6 +3332,7 @@ export function createEditor(
   const proxy = createImeProxy(container, {
     onInput: placeFirstCaret,
     readonly,
+    hasKeyboard: options.hasKeyboard,
     hasToolbar: !!options.onFocusToolbar,
     onInsertText: (text) => {
       if (!heldTyping?.takes(text)) insertWithAutoCorrect(text);
@@ -5601,9 +5610,21 @@ export function createEditor(
   // come out from under it.
   const vv = window.visualViewport;
   let seen = seenOfWindow();
+  const caretSeen = (area: { top: number; bottom: number }): boolean => {
+    const caret = selection && caretRect(tree, selection.focus, scope());
+    const at = caret && paint.caretInWindow(caret);
+    return !!at && proxy.hasFocus() && at.top >= area.top && at.bottom <= area.bottom;
+  };
+  const keepCaretSeen = (change: () => void): void => {
+    const was = caretSeen(seenOf(container));
+    change();
+    const caret = selection && caretRect(tree, selection.focus, scope());
+    if (was && caret && !caretSeen(seenOf(container))) paint.ensureVisible(caret);
+  };
   const onViewportResize = (): void => {
     const was = seen;
     seen = seenOfWindow();
+    options.onKeyboard?.();
     const covered = Math.min(container.getBoundingClientRect().bottom, document.documentElement.clientHeight) - seen.bottom;
     container.style.paddingBottom = vv!.scale < 1.01 && covered > 1 ? `${Math.round(covered)}px` : "";
     const caret = selection && caretRect(tree, selection.focus, scope());
@@ -5908,6 +5929,8 @@ export function createEditor(
       void copySelection(true);
       deleteSelected();
     },
+    setKeyboard: (isWanted) => proxy.setKeyboard(isWanted),
+    keepCaretSeen,
     touchMenu: () => (hasTouchMenu() ? { isShown: touch!.isMenuShown() || !!contextMenu?.isOpen() } : null),
     paste: (): void => {
       void pasteFromClipboard();

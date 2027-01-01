@@ -7,7 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Phones, tablets and trackpads: every corner of a page can be reached, zooming stays where your fingers are, and text can be selected with a finger.
+Phones, tablets and trackpads: every corner of a page can be reached, zooming stays where your fingers are, text can be selected with a finger, and
+the tools are in a bar above the keyboard.
 
 ### Added
 
@@ -16,6 +17,11 @@ Phones, tablets and trackpads: every corner of a page can be reached, zooming st
   where the caret is to paste there. Who only reads can copy and search. With a mouse nothing changes, also on a laptop with a touch screen.
   On these devices the menu takes the place of the small bar with fonts and colours beside a selection; your own buttons of `floatingToolbar` move into it.
   `touch` switches it off, chooses what the menu has, or adds buttons of your own: [docs/EMBEDDING.md](docs/EMBEDDING.md).
+- **A bar for fingers in place of the ribbon, on phones and tablets.** On a phone a document opens to be read, with one low bar at the top. The pencil or a
+  double tap starts writing: then the tools one needs most are above the keyboard, and a tap on them keeps the keyboard and the selection. A tablet has
+  them at the top. Everything else of the ribbon is behind "...", by search and by the names of its tabs, with the tabs, buttons and omissions of
+  `customizeRibbon` and `features`. Who only comments or reads gets what they may do. The rulers and the status bar make room for the text; the page and
+  the zoom are shown while you scroll. With a mouse nothing changes, also on a laptop with a touch screen. `touch.bar: false` keeps the ribbon.
 
 ### Fixed
 

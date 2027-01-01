@@ -6,6 +6,7 @@
 // destructive styling, optional leading icons. Dismisses on outside-press,
 // Escape, blur, or after an item runs. Clamps inside the viewport.
 
+import { placeForList } from "./touchLayout";
 import type { Feature } from "../features";
 import { seenOfWindow } from "../paint/intoView";
 import { injectCssOnce } from "./styles";
@@ -82,7 +83,7 @@ export function showContextMenu(
   clientX: number,
   clientY: number,
   entries: MenuEntry[],
-  { focus = pressedByKey(), onClose, isTouch = false }: { focus?: boolean; onClose?: (menu: HTMLElement, chosen: boolean) => void; isTouch?: boolean } = {},
+  { focus = pressedByKey(), onClose, isTouch = false, from }: { focus?: boolean; onClose?: (menu: HTMLElement, chosen: boolean) => void; isTouch?: boolean; from?: { top: number; bottom: number } | undefined } = {},
 ): ContextMenuHandle {
   injectCssOnce("cw-menu-styles", MENU_CSS);
   let submenuEl: HTMLElement | null = null;
@@ -92,6 +93,11 @@ export function showContextMenu(
   if (isTouch) root.classList.add("cw-menu-touch");
   document.body.appendChild(root);
   placeAt(root, clientX, clientY);
+  if (from) {
+    // Beside the button that opened it, which stays in view.
+    const { top, maxHeight } = placeForList(root.scrollHeight + 2, from, seenOfWindow());
+    Object.assign(root.style, { top: `${top}px`, maxHeight: `${maxHeight}px` });
+  }
 
   function close(chosen = false): void {
     if (!root.isConnected) return;
