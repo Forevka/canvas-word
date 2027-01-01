@@ -96,13 +96,19 @@ export const SIZES_INSIDE = `${sizes(":where(.cw-touched) ", ":where(.cw-touched
 .cw-touched .cw-nav-rail{width:44px;flex-basis:44px;}
 .cw-touched .cw-nav-tab{width:44px;height:44px;}
 .cw-touched .cw-comment-bubble{box-sizing:border-box;}
-/* Sideways the keyboard leaves two lines: what is written and its buttons are in one row. */
+/* Whatever is written on them, they stay beside each other. */
+.cw-touched .cw-comment-bubble .cw-bubble-actions{min-width:0;}
+.cw-touched .cw-comment-bubble .cw-draft-why{flex:none;max-height:90px;overflow-y:auto;}
+.cw-touched .cw-comment-bubble .cw-btn{display:block;flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+/* Sideways the keyboard leaves two lines: what is written, why it wasn't sent and the buttons are in one row, whatever their widths. */
 @media (max-height:500px){
-  .cw-touched .cw-comment-bubble{flex-flow:row wrap;align-items:center;gap:6px;padding:6px 10px;width:420px;max-width:calc(100% - 16px);}
+  .cw-touched .cw-comment-bubble{flex-flow:row;align-items:center;gap:6px;padding:6px 10px;width:560px;max-width:calc(100% - 16px);}
   .cw-touched .cw-review.open{display:block;overflow-y:auto;} /* or its head is all there is above the keyboard */
   .cw-touched .cw-review-body{overflow:visible;}
-  .cw-touched .cw-comment-bubble .cw-bubble-row{flex:1 1 120px;align-items:center;}
-  .cw-touched .cw-comment-bubble textarea{min-width:60px;padding:10px 0;}
+  .cw-touched .cw-comment-bubble .cw-bubble-row{flex:1 1 120px;min-width:97px;align-items:center;}
+  .cw-touched .cw-comment-bubble:has(.cw-draft-why){width:640px;}
+  .cw-touched .cw-comment-bubble .cw-draft-why{flex:0 1 200px;min-width:90px;max-height:60px;}
+  .cw-touched .cw-comment-bubble textarea{min-width:60px;max-height:60px;box-sizing:border-box;padding:10px 0;}
 }
 .cw-touched .cw-comment-chip{z-index:30;} /* under the panels, which lie over the pages here */
 .cw-touched .cw-pill{color:#174ea6 !important;}
