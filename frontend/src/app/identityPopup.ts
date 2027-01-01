@@ -15,6 +15,7 @@ export function showIdentityPopup(): Promise<UserInfo> {
       "justify-content:center;font-family:'Segoe UI',Roboto,Arial,sans-serif;";
 
     const box = document.createElement("div");
+    box.className = "cw-who";
     box.style.cssText =
       "background:#fff;border-radius:10px;box-shadow:0 12px 40px rgba(0,0,0,0.3);padding:22px 24px;min-width:320px;";
     box.innerHTML =

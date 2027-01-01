@@ -98,6 +98,7 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
   x.className = "cw-eqe-x";
   x.textContent = "×";
   x.title = "Close";
+  x.setAttribute("aria-label", "Close");
   head.appendChild(x);
 
   const body = document.createElement("div");
@@ -158,6 +159,7 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
   const palette = document.createElement("div");
   palette.className = "cw-eqe-palette";
   const ta = document.createElement("textarea");
+  ta.setAttribute("aria-label", "Equation");
   ta.className = "cw-eqe-ta";
   ta.spellcheck = false;
   ta.value = seedText;

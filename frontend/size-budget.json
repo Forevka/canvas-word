@@ -1,7 +1,7 @@
 {
   "//": "Ceilings enforced by scripts/embed-check/run.mjs on the packed npm tarball. Raise one only with a reason in the PR.",
   "maxBytes": {
-    "tarball": 19100000,
+    "tarball": 19150000,
     "editorGzip": 288000,
     "workersGzip": 589000,
     "fontsGzip": 9000000

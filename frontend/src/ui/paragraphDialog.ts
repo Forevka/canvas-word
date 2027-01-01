@@ -189,6 +189,7 @@ export function showParagraphDialog(init: ParagraphDialogInit, cb: ParagraphDial
   const fillInput = el("input");
   fillInput.type = "color";
   fillInput.className = "cw-pdlg-swatch";
+  fillInput.setAttribute("aria-label", "Fill colour");
   fillInput.value = toHexColor(init.shading ?? "#ffff00");
   fillInput.addEventListener("input", () => { shading = fillInput.value; });
   sRow.append(fillToggleRow, fillInput);

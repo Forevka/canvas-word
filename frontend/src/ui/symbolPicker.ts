@@ -107,6 +107,7 @@ export function showSymbolPicker(opts: SymbolPickerOptions): SymbolPickerHandle 
   x.className = "cw-symp-x";
   x.textContent = "×";
   x.title = "Close";
+  x.setAttribute("aria-label", "Close");
   head.appendChild(x);
 
   const body = document.createElement("div");

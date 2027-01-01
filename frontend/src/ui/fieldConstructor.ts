@@ -104,6 +104,7 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 const labelled = (label: string, control: HTMLElement): HTMLElement => {
   const wrap = el("div", "cw-fc-field");
   wrap.append(el("label", undefined, label), control);
+  wrap.querySelector("input, select, textarea")?.setAttribute("aria-label", label);
   return wrap;
 };
 

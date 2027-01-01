@@ -18,7 +18,7 @@ export function madeUpKeyboard() {
 }
 
 /** Runs in the page: a document of three pages with a word to select, and what the checks ask for. */
-async function mountBar({ html = `<div id="c" style="position:fixed;inset:0"></div>`, host, empty, ...options } = {}) {
+export async function mountBar({ html = `<div id="c" style="position:fixed;inset:0"></div>`, host, empty, ...options } = {}) {
   window.wc?.destroy();
   await keys(0);
   document.body.innerHTML = html;
@@ -515,6 +515,7 @@ export async function checkNoBar(browser, origin, step) {
       });
       const now = await page.evaluate(() => [root.className, JSON.stringify(box(".cw-toolbar")), JSON.stringify(box(".cw-app")), document.querySelectorAll(".cw-tb").length]);
       assert.deepEqual(now, [...as, 0], `${width} points wide`);
+      assert(!await page.evaluate(() => [...document.querySelectorAll("style")].some((s) => s.textContent.includes("--cw-seen-top"))), "the sizes for fingers are there too");
     }
   });
 }

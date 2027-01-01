@@ -22,6 +22,10 @@ the tools are in a bar above the keyboard.
   them at the top. Everything else of the ribbon is behind "...", by search and by the names of its tabs, with the tabs, buttons and omissions of
   `customizeRibbon` and `features`. Who only comments or reads gets what they may do. The rulers and the status bar make room for the text; the page and
   the zoom are shown while you scroll. With a mouse nothing changes, also on a laptop with a touch screen. `touch.bar: false` keeps the ribbon.
+- **With that bar everything that opens is made for fingers.** Lists, colours, panels and dialogs have buttons of at least 44 points, and small grey text
+  is darker. On a phone a dialog has the whole width and ends above the keyboard; on a tablet it can be moved with a finger. Messages appear above the
+  bar, not over it. Where the host has chosen dark, all of this is dark as well, with enough contrast to read it.
+- Colours, and the buttons that were only a sign such as "×" or "‹", have names for screen readers.
 
 ### Fixed
 
@@ -36,6 +40,7 @@ the tools are in a bar above the keyboard.
 - Handles of pictures and the markers of the rulers can be dragged with a finger. Fields no longer make an iPhone zoom in. The button that deletes pages
   under "Organize pages" is there without a mouse.
 - The keyboard, comments and menus of fields open in the right place when the page is scrolled sideways.
+- `data-theme="dark"`, set by your page, stays when a second editor is made or the first is made again. It used to become light.
 - After a while in the background, a lost connection is taken up again as soon as the tab is seen.
 
 ## [0.18.0] — 2026-12-31

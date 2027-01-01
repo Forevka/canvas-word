@@ -79,6 +79,8 @@ export function showTocProperties(opts: TocPropertiesOptions): TocPropertiesHand
   const oRange = el("div", "cw-toc-range");
   const fromIn = el("input"); fromIn.type = "number"; fromIn.min = "1"; fromIn.max = "9"; fromIn.value = String(init.outlineRange?.from ?? 1);
   const toIn = el("input"); toIn.type = "number"; toIn.min = "1"; toIn.max = "9"; toIn.value = String(init.outlineRange?.to ?? 3);
+  fromIn.setAttribute("aria-label", "From level");
+  toIn.setAttribute("aria-label", "To level");
   oRange.append(el("span", undefined, "Levels"), fromIn, el("span", undefined, "to"), toIn);
   oField.append(el("label", undefined, "Heading levels"), oToggle.row, oRange);
   body.append(oField);
@@ -94,6 +96,7 @@ export function showTocProperties(opts: TocPropertiesOptions): TocPropertiesHand
   // \p separator
   const sepField = el("div", "cw-toc-field");
   const sepIn = el("input"); sepIn.type = "text"; sepIn.placeholder = "tab (default)"; sepIn.value = init.separator ?? "";
+  sepIn.setAttribute("aria-label", "Label / page-number separator");
   sepField.append(el("label", undefined, "Label / page-number separator (\\p)"), sepIn);
   body.append(sepField);
 
