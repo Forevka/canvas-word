@@ -20,7 +20,7 @@ import { placeLists } from "./derivedText";
 // Section resolution moved to the shared model core; re-export so existing
 // importers of these from "./engine" (and the layout tests) keep working.
 export { effectiveSection, resolveSections } from "@cw/shared";
-import { countListItem, markerText, numberSuffix, pageNumberText, type ListDefinition, type ListLevel } from "@cw/shared";
+import { countListItem, markerText, numberStops, numberSuffix, pageNumberText, type ListDefinition, type ListLevel } from "@cw/shared";
 import { isFloating } from "./layoutTree";
 import type { InlineFragment, LayoutTree, LineBox, Page, PlacedBlock, PlacedImage, PlacedShape, PlacedTableCell, PlacedWatermark } from "./layoutTree";
 import { standingOf, type Standing } from "./standing";
@@ -775,9 +775,10 @@ function markerLeft({ id, style, runs }: Paragraph, x: number, line: LineBox | u
  *  number at the next tab stop. One that is far away or aligns the text otherwise would leave it no room: then it's a space. */
 function tabbedFrom({ style }: Paragraph, level: ListLevel, width: number, space: number): number {
   if (width <= level.hangingPx) return level.hangingPx;
-  const start = style.indentLeftPx + level.indentLeftPx - level.hangingPx;
-  const stop = resolveTabStop(start + width, (style.tabStops ?? []).filter((t) => !t.cleared), Infinity, 0);
-  return stop.align === "left" && stop.posPx - start - width <= DEFAULT_TAB_STOP_PX ? stop.posPx - start : width + space;
+  const start = style.indentLeftPx + style.indentFirstLinePx + level.indentLeftPx - level.hangingPx;
+  const stops = [...numberStops(level), ...(style.tabStops ?? [])].filter((t) => !t.cleared).sort((a, b) => a.posPx - b.posPx);
+  const stop = resolveTabStop(start + width, stops, Infinity, 0);
+  return stop.align === "left" && stop.posPx - start - width <= 2 * DEFAULT_TAB_STOP_PX ? stop.posPx - start : width + space;
 }
 
 /** What those of a table move their lines by. */
@@ -1859,12 +1860,14 @@ function layoutDocument(
     const style = markerStyleOf(p, lvl);
     if (!style) return;
     const suffix = numberSuffix(lvl);
-    // With a tab, only what is centred or on the right has it in its line: there the two are moved together.
-    if (suffix === "tab" && (p.style.direction === "rtl" || (p.style.align !== "center" && p.style.align !== "right"))) {
+    const taken = measureTextWidth(suffix === "space" ? `${text} ` : text, charStyleToFont(style));
+    // With a tab, a number has a place of its own before the text, if it fits there. Else, and where the text is centred or
+    // on the right, both are in one line.
+    const { direction, align } = p.style;
+    if (suffix === "tab" && (direction === "rtl" || (taken <= lvl.hangingPx && align !== "center" && align !== "right"))) {
       markers.set(p.id, { text, style, hangingPx: lvl.hangingPx });
       return;
     }
-    const taken = measureTextWidth(suffix === "space" ? `${text} ` : text, charStyleToFont(style));
     const width = suffix === "tab" ? tabbedFrom(p, lvl, taken, measureTextWidth(" ", charStyleToFont(style))) : taken;
     markers.set(p.id, { text, style, hangingPx: width, inLine: true });
     activeInLine.set(p.id, { text, style, width: width - lvl.hangingPx });

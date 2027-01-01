@@ -56,6 +56,7 @@ import type { NumberingData } from "./numbering";
 import { carriedGrid, columnsOfCells } from "./tableWidth";
 import type { ResolvedTableStyle, StyleResolver, StylesData, TableLayer, TableLayers } from "./styles";
 import type {
+  IRBibliography,
   IRBlock,
   IRBorders,
   IRInline,
@@ -293,7 +294,7 @@ export function createMapper(
   const documentChar = mapCharStyle(resolver.run(undefined, {}));
   const documentPara = mapParaStyle(resolver.para({}));
 
-  const bibliography = (all: boolean): Block => ({ kind: "custom", id: id(), revision: 0, customType: BIBLIOGRAPHY_BLOCK, data: all ? { all } : {} });
+  const bibliography = ({ all, locked }: IRBibliography): Block => ({ kind: "custom", id: id(), revision: 0, customType: BIBLIOGRAPHY_BLOCK, data: { ...(all ? { all } : {}), ...(locked ? { locked } : {}) } });
   const emptyParagraph = (): Paragraph => ({
     kind: "paragraph",
     id: id(),
@@ -385,7 +386,7 @@ export function createMapper(
         irBlock.kind === "paragraph"
           ? mapParagraph(irBlock, media, resolveLink, body ? start : undefined)
             : irBlock.kind === "bibliography"
-            ? [bibliography(irBlock.all)]
+            ? [bibliography(irBlock)]
             : [mapTable(irBlock, media, resolveLink)];
 
       // Custom-field membership of what doesn't say so itself. What does: see markRegions.
@@ -1128,7 +1129,7 @@ export function createMapper(
           b.kind === "paragraph"
             ? mapParagraph(b, media, resolveLink)
               : b.kind === "bibliography"
-              ? [bibliography(b.all)]
+              ? [bibliography(b)]
               : [mapTable(b, media, resolveLink)]; // nested table — model renders one level
         // Block-level control inside a cell: stamp every produced model block.
         if (b.sdtPath) for (const mb of mapped) mb.sdtPath = b.sdtPath;

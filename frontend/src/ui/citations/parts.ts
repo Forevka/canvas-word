@@ -56,7 +56,7 @@ export const CSS = `
 .cw-cite-says .cw-cite-note{display:block;margin-bottom:2px;}
 .cw-cite-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;}
 .cw-cite-bar>.grow{flex:1 1 180px;}
-.cw-cite-bar>select{flex:0 1 230px;width:auto;}
+.cw-cite-bar>select{flex:0 1 220px;width:auto;}
 .cw-cite-warn{background:#fdf3e7;border-radius:7px;padding:8px 10px;display:flex;flex-wrap:wrap;align-items:center;gap:8px;}
 .cw-cite-warn>span{flex:1 1 200px;}
 .cw-cite-error{color:#a4262c;}

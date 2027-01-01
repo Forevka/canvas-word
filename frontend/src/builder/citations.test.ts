@@ -40,6 +40,19 @@ describe("sources and citations", () => {
     expect(texts(displayDocument(doc)!.doc.blocks).join("\n")).toContain("Never");
   });
 
+  it("numbers by the alphabet where that is asked for, also in the Word file", () => {
+    const doc = DocumentBuilder.create()
+      .sources(["Їжак", "Ґудзь", "Гущак"].map((family) => ({ tag: family, type: "book", title: "Річки", author: [{ family }] })))
+      .citationStyle("dstu", { order: "alphabet" })
+      .paragraph("A ").citation("Їжак").text(" b ").citation("Ґудзь").text(" c ").citation("Гущак")
+      .end().bibliography({ heading: false })
+      .build();
+    for (const d of [doc, runImport(writeDocx(doc).bytes).doc]) {
+      expect(d.citationSettings).toMatchObject({ style: "dstu", order: "alphabet" });
+      expect(texts(displayDocument(d).doc.blocks).slice(0, 4)).toEqual(["A [3] b [2] c [1]", "1.\tГущак Річки.", "2.\tҐудзь Річки.", "3.\tЇжак Річки."]);
+    }
+  });
+
   it("has no number before its heading, nor has any heading that is told so", () => {
     const doc = DocumentBuilder.create()
       .numberHeadings()

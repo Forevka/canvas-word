@@ -2,7 +2,7 @@
 // w:num that maps an integer numId onto it. listIdMap gives Word-valid integer
 // numIds (and is shared with the document's w:numPr references).
 
-import { numberSuffix, type ListDefinition, type ListLevel, type Stylesheet } from "@cw/shared";
+import { type ListDefinition, type ListLevel, type Stylesheet } from "@cw/shared";
 import { pxToTwips } from "../units";
 import { levelIndent, SYMBOL_BULLETS } from "../../import/docx/carry";
 import { parseXml, rootEl } from "../../import/docx/xml";
@@ -34,10 +34,10 @@ function levelXml(lvl: ListLevel, i: number, styleId: string | undefined, sheet:
   // Its tabs and the like hold as long as it hasn't been moved.
   const pPr = all.find((x) => x.startsWith("<w:pPr"));
   const kept = all.filter((x) => x !== pPr);
-  // Documents opened by earlier versions have the place of a number with a tab even where there is none.
+  // A document opened by an earlier version has it as that read it.
   const read = pPr !== undefined ? rootEl(parseXml(pPr, "numbering.xml"), "w:pPr") : undefined;
-  const moved = ![numberSuffix(lvl) === "tab", true].some((tab) => {
-    const was = levelIndent(read, i, tab);
+  const moved = ![false, true].some((upTo019) => {
+    const was = levelIndent(read, i, upTo019);
     return was.indentLeftPx === lvl.indentLeftPx && was.hangingPx === lvl.hangingPx;
   });
   if (pPr !== undefined && !moved) c.push(pPr);

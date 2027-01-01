@@ -81,6 +81,35 @@ describe("the number of a centred paragraph", () => {
   });
 });
 
+describe("a number with a tab behind it, as measured in Word with Times New Roman 14", () => {
+  // In points from the margin: the number, and the title "BRIDGES". Letters are narrower in these tests, hence two more.
+  const style = { ...DEFAULT_CHAR_STYLE, fontFamily: "Times New Roman, serif", fontSizePx: 18.67 };
+  const title = (align: ParaStyle["align"]): Paragraph => ({ ...para("", { align }), runs: [{ text: "BRIDGES", style }] });
+  it.each([
+    ["0/0", { indentLeftPx: 0, hangingPx: 0 }, 0, 108],
+    ["720/360", { indentLeftPx: 48, hangingPx: 24 }, 18, 108],
+  ])("left and hanging %s", (_, level, number, text) => {
+    const left = places(doc({ text: "CHAPTER %1...", ...level }, title("left")));
+    expect(left.number * 0.75).toBeCloseTo(number, 1);
+    expect(left.lines[0]! * 0.75).toBeCloseTo(text, 1);
+    const centre = places(doc({ text: "CHAPTER %1...", ...level }, title("center")));
+    expect((centre.lines[0]! - centre.number) * 0.75).toBeCloseTo(text - number, 1);
+  });
+
+  it("hangs where it fits, and the lines after the first start where the level says", () => {
+    const text = "word ".repeat(40).trim();
+    const fits = places(doc({ text: "%1.", indentLeftPx: 48, hangingPx: 24 }, para(text)));
+    expect([fits.number, fits.lines[0], fits.lines[1]]).toEqual([24, 48, 48]);
+    const long = places(doc({ indentLeftPx: 48, hangingPx: 24 }, para(text)));
+    expect([long.number, long.lines[0], long.lines[1]]).toEqual([24, 144, 48]);
+  });
+
+  it("has the title at the stop that the level brings", () => {
+    const tabs = '<w:pPr><w:tabs><w:tab w:val="num" w:pos="1800"/></w:tabs><w:ind w:left="0" w:firstLine="0"/></w:pPr>';
+    expect(places(doc({ carried: { "w:pPr": tabs } }, para(TEXT))).lines[0]).toBeCloseTo(120, 1);
+  });
+});
+
 describe("a number without a tab behind it", () => {
   it("has the text right after it, however long it is", () => {
     for (const text of ["%1.", "A very long number %1."]) {

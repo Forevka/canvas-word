@@ -68,7 +68,7 @@ function parseLevel(lvl: XmlNode, ilvl: number): IRListLevel {
     format: val(lvl, "w:numFmt") ?? "decimal",
     lvlText: lvlTextEl ? (attr(lvlTextEl, "w:val") ?? "") : `%${ilvl + 1}.`,
     start: numAttr(el(lvl, "w:start"), "w:val") ?? 1,
-    indent: levelIndent(el(lvl, "w:pPr"), ilvl, !["space", "nothing"].includes(val(lvl, "w:suff") ?? "")),
+    indent: levelIndent(el(lvl, "w:pPr"), ilvl),
   };
   const rPr = el(lvl, "w:rPr");
   if (rPr) level.markerRunProps = decodeRunProps(rPr);

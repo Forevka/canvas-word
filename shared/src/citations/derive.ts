@@ -16,7 +16,7 @@ import { soundDocument } from "../sound";
 import { hash, itemsOf, knownStyle, sourcesOf } from "./clean";
 import { bibliographyHeading, formatterOf, type CitationFormatter } from "./format";
 import { plain } from "./text";
-import type { BibliographyEntry, CitationItem, CitationStyleId, RichText } from "./types";
+import { CITATION_STYLES, type BibliographyEntry, type CitationItem, type CitationOrder, type CitationSettings, type CitationStyleId, type RichText } from "./types";
 
 /** The list of sources is a block of its own, which holds only what it should list. */
 export const BIBLIOGRAPHY_BLOCK = "wordcanvas:bibliography";
@@ -24,6 +24,8 @@ export const BIBLIOGRAPHY_STYLE_ID = "Bibliography";
 export interface BibliographyData {
   /** Also list what isn't cited. */
   all?: boolean;
+  /** Somebody locked it in Word, as with `FieldDef.locked`. */
+  locked?: boolean;
 }
 export const isBibliography = (b: Block): b is CustomBlock => b.kind === "custom" && b.customType === BIBLIOGRAPHY_BLOCK;
 export const listsAll = (b: Pick<CustomBlock, "data">): boolean => (b.data as BibliographyData | undefined)?.all === true;
@@ -108,6 +110,35 @@ export function documentLanguage(doc: Document): string | undefined {
   return marked && !/^(uk|ru)\b/i.test(marked) ? marked : undefined;
 }
 
+/** The same for what citations say, see `CitationSettings.language`. */
+function citingLanguage(doc: Document, style: CitationStyleId): string | undefined {
+  const language = documentLanguage(doc);
+  return style === "dstu" && doc.citationSettings?.language === "uk" && /^en\b/i.test(language ?? "") ? undefined : language;
+}
+
+/** The lists of sources, also those in tables. */
+export function* listsOfSources(blocks: readonly Block[]): Generator<CustomBlock> {
+  for (const b of blocks) {
+    if (isBibliography(b)) yield b;
+    else if (b.kind === "table") for (const row of b.rows) for (const cell of row.cells) yield* listsOfSources(cell.blocks);
+  }
+}
+
+/** Whether somebody locked a citation or a list in Word. */
+export function hasOwnLocks(doc: Document): boolean {
+  const cites = citingFields(doc);
+  if (Object.values(doc.fields ?? {}).some((def) => def.locked && (def.spec?.type !== "CITATION" || cites.has(def.id)))) return true;
+  for (const list of listsOfSources(doc.blocks)) if ((list.data as BibliographyData | undefined)?.locked) return true;
+  return false;
+}
+
+/** Whether Word can't make what these settings ask for. Its fields are locked then, or it would put
+ *  (Smith, 2018) in the place of [6] and take the numbers off the list as soon as it updates them. */
+export function lockedForWord(settings: CitationSettings | undefined): boolean {
+  const style = knownStyle(settings?.style);
+  return style === "dstu" || (settings?.order === "alphabet" && CITATION_STYLES.find((s) => s.id === style)!.numbered);
+}
+
 export interface DerivedCitations {
   /** What a citation says, or undefined where its own text has to do: none of its sources is in
    *  the document. */
@@ -120,6 +151,8 @@ export interface DerivedCitations {
   entries: readonly BibliographyEntry[];
   heading: string;
   style: CitationStyleId;
+  /** Of the numbers; only a numbered style has any. */
+  order: CitationOrder;
   language: string | undefined;
 }
 
@@ -144,7 +177,8 @@ export function deriveCitations(doc: Document): DerivedCitations {
   if (known) return known;
   const sources = sourcesOf(doc);
   const style = knownStyle(doc.citationSettings?.style);
-  const language = documentLanguage(doc);
+  const order: CitationOrder = doc.citationSettings?.order === "alphabet" ? "alphabet" : "cited";
+  const language = citingLanguage(doc, style);
   const tags = new Set<string>();
   let all = false;
   const lists: CustomBlock[] = [];
@@ -158,10 +192,10 @@ export function deriveCitations(doc: Document): DerivedCitations {
     if (listsAll(b)) all = true;
   });
   const cited = [...tags];
-  const key = JSON.stringify([style, language, all, cited]);
+  const key = JSON.stringify([style, order, language, all, cited]);
   let mine = remembered.get(sources);
   if (mine?.key !== key) {
-    mine = { key, formatter: formatterOf(sources, { style, cited, all, ...(language ? { language } : {}) }), texts: new WeakMap() };
+    mine = { key, formatter: formatterOf(sources, { style, cited, all, order, ...(language ? { language } : {}) }), texts: new WeakMap() };
     remembered.set(sources, mine);
   }
   const m = mine;
@@ -187,6 +221,7 @@ export function deriveCitations(doc: Document): DerivedCitations {
     },
     heading: bibliographyHeading(style, language),
     style,
+    order,
     language,
   };
   byDocument.set(doc, derived);
@@ -247,7 +282,8 @@ export function newBibliography(doc: Document, all: boolean, id: () => string): 
   };
 }
 
-const EMPTY_LIST = "Sources you cite will be listed here.";
+/** What a list says that has nothing to list. */
+export const EMPTY_LIST = "Sources you cite will be listed here.";
 const REPEATED_LIST = "The first list of sources has the same.";
 
 /** The paragraphs of a list of sources. */
