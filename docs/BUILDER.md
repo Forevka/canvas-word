@@ -163,7 +163,7 @@ DocumentBuilder.fromTemplate(docx, opts?: { keepBody, idSeed })  // async (the o
 .pageSetup({ pageSize, orientation, margins, columns, headerDistancePx, footerDistancePx, pageNumberStart, breakType })
 .watermark(text | { text, fontFamily?, fontSizePx?, color?, diagonal?, … } | { src, widthPx, heightPx, washout? })  // behind every page
 .tableOfContents({ maxLevel?, hyperlink?, title?, leader?, levels? })  // resolved at build()
-.sources(source | [source, …] | bibtexRisOrCslJsonText) .citationStyle("apa" | "mla" | …)
+.sources(source | [source, …] | bibtexRisOrCslJsonText) .citationStyle("apa" | "mla" | …, { order?: "cited" | "alphabet" })
 .bibliography({ all?, heading? })  // lists what is cited, also after this call
 .listOfCaptions(label, { leader?, … })  // a list of figures; resolved at build()
 .numberHeadings("decimal" | "outline" | "chapter")  // number Heading 1–9 (call before them)
@@ -237,8 +237,13 @@ b.sources(bibtexText)                       // or Source objects
  .end().bibliography()
 ```
 
+A numbered style (`ieee`, `vancouver`, `dstu`) numbers the sources as they are cited. With
+`.citationStyle("dstu", { order: "alphabet" })` the list is sorted and then numbered: Ukrainian sources first, by the
+Ukrainian alphabet, then others in Cyrillic letters, then those in Latin ones.
+
 Citations are numbered and the list is made from the whole document, whatever the order of the calls. They stay live in
-the editor and in Word. A tag without a source gives a warning (`source-missing:<tag>`).
+the editor, and in Word where it has such a style: with `dstu`, or a numbered list by the alphabet, they are locked there
+([what that means](EMBEDDING.md)). A tag without a source gives a warning (`source-missing:<tag>`).
 
 ### Captions & what refers to them
 

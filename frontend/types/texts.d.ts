@@ -89,6 +89,10 @@ export declare const english: {
   readonly "citationBar.listAllSources": "List all sources";
   readonly "citationBar.listCitedTip": "Leave out the sources that the text doesn't cite";
   readonly "citationBar.listAllTip": "Also list the sources that the text doesn't cite";
+  readonly "citationBar.numberByTheAlphabet": "Number by the alphabet";
+  readonly "citationBar.byAlphabetTip": "Sort the list by the alphabet; the numbers in the text follow";
+  readonly "citationBar.numberAsCited": "Number as cited";
+  readonly "citationBar.asCitedTip": "Sort the list in the order in which the text cites the sources";
   readonly "citationBar.sources": "Sources";
   readonly "citationBar.openTheDocumentsSources": "Open the document's sources";
   readonly "citationBar.removeThisList": "Remove this list";

@@ -61,7 +61,7 @@ import { createEquationContextToolbar } from "./ui/equationContextToolbar";
 import { createReviewContextToolbar } from "./ui/reviewContextToolbar";
 import { createCitationContextToolbar } from "./ui/citationContextToolbar";
 import { styleOf, stylesFor } from "./ui/citations/host";
-import { removeCitationCmd, setBibliographyCmd, setCitationStyleCmd } from "./editor/citations";
+import { removeCitationCmd, setBibliographyCmd, setCitationOrderCmd, setCitationStyleCmd } from "./editor/citations";
 import type { CitationStyleId } from "@cw/shared";
 import { createNoteContextToolbar } from "./ui/noteContextToolbar";
 import { createTocContextToolbar } from "./ui/tocContextToolbar";
@@ -7129,6 +7129,7 @@ if (!readonly) {
         remove: (id) => dispatchFocus(removeCitationCmd(id)),
         openSource: (tag) => editor.openSources(tag),
         listAll: (id, all) => dispatchFocus(setBibliographyCmd(id, all)),
+        numberBy: (order) => dispatchFocus(setCitationOrderCmd(order)),
         removeList: () => {
           editor.deleteSelectedObject();
           editor.focus();

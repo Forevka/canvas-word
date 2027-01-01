@@ -91,8 +91,16 @@ export interface CitationItem {
 
 export type CitationStyleId = "apa" | "mla" | "chicago" | "harvard" | "ieee" | "vancouver" | "dstu";
 
+/** How a numbered style numbers: as the sources are cited, or by the alphabet. */
+export type CitationOrder = "cited" | "alphabet";
+
 export interface CitationSettings {
   style: CitationStyleId;
+  /** Absent = as they are cited. Styles that name the author are by the alphabet anyway. */
+  order?: CitationOrder;
+  /** The pages in ДСТУ are "с. 12", although the text is marked as English: Word did that to text
+   *  that said nothing of its language. Another style takes it away. */
+  language?: "uk";
   /** What the Word file said, written back for as long as nobody picks another style. */
   word?: { selectedStyle: string; styleName?: string; version?: string };
 }
@@ -100,7 +108,7 @@ export interface CitationSettings {
 export interface CitationStyleInfo {
   id: CitationStyleId;
   name: string;
-  /** Sources are numbered as they are cited, instead of named. */
+  /** Sources are numbered, instead of named. */
   numbered: boolean;
 }
 
