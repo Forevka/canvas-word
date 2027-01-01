@@ -22,9 +22,11 @@ On a fresh Linux machine run `bash scripts/cloud.sh` first, and export what it p
 npm run typecheck
 (cd frontend && npx vitest run src/layout)          # one folder or file while you work; the same in shared and backend
 npm test                                            # everything
-npm run build:dist -w @forevka/wordcanvas           # before the next three
+npm run build:dist -w @forevka/wordcanvas           # before the next four
 npm run check:embed                                 # the package as an embedder gets it, in a browser
 npm run check:collab                                # several browsers in one document
+npm run check:touch                                 # fingers, zoom and canvas sizes, at the size of phones and tablets (docs/MOBILE.md);
+                                                    # wants `npx playwright install --with-deps webkit` once
 npm run build -w @forevka/wordcanvas-server && npm run check:server
 ```
 

@@ -154,14 +154,17 @@ jobs:
       - name: Build the package
         run: npm run build:dist --workspace @forevka/wordcanvas
 
-      - name: Install Chromium
-        run: npx playwright install --with-deps chromium
+      - name: Install Chromium and WebKit
+        run: npx playwright install --with-deps chromium webkit
 
       - name: Check the packed package
         run: npm run check:embed
 
       - name: Check collaboration between browsers
         run: npm run check:collab
+
+      - name: Check phones and tablets
+        run: npm run check:touch
 
   # What docker-compose.yml builds and server-release.yml publishes.
   server-image:

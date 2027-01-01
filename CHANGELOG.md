@@ -5,6 +5,25 @@ All notable changes to **`@forevka/wordcanvas`** are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Phones, tablets and trackpads: every corner of a page can be reached, and zooming stays where your fingers are.
+
+### Fixed
+
+- A page wider than the view could not be scrolled to its left side. All of it can be reached now, at every zoom.
+- Zooming with two fingers keeps what is between them there, also sideways, and moves along with them. The same goes for the mouse wheel with
+  Ctrl, and for a trackpad, which now zooms smoothly instead of in large jumps, in Safari too.
+- Zoomed far in, pages stayed blank on an iPhone, because their canvases were larger than Safari allows. No canvas is over that limit any more, all together
+  need far less memory, and text is as sharp as before.
+- Pulling down at the top of a document no longer makes the browser load the page again. A page around the editor scrolls as before.
+  In an iframe the page around it has to see to that: [docs/EMBEDDING.md](docs/EMBEDDING.md) says how.
+- On a tablet that is turned upright, the page fits the width again.
+- Handles of pictures and the markers of the rulers can be dragged with a finger. Fields no longer make an iPhone zoom in. The button that deletes pages
+  under "Organize pages" is there without a mouse.
+- The keyboard, comments and menus of fields open in the right place when the page is scrolled sideways.
+- After a while in the background, a lost connection is taken up again as soon as the tab is seen.
+
 ## [0.18.0] — 2026-12-31
 
 Captions with the punctuation that a document asks for, and references that stay when Word updates its lists. It goes with

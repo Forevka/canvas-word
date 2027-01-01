@@ -43,6 +43,7 @@ import { readPref, writePref } from "./ui/prefs";
 import { isOnByDefault, type AutoformatRule } from "./editor/autoformat";
 import { languagesOf, proofingOf, setProofing, type Ranges } from "./editor/proofing";
 import type { PaletteCommand } from "./ui/commandPalette";
+import { keepPullsInside } from "./input/pull";
 import { KEYMAP_ENTRIES } from "./input/keymap";
 import { createImageContextToolbar } from "./ui/imageContextToolbar";
 import { createShapeContextToolbar } from "./ui/shapeContextToolbar";
@@ -268,6 +269,7 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
   // aborts the signal and removes them, so nothing leaks outside shell.root.
   const teardown = new AbortController();
   const showNotice = noticesOf(teardown.signal);
+  keepPullsInside(shell.root, app, teardown.signal);
   // This instance's dialogs/overlays and its Escape handling (never shared with
   // another editor on the page). Also decides which editor owns a page-level key.
   const surfaces = createSurfaceManager(shell.root, () => editor.focus());
@@ -5925,7 +5927,8 @@ if (toolbar) {
     compactRO.observe(shell.root);
     // Initial fit-width: default the zoom to fit the page when the viewport can't
     // hold it at 100% and the embedder didn't pin a zoom (R2).
-    if (runtime.view?.zoom == null && fitWidthZoom() < 1) {
+    // A tablet that is held sideways can be turned: then the page has to fit, though it does already.
+    if (runtime.view?.zoom == null && (fitWidthZoom() < 1 || matchMedia("(pointer: coarse)").matches)) {
       autoFit = true;
       applyFitWidth();
     }
@@ -6542,7 +6545,7 @@ if (toolbar) {
     const drawV = (W: number, H: number, pageTop: number, pageH: number, cT: number, cB: number, zoom: number): void => {
       const ctx = vcanvas.getContext("2d");
       if (!ctx) return;
-      const dpr = window.devicePixelRatio || 1;
+      const dpr = Math.min(window.devicePixelRatio || 1, 16384 / Math.max(1, H)); // as long as the document where the host scrolls
       vcanvas.width = Math.round(W * dpr);
       vcanvas.height = Math.round(H * dpr);
       vcanvas.style.width = `${W}px`;

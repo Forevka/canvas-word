@@ -266,6 +266,8 @@ export class SyncClient {
   refusedEdit = false;
   private attempts = 0;
   private refusedTokens = 0;
+  /** The last token was refused: whoever connects next, and for whatever reason, needs a new one. */
+  private needsNewToken = false;
   private destroyed = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private renewTimer: ReturnType<typeof setTimeout> | null = null;
@@ -316,6 +318,8 @@ export class SyncClient {
     if (typeof window !== "undefined") {
       const signal = this.listeners.signal;
       window.addEventListener("online", () => this.retryNow(), { signal });
+      // Timers stand still in a tab in the background, as on a phone while another app is open.
+      if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => document.hidden || this.retryNow(), { signal });
       window.addEventListener("offline", () => this.ws && this.giveUp(this.ws), { signal });
     }
   }
@@ -323,7 +327,7 @@ export class SyncClient {
   // ---- connection -------------------------------------------------------------
 
   connect(): void {
-    void this.open(false);
+    void this.open();
   }
 
   /** Try again right away instead of waiting out the backoff. */
@@ -370,22 +374,26 @@ export class SyncClient {
     this.opts.onStatus?.(s);
   }
 
-  private async open(renewToken: boolean): Promise<void> {
+  private async open(): Promise<void> {
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
     let token: string | undefined;
+    const isRenewed = this.needsNewToken;
     if (this.opts.getToken) {
       try {
-        token = await this.askToken(renewToken);
+        token = await this.askToken(isRenewed);
       } catch (e) {
         // The host's own endpoint failed, most likely for the same reason we are offline.
         console.warn("[collab] getAuthToken failed", e);
-        return this.scheduleRetry(renewToken);
+        // Unless another try, which began later, has been faster, or was turned away for good.
+        return this.ws || this.state === "failed" ? undefined : this.scheduleRetry();
       }
     }
     if (this.destroyed || this.ws || this.state === "failed") return;
+    if (this.needsNewToken && !isRenewed) return; // refused meanwhile; the next try has a new one
     const ws = new WebSocket(`${this.opts.wsUrl}/ws?doc=${encodeURIComponent(this.opts.docId)}`);
     this.ws = ws;
+    if (isRenewed) this.needsNewToken = false;
     this.largest = 0;
     this.readyTimer = setTimeout(() => this.giveUp(ws), READY_TIMEOUT_MS);
     ws.onopen = () => {
@@ -409,8 +417,11 @@ export class SyncClient {
     // A message was too large for it, or for something on the way there.
     if (code === 1009 && this.largest > 0) this.maxMessage = Math.min(this.maxMessage, this.largest - 1);
     // With a new token it lets us in, however long we were away.
-    if (code === WS_CLOSE.Unauthorized) return this.scheduleRetry(true, pauseBefore(1));
-    this.scheduleRetry(false);
+    if (code === WS_CLOSE.Unauthorized) {
+      this.needsNewToken = true;
+      return this.scheduleRetry(pauseBefore(1));
+    }
+    this.scheduleRetry();
   }
 
   /** It doesn't answer. Closing it can take half a minute then, which nobody has to wait for. */
@@ -438,11 +449,12 @@ export class SyncClient {
     this.endReviewWaits();
   }
 
-  private scheduleRetry(renewToken: boolean, pause?: number): void {
+  private scheduleRetry(pause?: number): void {
     if (this.destroyed) return;
     this.attempts++;
     this.setState(this.attempts > OFFLINE_AFTER ? "offline" : "reconnecting");
-    this.retryTimer = setTimeout(() => void this.open(renewToken), pause ?? pauseBefore(this.attempts));
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = setTimeout(() => void this.open(), pause ?? pauseBefore(this.attempts));
   }
 
   private sendMsg(msg: object): void {

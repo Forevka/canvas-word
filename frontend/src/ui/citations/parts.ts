@@ -4,7 +4,7 @@ import { readPref, writePref } from "../prefs";
 
 export const CSS = `
 .cw-cite-backdrop{position:fixed;inset:0;z-index:1100;}
-.cw-cite-modal{box-sizing:border-box;width:min(460px,calc(100vw - 16px));max-height:min(680px,calc(100vh - 90px));display:flex;flex-direction:column;background:#fff;border:1px solid #d0d5dd;border-radius:10px;
+.cw-cite-modal{box-sizing:border-box;width:min(460px,calc(100vw - 16px));max-height:min(680px,calc(100vh - 90px));max-height:min(680px,calc(100dvh - 90px));display:flex;flex-direction:column;background:#fff;border:1px solid #d0d5dd;border-radius:10px;
   box-shadow:0 12px 40px rgba(0,0,0,.24);font:13px/1.45 system-ui,Segoe UI,Arial,sans-serif;color:#201f1e;overflow:hidden;}
 .cw-cite-modal.wide{width:min(680px,calc(100vw - 16px));}
 .cw-cite-modal *{box-sizing:border-box;}

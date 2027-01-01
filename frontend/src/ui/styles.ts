@@ -13,6 +13,7 @@ const STYLE_ID = "wordcanvas-styles";
 
 const CSS = `
 .wordcanvas-root {
+  touch-action: manipulation; /* no zoom of the whole page when a button is tapped twice */
   display: flex; flex-direction: column; height: 100%; min-height: 0; overflow-x: hidden;
   font-family: "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   color: #323130;
@@ -283,7 +284,7 @@ const CSS = `
    native pinch-zoom and double-tap-zoom on the document, so our own
    pinch-to-zoom handler (index.ts) owns those gestures. The toolbar/status bar
    keep default touch-action so the ribbon scrolls and taps normally. */
-.cw-app { flex: 1 1 auto; min-height: 0; min-width: 0; overflow: auto; background: #e8eaed; position: relative; touch-action: pan-x pan-y; }
+.cw-app { flex: 1 1 auto; min-height: 0; min-width: 0; overflow: auto; background: #e8eaed; position: relative; touch-action: pan-x pan-y; -webkit-tap-highlight-color: transparent; }
 
 /* ruler row: top-left corner spacer (over the vertical ruler) + horizontal ruler */
 .cw-ruler-row { flex: 0 0 22px; display: flex; }
@@ -300,8 +301,8 @@ const CSS = `
 .cw-vruler.hidden { display: none; }
 .cw-vruler canvas { position: absolute; inset: 0; }
 /* margin handles: right-pointing triangles at the top/bottom content boundaries */
-.cw-vruler .vruler-marker { position: absolute; left: 0; width: 0; height: 0; cursor: ns-resize; z-index: 2; border-top: 5px solid transparent; border-bottom: 5px solid transparent; border-left: 7px solid #5b6b8c; }
-.cw-ruler .ruler-marker { position: absolute; width: 0; height: 0; cursor: ew-resize; z-index: 2; }
+.cw-vruler .vruler-marker { touch-action: none; position: absolute; left: 0; width: 0; height: 0; cursor: ns-resize; z-index: 2; border-top: 5px solid transparent; border-bottom: 5px solid transparent; border-left: 7px solid #5b6b8c; }
+.cw-ruler .ruler-marker { touch-action: none; position: absolute; width: 0; height: 0; cursor: ew-resize; z-index: 2; }
 /* left-indent: bottom-pointing triangle sitting on the baseline */
 .cw-ruler .ruler-left { bottom: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 7px solid #5b6b8c; }
 /* first-line-indent: top-pointing triangle */
@@ -831,8 +832,17 @@ const CSS = `
    are hittable with a finger. Width-independent and layout-neutral — an
    invisible ::before grows the touch target without changing the visual size. */
 @media (any-pointer: coarse) {
+  .cw-obj-handle { touch-action: none; } /* or the browser scrolls instead of letting it be dragged */
   .cw-obj-handle::before { content: ""; position: absolute; inset: -8px; }
 }
+
+/* An iPhone or iPad zooms the whole page towards a field with smaller text, and stays there.
+   Only Safari on those knows this property. */
+@supports (-webkit-touch-callout: none) {
+  :is(.wordcanvas-root, [class^="cw-"]) :is(select, textarea, input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"])) { font-size: 16px !important; }
+}
+/* At its end a list doesn't go on with the page behind it. */
+.cw-pop, .cw-menu { overscroll-behavior: contain; }
 
 /* ===== Dark mode — the whole chrome, not just the canvas (critique V2). =====
    Engaged when :root carries data-theme="dark", which editorApp reflects from

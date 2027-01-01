@@ -5,7 +5,8 @@
 // Page virtualization: the scroll container holds exact-height placeholder divs
 // (heights known from layout without painting). An IntersectionObserver with one
 // viewport of overscan mounts a live <canvas> per visible page and unmounts the
-// rest. Backing store = CSS size * devicePixelRatio.
+// rest. Backing store = CSS size * devicePixelRatio, up to the limits in canvasSize.ts:
+// a page that is larger gets a coarse canvas, and a sharp one over what is seen of it.
 //
 // The caret is a DOM overlay div inside the page placeholder — blinking via CSS
 // animation, so it never triggers a canvas repaint.
@@ -61,7 +62,8 @@ import type { RunPaint, BulletShape } from "./paintStyle";
 import type { UnderlineStyle } from "@cw/shared";
 import { DEFAULT_THEME, type ResolvedTheme } from "../config";
 import { ZOOM_MAX, ZOOM_MIN } from "../uiConstants";
-import { bringIntoView } from "./intoView";
+import { bringIntoView, seenOf } from "./intoView";
+import { ALL_PIXELS, coarseScale, detailOf, holds, type Area, type Detail } from "./canvasSize";
 
 /** Paint a default-bullet marker as a vector shape (disc / ring / square), the
  *  canvas counterpart of the PDF painter's drawBulletShape — both consume the same
@@ -321,8 +323,10 @@ export interface PaintScheduler {
   /** Where a caret is in the window, or null if its page isn't there. */
   caretInWindow(caret: CaretRect): { left: number; right: number; top: number; bottom: number } | null;
   /** Presentational zoom (1 = 100%). Scales pages, canvases, caret — NOT the
-   *  layout (document coords are unchanged), so no relayout. Clamped to [.25, 5]. */
-  setZoom(zoom: number): void;
+   *  layout (document coords are unchanged), so no relayout. Clamped to [.25, 5].
+   *  `isMoving`: one of many steps, as while two fingers move. What is painted is
+   *  stretched then, and painted anew once it stays. */
+  setZoom(zoom: number, isMoving?: boolean): void;
   getZoom(): number;
   /** Drawing-grid overlay: a light gridline mesh painted on every page (for
    *  precise object placement). Presentational only — no layout/model change. */
@@ -523,7 +527,10 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
   let bandEditMode: "header" | "footer" | null = null;
 
   const pagesWrap = document.createElement("div");
-  pagesWrap.style.cssText = `display:flex;flex-direction:column;align-items:center;gap:${gap}px;padding:${gap}px 0;`;
+  pagesWrap.style.cssText = `display:flex;flex-direction:column;align-items:center;gap:${gap}px;padding:${gap}px 0;` +
+    // As wide as the widest page. A page that is wider than what is around it would hang out on
+    // the left, where nothing can scroll to.
+    "width:max-content;min-width:100%;";
   container.appendChild(pagesWrap);
 
   const caretEl = document.createElement("div");
@@ -532,7 +539,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
   caretEl.style.display = "none";
 
   const placeholders: HTMLDivElement[] = [];
-  const liveCanvases = new Map<number, HTMLCanvasElement>();
+  /** `scale`: canvas pixels to a document px, or 0 while there is nothing on it. */
+  const liveCanvases = new Map<number, { canvas: HTMLCanvasElement; scale: number; detail?: Detail & { canvas: HTMLCanvasElement } }>();
   const dirty = new Set<number>();
   // Each LIVE page as painted by the last setTree. A relayout rebuilds the whole
   // LayoutTree (fresh Page objects), so top-level identity never matches — instead
@@ -544,6 +552,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
   const prevPages = new Map<number, Page>();
   let rafId: number | null = null;
   let zoom = 1;
+  let zoomSettles: ReturnType<typeof setTimeout> | undefined;
+  let paintedRatio = 0;
   // Drawing-grid view state (mirrors `zoom` — presentational, no model change).
   let showGrid = false;
   let snapToGrid = false;
@@ -571,6 +581,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
   );
 
   // The pages that can really be seen, without the overscan: only their words are looked up.
+  // In the window, as the host may be what scrolls and the container as tall as the document.
   const inView = new WeakSet<Element>();
   const viewObserver = new IntersectionObserver(
     (entries) => {
@@ -582,9 +593,26 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
           if (page) spellingMarks?.(page, true); // painted before; this asks, and repaints if need be
         }
       }
+      lookAround();
     },
-    { root: container },
   );
+
+  // What is painted depends on what is seen once pages are large, whoever scrolls: this
+  // container or something around it.
+  const onMove = (): void => {
+    if (paintedRatio && paintedRatio !== window.devicePixelRatio) repaintAllLive(); // another screen, or the browser's own zoom
+    else lookAround();
+  };
+  // An event of scrolling doesn't leave a web component, so each one around is asked as well.
+  const scrolling: EventTarget[] = [window, container];
+  for (let r = container.getRootNode(); r instanceof ShadowRoot; r = r.host.getRootNode()) scrolling.push(r);
+  for (const e of scrolling) e.addEventListener("scroll", onMove, { capture: true, passive: true });
+  window.addEventListener("resize", onMove);
+  // More can be seen without either: a keyboard goes away, a panel beside the editor closes.
+  const viewport = window.visualViewport;
+  for (const type of ["resize", "scroll"]) viewport?.addEventListener(type, onMove);
+  const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(onMove);
+  sizes?.observe(container);
 
   // A document loaded in a hidden/background tab can paint gray image
   // placeholders (rAF is throttled) before its bitmaps decode; the load events
@@ -612,7 +640,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     if (!tree) {
       observer.disconnect();
       viewObserver.disconnect();
-      liveCanvases.clear();
+      for (const index of [...liveCanvases.keys()]) unmountPage(index);
       caretEl.remove();
       pagesWrap.textContent = "";
       placeholders.length = 0;
@@ -646,14 +674,24 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     }
   }
 
+  /** The browser may take the memory of a canvas away, as from a tab in the background. */
+  function repaintWhenRestored(canvas: HTMLCanvasElement, index: number): void {
+    canvas.addEventListener("contextrestored", () => {
+      if (!liveCanvases.has(index)) return;
+      dirty.add(index);
+      schedule();
+    });
+  }
+
   function mountPage(index: number): void {
     if (liveCanvases.has(index) || !tree) return;
     const ph = placeholders[index];
     if (!ph) return;
     const canvas = document.createElement("canvas");
     canvas.style.cssText = "position:absolute;inset:0;width:100%;height:100%;";
+    repaintWhenRestored(canvas, index);
     ph.prepend(canvas); // under the caret overlay if it lives on this page
-    liveCanvases.set(index, canvas);
+    liveCanvases.set(index, { canvas, scale: 0 });
     dirty.add(index);
     // Record the page it's about to be painted at, so the next setTree only
     // repaints it if its content actually changes after this mount.
@@ -662,9 +700,10 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
   }
 
   function unmountPage(index: number): void {
-    const canvas = liveCanvases.get(index);
-    if (!canvas) return;
-    canvas.remove();
+    const live = liveCanvases.get(index);
+    if (!live) return;
+    dropDetail(live);
+    release(live.canvas);
     liveCanvases.delete(index);
     dirty.delete(index);
     prevPages.delete(index); // don't retain scrolled-away pages' layout objects
@@ -678,16 +717,85 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     });
   }
 
+  /** Takes a canvas out and gives its memory back now. Safari would keep it until the next
+   *  garbage collection, and has little for all canvases together. */
+  function release(canvas: HTMLCanvasElement): void {
+    canvas.width = canvas.height = 0;
+    canvas.remove();
+  }
+
+  function dropDetail(live: { detail?: { canvas: HTMLCanvasElement } }): void {
+    if (live.detail) release(live.detail.canvas);
+    delete live.detail;
+  }
+
+  /** What is seen of each live page, in px of the document, and how far away the page is. */
+  function seenPages(): { index: number; seen: Area | null; away: number }[] {
+    const box = seenOf(container);
+    return [...liveCanvases.keys()].map((index) => {
+      const r = placeholders[index]!.getBoundingClientRect();
+      const [left, top, right, bottom] = [Math.max(r.left, box.left), Math.max(r.top, box.top), Math.min(r.right, box.right), Math.min(r.bottom, box.bottom)];
+      const seen = right > left && bottom > top ? { x: (left - r.left) / zoom, y: (top - r.top) / zoom, width: (right - left) / zoom, height: (bottom - top) / zoom } : null;
+      return { index, seen, away: seen ? 0 : Math.max(0, r.top - box.bottom, box.top - r.bottom) };
+    });
+  }
+
+  let lookRaf: number | null = null;
+  /** After something moved: are the pages that are seen painted, and as sharp as they should be? */
+  function lookAround(): void {
+    if (lookRaf !== null || rafId !== null || zoomSettles !== undefined || !tree) return;
+    lookRaf = requestAnimationFrame(() => {
+      lookRaf = null;
+      flush();
+    });
+  }
+
   function flush(): void {
     if (!tree) return;
     // Assert this instance's fonts for the whole (synchronous) paint pass so
     // charStyleToFont resolves against them even if another WordCanvas mount last
     // touched the active registry.
     if (fontRegistry) setActiveFontRegistry(fontRegistry);
-    for (const index of dirty) {
-      const canvas = liveCanvases.get(index);
-      const page = tree.pages[index];
-      if (canvas && page) paintPage(canvas, page);
+    paintedRatio = window.devicePixelRatio || 1;
+    const sharp = paintedRatio * zoom;
+    let left = ALL_PIXELS;
+    for (const { index, seen } of seenPages().sort((a, b) => a.away - b.away)) {
+      const [live, page] = [liveCanvases.get(index)!, tree.pages[index]];
+      if (!page) continue;
+      const scale = coarseScale(page.widthPx, page.heightPx, sharp);
+      // Two fingers are still moving: what is there is stretched until they stay.
+      const wants = zoomSettles !== undefined && live.scale ? live.scale : scale;
+      left -= page.widthPx * page.heightPx * wants * wants;
+      if (left < 0 && !seen) {
+        // Too much for all of them together: this one is painted when it comes near.
+        live.canvas.width = live.canvas.height = live.scale = 0;
+        dropDetail(live);
+        continue;
+      }
+      const isDirty = dirty.has(index);
+      if (isDirty || live.scale !== wants) {
+        const isPainted = paintPage(live.canvas, page, wants, { x: 0, y: 0, width: page.widthPx, height: page.heightPx });
+        live.scale = isPainted ? wants : 0;
+      }
+      if (zoomSettles !== undefined) {
+        if (isDirty && live.detail) paintPage(live.detail.canvas, page, live.detail.scale, live.detail.area);
+        continue;
+      }
+      if (scale === sharp || !seen) dropDetail(live);
+      else if (isDirty || !live.detail || !holds(live.detail, seen, sharp)) {
+        const detail = detailOf(seen, page.widthPx, page.heightPx, sharp);
+        const canvas = live.detail?.canvas ?? document.createElement("canvas");
+        // In parts of the page, so that it grows with it while two fingers move.
+        const [x, y] = [100 / page.widthPx, 100 / page.heightPx];
+        const { area } = detail;
+        canvas.style.cssText = `position:absolute;pointer-events:none;left:${area.x * x}%;top:${area.y * y}%;width:${area.width * x}%;height:${area.height * y}%;`;
+        if (!live.detail) {
+          live.canvas.after(canvas);
+          repaintWhenRestored(canvas, index);
+        }
+        live.detail = { ...detail, canvas };
+        if (!paintPage(canvas, page, detail.scale, area)) dropDetail(live);
+      }
     }
     dirty.clear();
   }
@@ -749,19 +857,20 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     }
   }
 
-  function paintPage(canvas: HTMLCanvasElement, page: Page): void {
+  /** Paints `area` of a page. False if the browser has no memory left for the canvas. */
+  function paintPage(canvas: HTMLCanvasElement, page: Page, scale: number, area: Area): boolean {
     // Backing store scales with zoom so every document px maps to zoom×dpr device
     // px — crisp at any zoom. The ctx transform folds in zoom too, so the paint
     // code keeps drawing in document coords (0…page.widthPx), unaware of zoom.
-    const scale = (window.devicePixelRatio || 1) * zoom;
-    const w = Math.round(page.widthPx * scale);
-    const h = Math.round(page.heightPx * scale);
+    const w = Math.round(area.width * scale);
+    const h = Math.round(area.height * scale);
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
       canvas.height = h;
     }
-    const ctx = canvas.getContext("2d")!;
-    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return false;
+    ctx.setTransform(scale, 0, 0, scale, -area.x * scale, -area.y * scale);
 
     // 1. page background (w:background page color, else white)
     ctx.fillStyle = page.pageColorHex ?? "#fff";
@@ -1095,6 +1204,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     // 7. develop-mode layout overlays — drawn on top of everything so the structure
     //    is visible over the text. Each kind strokes from the live layout tree.
     if (debugOverlays.size > 0) drawDebugOverlays(ctx, page);
+    return true;
   }
 
   /** Stroke the enabled layout-debug overlays for one page. */
@@ -2101,7 +2211,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       const phRect = ph.getBoundingClientRect();
       const cRect = container.getBoundingClientRect();
       return {
-        left: phRect.left - cRect.left + caret.x * zoom,
+        left: phRect.left - cRect.left + container.scrollLeft + caret.x * zoom,
         top: phRect.top - cRect.top + container.scrollTop + caret.y * zoom,
       };
     },
@@ -2117,10 +2227,12 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       return { left, right: left, top, bottom: top + caret.height * zoom };
     },
 
-    setZoom(next: number): void {
+    setZoom(next: number, isMoving = false): void {
       const z = Math.min(zoomMax, Math.max(zoomMin, next));
       if (z === zoom) return;
       zoom = z;
+      clearTimeout(zoomSettles);
+      zoomSettles = isMoving ? setTimeout(() => ((zoomSettles = undefined), repaintAllLive()), 120) : undefined;
       // Resize placeholders, repaint live canvases at the new scale, reposition
       // the caret. The layout tree is untouched — zoom is pure presentation.
       for (const ph of placeholders) {
@@ -2130,8 +2242,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
           ph.style.height = `${page.heightPx * zoom}px`;
         }
       }
-      for (const i of liveCanvases.keys()) dirty.add(i);
-      schedule();
+      if (!isMoving) repaintAllLive();
       if (lastCaret) {
         const ph = placeholders[lastCaret.pageIndex];
         if (ph) {
@@ -2185,7 +2296,14 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       observer.disconnect();
       viewObserver.disconnect();
       document.removeEventListener("visibilitychange", onVisible);
+      for (const e of scrolling) e.removeEventListener("scroll", onMove, { capture: true });
+      for (const type of ["resize", "scroll"]) viewport?.removeEventListener(type, onMove);
+      sizes?.disconnect();
+      window.removeEventListener("resize", onMove);
+      clearTimeout(zoomSettles);
       if (rafId !== null) cancelAnimationFrame(rafId);
+      if (lookRaf !== null) cancelAnimationFrame(lookRaf);
+      for (const index of [...liveCanvases.keys()]) unmountPage(index);
       pagesWrap.remove();
     },
   };
