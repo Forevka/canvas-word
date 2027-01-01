@@ -9,7 +9,7 @@
 import { placeForList } from "./touchLayout";
 import type { Feature } from "../features";
 import { seenOfWindow } from "../paint/intoView";
-import { putAbove } from "./aboveHost";
+import { putAbove, zeroOf } from "./aboveHost";
 import { injectCssOnce } from "./styles";
 
 export interface MenuItem {
@@ -98,7 +98,7 @@ export function showContextMenu(
   if (from) {
     // Beside the button that opened it, which stays in view.
     const { top, maxHeight } = placeForList(root.scrollHeight + 2, from, seenOfWindow());
-    Object.assign(root.style, { top: `${top}px`, maxHeight: `${maxHeight}px` });
+    Object.assign(root.style, { top: `${top - zeroOf(root).top}px`, maxHeight: `${maxHeight}px` });
   }
 
   function close(chosen = false): void {
@@ -304,6 +304,7 @@ function placeAt(el: HTMLElement, x: number, y: number, avoid?: DOMRect): void {
     left = avoid ? avoid.left - r.width + 4 : vw - r.width - 6;
   }
   if (top + r.height > vh - 6) top = Math.max(seen.top + 6, vh - r.height - 6);
-  el.style.left = `${Math.max(6, left)}px`;
-  el.style.top = `${Math.max(seen.top + 6, top)}px`;
+  const zero = zeroOf(el);
+  el.style.left = `${Math.max(6, left) - zero.left}px`;
+  el.style.top = `${Math.max(seen.top + 6, top) - zero.top}px`;
 }

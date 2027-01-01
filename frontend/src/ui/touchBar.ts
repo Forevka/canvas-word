@@ -82,6 +82,8 @@ export interface TouchBar {
   isInTheWay(): boolean;
   /** What is left between the bars. */
   room(): { top: number; bottom: number };
+  /** The same right after something has scrolled, before the bars have followed. */
+  roomAnew(): { top: number; bottom: number };
 }
 
 const svg = (d: string): string => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -618,6 +620,7 @@ opener(MORE, "All tools", (b) => showAll(b));
   };
   const stopWriting = (): void => {
     isWriting = false;
+    deps.onWriting(false); // as long as the caret is there: where it is, one goes on reading
     leave();
     deps.setKeyboard(false);
     active()?.blur();
@@ -798,7 +801,7 @@ opener(MORE, "All tools", (b) => showAll(b));
     last = { at: e.timeStamp, x: e.clientX, y: e.clientY };
     if (layout === "tablet") return;
     if (isSecond || deps.isEmpty()) startWriting();
-    else if (isWriting) deps.onWriting(true); // it was opened to write
+    else if (isWriting && deps.role() === "write" && !deps.isViewing()) deps.onWriting(true); // it was opened to write
   }, { signal });
 
   root.classList.add("cw-touched");
@@ -820,5 +823,6 @@ opener(MORE, "All tools", (b) => showAll(b));
     isWriting: () => isWriting,
     isInTheWay: () => owesKeyboard && !sheet.hidden,
     room: roomNow,
+    roomAnew: () => (place(), roomNow()),
   };
 }

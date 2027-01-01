@@ -9,6 +9,8 @@ interface Box {
   bottom: number;
 }
 
+export type Room = Pick<Box, "top" | "bottom">;
+
 /** Room left between what was scrolled to and the edge. */
 const ROOM = 32;
 
@@ -54,8 +56,8 @@ function missing(from: number, to: number, min: number, max: number): number {
 }
 
 /** Scrolls until `at()`, which is in `container`, can be seen, and no further. In the middle of
- *  the area if `align` says so. */
-export function bringIntoView(container: Element, at: () => Box, align: "nearest" | "center" = "nearest"): void {
+ *  the area if `align` says so. `room`: what bars of ours leave of the window. */
+export function bringIntoView(container: Element, at: () => Box, align: "nearest" | "center" = "nearest", room?: Room | null): void {
   if (align === "center") {
     const [now, area] = [at(), boxOf(container)];
     scroll(container, 0, (now.top + now.bottom - area.top - area.bottom) / 2);
@@ -65,7 +67,7 @@ export function bringIntoView(container: Element, at: () => Box, align: "nearest
   // have to bring it out from under a keyboard.
   for (const isInWindow of [false, true]) for (const e of all) {
     const now = at();
-    const area = isInWindow ? shared(areaOf(e), seenOfWindow()) : areaOf(e);
+    const area = isInWindow ? shared(areaOf(e), { ...seenOfWindow(), ...room }) : areaOf(e);
     const [x, y] = [missing(now.left, now.right, area.left, area.right), missing(now.top, now.bottom, area.top, area.bottom)];
     if (x !== 0 || y !== 0) scroll(e, x, y);
   }

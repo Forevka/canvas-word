@@ -9,7 +9,7 @@ import type { DocPosition, DocSelection } from "@cw/shared";
 import type { CellHit } from "../layout/geometry";
 import type { CellSelection } from "../editor/state";
 import { isWithin, scrollAlong, seenOf, shadowsAround } from "../paint/intoView";
-import { putAbove } from "../ui/aboveHost";
+import { putAbove, zeroOf } from "../ui/aboveHost";
 import { injectCssOnce } from "../ui/styles";
 
 /** How long a finger rests until it counts as holding, as on phones themselves. */
@@ -238,6 +238,7 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
     }
     current = items;
     const seen = seenOf(container);
+    if (!isShown) putAbove(menu, container, 42);
     menu.style.display = "flex";
     menu.style.left = menu.style.top = "0";
     // What has no room is behind "...", which stays.
@@ -253,8 +254,7 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
       menu.style.display = "none";
       return showMenu(false);
     }
-    // In a dialog that is moved by a transform, its corner is the one that counts.
-    const zero = menu.getBoundingClientRect();
+    const zero = zeroOf(menu);
     menu.style.left = `${at.left - zero.left}px`;
     menu.style.top = `${at.top - zero.top}px`;
     showMenu(true);

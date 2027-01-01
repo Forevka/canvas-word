@@ -29,7 +29,7 @@ import type { CompareResult, EditorHandle, Participant, TextFormat, TrackedExpor
 import { buildShell } from "./app/shell";
 import { colourName } from "./ui/colourName";
 import { seenOfWindow } from "./paint/intoView";
-import { putAbove } from "./ui/aboveHost";
+import { putAbove, zeroOf } from "./ui/aboveHost";
 import { isFingerFirst, placeForList, touchLayoutOf } from "./ui/touchLayout";
 import type { TouchBar } from "./ui/touchBar";
 import { ensureWordCanvasStyles } from "./ui/styles";
@@ -753,6 +753,7 @@ const editorOpts = {
     isFormattingAtCaret: config.floatingToolbar.onCaret,
   },
   hasKeyboard: () => !hasTouchBar || isRibbonBack || touchLayoutOf(shell.root) === "tablet" || (touchBar?.isWriting() ?? touchBarOptions.opens === "writing"),
+  room: () => touchBar?.roomAnew() ?? null,
   onKeyboard: () => {
     touchBar?.place();
     if (touchBar) scheduleRefreshContextToolbars();
@@ -1916,6 +1917,10 @@ if (toolbar) {
       Object.assign(pop.style, { top: `${top}px`, maxHeight: `${maxHeight}px`, overflowY: "auto", boxSizing: "border-box" });
       pop.addEventListener("click", () => activePop !== pop && touchBar?.chosen());
     } else if (pr.bottom > window.innerHeight - 6) pop.style.top = `${Math.round(aTop - pr.height - 3)}px`;
+    if (touchBar) {
+      const zero = zeroOf(pop);
+      for (const side of ["left", "top"] as const) if (zero[side]) pop.style[side] = `${parseFloat(pop.style[side]) - zero[side]}px`;
+    }
     activePop = pop;
     if (pressedByKey()) pop.querySelector<HTMLElement>("button, input, select, [tabindex='0']")?.focus();
     setTimeout(() => {
@@ -5946,6 +5951,8 @@ if (toolbar) {
   };
   /** Somebody writes on a phone, where a page that fits is too small to read what one writes. */
   let isWritingClose = false;
+  /** Chosen when they begin: with the text at the caret it would change under their hands. */
+  let writingAt = 1;
   const READABLE_PX = 12;
   /** The text at the caret in a size that can be read, but never more than its real one. A heading doesn't make the text under it small. */
   const writingZoom = (): number => Math.max(fitWidthZoom(), Math.min(1, READABLE_PX / Math.min(16, editor.currentFormat().fontSizePx ?? 16)));
@@ -5953,17 +5960,23 @@ if (toolbar) {
     if (isWriting === isWritingClose || (isWriting && (!autoFit || touchBarOptions.zoomsToWrite === false))) return;
     isWritingClose = isWriting;
     if (!autoFit) return; // somebody has zoomed meanwhile
-    const z = isWriting ? writingZoom() : fitWidthZoom();
+    if (isWriting) writingAt = writingZoom();
+    const z = isWriting ? writingAt : fitWidthZoom();
     if (Math.abs(z - editor.getZoom()) < 0.005) return;
-    // What is in the middle stays there, and the caret in view.
     applyingFit = true;
-    editor.keepCaretSeen(() => editor.setZoom(z));
+    editor.zoomInPlace(z);
     applyingFit = false;
   };
   const applyFitWidth = (): void => {
     const before = editor.getZoom();
-    const z = isWritingClose ? writingZoom() : fitWidthZoom();
+    const z = isWritingClose ? Math.max(writingAt, fitWidthZoom()) : fitWidthZoom();
     if (Math.abs(z - before) < 0.005) return;
+    if (isWritingClose) {
+      applyingFit = true;
+      editor.zoomInPlace(z);
+      applyingFit = false;
+      return;
+    }
     // Hold the top of the view, not its middle as a manual zoom does. Side panels that fold
     // away while the editor opens would otherwise scroll the first lines out of sight.
     const top = app.scrollTop;

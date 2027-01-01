@@ -473,6 +473,8 @@ export interface Editor {
   setKeyboard(isWanted: boolean): void;
   /** Does what gives the pages less room, and scrolls to the caret if that took it out of view. */
   keepCaretSeen(change: () => void): void;
+  /** Zooms with the caret where it is, or what is in the middle if the caret is out of view, also where the host's page scrolls. */
+  zoomInPlace(zoom: number): void;
   /** Viewport bounding rect of a MULTI-cell table selection (2+ rows/columns), or
    *  null. Anchors the table context toolbar. */
   getCellSelectionRect(): { left: number; top: number; width: number; height: number } | null;
@@ -779,6 +781,8 @@ export interface EditorOptions {
   touch?: { selection: boolean; menu?: (TouchMenuBuiltin | TouchMenuItem)[] | null; formatting?: TouchMenuItem[]; isFormattingAtCaret?: boolean };
   /** The keyboard of a phone came or went: what the host's page lays out for it is done here. */
   onKeyboard?: () => void;
+  /** What bars over the text leave of the window. */
+  room?: () => { top: number; bottom: number } | null;
   /** Whether it comes with the focus, to begin with. Absent ⇒ it does. */
   hasKeyboard?: () => boolean;
   /** That menu came or went. */
@@ -1475,7 +1479,7 @@ export function createEditor(
    *  the user does by keyboard; a click or somebody else's edit must not move the page. */
   const followCaret = (): void => {
     const caret = selection && caretRect(tree, selection.focus, scope());
-    if (caret) paint.ensureVisible(caret);
+    if (caret) paint.ensureVisible(caret, "nearest", options.room?.());
   };
 
   /** Page Up and Page Down: what is seen goes on by nearly its height, and the caret with it.
@@ -1659,7 +1663,7 @@ export function createEditor(
     const here = review.suggestions.find((s) => s.id === currentStop())?.id ?? suggestionAtCaret()?.id;
     if (!here) return goToReview("suggestion", 1);
     const next = nextReviewStop(doc, placedStops("suggestion"), here, 1)?.id;
-    commitResolution((accept ? acceptSuggestion : rejectSuggestion)(doc, review, here));
+    commitResolution(() => (accept ? acceptSuggestion : rejectSuggestion)(doc, review, here));
     const after = placedStops("suggestion").find((s) => s.id === next);
     if (after) goToStop(after);
   };
@@ -2875,8 +2879,11 @@ export function createEditor(
     return shownSuggestions(doc, review).find((s) => here.has(s));
   };
 
-  const commitResolution = (r: Resolution | null): void => {
-    if (!r || mode === "view") return; // it changes the text
+  const commitResolution = (resolve: () => Resolution | null): void => {
+    if (mode === "view") return; // it changes the text
+    if (transient) proxy.settle();
+    const r = resolve();
+    if (!r) return;
     // The caret may be in a paragraph that goes.
     let at = doc;
     let selectionAfter = selection;
@@ -5597,6 +5604,10 @@ export function createEditor(
       refreshObjectFrame(); // the selection frame's geometry is zoom-scaled
       refreshMultiSelectOverlay(); // co-selected outlines are zoom-scaled too
       touch?.update();
+      // The hidden field stays at the caret: left behind, it makes the editor higher than its document.
+      const caret = selection && caretRect(tree, selection.focus, scope());
+      const at = caret && paint.caretToContainer(caret);
+      if (at) proxy.moveTo(at.left, at.top, caret.height);
       bandHover.hide(); // the affordance is zoom-scaled too; it re-shows on the next hover
     }
     if (held) {
@@ -5632,16 +5643,28 @@ export function createEditor(
   // come out from under it.
   const vv = window.visualViewport;
   let seen = seenOfWindow();
-  const caretSeen = (area: { top: number; bottom: number }): boolean => {
+  /** What is seen of the text. */
+  const seenOfText = (): ReturnType<typeof seenOf> => {
+    const [area, room] = [seenOf(container), options.room?.()];
+    return room ? { ...area, top: Math.max(area.top, room.top), bottom: Math.min(area.bottom, room.bottom) } : area;
+  };
+  const caretSeen = (area: ReturnType<typeof seenOf>): boolean => {
     const caret = selection && caretRect(tree, selection.focus, scope());
     const at = caret && paint.caretInWindow(caret);
-    return !!at && proxy.hasFocus() && at.top >= area.top && at.bottom <= area.bottom;
+    return !!at && proxy.hasFocus() && at.top >= area.top && at.bottom <= area.bottom && at.left >= area.left && at.right <= area.right;
   };
   const keepCaretSeen = (change: () => void): void => {
-    const was = caretSeen(seenOf(container));
+    const was = caretSeen(seenOfText());
     change();
     const caret = selection && caretRect(tree, selection.focus, scope());
-    if (was && caret && !caretSeen(seenOf(container))) paint.ensureVisible(caret);
+    if (was && caret && !caretSeen(seenOfText())) paint.ensureVisible(caret, "nearest", options.room?.());
+  };
+  const zoomInPlace = (next: number): void => {
+    const area = seenOfText();
+    const caret = selection && caretRect(tree, selection.focus, scope());
+    const at = caret && caretSeen(area) ? paint.caretInWindow(caret) : null;
+    const [x, y] = at ? [at.left, (at.top + at.bottom) / 2] : [(area.left + area.right) / 2, (area.top + area.bottom) / 2];
+    keepCaretSeen(() => applyZoom(next, holdPoint(x, y), x, y));
   };
   const onViewportResize = (): void => {
     const was = seen;
@@ -5651,7 +5674,7 @@ export function createEditor(
     container.style.paddingBottom = vv!.scale < 1.01 && covered > 1 ? `${Math.round(covered)}px` : "";
     const caret = selection && caretRect(tree, selection.focus, scope());
     const at = caret && paint.caretInWindow(caret);
-    if (at && proxy.hasFocus() && seen.bottom - seen.top < was.bottom - was.top && at.top >= was.top && at.bottom <= was.bottom) paint.ensureVisible(caret);
+    if (at && proxy.hasFocus() && seen.bottom - seen.top < was.bottom - was.top && at.top >= was.top && at.bottom <= was.bottom) paint.ensureVisible(caret, "nearest", options.room?.());
   };
   vv?.addEventListener("resize", onViewportResize);
 
@@ -5819,10 +5842,10 @@ export function createEditor(
     setKnownUsers: (users: UserInfo[]): void => { knownUsers = users; },
     setSpellcheck: (opts) => spelling.setOptions(opts),
     nextMistake: () => void nextMistake(),
-    acceptSuggestion: (id: string): void => commitResolution(acceptSuggestion(doc, review, id)),
-    rejectSuggestion: (id: string): void => commitResolution(rejectSuggestion(doc, review, id)),
-    acceptAllSuggestions: (): void => commitResolution(acceptAllSuggestions(doc, review)),
-    rejectAllSuggestions: (): void => commitResolution(rejectAllSuggestions(doc, review)),
+    acceptSuggestion: (id: string): void => commitResolution(() => acceptSuggestion(doc, review, id)),
+    rejectSuggestion: (id: string): void => commitResolution(() => rejectSuggestion(doc, review, id)),
+    acceptAllSuggestions: (): void => commitResolution(() => acceptAllSuggestions(doc, review)),
+    rejectAllSuggestions: (): void => commitResolution(() => rejectAllSuggestions(doc, review)),
     addComment: (body, mentions) => addComment(body, mentions),
     startComment,
     replyToComment,
@@ -5953,6 +5976,7 @@ export function createEditor(
     },
     setKeyboard: (isWanted) => proxy.setKeyboard(isWanted),
     keepCaretSeen,
+    zoomInPlace,
     touchMenu: () => (hasTouchMenu() ? { isShown: touch!.isMenuShown() || !!contextMenu?.isOpen() } : null),
     paste: (): void => {
       void pasteFromClipboard();
