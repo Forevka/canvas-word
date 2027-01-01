@@ -1,5 +1,5 @@
 // Document.sources as the part that Word reads its sources from (import/docx/sources.ts).
-import { citedTags, knownStyle, own, sourcesOf, type CarriedPart, type CitationSettings, type CitationStyleId, type Document, type Source, type SourceName } from "@cw/shared";
+import { CITATION_STYLES, citedTags, deriveCitations, knownStyle, own, sourcesOf, type CarriedPart, type CitationSettings, type CitationStyleId, type Document, type Source, type SourceName } from "@cw/shared";
 import { BIBLIOGRAPHY_NS, carriedSources, HAS_ISBN, isSourcesPart, NAMES_A_THESIS, readNames, sourceXml, STAND_INS, WORD_TYPES } from "../../import/docx/sources";
 import { children, parseXml } from "../../import/docx/xml";
 import { escapeText, XML_DECL } from "./xmlWrite";
@@ -88,13 +88,24 @@ function oneSource(s: Source, order: number | undefined): string {
 const styleOf = (settings: CitationSettings | undefined): { selectedStyle: string; styleName?: string; version?: string } => 
   typeof settings?.word?.selectedStyle === "string" ? settings.word : WORD_STYLES[knownStyle(settings?.style)];
 
+/** The place of each cited source: its number in the list, or when it is cited first. */
+function orderOf(doc: Document): Map<string, number> {
+  const { order, style, entries } = deriveCitations(doc);
+  const numbered = CITATION_STYLES.find((s) => s.id === style)!.numbered;
+  const cited = citedTags(doc);
+  const at = new Map(entries.map((e, i) => [e.tag, i]));
+  const listed = numbered && order === "alphabet" ? cited.filter((t) => at.has(t)).sort((a, b) => at.get(a)! - at.get(b)!) : cited;
+  return new Map(listed.map((t, i) => [t, i + 1]));
+}
+
 /** The document's other parts, with its sources as one of them. */
 export function partsWithSources(doc: Document): readonly CarriedPart[] {
   const own = sourcesOf(doc);
   if (own.size === 0 && !doc.citationSettings) return doc.parts ?? [];
   const before = carriedSources(doc.parts ?? [], own);
   const sources = [...own.values(), ...before.sources];
-  const order = new Map(citedTags(doc).map((t, i) => [t, i + 1]));
+  // Its number in a numbered style. Word counts anew when it updates its fields, as the sources are cited.
+  const order = orderOf(doc);
   const { selectedStyle, styleName, version } = styleOf(doc.citationSettings ?? before.settings);
   const text = `${XML_DECL}<b:Sources xmlns:b="${BIBLIOGRAPHY_NS}" xmlns="${BIBLIOGRAPHY_NS}" SelectedStyle="${attribute(selectedStyle)}"` +
     `${styleName ? ` StyleName="${attribute(styleName)}"` : ""}${version ? ` Version="${attribute(version)}"` : ""}>` +

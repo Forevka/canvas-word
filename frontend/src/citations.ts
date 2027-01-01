@@ -26,6 +26,7 @@ export type {
   BibliographyEntry,
   CitationFormatter,
   CitationItem,
+  CitationOrder,
   CitationStyleId,
   CitationStyleInfo,
   FormatOptions,

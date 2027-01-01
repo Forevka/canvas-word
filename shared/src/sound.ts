@@ -423,7 +423,7 @@ const spec = complete(either<FieldSpec>("type", {
 }));
 /** A field that isn't known, or lacks something, shows what is stored for it. */
 const fieldDef = shape<FieldDef>(
-  { id: text, instruction: text, name: text, kind: word, spec, data: list((v) => (typeof v === "string" ? v : "")), startsBefore: yes, endsAfter: yes },
+  { id: text, instruction: text, name: text, kind: word, spec, data: list((v) => (typeof v === "string" ? v : "")), startsBefore: yes, endsAfter: yes, locked: yes },
   { id: none, instruction: none, name: none, kind: always("custom") },
 );
 
@@ -449,7 +449,7 @@ const watermark = either<NonNullable<Document["watermark"]>>("kind", {
 });
 
 const citationSettings = shape<CitationSettings>(
-  { style: word, word: shape<NonNullable<CitationSettings["word"]>>({ selectedStyle: text, styleName: text, version: text }, { selectedStyle: none }) },
+  { style: word, order: word, language: word, word: shape<NonNullable<CitationSettings["word"]>>({ selectedStyle: text, styleName: text, version: text }, { selectedStyle: none }) },
   { style: always("apa") },
 );
 

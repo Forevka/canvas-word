@@ -87,10 +87,13 @@ export interface CitationItem {
 
 export type CitationStyleId = "apa" | "mla" | "chicago" | "harvard" | "ieee" | "vancouver" | "dstu";
 
+/** How a numbered style numbers: as the sources are cited, or by the alphabet. */
+export type CitationOrder = "cited" | "alphabet";
+
 export interface CitationStyleInfo {
   id: CitationStyleId;
   name: string;
-  /** Sources are numbered as they are cited, instead of named. */
+  /** Sources are numbered, instead of named. */
   numbered: boolean;
 }
 
@@ -122,6 +125,9 @@ export interface FormatOptions {
   cited?: readonly string[];
   /** Also list the sources that nothing cites. */
   all?: boolean;
+  /** How a numbered style numbers (default "cited"). "alphabet": Ukrainian sources first, then others
+   *  in Cyrillic letters, then those in Latin ones. */
+  order?: CitationOrder;
 }
 
 export interface CitationFormatter {

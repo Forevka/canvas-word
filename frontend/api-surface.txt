@@ -681,7 +681,10 @@
 ./builder interface CitationItem.suppressYear?
 ./builder interface CitationItem.tag
 ./builder interface CitationItem.volume?
+./builder type CitationOrder
 ./builder type CitationStyleId
+./builder interface CitationStyleOptions
+./builder interface CitationStyleOptions.order?
 ./builder interface CreateOptions
 ./builder interface CreateOptions.idSeed?
 ./builder interface CreateOptions.margins?
@@ -1759,6 +1762,7 @@
 ./citations interface CitationItem.suppressYear?
 ./citations interface CitationItem.tag
 ./citations interface CitationItem.volume?
+./citations type CitationOrder
 ./citations type CitationStyleId
 ./citations interface CitationStyleInfo
 ./citations interface CitationStyleInfo.id
@@ -1768,6 +1772,7 @@
 ./citations interface FormatOptions.all?
 ./citations interface FormatOptions.cited?
 ./citations interface FormatOptions.language?
+./citations interface FormatOptions.order?
 ./citations interface FormatOptions.style?
 ./citations interface ReadSources
 ./citations interface ReadSources.skipped

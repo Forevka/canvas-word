@@ -3,6 +3,7 @@
 import { inflateSync } from "node:zlib";
 import { defaultListDefinition, type CharStyle, type Document, type Paragraph, type ParaStyle, type Run, type TableBlock } from "@cw/shared";
 import { beforeAll, describe, expect, it } from "vitest";
+import { DocumentBuilder } from "../../builder";
 import { installMeasureHost } from "../shared/measureHost";
 import { renderPdf } from "./renderPdf";
 
@@ -254,5 +255,17 @@ describe("letter spacing in the PDF", () => {
     const plain = piecesOf((await renderPdf(docOf([rtl([run(ARABIC)])]))).bytes);
     const spaced = piecesOf((await renderPdf(docOf([rtl([run(ARABIC, SPACED)])]))).bytes);
     expect(spaced.map((p) => p.text).join("")).toBe(plain.map((p) => p.text).join(""));
+  });
+});
+
+describe("sources in the PDF", () => {
+  it("are numbered by the alphabet where the document says so, in the text and in the list", async () => {
+    const doc = DocumentBuilder.create()
+      .sources(["Їжак", "Ґудзь", "Гущак"].map((family) => ({ tag: family, type: "book" as const, title: "Річки", author: [{ family }] })))
+      .citationStyle("dstu", { order: "alphabet" })
+      .paragraph("A ").citation("Їжак").text(" b ").citation("Гущак")
+      .end().bibliography({ heading: false, all: true })
+      .build();
+    expect(seen((await renderPdf(doc)).bytes).slice(0, 4)).toEqual(["A [3] b [1]", "1. Гущак Річки.", "2. Ґудзь Річки.", "3. Їжак Річки."]);
   });
 });

@@ -1,6 +1,7 @@
 // Citation context toolbar: appears at the caret beside a citation, or under a selected list of
 // sources, with what can be done with it.
 
+import type { CitationOrder } from "@cw/shared";
 import { createFloatingBar, injectCtxBarCss, type ContextToolbar } from "./contextToolbar";
 import type { AnchorRect } from "./floatingBarPosition";
 import { say } from "../texts/en/citationBar";
@@ -8,7 +9,8 @@ import { say } from "../texts/en/citationBar";
 /** A citation at the caret, or a list of sources that is selected. */
 export type CitedAtCaret =
   | { kind: "citation"; fieldId: string; tag: string | undefined }
-  | { kind: "bibliography"; blockId: string; all: boolean };
+  /** `order`: of its numbers, if it has any. */
+  | { kind: "bibliography"; blockId: string; all: boolean; order: CitationOrder | undefined };
 
 export interface CitationContextToolbarDeps {
   target(): CitedAtCaret | null;
@@ -19,6 +21,7 @@ export interface CitationContextToolbarDeps {
     remove(fieldId: string): void;
     openSource(tag?: string): void;
     listAll(blockId: string, all: boolean): void;
+    numberBy(order: CitationOrder): void;
     removeList(blockId: string): void;
   };
 }
@@ -58,6 +61,8 @@ export function createCitationContextToolbar(deps: CitationContextToolbarDeps): 
         button(say("common.remove"), say("citationBar.removeThisCitation"), () => deps.actions.remove(t.fieldId), "danger");
       } else {
         button(t.all ? say("citationBar.listOnlyCitedSources") : say("citationBar.listAllSources"), t.all ? say("citationBar.listCitedTip") : say("citationBar.listAllTip"), () => deps.actions.listAll(t.blockId, !t.all));
+        if (t.order === "cited") button(say("citationBar.numberByTheAlphabet"), say("citationBar.byAlphabetTip"), () => deps.actions.numberBy("alphabet"));
+        else if (t.order) button(say("citationBar.numberAsCited"), say("citationBar.asCitedTip"), () => deps.actions.numberBy("cited"));
         button(say("citationBar.sources"), say("citationBar.openTheDocumentsSources"), () => deps.actions.openSource());
         button(say("common.remove"), say("citationBar.removeThisList"), () => deps.actions.removeList(t.blockId), "danger");
       }
