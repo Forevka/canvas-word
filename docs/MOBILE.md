@@ -55,7 +55,9 @@ Chromium as slow as a phone. "Phone" in the last column means that only a real o
 5. **Pictures can't be moved, and columns of tables not made wider, with a finger.** They listen to the mouse only. A dialog can be moved on a tablet; on a phone it has the whole width.
 6. **Dark is not offered yet.** It is there when the host sets `data-theme="dark"`. Then the bars, lists, panels and dialogs are dark for fingers, but the pages and what is around them stay light.
 7. **A pull inside a dialog, or in an editor in an iframe,** can still refresh the page.
-8. **`viewport-fit=cover`**: the bar lies under the bar at the bottom of the screen, unless the host leaves room.
+8. **In a dialog of the host's**, our own dialogs, such as "Borders & Shading", and our messages open behind it, with a mouse as well. In a modal `<dialog>` they
+   can't be reached at all. The menu at the text, lists and colours are in front, but not in a `<dialog>` inside a web component.
+9. **`viewport-fit=cover`**: the bar lies under the bar at the bottom of the screen, unless the host leaves room.
 
 ## What only a real phone can show
 
@@ -103,4 +105,6 @@ Before a release that changes any of this, on an iPhone and an Android phone:
 28. In a page that has the editor in an iframe: the tools are at the top. Write in the last line that is seen: does the browser bring the caret over the
     keyboard?
 29. With an Apple Pencil: hold a word and pull its handles. Write with it over the text (Scribble): nothing is lost.
-30. On a tablet, make the app narrow (Split View) in the middle of a sentence, or close a foldable: the keyboard stays and you can go on.
+30. On a computer, with the Japanese, Chinese or Korean keyboard of the system, in Chrome, Safari and Firefox: choose another way to write a word with the arrows
+    and Tab, and click elsewhere or press Ctrl+B in the middle of one. Each word is there once.
+31. On a tablet, make the app narrow (Split View) in the middle of a sentence, or close a foldable: the keyboard stays and you can go on.

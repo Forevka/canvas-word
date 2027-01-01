@@ -205,7 +205,8 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
 
   When somebody begins to write on a phone, the page goes from the whole width to a size at which its text can be read, and back when they tap "Done". It
   doesn't where you gave a `view.zoom`, or somebody zoomed. In an iframe the tools are in the bar at the top, as nothing tells a frame how much the
-  keyboard covers. Inside a dialog of yours, also a `<dialog>`, what the editor opens is in front of it. Without `review.comments`, "..." still has
+  keyboard covers. Inside a dialog of yours, also a `<dialog>`, the menu
+  at the text, lists and colours are in front of it. Our own dialogs and messages aren't yet: see [MOBILE.md](./MOBILE.md). Without `review.comments`, "..." still has
   "Comments and suggestions", as the header has it on a computer.
 
   Where the bar is, everything that opens from it has buttons of at least 44 points too, also what you put into our panels. On a phone a dialog has the
