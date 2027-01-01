@@ -24,6 +24,7 @@ const CSS = `
 
 /* The bar for fingers is there instead (ui/touchBar.ts). */
 .cw-touched > :is(.cw-toolbar, .cw-statusbar, .cw-skip) { display: none !important; }
+.cw-touched :is(.cw-review, .cw-inspector, .cw-outline) { top: var(--cw-find, 0px) !important; } /* under the search, where they are over the pages */
 
 /* ===== Word-style ribbon ============================================ */
 /* Someone who may only read the document: pages, find and zoom, nothing to edit with. */

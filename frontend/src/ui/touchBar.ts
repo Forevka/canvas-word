@@ -45,6 +45,7 @@ export interface TouchBarDeps {
   /** What a host offers to those who only read. */
   forReaders: { label: string; icon: string | undefined; run(): void }[];
   find(): void;
+  closeFind(): void;
   toggleReview(): void;
   toggleNavigator(): void;
   openMenu(at: HTMLElement, entries: MenuEntry[]): void;
@@ -230,6 +231,19 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
     });
   }
 
+  for (const bar of [top, low]) {
+    // As in the ribbon: the arrow keys go along it, Escape goes back to the text.
+    bar.addEventListener("keydown", (e) => {
+      const all = [...bar.querySelectorAll<HTMLElement>(".cw-tb-btn:not(:disabled, .cw-tb-out)")];
+      const at = all.indexOf(active()!);
+      if (e.key === "Escape" && sheet.hidden) deps.focus();
+      else if (at >= 0 && (e.key === "ArrowRight" || e.key === "ArrowLeft")) all.at((at + (e.key === "ArrowRight" ? 1 : -1)) % all.length)!.focus();
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+    });
+  }
+
   // ---- the ribbon's panels come in here -----------------------------------
 
   const [head, list] = [el("div", "cw-tb-head"), el("div", "cw-tb-list")];
@@ -274,6 +288,7 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
     sheet.setAttribute("aria-label", title);
   };
   const show = (by: HTMLElement | null, half: boolean): void => {
+    if (sheet.hidden) deps.closeFind(); // it would be over this
     isHalf = half && layout === "phone";
     sheet.classList.toggle("cw-tb-half", isHalf);
     sheet.hidden = false;
@@ -282,7 +297,8 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
     openedBy?.setAttribute("aria-expanded", "true");
     // All of it needs the room of the keyboard.
     if (isHalf || layout === "tablet" || !isWriting || deps.role() !== "write" || deps.isViewing()) return;
-    if (deps.app.contains(active())) owesKeyboard = true;
+    if (!deps.app.contains(active())) return;
+    owesKeyboard = true;
     active()?.blur();
   };
   const showTab = (id: string, by: HTMLElement | null = null, half = false, back = true): void => {
@@ -503,7 +519,7 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
     return b;
   };
   /** As in the ribbon: who reads has none, and who comments not all of its tabs. */
-  const pinnedTool = (): HTMLElement | null => (deps.pinned && deps.role() !== "read" && deps.tabs().some((t) => t.id === deps.tabOf(deps.pinned!)) ? deps.item(deps.pinned) : null);
+  const pinnedTool = (): HTMLElement | null => (deps.pinned && deps.role() !== "read" && (deps.role() === "write" || deps.tabs().some((t) => t.id === deps.tabOf(deps.pinned!))) ? deps.item(deps.pinned) : null);
   const separator = (): HTMLElement => el("span", "cw-tb-sep");
   const space = (): HTMLElement => el("span", "cw-tb-space");
 
@@ -613,7 +629,7 @@ opener(MORE, "All tools", (b) => showAll(b));
   /** What a narrow one leaves to "...": the last of these first. */
   const DISPENSABLE = ["insert-image", "numbered-list", "underline", "new-comment", "redo", "font-size", "font-family", "bulleted-list", "undo"];
   const fit = (bar: HTMLElement): void => {
-    if (bar.hidden) return;
+    if (!bar.clientWidth) return; // not there: measured once it is
     const isTooWide = (): boolean => bar.scrollWidth > bar.clientWidth;
     bar.classList.remove("cw-tb-tight");
     for (const b of bar.querySelectorAll(".cw-tb-out")) b.classList.remove("cw-tb-out");
@@ -664,7 +680,7 @@ opener(MORE, "All tools", (b) => showAll(b));
     if (touchLayoutOf(root) !== layout) return render(true);
     for (const bar of [top, low]) fit(bar);
   });
-  sizes.observe(root);
+  for (const e of [root, top, low]) sizes.observe(e);
 
   // Which page it is, while it moves.
   let pillTimer: ReturnType<typeof setTimeout> | undefined;

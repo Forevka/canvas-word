@@ -1460,6 +1460,7 @@ const reportCompare = (e: unknown): void => {
 let openFind: (text?: string | null) => void = () => {};
 /** Under the bar for fingers, whatever the keyboard covers. */
 let placeFind: () => void = () => {};
+let closeFind: () => void = () => {};
 
 // View-only (or an embedder that opts out via view.toolbar): visually hide the
 // editing ribbon, but keep the block running so the side drawers it wires up
@@ -6217,6 +6218,7 @@ if (toolbar) {
         setKeyboard: (isWanted) => editor.setKeyboard(isWanted),
         keepCaretSeen: (change) => editor.keepCaretSeen(change),
         onPlaced: () => placeFind(),
+        closeFind: () => closeFind(),
         startsWriting: touchBarOptions.opens === "writing",
         signal: teardown.signal,
       });
@@ -7260,7 +7262,12 @@ if (!readonly) {
     bar.style.setProperty("top", `${top + 6}px`, "important");
     bar.style.setProperty("bottom", "auto", "important");
     // It is as wide as a phone: the text makes room for it, unless that would leave none.
-    shell.workarea.style.paddingTop = isOpen && layout !== "tablet" && bottom - top > 120 ? `${bar.offsetHeight + 12}px` : "";
+    const room = isOpen && layout !== "tablet" && bottom - top > 120 ? `${bar.offsetHeight + 12}px` : "";
+    shell.workarea.style.paddingTop = room;
+    shell.workarea.style.setProperty("--cw-find", room || null); // and so do the panels at the side
+  };
+  closeFind = (): void => {
+    if (bar.style.display === "flex") close();
   };
   openFind = (text): void => {
     if (text) findInput.value = text;
