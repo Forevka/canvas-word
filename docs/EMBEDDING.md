@@ -221,8 +221,8 @@ The editor speaks English. `language` chooses another one:
 new WordCanvas({ container, language: "uk" });
 ```
 
-Ukrainian comes with the package and is loaded only when it is chosen. **It is being built:** so far the save indicator, the question about outdated
-contents, the bar at a citation and the question for a name are in Ukrainian, and the rest is in English.
+Ukrainian comes with the package and is loaded only when it is chosen. **It is being built:** so far the ribbon with its menus, the minimal bar, the
+side panels, the status bar, finding and replacing, the settings and most messages are in Ukrainian, and the rest is in English.
 
 Any other language, or your own words, go in as a table. What is missing in it is as the editor has it, or else in English:
 
