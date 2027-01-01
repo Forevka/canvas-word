@@ -501,6 +501,31 @@ export async function checkEdges({ page, step, fingers, engine, at, size, shot }
     }
   });
 
+  await step(name("whatever changes its size, the page around it is told of no error"), async () => {
+    // What answers to a new size with another one in the same moment is reported to the page, where a host may listen for errors.
+    await restart();
+    await page.evaluate(() => {
+      window.told = [];
+      window.addEventListener("error", (e) => told.push(e.message));
+    });
+    for (const html of [`<div id="c" style="width:100%"></div>`, `<div id="c" style="position:fixed;inset:0"></div>`]) {
+      await restart({ html });
+      await write();
+      const sizes = await page.evaluate(async (n) => {
+        const c = document.querySelector("#c");
+        const seen = [];
+        for (const [width, height] of [["60%", n], ["100%", n], ["340px", 0], ["100%", n], ["50%", 0], ["100%", 0]]) {
+          c.style.width = width;
+          await keys(height);
+          await keys(height); // what waits for a frame is done as well
+          seen.push([width, height, Math.round(root.getBoundingClientRect().height), [...told]]);
+        }
+        return seen;
+      }, KEYS);
+      assert.deepEqual(await page.evaluate(() => told), [], JSON.stringify(sizes));
+    }
+  });
+
   if (isTablet) {
     await step(name("made narrow like a phone while somebody writes, it goes on writing"), async () => {
       const all = page.viewportSize();
