@@ -170,12 +170,78 @@ export async function checkIphone({ page, step, fingers, at, size, shot }) {
     }
   });
 
+  await step(name("who scrolls away from what they write isn't pulled back to it"), async () => {
+    const drag = (fn, arg) => page.evaluate(async ([fn, arg]) => {
+      // A finger comes down first.
+      window.dispatchEvent(new Event("touchstart"));
+      return (0, eval)(`(${fn})`)(arg);
+    }, [String(fn), arg]);
+    for (const isShifted of [false, true]) for (const what of ["the text", "a comment"]) {
+      await restart({ touch: { bar: { opens: "writing" } } });
+      await page.evaluate(() => (select(3, 3), ed.focus()));
+      if (what === "a comment") await page.evaluate(() => comment("first"));
+      await page.evaluate((n) => keys(n), KEYS);
+      const end = await drag(async () => {
+        app.scrollTop = app.scrollHeight;
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return app.scrollTop;
+      });
+      assert(end > 500);
+      for (const by of [5, 15, 30]) await drag(([by, isShifted]) => pan(by, { isShifted }), [by, isShifted]);
+      const now = await page.evaluate(() => app.scrollTop);
+      assert(Math.abs(now - end) < 60, `${what}${isShifted ? ", moved" : ""}: scrolled to ${end}, and then it was at ${now}`);
+    }
+    // A reply in the panel of an editor in a long page.
+    await restart({ html: `<div style="height:80px">Above</div><div id="c" style="height:600px"></div><div style="height:1900px">Below</div>`, touch: { bar: { opens: "writing" } } });
+    await page.evaluate(() => {
+      ed.setSelection({ anchor: { blockId: "first", offset: 0 }, focus: { blockId: "first", offset: 5 } });
+      ed.addComment([{ text: "A comment", style: h.getDocument().blocks[0].runs[0].style }]);
+      [...root.querySelectorAll('[data-ribbon-item="review.comments.review-pane-comments-and-suggestions"]')].map((e) => (e.matches("button") ? e : e.querySelector("button"))).at(0)?.click();
+    });
+    await until(() => part(".cw-review.open"));
+    await page.evaluate(() => [...root.querySelectorAll(".cw-review-tab")].find((b) => /comments/i.test(b.textContent)).click());
+    await until(() => root.querySelector(".cw-thread"));
+    await page.evaluate(() => root.querySelector(".cw-thread-actions button").click());
+    await page.evaluate((n) => keys(n), KEYS);
+    await free("a reply in a long page", ".cw-reply-box.open");
+    const [end, now] = await drag(async () => {
+      scrollTo(0, document.documentElement.scrollHeight);
+      const end = scrollY;
+      await new Promise((r) => setTimeout(r, 100));
+      return [end, scrollY];
+    });
+    assert(end > 1000);
+    assert(Math.abs(now - end) < 2, `the page was scrolled to ${end}, and then it was at ${now}`);
+  });
+
+  await step(name("in an iframe the browser brings a comment into view, as we can't know of the keyboard there"), async () => {
+    await page.evaluate(() => {
+      window.wc?.destroy();
+      window.wc = null;
+      document.body.innerHTML = `<iframe src="/" style="display:block;border:0;width:100%;height:${innerHeight}px"></iframe>`;
+    });
+    await page.waitForFunction(() => document.querySelector("iframe").contentWindow.WordCanvas);
+    const inner = page.frames().at(-1);
+    await inner.evaluate(mountBar);
+    assert((await inner.evaluate(() => {
+      select(0, 5);
+      scrolledTo.length = 0;
+      ed.startComment();
+      return scrolledTo;
+    })).length > 0);
+  });
+
   await step(name("the bar stays above the browser's own buttons after another app"), async () => {
     const low = isTablet ? null : ".cw-tb-low";
     const edge = () => page.evaluate((low) => (low ? part(low).bottom : root.getBoundingClientRect().bottom - parseFloat(root.style.paddingBottom || "0")), low);
     const agent = await page.evaluate(() => navigator.userAgent);
     const be = (ua) => page.evaluate((ua) => Object.defineProperty(navigator, "userAgent", { configurable: true, get: () => ua }), ua);
     const all = page.viewportSize().height;
+    const barsAreRightAt = async (y) => {
+      const [up, low] = await page.evaluate(() => [part(".cw-tb-top"), part(".cw-tb-low")]);
+      if (up) near(up.top, 0, "moved after another app, the upper bar");
+      if (low) near(low.bottom, y, "moved after another app");
+    };
     const near = (a, b, what) => assert(Math.abs(a - b) < 1.5, `${what}: the room ends at ${a}, not at ${b}`);
     const open = async () => {
       await restart({ touch: { bar: { opens: "writing" } } });
@@ -188,6 +254,9 @@ export async function checkIphone({ page, step, fingers, at, size, shot }) {
     await open();
     await page.evaluate(() => away());
     near(await edge(), all - KEYS, "back from another app");
+    // With a field the page is moved a little as well.
+    await page.evaluate(() => pan(34, { isShifted: true }));
+    await barsAreRightAt(all - KEYS);
     await page.evaluate((n) => keys(n), KEYS);
     near(await edge(), all - KEYS, "told of the right one");
     // Again, without having been told of the right one.

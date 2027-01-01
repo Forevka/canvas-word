@@ -41,6 +41,13 @@ export function madeUpKeyboard() {
     } else events.dispatchEvent(new Event("scroll"));
     await frames();
   };
+  /** Only moves what is seen, as somebody does who drags on at the end of a page. */
+  window.pan = async (by, { isShifted = false } = {}) => {
+    moved = by;
+    if (isShifted) shifted = by;
+    (isShifted ? window : events).dispatchEvent(new Event("scroll"));
+    await frames();
+  };
   /** Goes to another app and back with the keyboard open, as Chrome on an iPhone tells of it: then `wrong` more can be seen than there is, until the next one. */
   window.away = async (wrong = 54.8) => {
     const before = right;
