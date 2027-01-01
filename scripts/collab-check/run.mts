@@ -301,7 +301,24 @@ try {
     assert.deepEqual(await menu.locator("button:visible").evaluateAll((all) => all.map((b) => b.getAttribute("aria-label")).filter((n) => n !== "More")), ["Copy", "Comment", "Find"]);
     await menu.locator("[data-item=comment]").tap();
     await phone.locator(".cw-comment-bubble textarea").waitFor();
+    // The bar has what somebody who comments may do, and no more.
+    const bar = (page: Page) => page.locator(".cw-tb:visible .cw-tb-btn").evaluateAll((all) => all.map((b) => b.getAttribute("aria-label")));
+    await phone.getByText("You can comment").waitFor();
+    assert.deepEqual(await bar(phone), ["Find", "Comments", "All tools"]);
+    await phone.locator(".cw-tb [aria-label=Comments]").tap();
+    await phone.locator(".cw-review-body").getByText("Looks good to me").waitFor();
+    if (process.env.SHOTS) await phone.screenshot({ path: `${process.env.SHOTS}/phone-commenter-comments.png` });
+    await phone.locator('.cw-tb [aria-label="All tools"]').tap();
+    const rows = await phone.locator(".cw-tb-list .cw-tb-row").evaluateAll((all) => all.map((r) => r.querySelector("span:not([aria-hidden])")!.textContent));
+    assert.deepEqual(rows, ["Download", "Comments and suggestions", "File", "Review", "View"]);
+    if (process.env.SHOTS) await phone.screenshot({ path: `${process.env.SHOTS}/phone-commenter.png` });
+    await phone.locator(".cw-tb-search").fill("bold");
+    assert.equal(await phone.locator(".cw-tb-list .cw-tb-row").count(), 0, "a tool that a commenter can't use is found");
     await phone.context().close();
+    const reader = await open("vi", docId, undefined, { viewport: { width: 390, height: 664 }, hasTouch: true, isMobile: true });
+    await reader.getByText("You can read").waitFor();
+    assert.deepEqual(await bar(reader), ["Find", "All tools"]);
+    await reader.context().close();
   });
 
   await step("comments that can't be loaded are not said to be none, and come by themselves", async () => {

@@ -7,7 +7,7 @@
 //
 // In Chromium the fingers are real input, with the browser's own scrolling. Playwright's WebKit has
 // no such input, so there the events are made by script. CHROMIUM_PATH selects a browser binary;
-// BROWSERS=chromium leaves WebKit out, SIZE=phone the other sizes, PARTS=text or zoom the other half.
+// BROWSERS=chromium leaves WebKit out, SIZE=phone the other sizes, PARTS=text, zoom or bar the other parts.
 // STEP="over pages" only what has that in its name. SHOTS=dir keeps pictures.
 import assert from "node:assert/strict";
 import { createReadStream, existsSync, readdirSync, statSync } from "node:fs";
@@ -16,6 +16,7 @@ import { availableParallelism } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, extname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkBar, checkNoBar, madeUpKeyboard } from "./bar.mjs";
 import { checkLaptop, checkSelection } from "./selection.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -151,6 +152,20 @@ async function checkText(browser, engine, { name, width, height, ratio }) {
   await page.waitForFunction(() => window.WordCanvas);
   const shot = async (what) => process.env.SHOTS && void (await page.screenshot({ path: join(process.env.SHOTS, `${engine}-${name}-${what}.png`.replaceAll(" ", "-")) }));
   await checkSelection({ page, step, fingers: await fingersOf(page, engine === "chromium"), engine, at: `${engine}, ${name}`, shot });
+  assert.deepEqual(errors, []);
+  await context.close();
+}
+
+async function checkTools(browser, engine, size) {
+  const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: size.ratio, hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.addInitScript(madeUpKeyboard);
+  await page.goto(origin);
+  await page.waitForFunction(() => window.WordCanvas);
+  const shot = async (what) => process.env.SHOTS && void (await page.screenshot({ path: join(process.env.SHOTS, `${engine}-${size.name}-${what}.png`.replaceAll(" ", "-")) }));
+  await checkBar({ page, step, at: `${engine}, ${size.name}`, size: size.name, shot });
   assert.deepEqual(errors, []);
   await context.close();
 }
@@ -381,8 +396,8 @@ async function check(browser, engine, { name, width, height, ratio }) {
     await page.evaluate(async () => (await zoom(1), (app.scrollTop = 0), calm()));
     const [x, y, far] = await middle();
     assert.deepEqual([...new Set(await drag([x, y], [x + 5, y + far]))], [true], "a pull on the page");
-    const bar = await page.evaluate(() => ((r) => [r.left + r.width / 2, r.top + 12])(document.querySelector("#c .rib-tabs").getBoundingClientRect()));
-    assert.deepEqual([...new Set(await drag(bar, [bar[0], bar[1] + far]))], [true], "a pull on the ribbon");
+    const bar = await page.evaluate(() => ((r) => [r.left + r.width / 2, r.top + 12])(document.querySelector("#c .cw-tb-top").getBoundingClientRect()));
+    assert.deepEqual([...new Set(await drag(bar, [bar[0], bar[1] + far]))], [true], "a pull on the bar");
     assert.deepEqual([...new Set(await drag([x, y + far], [x, y]))], [false], "scrolling down");
     if (engine === "chromium") {
       await page.waitForFunction(() => app.scrollTop > 10);
@@ -515,6 +530,7 @@ async function checkDesktop() {
   const laptop = await playwright.chromium.launch({ args: ["--blink-settings=primaryPointerType=4,availablePointerTypes=6", "--touch-events=enabled"], ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
   try {
     await checkLaptop(laptop, origin, step, fingersOf);
+    await checkNoBar(laptop, origin, step);
   } finally {
     await laptop.close();
   }
@@ -554,7 +570,7 @@ async function checkDesktop() {
 }
 
 const only = (process.env.BROWSERS ?? "chromium,webkit").split(",");
-const parts = (process.env.PARTS ?? "zoom,text").split(",");
+const parts = (process.env.PARTS ?? "zoom,text,bar").split(",");
 /** As many pages at a time as there are processors: with more, a finger that rests half a second does so in a page that stands still. */
 let free = Math.max(2, availableParallelism());
 const queue = [];
@@ -577,7 +593,7 @@ try {
     only.map(async (engine) => {
       const browser = await playwright[engine].launch(engine === "chromium" && process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
       try {
-        await Promise.all(sizes.flatMap((size) => [...(parts.includes("zoom") ? [inTurn(() => check(browser, engine, size))] : []), ...(parts.includes("text") ? [inTurn(() => checkText(browser, engine, size))] : [])]));
+        await Promise.all(sizes.flatMap((size) => [...(parts.includes("zoom") ? [inTurn(() => check(browser, engine, size))] : []), ...(parts.includes("text") ? [inTurn(() => checkText(browser, engine, size))] : []), ...(parts.includes("bar") ? [inTurn(() => checkTools(browser, engine, size))] : [])]));
       } finally {
         await browser.close();
       }
