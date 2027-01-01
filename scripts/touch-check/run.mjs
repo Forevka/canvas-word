@@ -7,7 +7,7 @@
 //
 // In Chromium the fingers are real input, with the browser's own scrolling. Playwright's WebKit has
 // no such input, so there the events are made by script. CHROMIUM_PATH selects a browser binary;
-// BROWSERS=chromium leaves WebKit out, SIZE=phone the other sizes, PARTS=text, zoom, bar, edges or sizes the other parts.
+// BROWSERS=chromium leaves WebKit out, SIZE=phone the other sizes, PARTS=text, zoom, bar, edges, sizes or iphone the other parts.
 // STEP="over pages" only what has that in its name. SHOTS=dir keeps pictures.
 // SLOW=6 makes Chromium as slow as a phone that is so many times slower than this machine.
 import assert from "node:assert/strict";
@@ -19,6 +19,7 @@ import { dirname, extname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkBar, checkNoBar, madeUpKeyboard } from "./bar.mjs";
 import { checkEdges } from "./edges.mjs";
+import { checkIphone } from "./iphone.mjs";
 import { checkSizes } from "./sizes.mjs";
 import { checkLaptop, checkSelection } from "./selection.mjs";
 
@@ -588,7 +589,7 @@ async function checkDesktop() {
 }
 
 const only = (process.env.BROWSERS ?? "chromium,webkit").split(",");
-const parts = (process.env.PARTS ?? "zoom,text,bar,sizes,edges").split(",");
+const parts = (process.env.PARTS ?? "zoom,text,bar,sizes,edges,iphone").split(",");
 /** As many pages at a time as there are processors: with more, a finger that rests half a second does so in a page that stands still. */
 let free = Math.max(2, availableParallelism());
 const queue = [];
@@ -611,7 +612,7 @@ try {
     only.map(async (engine) => {
       const browser = await playwright[engine].launch(engine === "chromium" && process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
       try {
-        await Promise.all(sizes.flatMap((size) => [...(parts.includes("zoom") ? [inTurn(() => check(browser, engine, size))] : []), ...(parts.includes("text") ? [inTurn(() => checkText(browser, engine, size))] : []), ...(parts.includes("bar") ? [inTurn(() => checkTools(browser, engine, size, checkBar))] : []), ...(parts.includes("sizes") ? [inTurn(() => checkTools(browser, engine, size, checkSizes))] : []), ...(parts.includes("edges") ? [inTurn(() => checkTools(browser, engine, size, checkEdges))] : [])]));
+        await Promise.all(sizes.flatMap((size) => [...(parts.includes("zoom") ? [inTurn(() => check(browser, engine, size))] : []), ...(parts.includes("text") ? [inTurn(() => checkText(browser, engine, size))] : []), ...(parts.includes("bar") ? [inTurn(() => checkTools(browser, engine, size, checkBar))] : []), ...(parts.includes("sizes") ? [inTurn(() => checkTools(browser, engine, size, checkSizes))] : []), ...(parts.includes("edges") ? [inTurn(() => checkTools(browser, engine, size, checkEdges))] : []), ...(parts.includes("iphone") ? [inTurn(() => checkTools(browser, engine, size, checkIphone))] : [])]));
       } finally {
         await browser.close();
       }

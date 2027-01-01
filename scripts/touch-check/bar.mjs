@@ -2,23 +2,78 @@
 import assert from "node:assert/strict";
 
 /** Runs in the page before anything else. A browser without a phone has no keyboard of its own: `keys(290)`
- *  covers that much of the window, as on a phone, and `keys(290, 40)` also moves what is seen down by 40. */
+ *  covers that much of the window, as on a phone, and `keys(290, 40)` also moves what is seen down by 40.
+ *  `keys(331, 214, { isShifted: true })` moves it as Chrome on an iPhone did when that was measured (docs/MOBILE.md):
+ *  the page counts as scrolled, and everything, also what is fixed, is that much higher by `getBoundingClientRect`. */
 export function madeUpKeyboard() {
   const events = new EventTarget();
-  let [covered, moved] = [0, 0];
-  const now = { height: () => innerHeight - covered, width: () => innerWidth, scale: () => 1, offsetTop: () => moved, pageTop: () => moved + scrollY, offsetLeft: () => 0, pageLeft: () => scrollX };
+  let [covered, moved, shifted, right] = [0, 0, 0, 0];
+  const real = { scrollY: Object.getOwnPropertyDescriptor(window, "scrollY"), innerHeight: Object.getOwnPropertyDescriptor(window, "innerHeight") };
+  const full = () => real.innerHeight.get.call(window);
+  const now = { height: () => full() - covered, width: () => innerWidth, scale: () => 1, offsetTop: () => moved, pageTop: () => (shifted ? scrollY : moved + scrollY), offsetLeft: () => 0, pageLeft: () => scrollX };
   const viewport = new Proxy(events, { get: (o, k) => (now[k] ? now[k]() : typeof o[k] === "function" ? o[k].bind(o) : o[k]) });
   Object.defineProperty(window, "visualViewport", { get: () => viewport });
-  window.keys = async (height, by = 0) => {
-    [covered, moved] = [height, by];
+  for (const name of ["scrollY", "pageYOffset"]) Object.defineProperty(window, name, { configurable: true, get: () => real.scrollY.get.call(window) + shifted });
+  Object.defineProperty(window, "innerHeight", { configurable: true, get: () => full() - shifted });
+  const up = (r) => (shifted ? new DOMRect(r.x, r.y - shifted, r.width, r.height) : r);
+  for (const { prototype } of [Element, Range]) {
+    const { getBoundingClientRect, getClientRects } = prototype;
+    prototype.getBoundingClientRect = function () { return up(getBoundingClientRect.call(this)); };
+    prototype.getClientRects = function () { const all = getClientRects.call(this); return shifted ? [...all].map(up) : all; };
+  }
+  for (const [{ prototype }, name] of [[MouseEvent, "clientY"], [MouseEvent, "y"], ...(window.Touch ? [[Touch, "clientY"]] : [])]) {
+    const { get } = Object.getOwnPropertyDescriptor(prototype, name);
+    Object.defineProperty(prototype, name, { configurable: true, get() { return get.call(this) - shifted; } });
+  }
+  for (const { prototype } of [Document, ShadowRoot]) {
+    const { elementFromPoint } = prototype;
+    prototype.elementFromPoint = function (x, y) { return elementFromPoint.call(this, x, y + shifted); };
+  }
+  const frames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  window.keys = async (height, by = 0, { isShifted = false } = {}) => {
+    [covered, moved, right] = [height, by, height];
+    // It comes in two steps: what is seen first, and then the page with everything in it.
+    if (!isShifted) shifted = 0;
     events.dispatchEvent(new Event("resize"));
-    events.dispatchEvent(new Event("scroll"));
-    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    if (isShifted) {
+      shifted = by;
+      window.dispatchEvent(new Event("scroll"));
+    } else events.dispatchEvent(new Event("scroll"));
+    await frames();
+  };
+  /** Goes to another app and back with the keyboard open, as Chrome on an iPhone tells of it: then `wrong` more can be seen than there is, until the next one. */
+  window.away = async (wrong = 54.8) => {
+    const before = right;
+    let state = "visible";
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => state === "hidden" });
+    const told = (height) => {
+      covered = height;
+      events.dispatchEvent(new Event("resize"));
+    };
+    told(before - 71); // the browser's own buttons go first
+    window.dispatchEvent(new Event("blur"));
+    state = "hidden";
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    told(0);
+    window.dispatchEvent(new Event("focus"));
+    state = "visible";
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 100)); // as it was measured
+    told(before - wrong);
+    await frames();
+  };
+  /** From here on the window is told of a field that gets the focus without "preventScroll". */
+  window.scrolledTo = [];
+  const { focus } = HTMLElement.prototype;
+  HTMLElement.prototype.focus = function (o) {
+    if (!o?.preventScroll && this.matches("input, textarea, [contenteditable]")) scrolledTo.push(this.className || this.tagName);
+    return focus.call(this, o);
   };
 }
 
 /** Runs in the page: a document of three pages with a word to select, and what the checks ask for. */
-export async function mountBar({ html = `<div id="c" style="position:fixed;inset:0"></div>`, host, empty, ...options } = {}) {
+export async function mountBar({ html = `<div id="c" style="position:fixed;inset:0"></div>`, host, empty, inShadow, ...options } = {}) {
   window.wc?.destroy();
   await keys(0);
   scrollTo(0, 0); // WebKit keeps it when the page gets shorter
@@ -40,7 +95,10 @@ export async function mountBar({ html = `<div id="c" style="position:fixed;inset
     },
   };
   if (options.touch?.bar?.forReaders) options.touch.bar.forReaders = options.touch.bar.forReaders.map((b) => ({ ...b, onClick: () => pressed.push(b.id) }));
-  window.wc = new WordCanvas({ container: document.getElementById("c"), documentTitle: "Plan for the week", ...own, ...options });
+  // In a web component, in #host.
+  const shadow = inShadow && document.getElementById("host").attachShadow({ mode: "open" });
+  const inside = shadow && shadow.appendChild(Object.assign(document.createElement("div"), { style: "height:100%" }));
+  window.wc = new WordCanvas({ container: inside || document.getElementById("c"), documentTitle: "Plan for the week", ...own, ...options });
   window.h = await wc.whenReady();
   window.ed = __cw.editor;
   const doc = h.getDocument();
@@ -50,7 +108,8 @@ export async function mountBar({ html = `<div id="c" style="position:fixed;inset
   await wc.setDocument({ ...doc, header: undefined, footer: undefined, headerFooter: undefined, blocks: empty ? [P("first", "")] : Array.from({ length: 90 }, (_, i) => P(i ? `line${i}` : "first", `Words in line ${i} of the plan.`)) });
   h = await wc.whenReady();
   window.ed = __cw.editor;
-  window.root = document.querySelector(".wordcanvas-root");
+  if (shadow) shadow.prepend(...[...document.querySelectorAll("style")].filter((s) => !s.id.startsWith("cw-touch")).map((s) => s.cloneNode(true)));
+  window.root = (shadow || document).querySelector(".wordcanvas-root");
   window.app = root.querySelector(".cw-app");
   const isSeen = (e) => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== "hidden";
   window.names = (bar) => [...root.querySelectorAll(`.cw-tb-${bar} .cw-tb-btn`)].filter(isSeen).map((b) => b.getAttribute("aria-label").replace(/^(Style|Font|Font size): .*/, "$1"));
