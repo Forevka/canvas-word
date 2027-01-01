@@ -7,6 +7,7 @@ import { ICONS } from "./icons";
 import { seenOfWindow } from "../paint/intoView";
 import { injectCssOnce } from "./styles";
 import type { MenuEntry } from "./contextMenu";
+import { TOUCH_SIZES } from "./touchSizes";
 import { shortName, touchLayoutOf, unseen, type TouchLayout } from "./touchLayout";
 
 /** Who uses it: may change the text, only comment, or only read. None where nothing could be opened. */
@@ -137,7 +138,7 @@ const CSS = `
 [data-cw-bar=tablet] .cw-tb-sheet{inset:4px 8px auto auto;width:400px;height:auto;max-height:calc(100% - 12px);border:1px solid var(--cw-tb-line);border-radius:12px;box-shadow:0 10px 36px rgba(0,0,0,.24);overflow:hidden;}
 .cw-tb-head{flex:0 0 auto;display:flex;align-items:center;min-height:48px;padding:0 4px;border-bottom:1px solid var(--cw-tb-line);}
 .cw-tb-head h2{flex:1 1 auto;margin:0;padding:0 8px;font-size:17px;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.cw-tb-search{flex:1 1 auto;min-width:0;height:38px;margin:0 4px 0 8px;padding:0 12px;box-sizing:border-box;border:1px solid var(--cw-tb-line);border-radius:10px;background:none;color:inherit;font:inherit;font-size:16px;}
+.cw-tb-search{flex:1 1 auto;min-width:0;height:44px;margin:0 4px 0 8px;padding:0 12px;box-sizing:border-box;border:1px solid var(--cw-tb-line);border-radius:10px;background:none;color:inherit;font:inherit;font-size:16px;}
 .cw-tb-list{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding-bottom:8px;}
 .cw-tb-list h3,.cw-tb-sheet .rib-label{margin:0;padding:14px 16px 6px;font-size:13px;font-weight:600;color:var(--cw-tb-soft);text-align:left;}
 .cw-tb-row{display:flex;align-items:center;gap:12px;width:100%;min-height:48px;padding:4px 16px;box-sizing:border-box;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;-webkit-tap-highlight-color:transparent;}
@@ -148,7 +149,7 @@ const CSS = `
 .cw-tb-row > small{flex:0 1 auto;font-size:14px;color:var(--cw-tb-soft);text-align:right;}
 .cw-tb-row > .cw-tb-icon{flex:0 0 22px;display:inline-flex;justify-content:center;font-size:17px;}
 .cw-tb-icon svg{width:22px;height:22px;}
-.cw-tb-sheet .cw-mode-select{flex:0 0 auto;height:40px;font-size:16px;background:var(--cw-tb-bg);color:inherit;border-color:var(--cw-tb-line);}
+.cw-tb-sheet .cw-mode-select{flex:0 0 auto;height:44px;font-size:16px;background:var(--cw-tb-bg);color:inherit;border-color:var(--cw-tb-line);}
 .cw-tb-none{padding:20px 16px;color:var(--cw-tb-soft);}
 /* The ribbon's own groups, as a list */
 .cw-tb-sheet .rib-bodies{display:block !important;flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;background:none;border:0;padding-bottom:10px;}
@@ -200,10 +201,10 @@ const PARA = "home.paragraph.";
 
 export function createTouchBar(deps: TouchBarDeps): TouchBar {
   const { root, workarea, bodies, signal } = deps;
-  injectCssOnce("cw-touch-bar", CSS);
+  injectCssOnce("cw-touch-bar", CSS + TOUCH_SIZES);
   // A web component has its own copy of the styles, made before this was loaded.
   const around = root.getRootNode();
-  if (around instanceof ShadowRoot && !around.getElementById("cw-touch-bar")) around.append(Object.assign(document.createElement("style"), { id: "cw-touch-bar", textContent: CSS }));
+  if (around instanceof ShadowRoot && !around.getElementById("cw-touch-bar")) around.append(Object.assign(document.createElement("style"), { id: "cw-touch-bar", textContent: CSS + TOUCH_SIZES }));
   let layout: TouchLayout = touchLayoutOf(root);
   let isWriting = deps.startsWriting;
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string): HTMLElementTagNameMap[K] => Object.assign(document.createElement(tag), { className: cls });

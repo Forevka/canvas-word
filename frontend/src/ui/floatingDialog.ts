@@ -43,6 +43,7 @@ export function makeFloatingDialog(o: FloatingDialogOptions): void {
   modal.style.position = "fixed";
   modal.style.margin = "0";
   modal.style.pointerEvents = "auto";
+  modal.classList.add("cw-floating");
   handle.classList.add("cw-drag-handle");
 
   const place = (left: number, top: number): void => {
@@ -67,4 +68,18 @@ export function makeFloatingDialog(o: FloatingDialogOptions): void {
   );
   window.addEventListener("mousemove", (ev) => { if (drag) place(ev.clientX - drag.dx, ev.clientY - drag.dy); }, { signal });
   window.addEventListener("mouseup", () => { drag = null; }, { signal });
+  if (!window.matchMedia?.("(pointer: coarse)").matches) return;
+  // Fingers on a tablet. On a phone there is no room to move it to (touchSizes.ts).
+  handle.style.touchAction = "none";
+  handle.addEventListener("touchstart", (ev) => {
+    const at = ev.touches[0];
+    if (!at || ev.touches.length > 1 || (o.noDrag && (ev.target as HTMLElement).closest(o.noDrag))) return;
+    const r = modal.getBoundingClientRect();
+    drag = { dx: at.clientX - r.left, dy: at.clientY - r.top };
+  }, { signal, passive: true });
+  handle.addEventListener("touchmove", (ev) => {
+    const at = ev.touches[0];
+    if (drag && at) place(at.clientX - drag.dx, at.clientY - drag.dy);
+  }, { signal, passive: true });
+  for (const end of ["touchend", "touchcancel"] as const) handle.addEventListener(end, () => { drag = null; }, { signal });
 }

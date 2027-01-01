@@ -248,6 +248,7 @@ export function showOrganizePages(opts: OrganizePagesOptions): OrganizePagesHand
       del.className = "cw-orgpg-del";
       del.textContent = "×";
       del.title = g.pageIndices.length > 1 ? "Delete these pages" : "Delete this page";
+      del.setAttribute("aria-label", del.title);
       del.addEventListener("pointerdown", (e) => e.stopPropagation());
       del.addEventListener("click", (e) => {
         e.stopPropagation();

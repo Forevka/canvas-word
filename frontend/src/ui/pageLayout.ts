@@ -110,6 +110,7 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 const labelled = (label: string, control: HTMLElement): HTMLElement => {
   const wrap = el("div", "cw-pl-field");
   wrap.append(el("label", undefined, label), control);
+  wrap.querySelector("input, select, textarea")?.setAttribute("aria-label", label);
   return wrap;
 };
 
@@ -184,6 +185,7 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   };
   const relabel = (nf: NumField, label: string): HTMLElement => {
     (nf.field.querySelector("label") as HTMLLabelElement).textContent = label;
+    nf.field.querySelector("input")?.setAttribute("aria-label", label);
     return nf.field;
   };
 

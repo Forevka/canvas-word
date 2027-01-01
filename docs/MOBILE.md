@@ -37,7 +37,7 @@ and 1180 × 746 points, in Chromium and in the WebKit that comes with Playwright
 | **Composed input on Android**: every word is a composition and keys say nothing ([W3C list](https://lists.w3.org/Archives/Public/public-editing-tf/2017Jun/0005.html)) | Text comes from `beforeinput` and composition events, never from keys. A character in the hidden field keeps Backspace working | Phone |
 | **Dictation** comes as input or as a composition, depending on the system | Not tried on a phone | Phone |
 | **Controls that only appear under a mouse** ([MDN: hover](https://developer.mozilla.org/en-US/docs/Web/CSS/@media/hover)) | Fixed: the button that deletes pages. Links in the document need Ctrl: open, see below | |
-| **Targets too small for a finger**: Apple asks for [44 points](https://developer.apple.com/design/human-interface-guidelines/buttons), WCAG for [24 at least](https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum.html) | The bars, their lists and the menu at the text have 44. Colours and dialogs are smaller. Open | |
+| **Targets too small for a finger**: Apple asks for [44 points](https://developer.apple.com/design/human-interface-guidelines/buttons), WCAG for [24 at least](https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum.html) | Everything has 44: the bars, lists, colours, panels and dialogs (`ui/touchSizes.ts`). Handles of pictures and the edges of columns are smaller. Open | |
 | **Listeners that hold up scrolling** ([Chrome](https://developer.chrome.com/blog/scrolling-intervention)) | Those for touch have to, to keep two fingers and a pull from the browser. They do little, and are on the editor, not on the window | |
 | **Battery** | Nothing runs while nothing happens: painting is asked for when something changes, and the caret blinks in CSS. While two fingers move, what is painted is stretched and painted anew once they stay | |
 
@@ -47,8 +47,8 @@ and 1180 × 746 points, in Chromium and in the WebKit that comes with Playwright
 2. **Leaving the page without being asked, on an iPhone.** Without a server, what wasn't saved is gone. The editor would have to tell the host when the tab goes into the background.
 3. **A connection that died unnoticed in the background** is only found out when something is typed. Until then somebody who only reads doesn't see what others write. It takes a sign of life after the tab comes back.
 4. **Links can't be followed with a tap**, only by holding them, then "..." and "Open Hyperlink". Entries of a table of contents not at all: they need Ctrl.
-5. **Pictures, columns of tables and dialogs can't be moved with a finger.** They listen to the mouse only.
-6. **Small targets** among the colours, in the panels at the side and in dialogs.
+5. **Pictures can't be moved, and columns of tables not made wider, with a finger.** They listen to the mouse only. A dialog can be moved on a tablet; on a phone it has the whole width.
+6. **Dark is not offered yet.** It is there when the host sets `data-theme="dark"`. Then the bars, lists, panels and dialogs are dark for fingers, but the pages and what is around them stay light.
 7. **A pull inside a dialog, or in an editor in an iframe,** can still refresh the page.
 8. **`viewport-fit=cover`**: the bar lies under the bar at the bottom of the screen, unless the host leaves room.
 
@@ -85,4 +85,7 @@ Before a release that changes any of this, on an iPhone and an Android phone:
     keyboard is back for the text, or comes with the next tap into it.
 19. Turn the phone while writing. Sideways there is one bar above the keyboard, and at least two lines of text over it.
 20. On a tablet, try the floating and the split keyboard: the bar at the top stays, and nothing of the document is left out of reach.
-21. With VoiceOver or TalkBack: each button of the bars says its name, and B says whether it is on.
+21. With VoiceOver or TalkBack: each button of the bars says its name, and B says whether it is on. The same in the list of colours ("Dark red", not
+    "button") and in "Page layout".
+22. Open "Borders & Shading" behind "..." and tap into a number: the keyboard comes, and "OK" can still be reached without closing it.
+23. In sunlight: what the small grey lines in dialogs say can be read.

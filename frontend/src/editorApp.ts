@@ -27,6 +27,7 @@ import { createFontRegistry, normalizeFamily } from "./fonts/customRegistry";
 import { forgetWidths } from "./layout/prepareCache";
 import type { CompareResult, EditorHandle, Participant, TextFormat, TrackedExport, WordCanvasRuntime } from "./app/runtime";
 import { buildShell } from "./app/shell";
+import { colourName } from "./ui/colourName";
 import { seenOfWindow } from "./paint/intoView";
 import { isFingerFirst, placeForList, touchLayoutOf } from "./ui/touchLayout";
 import type { TouchBar } from "./ui/touchBar";
@@ -82,7 +83,7 @@ import { attachMentionAutocomplete } from "./review/mentions";
 import { struckIn, unstruck } from "./review/struck";
 import { showBusy } from "./app/busyOverlay";
 import { forgetPrinted, printPdf } from "./app/printPdf";
-import { noticesOf } from "./app/notice";
+import { noticesOf, raiseNotices } from "./app/notice";
 import { downloadBlob } from "./app/download";
 import { pageOfBlockMap } from "./recalc/recalcToc";
 import { tokensOn } from "./layout/tokens";
@@ -2002,6 +2003,7 @@ if (toolbar) {
       const s = el("button");
       s.style.background = c;
       s.title = c;
+      s.setAttribute("aria-label", colourName(c));
       s.addEventListener("click", () => {
         closePop();
         pick(c);
@@ -2249,10 +2251,11 @@ if (toolbar) {
   /** Word's table-size grid: hover to size, click to insert. */
   const tableGridPopover = (anchor: HTMLElement): void => {
     const ROWS = 8;
-    const COLS = 10;
+    // A finger needs larger ones, and a phone has room for fewer.
+    const COLS = touchBar ? Math.min(10, Math.floor((window.innerWidth - 26) / 45)) : 10;
     const wrap = el("div");
     const grid = el("div", "cw-grid");
-    grid.style.gridTemplateColumns = `repeat(${COLS}, 15px)`;
+    grid.style.gridTemplateColumns = `repeat(${COLS}, ${touchBar ? 44 : 15}px)`;
     const label = el("div", "cw-grid-label");
     label.textContent = "Insert table";
     const cells: HTMLElement[][] = [];
@@ -2349,7 +2352,7 @@ if (toolbar) {
       const grid = el("div", "cw-grid");
       grid.setAttribute("role", "group");
       grid.setAttribute("aria-label", title);
-      grid.style.gridTemplateColumns = `repeat(${COLS}, 28px)`;
+      grid.style.gridTemplateColumns = `repeat(${COLS}, ${touchBar ? 44 : 28}px)`;
       for (const id of ids) grid.appendChild(buildCell(id));
       wrap.append(head, grid);
     };
@@ -4138,6 +4141,7 @@ if (toolbar) {
     atitle.textContent = "Version history";
     const aclose = el("button");
     aclose.textContent = "×";
+    aclose.setAttribute("aria-label", "Close");
     aclose.style.cssText = "border:none;background:transparent;font-size:18px;cursor:pointer;color:#605e5c;";
     ahead.append(atitle, aclose);
     const versions = createVersionHistory({
@@ -4283,6 +4287,7 @@ if (toolbar) {
     const closeBtn = el("button");
     closeBtn.innerHTML = "×";
     closeBtn.title = "Close navigator";
+    closeBtn.setAttribute("aria-label", "Close navigator");
     closeBtn.setAttribute("aria-label", "Close navigator");
     head.append(title, closeBtn);
     const panels = el("div", "cw-nav-panels");
@@ -4966,6 +4971,7 @@ if (toolbar) {
     title.textContent = "Review";
     const closeBtn = mkBtn("cw-review-close", "×", () => setOpen(false));
     closeBtn.title = "Close";
+    closeBtn.setAttribute("aria-label", "Close");
     head.append(title, closeBtn);
 
     // tabs
@@ -5274,6 +5280,7 @@ if (toolbar) {
     const closeBtn = el("button", "cw-insp-close");
     closeBtn.innerHTML = "×";
     closeBtn.title = "Close inspector";
+    closeBtn.setAttribute("aria-label", "Close inspector");
     closeBtn.setAttribute("aria-label", "Close inspector");
     closeBtn.addEventListener("click", () => toggleInspector());
     head.append(title, closeBtn);
@@ -6176,6 +6183,15 @@ if (toolbar) {
   if (hasTouchBar) {
     void import("./ui/touchBar").then(({ createTouchBar }) => {
       if (teardown.signal.aborted) return;
+      const placeOthers = (): void => {
+        placeFind();
+        if (!touchBar) return;
+        raiseNotices(teardown.signal, Math.max(0, document.documentElement.clientHeight - touchBar.room().bottom));
+        // What the keyboard leaves of the window, for the dialogs beside the editor.
+        const seen = window.visualViewport;
+        document.documentElement.style.setProperty("--cw-seen-top", `${seen?.offsetTop ?? 0}px`);
+        document.documentElement.style.setProperty("--cw-seen-height", `${seen?.height ?? window.innerHeight}px`);
+      };
       touchBar = createTouchBar({
         root: shell.root, workarea: shell.workarea, app, statusbar: shell.statusbar, bodies, identity: docIdent, modes: modeSel, undo: undoQat, redo: redoQat, save: saveQat,
         role: () => (access === "none" ? access : readonly ? "read" : access),
@@ -6217,11 +6233,12 @@ if (toolbar) {
         focus: () => editor.focus(),
         setKeyboard: (isWanted) => editor.setKeyboard(isWanted),
         keepCaretSeen: (change) => editor.keepCaretSeen(change),
-        onPlaced: () => placeFind(),
+        onPlaced: () => placeOthers(),
         closeFind: () => closeFind(),
         startsWriting: touchBarOptions.opens === "writing",
         signal: teardown.signal,
       });
+      placeOthers();
       applyResponsive(shell.root.getBoundingClientRect().width);
     }).catch((e: unknown) => {
       // Without a connection, for example. Then the ribbon is there, and a tap calls the keyboard up.
@@ -6802,15 +6819,21 @@ if (!readonly) {
   const clampSizePx = (pt: number): number => Math.min(96, Math.max(6, sharedPtToPx(pt)));
 
   const FORMATTING = new Set(["image", "shape", "table", "equation", "list", "toc", "text-format", "insert-menu"]);
+  // On a phone the panels lie over the pages, and nothing of the pages belongs over them.
+  const panels = [shell.review, shell.inspector, shell.outline];
+  const isCovered = (): boolean => !!touchBar && touchLayoutOf(shell.root) !== "tablet" && panels.some((p) => p.classList.contains("open"));
   const manager = createContextToolbarManager({
     scrollEl: app,
     signal: teardown.signal,
     room: () => touchBar?.room() ?? null,
     // A finger gets a menu at the text instead of the bar, and nothing over or under that menu.
-    suppressed: (t) => (editor.getMode() === "view" && FORMATTING.has(t.id)) || ((touch) => !!touch && (touch.isShown || t.id === "text-format"))(editor.touchMenu()) ||
+    suppressed: (t) => isCovered() || (editor.getMode() === "view" && FORMATTING.has(t.id)) || ((touch) => !!touch && (touch.isShown || t.id === "text-format"))(editor.touchMenu()) ||
       // A phone has the same tools in its bar. A tablet with a keyboard is used as with a mouse.
       (t.id === "text-format" && !!touchBar && runtime.touch?.menu !== false && runtime.touch?.selection !== false && touchLayoutOf(shell.root) !== "tablet"),
   });
+  const whenCovered = new MutationObserver(() => { if (touchBar) manager.refresh(); });
+  for (const p of panels) whenCovered.observe(p, { attributeFilter: ["class"] });
+  teardown.signal.addEventListener("abort", () => whenCovered.disconnect(), { once: true });
 
   // Image bar (priority 30) — the highest, so a selected image always wins.
   // Run `fn` with the selected object's id (the image or equation the bar acts on).
@@ -7158,7 +7181,7 @@ if (!readonly) {
 // ---- find & replace bar (Ctrl+F) -------------------------------------------
 {
   const bar = document.createElement("div");
-  bar.className = "cw-float-panel";
+  bar.className = "cw-float-panel cw-find";
   bar.style.cssText =
     "position:fixed;top:46px;right:24px;display:none;gap:4px;align-items:center;flex-wrap:wrap;max-width:calc(100vw - 48px);box-sizing:border-box;" +
     "background:#fff;border:1px solid #dadce0;border-radius:8px;padding:6px 8px;" +
@@ -7175,6 +7198,7 @@ if (!readonly) {
     const b = document.createElement("button");
     b.textContent = label;
     b.title = title;
+    if (label.length === 1) b.setAttribute("aria-label", title.replace(/ \(.*\)$/, ""));
     b.style.cssText = "height:24px;border:none;background:transparent;cursor:pointer;font-size:13px;color:#3c4043;";
     b.addEventListener("click", onClick);
     bar.appendChild(b);
@@ -7264,6 +7288,7 @@ if (!readonly) {
     // It is as wide as a phone: the text makes room for it, unless that would leave none.
     const room = isOpen && layout !== "tablet" && bottom - top > 120 ? `${bar.offsetHeight + 12}px` : "";
     shell.workarea.style.paddingTop = room;
+    shell.workarea.style.background = room && getComputedStyle(app).backgroundColor;
     shell.workarea.style.setProperty("--cw-find", room || null); // and so do the panels at the side
   };
   closeFind = (): void => {

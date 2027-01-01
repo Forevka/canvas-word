@@ -162,11 +162,13 @@ export function showFontDialog(opts: FontDialogOptions): FontDialogHandle {
     uStyleSel.append(o);
   }
   uStyleSel.value = init.underline ? (init.underlineStyle ?? "single") : "none";
+  uStyleSel.setAttribute("aria-label", "Underline style");
   const uStyleRow = el("div", "cw-font-row");
   uStyleRow.append(el("span", "lbl", "Underline style"), uStyleSel);
   const uColorRow = el("div", "cw-font-row");
   const uColorIn = el("input");
   uColorIn.type = "color";
+  uColorIn.setAttribute("aria-label", "Underline color");
   uColorIn.value = init.underlineColor ?? "#000000";
   const uAuto = checkbox("Automatic", init.underlineColor === null);
   uColorRow.append(el("span", "lbl", "Underline color"), uColorIn, uAuto.row);
@@ -183,6 +185,7 @@ export function showFontDialog(opts: FontDialogOptions): FontDialogHandle {
   const row = (label: string, input: HTMLElement, suffix?: string): HTMLElement => {
     const r = el("div", "cw-font-row");
     r.append(el("span", "lbl", label), input);
+    input.setAttribute("aria-label", suffix ? `${label}, ${suffix}` : label);
     if (suffix) r.append(el("span", undefined, suffix));
     return r;
   };

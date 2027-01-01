@@ -35,13 +35,25 @@ export function noticesOf(editor: AbortSignal): typeof showNotice {
   };
 }
 
+/** How far over the window's lower edge the notices are. */
+const fromBelow = (): string => `${16 + Math.max(0, ...raised.values())}px`;
+const raised = new Map<AbortSignal, number>();
+/** Over the bar for fingers and a phone's keyboard, as long as the editor is there. */
+export function raiseNotices(editor: AbortSignal, px: number): void {
+  const place = (): void => { if (host) host.style.bottom = fromBelow(); };
+  if (!raised.has(editor)) editor.addEventListener("abort", () => { raised.delete(editor); place(); }, { once: true });
+  if (!editor.aborted) raised.set(editor, px);
+  place();
+}
+
 function ensureHost(): HTMLDivElement {
   if (host && host.isConnected) return host;
   host = document.createElement("div");
+  host.className = "cw-notices";
   Object.assign(host.style, {
     position: "fixed",
     right: "16px",
-    bottom: "16px",
+    bottom: fromBelow(),
     zIndex: "2147483000", // above the busy overlay and app chrome
     display: "flex",
     flexDirection: "column",
