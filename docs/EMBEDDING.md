@@ -300,7 +300,7 @@ new WordCanvas({
   Ukrainian sources come first, in the order of the Ukrainian alphabet, then others in Cyrillic letters, then those in Latin
   ones, then the rest. An entry goes by what it begins with, so in ДСТУ 8302:2015 a work of four authors by its title. Whether a
   source in Cyrillic letters is Ukrainian is told by its `language`, or else by the letters of its title. Editors and servers up to
-  0.18 and 0.5 keep the choice, but number as cited; choosing another style there takes it away.
+  0.19 and 0.5 keep the choice, but number as cited; choosing another style there takes it away.
 - A `Source` is close to CSL-JSON. `parseCslJson`, `parseBibtex` and `parseRis` of `@forevka/wordcanvas/citations` make
   one from what most services return, and they run on Node too. `readSources` reads any of the three and also says how
   many entries it left out (`skipped`), because nothing in them names a work.

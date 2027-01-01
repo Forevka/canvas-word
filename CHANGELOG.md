@@ -5,6 +5,16 @@ All notable changes to **`@forevka/wordcanvas`** are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **A numbered list of sources can go by the alphabet.** For IEEE, Vancouver and ДСТУ 8302:2015, "Sources" and the bar of a
+  selected list offer it: the list is sorted and numbered from 1, and the numbers in the text follow. Ukrainian sources come first, by the
+  Ukrainian alphabet (ґ after г, і after и), then others in Cyrillic letters, then those in Latin ones. It is kept in the document for everybody and in the
+  Word file. As cited stays the default. In the builder: `citationStyle("dstu", { order: "alphabet" })`, in .NET `CitationOrder.Alphabet`.
+  Word has no such list: when it updates its fields, it numbers as cited. Update `@forevka/wordcanvas-server` too, or its exports number as cited.
+
 ## [0.19.0] — 2027-01-01
 
 Phones, tablets and trackpads: every corner of a page can be reached, zooming stays where your fingers are, text can be selected with a finger, and
@@ -27,11 +37,6 @@ the tools are in a bar above the keyboard. The server stays at 0.5.1, which work
 - **With that bar everything that opens is made for fingers.** Lists, colours, panels and dialogs have buttons of at least 44 points, and small grey text
   is darker. On a phone a dialog has the whole width and ends above the keyboard; on a tablet it can be moved with a finger. Messages appear above the
   bar, not over it. Where the host has chosen dark, all of this is dark as well, with enough contrast to read it.
-- **A numbered list of sources can go by the alphabet.** For IEEE, Vancouver and ДСТУ 8302:2015, "Sources" and the bar of a
-  selected list offer it: the list is sorted and numbered from 1, and the numbers in the text follow. Ukrainian sources come first, by the
-  Ukrainian alphabet (ґ after г, і after и), then others in Cyrillic letters, then those in Latin ones. It is kept in the document for everybody and in the
-  Word file. As cited stays the default. In the builder: `citationStyle("dstu", { order: "alphabet" })`, in .NET `CitationOrder.Alphabet`.
-  Word has no such list: when it updates its fields, it numbers as cited. Update `@forevka/wordcanvas-server` too, or its exports number as cited.
 - Colours, and the buttons that were only a sign such as "×" or "‹", have names for screen readers.
 
 ### Fixed
