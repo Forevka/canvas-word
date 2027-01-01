@@ -31,7 +31,7 @@ import type {
   TableBlock,
   TableCell,
 } from "@cw/shared";
-import { citationItems, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, isBibliography, madeWithoutLines, resolveStyle, soundDocument, WORD_COMPAT } from "@cw/shared";
+import { citationItems, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, isBibliography, listsAll, madeWithoutLines, resolveStyle, soundDocument, WORD_COMPAT } from "@cw/shared";
 import { lit } from "./lit";
 
 /** A model field the emitted code could not reproduce through the fluent API.
@@ -313,7 +313,7 @@ class Emitter {
         break;
       case "custom":
         // The heading over it is a paragraph like any other.
-        if (isBibliography(block)) this.writer.line(`${varName}.bibliography(${lit({ ...(block.data as { all?: boolean }), heading: false })});`);
+        if (isBibliography(block)) this.writer.line(`${varName}.bibliography(${lit({ ...(listsAll(block) ? { all: true } : {}), heading: false })});`);
         else this.report(path, "custom", (block as { customType?: string }).customType, "custom block; no builder method");
         break;
     }

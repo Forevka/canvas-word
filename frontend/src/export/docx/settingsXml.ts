@@ -4,7 +4,7 @@
 
 import type { Carried, CitationOrder } from "@cw/shared";
 import { pxToTwips } from "../units";
-import { SOURCE_ORDER_VAR, WORD_GOAL_VAR } from "../../import/docx/carry";
+import { SOURCE_ORDER_VAR, SOURCES_VAR, WORD_GOAL_VAR } from "../../import/docx/carry";
 import { VERTICAL_ROOM_VAR } from "../../import/docx/verticalRoom";
 import { carriedXml } from "./carry";
 import { isLongHex } from "./documentXml";
@@ -26,6 +26,8 @@ export interface SettingsXmlOptions {
   wordGoal?: number;
   /** How sources are numbered, as a document variable; absent = as they are cited. */
   sourceOrder?: CitationOrder;
+  /** See SOURCES_VAR. */
+  sources?: string;
   /** Which sizes are only for vertical text, row by row: see sayRoom. */
   verticalRoom?: readonly string[];
   /** What the model doesn't know (see carry.ts). */
@@ -64,12 +66,13 @@ export function settingsXml(opts: SettingsXmlOptions): string {
   // mc:Ignorable are declared on the root below.
   // Word takes a variable of 65,280 characters at most. The rows beyond that keep the height they have.
   const verticalRoom = `${(opts.verticalRoom ?? []).join(" ")} `.slice(0, 65_000).replace(/ [^ ]*$/, "");
-  // An editor that didn't know this one has carried it. What is shown counts.
+  // An editor that didn't know these has carried them. What is shown counts.
   const vars = carried.findIndex((x) => x.startsWith("<w:docVars>"));
-  if (vars >= 0) carried[vars] = carried[vars]!.replace(new RegExp(`<w:docVar [^>]*w:name="${SOURCE_ORDER_VAR}"[^>]*/>`, "g"), "");
+  if (vars >= 0) carried[vars] = carried[vars]!.replace(new RegExp(`<w:docVar [^>]*w:name="(?:${SOURCE_ORDER_VAR}|${SOURCES_VAR})"[^>]*/>`, "g"), "");
   const ours = [
     ...(opts.wordGoal !== undefined && opts.wordGoal > 0 ? [el("w:docVar", { "w:name": WORD_GOAL_VAR, "w:val": Math.round(opts.wordGoal) })] : []),
     ...(opts.sourceOrder === "alphabet" ? [el("w:docVar", { "w:name": SOURCE_ORDER_VAR, "w:val": "alphabet" })] : []),
+    ...(opts.sources ? [el("w:docVar", { "w:name": SOURCES_VAR, "w:val": opts.sources })] : []),
     ...(verticalRoom ? [el("w:docVar", { "w:name": VERTICAL_ROOM_VAR, "w:val": verticalRoom })] : []),
   ].join("");
   if (ours) {

@@ -110,15 +110,25 @@ export function documentLanguage(doc: Document): string | undefined {
   return marked && !/^(uk|ru)\b/i.test(marked) ? marked : undefined;
 }
 
-/** Word's number for Ukrainian, in the instruction of a field. */
-export const UKRAINIAN_LCID = "1058";
-
-/** The same for what citations say. Word puts its own language on text that had none, so a mark of English
- *  counts for nothing in ДСТУ where a citation says that it is Ukrainian: it would turn "с. 12" into "p. 12". */
+/** The same for what citations say, see `CitationSettings.language`. */
 function citingLanguage(doc: Document, style: CitationStyleId): string | undefined {
   const language = documentLanguage(doc);
-  if (style !== "dstu" || !/^en\b/i.test(language ?? "")) return language;
-  return Object.values(doc.fields ?? {}).some((def) => def.spec?.type === "CITATION" && def.spec.lcid === UKRAINIAN_LCID) ? undefined : language;
+  return style === "dstu" && doc.citationSettings?.language === "uk" && /^en\b/i.test(language ?? "") ? undefined : language;
+}
+
+/** The lists of sources, also those in tables. */
+export function* listsOfSources(blocks: readonly Block[]): Generator<CustomBlock> {
+  for (const b of blocks) {
+    if (isBibliography(b)) yield b;
+    else if (b.kind === "table") for (const row of b.rows) for (const cell of row.cells) yield* listsOfSources(cell.blocks);
+  }
+}
+
+/** Whether somebody locked a citation or a list in Word. */
+export function hasOwnLocks(doc: Document): boolean {
+  if (Object.values(doc.fields ?? {}).some((def) => def.locked)) return true;
+  for (const list of listsOfSources(doc.blocks)) if ((list.data as BibliographyData | undefined)?.locked) return true;
+  return false;
 }
 
 /** Whether Word can't make what these settings ask for. Its fields are locked then, or it would put

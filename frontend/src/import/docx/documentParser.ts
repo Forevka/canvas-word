@@ -544,13 +544,14 @@ function keptField(instr: string, begin: XmlNode | undefined, ctx: ParseCtx, bra
   }
   const { name, args } = parseFieldInstruction(instr);
   if (!name || /^(TOC|FORM\w+)$/.test(name) || (name === "HYPERLINK" && (!ctx.fieldTokens || args.some((a) => /^\\l$/i.test(a))))) return undefined;
-  if (isLocked(begin)) return undefined;
+  // But a list of sources that we locked ourselves stays one.
+  if (isLocked(begin) && name !== "BIBLIOGRAPHY") return undefined;
   // `MACROBUTTON None {Name}`: here braces mean a field in the instruction, and it would be saved as one.
   if (braces) return undefined;
-  if (!ctx.fieldTokens) return /^(?:PAGE)?REF$/.test(name) && isTocBookmark(args[0] ?? "") ? undefined : addField(instr, name, undefined, ctx);
+  if (!ctx.fieldTokens) return /^(?:PAGE)?REF$/.test(name) && isTocBookmark(args[0] ?? "") ? undefined : Object.assign(addField(instr, name, undefined, ctx), isLocked(begin) ? { locked: true } : {});
   // The numbers of captions are those of the text. What has other fields in it isn't worked out.
   const spec = name === "SEQ" || instr.includes("{") ? undefined : parseFieldSpec(parseFieldInstruction(instr), FIELD_SPEC_STYLE);
-  return addField(instr, name, spec, ctx);
+  return Object.assign(addField(instr, name, spec, ctx), isLocked(begin) ? { locked: true } : {});
 }
 
 /** The end of such a field, whose result is `out` from `start` on. */

@@ -3,11 +3,11 @@
 // pipeline runs under vitest in Node; worker.ts is just transport around this.
 
 import type { BibliographyData, Block, BandContainer, Document, FieldDef, Paragraph, SectionProps, TextWatermark, Watermark } from "@cw/shared";
-import { BAND_CONTAINERS, DEFAULT_CITATION_STYLE, effectiveSection, isBibliography, lockedForWord, markImportedTocEntries, paragraphsOf, rememberListed, parseTocInstruction, textOfRuns, TOC_ENTRY_NUMBER } from "@cw/shared";
+import { BAND_CONTAINERS, DEFAULT_CITATION_STYLE, documentLanguage, effectiveSection, listsOfSources, markImportedTocEntries, paragraphsOf, rememberListed, parseTocInstruction, textOfRuns, TOC_ENTRY_NUMBER } from "@cw/shared";
 import { amountBefore, READ_PAGE } from "../../export/docx/wordPages";
 import { watermarkSize } from "../../layout/watermark";
 import type { Carried } from "@cw/shared";
-import { carrySettings, PartReader, readParts, SOURCE_ORDER_VAR, WORD_GOAL_VAR } from "./carry";
+import { carrySettings, PartReader, readParts, SOURCE_ORDER_VAR, SOURCES_VAR, WORD_GOAL_VAR } from "./carry";
 import { VERTICAL_ROOM_VAR } from "./verticalRoom";
 import { findMainDocumentPart } from "./contentTypes";
 import { parseDocumentXml, parseEndnotesXml, parseFootnotesXml, parseHeaderFooterXml, setDrawingTheme } from "./documentParser";
@@ -76,15 +76,15 @@ export function runImport(
 
   progress("parse", 0);
   const sources = readSources(archive, rels);
+  const settingsXml = partByRelType(archive, rels, "settings") ?? archive.text("word/settings.xml");
+  const settings: ParsedSettings = settingsXml !== undefined ? parseSettings(settingsXml) : { evenAndOdd: false };
   setDrawingTheme(theme);
-  const ir = parseDocumentXml(documentXml, mainPart, warnings, Object.keys(sources.sources).length > 0);
+  const ir = parseDocumentXml(documentXml, mainPart, warnings, Object.keys(sources.sources).length > 0 || !!settings.sources);
   // Notes and bands have citations too, and one registry is for all.
   const fields = ir.fields ?? {};
   progress("parse", 1);
 
   progress("map", 0);
-  const settingsXml = partByRelType(archive, rels, "settings") ?? archive.text("word/settings.xml");
-  const settings: ParsedSettings = settingsXml !== undefined ? parseSettings(settingsXml) : { evenAndOdd: false };
   setAutoSpacing(!settings.sumParagraphSpacing);
   const mode = Number(settings.compatSettings?.find((c) => c.name === "compatibilityMode")?.val ?? 12);
   setRunSetsLine(mode >= 15);
@@ -283,16 +283,17 @@ export function runImport(
   partReader.dropped = false; // a drawing's warning is given where it stands
   const parts = readParts(archive, sources.others, partReader);
   if (parts.length > 0) doc.parts = parts;
-  if (settings.sourceOrder) {
+  if (settings.sourceOrder || settings.sources) {
     // With no source yet the style is in the list that is carried.
     const cites = doc.citationSettings ?? carriedSources(parts, new Map()).settings;
-    doc.citationSettings = { ...(cites ?? { style: DEFAULT_CITATION_STYLE }), order: settings.sourceOrder };
+    doc.citationSettings = { ...(cites ?? { style: DEFAULT_CITATION_STYLE }), ...(settings.sourceOrder ? { order: settings.sourceOrder } : {}) };
   }
-  // Then the locks are ours, and go with the style.
-  if (lockedForWord(doc.citationSettings)) {
+  // Locks of ours go with the style, whichever it is now.
+  if (settings.sources?.includes("locked")) {
     for (const def of Object.values(doc.fields ?? {})) delete def.locked;
-    unlockLists(doc.blocks);
+    for (const list of listsOfSources(doc.blocks)) delete (list.data as BibliographyData).locked;
   }
+  if (settings.sources?.includes("uk") && doc.citationSettings?.style === "dstu" && /^en\b/i.test(documentLanguage(doc) ?? "")) doc.citationSettings = { ...doc.citationSettings, language: "uk" };
   if (partReader.dropped) warnings.add("parts-dropped", "Some of the document's properties or custom XML could not be kept, because they are too large or refer to something that is missing.");
 
   return {
@@ -455,16 +456,10 @@ interface ParsedSettings {
   wordGoal?: number;
   /** Another, for `order` of `Document.citationSettings`. */
   sourceOrder?: "alphabet";
+  /** Another, see SOURCES_VAR. */
+  sources?: string[];
   /** Another, see VERTICAL_ROOM_VAR. */
   verticalRoom?: string;
-}
-
-/** Lists of sources that only we locked. */
-function unlockLists(blocks: readonly Block[]): void {
-  for (const b of blocks) {
-    if (isBibliography(b)) delete (b.data as BibliographyData).locked;
-    else if (b.kind === "table") for (const row of b.rows) for (const cell of row.cells) unlockLists(cell.blocks);
-  }
 }
 
 /** Decode the document-level settings.xml bits the model cares about. */
@@ -473,13 +468,14 @@ function parseSettings(settingsXml: string): ParsedSettings {
   if (!root) return { evenAndOdd: false };
   const out: ParsedSettings = { evenAndOdd: !!onOff(el(root, "w:evenAndOddHeaders") ?? el(root, "w:evenAndOddHeadersAndFooters")) };
   const vars = el(root, "w:docVars");
-  const [goal, room, order] = [WORD_GOAL_VAR, VERTICAL_ROOM_VAR, SOURCE_ORDER_VAR].map((name) => vars && els(vars, "w:docVar").find((v) => attr(v, "w:name") === name));
-  if (vars && (goal || room || order)) {
+  const [goal, room, order, sources] = [WORD_GOAL_VAR, VERTICAL_ROOM_VAR, SOURCE_ORDER_VAR, SOURCES_VAR].map((name) => vars && els(vars, "w:docVar").find((v) => attr(v, "w:name") === name));
+  if (vars && (goal || room || order || sources)) {
     const words = numAttr(goal, "w:val");
     if (words !== undefined && words > 0) out.wordGoal = Math.round(words);
     if (room) out.verticalRoom = attr(room, "w:val") ?? "";
     if (order && attr(order, "w:val") === "alphabet") out.sourceOrder = "alphabet";
-    vars.children = vars.children.filter((c) => c !== goal && c !== room && c !== order); // the rest is carried
+    if (sources) out.sources = (attr(sources, "w:val") ?? "").split(" ");
+    vars.children = vars.children.filter((c) => c !== goal && c !== room && c !== order && c !== sources); // the rest is carried
     if (vars.children.length === 0) root.children = root.children.filter((c) => c !== vars);
   }
   const twips = numAttr(el(root, "w:defaultTabStop"), "w:val");

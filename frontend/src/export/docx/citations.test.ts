@@ -284,17 +284,61 @@ describe("a document of ours", () => {
     expect(says(back)).toEqual(says(make("dstu")));
     expect(JSON.stringify(back)).not.toContain('"locked"');
     expect(locks(partsOf({ ...back, citationSettings: { style: "apa" } })["word/document.xml"]!)).toEqual(["open", "open"]);
+    // Or if somebody chose that style in Word, or took all sources away there.
+    const file = unzipSync(writeDocx(make("dstu")).bytes);
+    const list = strFromU8(file["customXml/item1.xml"]!);
+    for (const other of [list.replace(/StyleName="[^"]*"/, 'StyleName="APA"').replace(/SelectedStyle="[^"]*"/, 'SelectedStyle="\\APASixthEditionOfficeOnline.xsl"'), list.replace(/<b:Source>.*<\/b:Source>/s, "")]) {
+      file["customXml/item1.xml"] = strToU8(other);
+      const d = runImport(zipSync(file)).doc;
+      expect(JSON.stringify(d)).not.toContain('"locked"');
+      expect(locks(partsOf({ ...d, citationSettings: { style: "apa" } })["word/document.xml"]!)).toEqual(["open", "open"]);
+    }
+  });
+
+  it("keeps somebody's lock through a style that locks as well", () => {
+    const d = make("apa");
+    const theirs: Document = { ...d, fields: { f: { ...d.fields!["f"]!, locked: true } } };
+    const back = runImport(writeDocx({ ...theirs, citationSettings: { style: "dstu" } }).bytes).doc;
+    expect(locks(partsOf({ ...back, citationSettings: { style: "apa" } })["word/document.xml"]!)[0]).toBe("locked");
+  });
+
+  it("keeps a locked list a list: without a source, with text behind it, and where a section ends in it", () => {
+    const list = (doc: Document): string[] => [...partsOf(doc)["word/document.xml"]!.matchAll(/<w:fldChar [^>]*w:fldCharType="begin"[^>]*\/>(?:(?!<w:fldChar).)*BIBLIOGRAPHY/gs)].map((m) => (m[0].includes('w:fldLock="true"') ? "locked" : "open"));
+    for (const settings of [{ style: "dstu" }, { style: "ieee", order: "alphabet" }] as const) {
+      const empty: Document = { ...blankDocument(), citationSettings: settings, blocks: [para("p", run("So.")), make("dstu").blocks[1]!] };
+      const again = runImport(writeDocx(empty).bytes).doc;
+      expect(again.citationSettings).toMatchObject(settings);
+      expect(again.blocks.some(isBibliography)).toBe(true);
+      const file = unzipSync(writeDocx({ ...make("dstu"), fields: { f: field("f", { tag: "Book" }) }, citationSettings: settings }).bytes);
+      const xml = strFromU8(file["word/document.xml"]!);
+      const end = xml.lastIndexOf('<w:fldChar w:fldCharType="end"/></w:r>') + '<w:fldChar w:fldCharType="end"/></w:r>'.length;
+      const behind = `${xml.slice(0, end)}<w:r><w:t>Typed</w:t></w:r>${xml.slice(end)}`;
+      const from = xml.indexOf("<w:bibliography/>");
+      const section = xml.slice(0, from) + xml.slice(from).replace("</w:pPr>", '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr>');
+      for (const changed of [behind, section]) {
+        expect(changed).not.toBe(xml);
+        file["word/document.xml"] = strToU8(changed);
+        const { doc } = runImport(zipSync(file));
+        expect(list(doc)).toEqual(["locked"]);
+        expect(list(runImport(writeDocx(doc).bytes).doc)).toEqual(["locked"]);
+        expect(list({ ...doc, citationSettings: { style: "apa" } })).toEqual(["open"]);
+      }
+    }
   });
 
   it("cites a page in Ukrainian in ДСТУ also after Word marked the text as English", () => {
     const text = (lang?: string): Document => ({ ...make("dstu"), blocks: [para("p", run("So ", lang ? { lang: { val: lang } } : {}), run("(old)", { fieldId: "f" }))] });
     const file = unzipSync(writeDocx(text()).bytes);
     const xml = strFromU8(file["word/document.xml"]!);
-    expect(xml).toContain("\\l 1058");
     file["word/document.xml"] = strToU8(xml.replace(/<w:rPr>/g, '<w:rPr><w:lang w:val="en-US"/>'));
     const back = runImport(zipSync(file)).doc;
     expect(back.blocks[0]).toMatchObject({ runs: [{ style: { lang: { val: "en-US" } } }, {}] });
     expect(says(back)[0]).toContain("с. 5");
+    expect(says(runImport(writeDocx(back).bytes).doc)[0]).toContain("с. 5");
+    // Marked as English here, it is, also after the file was read once.
+    const plain = runImport(writeDocx(text()).bytes).doc;
+    const english = { ...plain, blocks: plain.blocks.map((b) => (b.kind === "paragraph" ? { ...b, runs: b.runs.map((r) => ({ ...r, style: { ...r.style, lang: { val: "en-US" } } })) } : b)) };
+    expect(says(english)[0]).toContain("p. 5");
     // In a text that is English to begin with it is "p. 5", and stays that.
     expect(says(text("en-US"))[0]).toContain("p. 5");
     expect(says(runImport(writeDocx(text("en-US")).bytes).doc)[0]).toContain("p. 5");

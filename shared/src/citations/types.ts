@@ -98,6 +98,9 @@ export interface CitationSettings {
   style: CitationStyleId;
   /** Absent = as they are cited. Styles that name the author are by the alphabet anyway. */
   order?: CitationOrder;
+  /** The pages in ДСТУ are "с. 12", although the text is marked as English: Word did that to text
+   *  that said nothing of its language. Another style takes it away. */
+  language?: "uk";
   /** What the Word file said, written back for as long as nobody picks another style. */
   word?: { selectedStyle: string; styleName?: string; version?: string };
 }

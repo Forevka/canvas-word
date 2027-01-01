@@ -30,7 +30,7 @@ import type {
   TableRow,
 } from "@cw/shared";
 import type { TableStyle, BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec, ShapePreset, ShapeTextBody } from "@cw/shared";
-import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, gridColumnCount, holdsEmptySdt, inRange, isAddinField, isBibliography, isForeignField, isFormField, isHiddenParagraph, isHostField, isPageBreakOnly, isPageStart, itemsOf, lockedForWord, normSdtPath, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, PLAIN_LINK, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox, UKRAINIAN_LCID, mathToPlainText, resolveTableStyle, withTableLines, verticalRowHeights } from "@cw/shared";
+import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, gridColumnCount, holdsEmptySdt, inRange, isAddinField, isBibliography, isForeignField, isFormField, isHiddenParagraph, isHostField, isPageBreakOnly, isPageStart, itemsOf, lockedForWord, normSdtPath, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, PLAIN_LINK, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox, mathToPlainText, resolveTableStyle, withTableLines, verticalRowHeights } from "@cw/shared";
 import { EXTERNAL_LINK_COLOR, PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
 import { BEHIND_THIS, withoutPlaces } from "./noteNumber";
@@ -355,7 +355,7 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
       const instruction = instructionOf(def);
       // What Word itself works out from the instruction has no result in the file.
       const bare = empty || /^\s*MACROBUTTON\b/i.test(instruction);
-      const begin = foreign ? beginXml(def) : fldRun("begin") + (!spec ? nestedXml(instruction) : instrXml(instruction)) + (bare ? "" : fldRun("separate"));
+      const begin = foreign ? beginXml(def, ctx) : fldRun("begin", isLockedField(def, ctx)) + (!spec ? nestedXml(instruction) : instrXml(instruction)) + (bare ? "" : fldRun("separate"));
       // Only the blank in its place is hidden. Hidden itself, an entry isn't in Word's index, nor is an old equation seen.
       const whole = marksLike(rPrXml(empty && !foreign ? shown(seg[0]!.style) : seg[0]!.style, ctx), begin + (bare ? "" : result) + fldRun("end"));
       out += linked === undefined ? whole : linkXml(linked, whole, ctx);
@@ -377,12 +377,11 @@ function wordControl(kind: "w:citation" | "w:bibliography", content: string, ctx
   return el("w:sdt", undefined, el("w:sdtPr", undefined, (tag ? el("w:tag", { "w:val": tag }) : "") + id + el(kind)) + el("w:sdtContent", undefined, content));
 }
 
-/** Whether citations are made for Ukrainian text: ДСТУ is, unless the text is English. */
-const inUkrainian = ({ style, language }: DerivedCitations): boolean => (style === "dstu" ? !/^en\b/i.test(language ?? "") : !!language?.startsWith("uk"));
-
 /** The beginning of a field that Word is to leave as it is, where it can't make the same. */
-const citingBegin = (locked: boolean | undefined, ctx: PartCtx): string =>
-  el("w:r", undefined, el("w:fldChar", { "w:fldCharType": "begin", ...(locked || lockedForWord(ctx.citing.doc.citationSettings) ? { "w:fldLock": "true" } : {}) }));
+const citingBegin = (locked: boolean | undefined, ctx: PartCtx): string => fldRun("begin", locked || lockedForWord(ctx.citing.doc.citationSettings));
+/** One that is only kept: a list with more in its last paragraph isn't a block of ours. */
+const isLockedField = (def: FieldDef, ctx: PartCtx): boolean =>
+  !!def.locked || (/^\s*BIBLIOGRAPHY\b/i.test(def.instruction) && lockedForWord(ctx.citing.doc.citationSettings));
 
 /** A citation as Word has it: a field in a control, with what it says now as its result. */
 function citationXml(def: FieldDef, spec: Extract<FieldSpec, { type: "CITATION" }>, kept: Run[], ctx: PartCtx): string {
@@ -395,7 +394,7 @@ function citationXml(def: FieldDef, spec: Extract<FieldSpec, { type: "CITATION" 
   // Without the author Word puts the title there, unless told not to. MLA has only the title then.
   const mla = ctx.citing.derived.style === "mla";
   const items = cited.map((it) => (it.suppressAuthor ? { ...it, suppressTitle: !mla || !!it.locator } : it));
-  const instruction = same ? def.instruction : buildInstruction({ ...spec, items, ...((spec.lcid === undefined || ctx.citing.derived.style === "dstu") && inUkrainian(ctx.citing.derived) ? { lcid: UKRAINIAN_LCID } : {}) });
+  const instruction = same ? def.instruction : buildInstruction({ ...spec, items });
   return wordControl("w:citation", marksLike(rPrXml(kept[0]!.style, ctx), citingBegin(def.locked, ctx) + instrRun(instruction) + fldRun("separate") + result + fldRun("end")), ctx);
 }
 
@@ -405,7 +404,7 @@ function bibliographyXml(block: CustomBlock, ctx: PartCtx): string {
   const paragraphs = bibliographyParagraphs(doc, block, derived);
   const entries = paragraphs.map((p) => paragraphXml(p, ctx));
   const like = (p: Paragraph | undefined, xml: string): string => marksLike(p?.runs[0] ? rPrXml(p.runs[0].style, ctx) : "", xml);
-  const lcid = inUkrainian(derived) ? ` \\l ${UKRAINIAN_LCID} ` : "";
+  const lcid = derived.language?.startsWith("uk") ? " \\l 1058 " : "";
   const data = block.data as BibliographyData | undefined;
   entries[0] = injectAfterPPr(entries[0]!, like(paragraphs[0], citingBegin(data?.locked, ctx) + instrRun(` BIBLIOGRAPHY ${lcid}`) + fldRun("separate")));
   entries.push(injectBeforePClose(entries.pop()!, like(paragraphs.at(-1), fldRun("end"))));
@@ -1455,8 +1454,8 @@ function keptWithNextXml(b: Block, ctx: PartCtx): string {
 // Word `TOC` complex field and each entry's page number in a `PAGEREF` field —
 // so the result is a live, F9-refreshable table of contents, not frozen text.
 
-const fldRun = (type: "begin" | "separate" | "end"): string =>
-  el("w:r", undefined, el("w:fldChar", { "w:fldCharType": type }));
+const fldRun = (type: "begin" | "separate" | "end", locked = false): string =>
+  el("w:r", undefined, el("w:fldChar", { "w:fldCharType": type, ...(locked ? { "w:fldLock": "true" } : {}) }));
 /** The marks and the instruction of a field in the format of its text. Without one Word gives
  *  them that of the paragraph's style, a line of smaller text becomes as tall as that, and so does
  *  the result when Word updates it. */
@@ -1465,14 +1464,14 @@ const marksLike = (rPr: string, xml: string): string => (rPr ? xml.replace(/<w:r
 const instrRun = (instr: string): string =>
   el("w:r", undefined, el("w:instrText", { "xml:space": "preserve" }, escapeText(instr)));
 /** All of a field that is only kept but its result and its end. */
-function beginXml(def: FieldDef): string {
+function beginXml(def: FieldDef, ctx: PartCtx): string {
   const data = Array.isArray(def.data) ? def.data : [];
   let n = 0;
   const begin = (): string => {
     const held = data[n++];
     return typeof held === "string" && /^[A-Za-z0-9+/=\s]+$/.test(held)
       ? el("w:r", undefined, el("w:fldChar", { "w:fldCharType": "begin" }, el("w:fldData", { "xml:space": "preserve" }, held)))
-      : fldRun("begin");
+      : fldRun("begin", n === 1 && isLockedField(def, ctx));
   };
   // What an add-in says is often JSON, which has braces of its own.
   const inside = /^\s*ADDIN\b/i.test(def.instruction) ? /\{(\s*ADDIN\s[^{}]*)\}/i : undefined;
@@ -1630,7 +1629,7 @@ function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]>
     const def = id !== undefined ? ctx.fields?.[id] : undefined;
     if (id === undefined || def?.kind !== "custom") continue;
     const host = isHostField(def.instruction);
-    const begins = beginXml(def);
+    const begins = beginXml(def, ctx);
     const ends = fldRun("end");
     const tagged = blocks.map((b) => taggedIn(b, id));
     /** From `from` in one block to `to` in another, or from and to the paragraphs beside them if it was so. */

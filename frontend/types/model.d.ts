@@ -840,6 +840,8 @@ export interface CitationSettings {
   style: CitationStyleId;
   /** How a numbered style numbers. Absent = as the sources are cited. */
   order?: CitationOrder;
+  /** Pages in ДСТУ are "с. 12", although Word marked the text as English. */
+  language?: "uk";
   /** What a Word file said, written back until another style is chosen. */
   word?: { selectedStyle: string; styleName?: string; version?: string };
 }

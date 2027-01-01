@@ -449,7 +449,7 @@ const watermark = either<NonNullable<Document["watermark"]>>("kind", {
 });
 
 const citationSettings = shape<CitationSettings>(
-  { style: word, order: word, word: shape<NonNullable<CitationSettings["word"]>>({ selectedStyle: text, styleName: text, version: text }, { selectedStyle: none }) },
+  { style: word, order: word, language: word, word: shape<NonNullable<CitationSettings["word"]>>({ selectedStyle: text, styleName: text, version: text }, { selectedStyle: none }) },
   { style: always("apa") },
 );
 
