@@ -792,7 +792,7 @@ try {
     assert.equal(await said("ArrowRight"), "a");
     assert.equal(await said(["Control+ArrowRight", "Control+ArrowRight"]), "cheese");
     assert.equal(await said("Backspace"), "deleted e");
-    assert.match(await said("ArrowDown"), /^table with 1 rows and 2 columns, row 1 column [12], title, (Left|Right)$/);
+    assert.match(await said("ArrowDown"), /^table with 1 row and 2 columns, row 1 column [12], title, (Left|Right)$/);
     const inEditor = () => page.evaluate(() => document.activeElement?.getAttribute("aria-label") === "Document editor");
     const cell = () => page.evaluate(() => a.getSelection()?.focus.blockId);
     if ((await cell()) === "c2") await said("Shift+Tab");

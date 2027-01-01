@@ -16,7 +16,7 @@ import type { Held as TouchHeld, Place, TouchMenuItem, TouchSelection } from "./
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
 import { soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, onlyOnce, shareStyles, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes } from "@cw/shared";
 import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
-import { displayDocument, documentLanguage, saidByRuns, isBibliography, isContentsEntry, sameShown, struckText, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData, mapSuggestion, mapThread, type MapPosition, withTableLines, applyOps, navigableBandParagraphs, tableById, applyOp, bytesToBase64 } from "@cw/shared";
+import { displayDocument, isUkrainian, saidByRuns, isBibliography, isContentsEntry, sameShown, struckText, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData, mapSuggestion, mapThread, type MapPosition, withTableLines, applyOps, navigableBandParagraphs, tableById, applyOp, bytesToBase64 } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { uuid } from "./app/uuid";
 import { createLayoutEngine, rowMargins, type LayoutEngine } from "./layout/engine";
@@ -2389,7 +2389,7 @@ export function createEditor(
     const inherited = block ? typingStyleAt(block.runs, selection.focus.offset) : undefined;
     const effective = { ...(inherited ?? {}), ...(pendingStyle ?? {}) } as Partial<CharStyle>;
     pendingStyle = { ...(pendingStyle ?? {}), [key]: !effective[key] };
-    mirror.announce(`${key} ${pendingStyle[key] ? "on" : "off"}`);
+    mirror.announce(say(`menus.${key}${pendingStyle[key] ? "On" : "Off"}`));
     notifyChange(); // pending toggle drives the ribbon's pressed state
   };
 
@@ -4908,7 +4908,7 @@ export function createEditor(
             onClick: () => {
               const props: Parameters<typeof insertContentControl>[1] =
                 type === "dropDown"
-                  ? { listItems: (documentLanguage(doc) === "uk" ? ["Елемент 1", "Елемент 2"] : ["Item 1", "Item 2"]).map((i) => ({ display: i, value: i })) }
+                  ? { listItems: (isUkrainian(doc) ? ["Елемент 1", "Елемент 2"] : ["Item 1", "Item 2"]).map((i) => ({ display: i, value: i })) }
                   : type === "date"
                     ? { dateFormat: "M/d/yyyy" }
                     : {};

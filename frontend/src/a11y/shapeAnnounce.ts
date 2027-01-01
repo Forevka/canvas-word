@@ -8,7 +8,7 @@
 
 import type { ShapeBlock, ShapePreset } from "@cw/shared";
 import { own, textOfRuns } from "@cw/shared";
-import { say } from "../texts/en/spoken";
+import { say, spoken } from "../texts/en/spoken";
 
 /** The presets that have a name in the tables of texts, by their OOXML token. */
 const NAMED: Record<ShapePreset, true> = {
@@ -32,6 +32,14 @@ export function shapeGeometryLabel(shape: ShapeBlock): string {
   return say(custom || !own(NAMED, preset) ? "spoken.shape" : `spoken.${preset}`);
 }
 
+/** What stands for a shape where it can't be drawn, such as in another program. It is part of what is
+ *  copied, so it doesn't follow the language of the interface. */
+export function shapeAsText(shape: ShapeBlock): string {
+  const { custom, preset } = shape.geometry;
+  const kind = shape.group ? spoken["spoken.group"].other.replace("{n}", String(shape.group.children.length)) : spoken[custom || !own(NAMED, preset) ? "spoken.shape" : (`spoken.${preset}` as const)];
+  return shapeAccessibleName(shape, kind);
+}
+
 /** The shape's text-box text flattened to a single trimmed line (paragraphs joined
  *  by spaces); "" when the shape has no body or only whitespace. */
 export function shapeText(shape: ShapeBlock): string {
@@ -46,8 +54,8 @@ export function shapeText(shape: ShapeBlock): string {
 /** A shape's accessible name: the geometry label, plus its text (capped) when it
  *  carries any — e.g. `Rectangle`, `Rectangle: Hello world`, `Group of 3 shapes`.
  *  Used as the selection-frame `aria-label` and as the spine of every announcement. */
-export function shapeAccessibleName(shape: ShapeBlock): string {
-  const label = shape.alt ? `${shapeGeometryLabel(shape)}, ${shape.alt}` : shapeGeometryLabel(shape);
+export function shapeAccessibleName(shape: ShapeBlock, kind = shapeGeometryLabel(shape)): string {
+  const label = shape.alt ? `${kind}, ${shape.alt}` : kind;
   const text = shapeText(shape);
   if (!text) return label;
   const excerpt = text.length > NAME_TEXT_CAP ? `${text.slice(0, NAME_TEXT_CAP)}…` : text;
@@ -62,7 +70,7 @@ export function describeShapeSelected(shape: ShapeBlock): string {
 /** Live-region message when a shape is moved (anchored-shape drag/nudge commit).
  *  Offsets are the anchor-relative px lever the move writes, rounded for speech. */
 export function describeShapeMoved(shape: ShapeBlock, offsetXPx: number, offsetYPx: number): string {
-  return say("spoken.shapeMoved", { shape: shapeGeometryLabel(shape), x: Math.round(offsetXPx), y: Math.round(offsetYPx) });
+  return say("spoken.shapeMoved", { shape: shapeGeometryLabel(shape), x: Math.round(offsetXPx) || 0, y: Math.round(offsetYPx) || 0 });
 }
 
 /** Live-region message when a shape's rotation is committed; `deg` is the new

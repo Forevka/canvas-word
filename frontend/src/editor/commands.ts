@@ -3,7 +3,7 @@
 
 import { hasRtlChars } from "../layout/bidi";
 import type { Block, CellBorder, CellBorders, CharStyle, EquationBlock, FieldDef, FieldSpec, ImageBlock, MathEquation, ParaStyle, Paragraph, Run, RowProps, SdtProps, SectionBreakType, SdtType, ShapeBlock, ShapeGroupChild, ShapePreset, ShapeTextBody, TableBlock, TableCell, TableRow, TableStyle, TocOptions, TocSwitches, Watermark } from "@cw/shared";
-import { bakeTableStyleRows, documentLanguage, DEFAULT_TBL_LOOK, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "@cw/shared";
+import { bakeTableStyleRows, isUkrainian, DEFAULT_TBL_LOOK, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "@cw/shared";
 import { buildTocParagraphs, contentsUpdate, isContentsEntry, keepTocBreaks, sameContent, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isMergeField, resolveReferences } from "@cw/shared";
 import type { BookmarkRange, DocPosition, DocSelection, GridRect, GridSlot } from "@cw/shared";
 import { insertedSpacing, isCollapsed, BAND_CONTAINERS } from "@cw/shared";
@@ -1860,7 +1860,7 @@ export function insertContentControl(type: SdtType, props: Partial<SdtProps> = {
     if (!block) return null;
     const inherited = styleBehind(state.doc, block, block.runs, at.offset) ?? DEFAULT_CELL_CHAR;
     const isCheckbox = type === "checkbox";
-    const placeholder = (documentLanguage(state.doc) === "uk" ? PLACEHOLDER_UKRAINIAN : PLACEHOLDER_TEXT)[type];
+    const placeholder = (isUkrainian(state.doc) ? PLACEHOLDER_UKRAINIAN : PLACEHOLDER_TEXT)[type];
     if (!isCheckbox) full.placeholder = true;
     ops.push({ type: "setSdtProps", id, props: full });
     ops.push({

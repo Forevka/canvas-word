@@ -52,7 +52,7 @@ export const spoken = {
   "spoken.group": { one: "Група з {n} фігури", few: "Група з {n} фігур", many: "Група з {n} фігур", other: "Група з {n} фігури" },
   "spoken.shape": "Фігура",
   "spoken.shapeSelected": "{shape}, виділено",
-  "spoken.shapeMoved": "{shape}: переміщено на {x}, {y} пікселів",
+  "spoken.shapeMoved": "{shape}: нове положення {x}, {y} пікс.",
   "spoken.rotationRemoved": "{shape}: обертання скасовано",
   "spoken.rotated": "{shape}: обернено на {deg}°",
   "spoken.table": "таблиця: {rows}, {columns}",

@@ -1,6 +1,6 @@
 // The menus of the "Section break", "Columns" and "Watermark" buttons.
 
-import { documentLanguage, isCollapsed, type DocSelection, type Document, type SectionBreakType, type Watermark } from "@cw/shared";
+import { isUkrainian, isCollapsed, type DocSelection, type Document, type SectionBreakType, type Watermark } from "@cw/shared";
 import { insertSectionBreak, pageSetupAt, setColumnsCmd, setWatermarkCmd, type ColumnPreset, type SectionScope } from "../editor/commands";
 import { columnsOf } from "../editor/sectionOps";
 import { PLAIN_WATERMARK } from "../layout/watermark";
@@ -90,7 +90,7 @@ export function watermarkMenu(editor: LayoutMenuEditor, add: (cmd: Command) => v
     editor.focus();
   };
   // They go into the document, so they are in its language.
-  const ready = documentLanguage(editor.getDocument()) === "uk" ? ["ЧЕРНЕТКА", "КОНФІДЕНЦІЙНО"] : ["DRAFT", "CONFIDENTIAL"];
+  const ready = isUkrainian(editor.getDocument()) ? ["ЧЕРНЕТКА", "КОНФІДЕНЦІЙНО"] : ["DRAFT", "CONFIDENTIAL"];
   const current = now?.kind === "text" && ready.includes(now.text) ? now.text : null;
   return [
     { kind: "header", label: known ? say("layoutMenus.behindTheTextOfEveryPage") : say("layoutMenus.notAvailableOnThisServerYet") },

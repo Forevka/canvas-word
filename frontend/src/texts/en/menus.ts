@@ -163,6 +163,20 @@ export const menus = {
   "menus.endnoteOnlyInText": "An endnote isn't possible in a header or footer. Esc goes back to the text.",
   "menus.pageBreakOnlyInText": "A page break isn't possible in a header or footer. Esc goes back to the text.",
   "menus.columnBreakOnlyInText": "A column break isn't possible in a header or footer. Esc goes back to the text.",
+  "menus.boldOn": "bold on",
+  "menus.boldOff": "bold off",
+  "menus.italicOn": "italic on",
+  "menus.italicOff": "italic off",
+  "menus.underlineOn": "underline on",
+  "menus.underlineOff": "underline off",
+  "menus.strikethroughOn": "strikethrough on",
+  "menus.strikethroughOff": "strikethrough off",
+  "menus.doubleStrikethroughOn": "double strikethrough on",
+  "menus.doubleStrikethroughOff": "double strikethrough off",
+  "menus.capsOn": "caps on",
+  "menus.capsOff": "caps off",
+  "menus.smallCapsOn": "small caps on",
+  "menus.smallCapsOff": "small caps off",
 } as const;
 
 export const say = reader({ ...common, ...menus });

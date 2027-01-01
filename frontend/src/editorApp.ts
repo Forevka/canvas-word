@@ -177,7 +177,7 @@ import { headingNumberingOf, isHiddenBookmark, listMarkers, shownSuggestions, su
 import { defaultStylesheet, styleById, styleType, WORD_COMPAT } from "@cw/shared";
 import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
 import { blockById, containerListOf, containerOf, locateParagraph, withTableLines } from "@cw/shared";
-import { documentLanguage } from "@cw/shared";
+import { isUkrainian } from "@cw/shared";
 import type { RowProps, TableBlock, TableCell } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import { readRecent, pushRecent } from "./ui/recentList";
@@ -3455,7 +3455,7 @@ if (toolbar) {
       title: say("ribbon.dropDownList"),
       label: say("ribbon.listItems"),
       // They go into the document, so they are in its language.
-      initial: documentLanguage(editor.getDocument()) === "uk" ? "Так, Ні, Не стосується" : "Yes, No, N/A",
+      initial: isUkrainian(editor.getDocument()) ? "Так, Ні, Не стосується" : "Yes, No, N/A",
       okLabel: say("common.insert"),
       validate: (v) => (v.split(",").some((s) => s.trim().length > 0) ? null : say("ribbon.enterAtLeastOneItem")),
       onSubmit: (raw) => {
