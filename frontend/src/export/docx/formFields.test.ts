@@ -328,7 +328,7 @@ describe("tracked changes in a form", () => {
       const { bytes, warnings } = await runExport(applyOps(doc, core.ops), "docx", {}, undefined, undefined, review);
       expect(warnings).toEqual([]);
       expect(strFromU8(unzipSync(bytes)["word/document.xml"]!)).toMatch(/<w:(ins|del) /);
-      const together = (xml: string): string => xml.replace(/<\/w:t><\/w:r><w:r><w:t(?: xml:space="preserve")?>/g, "").replace(/ xml:space="preserve"/g, "");
+      const together = (xml: string): string => xml.replace(/<\/w:t><\/w:r><w:r><w:t(?: xml:space="preserve")?>/g, "").replace(/ xml:space="preserve"/g, "").replace(/<w:p><\/w:p>/g, "<w:p/>");
       expect(together(xmlOf(settle(bytes, "reject")))).toBe(together(body));
       expect(together(xmlOf(settle(bytes, "accept")))).toBe(together(saved(applyOps(doc, edit.ops))));
     });

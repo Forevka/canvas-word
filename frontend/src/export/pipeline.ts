@@ -92,6 +92,8 @@ export async function runExport(
   cjk?: CjkExportConfig,
   /** For a .docx that keeps its suggestions: see writeDocx. */
   struck?: StruckText,
+  /** And it is changed before it is saved: see writeDocx. */
+  wholeLook?: boolean,
 ): Promise<ExportResult> {
   // Resolve the CJK config once and THREAD it into every layout this job runs
   // (renderPdf's layout + the docx live-TOC pass). No process-global state and no
@@ -100,7 +102,7 @@ export async function runExport(
   // contaminate. The fallback defaults to the bundled CJK face so a consumer that
   // calls runExport without a cjk config still gets Chinese glyphs (not tofu);
   // `fallbackFont: ""` opts out (the engine treats empty as "no fallback").
-  return runExportInner(partMarks(soundDocument(doc)), format, images, layoutOptions(cjk), fonts, struck);
+  return runExportInner(partMarks(soundDocument(doc)), format, images, layoutOptions(cjk), fonts, struck, wholeLook);
 }
 
 /** One page of the PDF by itself (renderPdfPage). */
@@ -121,6 +123,8 @@ async function runExportInner(
   cjkOpts: LayoutEngineOptions,
   fonts?: CustomFontPayload,
   struck?: StruckText,
+  /** And it is changed before it is saved: see writeDocx. */
+  wholeLook?: boolean,
 ): Promise<ExportResult> {
   // Each job owns its custom-font state: renderPdf builds + tears down a per-job
   // CustomFontRegistry internally, so a later export that omits a family can't
@@ -130,7 +134,7 @@ async function runExportInner(
   // DOCX writes family names verbatim, but a live TOC field export still needs a
   // layout pass for each heading's real page (cached PAGEREF result). Scope that
   // pass's custom fonts to a per-job registry, just like the PDF path.
-  if (!hasTocEntries(doc) && !hasPageReferences(doc) && !tablesInUnequalColumns(doc) && !hasRoomForVertical(doc)) return writeDocx(doc, images, undefined, undefined, undefined, struck);
+  if (!hasTocEntries(doc) && !hasPageReferences(doc) && !tablesInUnequalColumns(doc) && !hasRoomForVertical(doc)) return writeDocx(doc, images, undefined, undefined, undefined, struck, wholeLook);
   await installMeasureHost(); // idempotent; awaited BEFORE the synchronous font span
   if (cjkOpts.cjkFallback !== "") await loadCjkFor(doc);
   const fontReg = createFontRegistry();
@@ -139,7 +143,7 @@ async function runExportInner(
   if (fonts) registerCustomFontBytes(fonts.faces);
   try {
     const tree = createLayoutEngine(fontReg, cjkOpts).layout(doc);
-    return writeDocx(doc, images, pageOfBlockMap(tree), columnOfTableMap(tree), verticalRoomMap(tree), struck);
+    return writeDocx(doc, images, pageOfBlockMap(tree), columnOfTableMap(tree), verticalRoomMap(tree), struck, wholeLook);
   } finally {
     clearCustomFontBytes(fontReg);
     setActiveFontRegistry(defaultFontRegistry());
