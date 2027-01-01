@@ -47,7 +47,7 @@ import {
 } from "../layout/geometry";
 import type { ColumnGuide, RowGuide, PagePoint } from "../paint/renderer";
 import type { CellSelection } from "../editor/state";
-import { inField } from "./keymap";
+import { inField, isForComposing } from "./keymap";
 import { putOn, type Copied } from "./ownClipboard";
 
 /** Unit nudge direction (x, y in document px, y-down) per arrow key — the E2
@@ -800,7 +800,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
   container.addEventListener("pointerdown", stay, true);
   container.addEventListener("focusout", stay);
   const onKeyDown = (ev: KeyboardEvent): void => {
-    if (inField(ev)) return;
+    if (inField(ev) || isForComposing(ev)) return;
     const sel = deps.getSelection();
     const tree = deps.getTree();
     const ctrl = ev.ctrlKey || ev.metaKey;

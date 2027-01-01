@@ -126,9 +126,13 @@ const pressed = (chord: string, ev: KeyboardEvent): boolean => {
 /** In a field over the page, such as the box of a comment: not for the document. */
 export const inField = (ev: Event): boolean => (ev.target as Element | null)?.matches?.("input, textarea, select") ?? false;
 
+/** Is this key for the word that is being composed? Arrows, Tab and F7 choose how it is written in Japanese or Chinese.
+ *  A letter with Ctrl or ⌘ is still a shortcut: in Korean a syllable is nearly always open. */
+export const isForComposing = (ev: KeyboardEvent): boolean => (ev.isComposing || ev.keyCode === 229) && !((ev.ctrlKey || ev.metaKey) && ev.key.length === 1);
+
 export function createKeymapHandler(deps: KeymapDeps): (ev: KeyboardEvent) => void {
   return (ev: KeyboardEvent): void => {
-    if (inField(ev)) return;
+    if (inField(ev) || isForComposing(ev)) return;
     if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !/^F\d/.test(ev.key)) return; // typing
     const s = KEYMAP_ENTRIES.find((e) => pressed(e.chord, ev) || (e.also !== undefined && pressed(e.also, ev)));
     if (!s || (!s.ours && deps.isHostShortcut?.(ev))) return;

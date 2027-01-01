@@ -192,8 +192,9 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
     deps.onInput();
     deps.onCompositionStart();
   };
-  /** A keyboard that doesn't notice that we took the word goes on with all of it. */
-  const restOf = (data: string): string => (data.startsWith(settled) ? data.slice(settled.length) : "");
+  /** A keyboard that doesn't notice that we took the word goes on with all of it. If it has changed it, as from
+   *  "n" to "に", nobody can tell where the word is by now: rather a letter too many than a word too few. */
+  const restOf = (data: string): string => (data.startsWith(settled) ? data.slice(settled.length) : settled.startsWith(data) ? "" : data);
   const onCompositionUpdate = (ev: CompositionEvent): void => {
     const data = ev.data ?? "";
     if (!composing) {
