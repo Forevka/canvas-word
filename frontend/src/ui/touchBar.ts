@@ -767,13 +767,16 @@ opener(MORE, "All tools", (b) => showAll(b));
   const placeSoon = (): void => void requestAnimationFrame(() => signal.aborted || place());
   window.visualViewport?.addEventListener("scroll", placeSoon, { signal });
   for (const e of [window, ...shadowsAround(root)]) e.addEventListener("scroll", placeSoon, { capture: true, passive: true, signal });
-  const sizes = new ResizeObserver(() => {
+  const onSize = (): void => {
+    if (signal.aborted) return;
     if (touchLayoutOf(root) !== layout) return render(true);
     for (const bar of [top, low]) fit(bar);
     if (isGrowing === null) return;
     isGrowing = null;
     place();
-  });
+  };
+  // In the next frame: another size in answer to one is an error in the same moment, which the page is told of.
+  const sizes = new ResizeObserver(() => void requestAnimationFrame(onSize));
   for (const e of [root, top, low]) sizes.observe(e);
 
   // Which page it is, while it moves.

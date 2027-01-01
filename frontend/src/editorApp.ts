@@ -6017,7 +6017,13 @@ if (toolbar) {
       tabOverflowBtn.style.display = tabScroll.scrollWidth > tabScroll.clientWidth + 2 ? "" : "none";
     };
     compactRO = new ResizeObserver((entries) => {
-      for (const e of entries) applyResponsive(e.contentRect.width);
+      const apply = (): void => {
+        for (const e of entries) applyResponsive(e.contentRect.width);
+      };
+      // An editor as tall as its document gets another height from it. In the same moment that is an error, which
+      // the page is told of. Where a page is always fitted, it waits for the next frame.
+      if (matchMedia("(pointer: coarse)").matches) requestAnimationFrame(() => teardown.signal.aborted || apply());
+      else apply();
     });
     compactRO.observe(shell.root);
     // Initial fit-width: default the zoom to fit the page when the viewport can't
