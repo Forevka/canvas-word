@@ -56,4 +56,11 @@ export const common = {
   "common.lineThick": "товста",
   "common.inches": "дюйми",
   "common.cm": "см",
+  "common.style.apa": "APA (7-ме видання)",
+  "common.style.mla": "MLA (9-те видання)",
+  "common.style.chicago": "Chicago, автор і рік (17-те видання)",
+  "common.style.harvard": "Harvard (Cite Them Right)",
+  "common.style.ieee": "IEEE",
+  "common.style.vancouver": "Vancouver",
+  "common.style.dstu": "ДСТУ 8302:2015",
 } satisfies Translation<typeof english>;

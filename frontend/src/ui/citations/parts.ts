@@ -1,6 +1,7 @@
 // What the dialogs for citations share: their look, and how a source is shown in a list.
 import { creators, surname, type Source } from "@cw/shared";
 import { readPref, writePref } from "../prefs";
+import { say } from "../../texts/en/sources";
 
 export const CSS = `
 .cw-cite-backdrop{position:fixed;inset:0;z-index:1100;}
@@ -112,7 +113,7 @@ export const check = (label: string, checked: boolean): { row: HTMLLabelElement;
 /** Ticked until the user unticks it, and as they left it from then on: what is cited once is
  *  often cited again. */
 export const keepCheck = (): ReturnType<typeof check> => {
-  const keep = check("Keep in my library", readPref("cw-cite-keep", ["no"]) === null);
+  const keep = check(say("sources.keepInMyLibrary"), readPref("cw-cite-keep", ["no"]) === null);
   keep.input.addEventListener("change", () => writePref("cw-cite-keep", keep.input.checked ? "yes" : "no"));
   return keep;
 };
@@ -120,14 +121,14 @@ export const keepCheck = (): ReturnType<typeof check> => {
 /** "Smith, Jones & Lee (2020)": who and when, to know a source by. */
 export function shortName(s: Source): string {
   const names = creators(s).names.map(surname).filter(Boolean);
-  const who = names.length > 3 ? `${names[0]} et al.` : names.length > 1 ? `${names.slice(0, -1).join(", ")} & ${names[names.length - 1]}` : names[0];
+  const who = names.length > 3 ? say("sources.etAl", { first: names[0]! }) : names.length > 1 ? say("sources.namesAnd", { names: names.slice(0, -1).join(", "), last: names[names.length - 1]! }) : names[0];
   const title = s.title && s.title.length > 40 ? `${s.title.slice(0, 38).trimEnd()}…` : s.title;
-  return `${who ?? title ?? s.URL ?? s.tag} (${s.year ?? "no date"})`;
+  return `${who ?? title ?? s.URL ?? s.tag} (${s.year ?? say("sources.noDate")})`;
 }
 
 /** A source in a list. */
 export function sourceRow(s: Source, more = ""): HTMLDivElement {
-  const title = el("div", "title", s.title ?? s.URL ?? s.DOI ?? "No title");
+  const title = el("div", "title", s.title ?? s.URL ?? s.DOI ?? say("sources.noTitle"));
   const meta = el("div", "meta", [shortName(s), s.containerTitle, more].filter(Boolean).join(" · "));
   return el("div", "cw-cite-row", el("div", "what", title, meta));
 }

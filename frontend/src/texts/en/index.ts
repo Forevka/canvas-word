@@ -31,6 +31,7 @@ import { saving } from "./saving";
 import { settings } from "./settings";
 import { shapes } from "./shapes";
 import { sizePosition } from "./sizePosition";
+import { sources } from "./sources";
 import { spoken } from "./spoken";
 import { status } from "./status";
 import { styleEditor } from "./styleEditor";
@@ -75,6 +76,7 @@ export const english = {
   ...settings,
   ...shapes,
   ...sizePosition,
+  ...sources,
   ...spoken,
   ...status,
   ...styleEditor,

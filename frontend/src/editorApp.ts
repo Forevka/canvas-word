@@ -3588,7 +3588,7 @@ if (toolbar) {
     if (id === citeStyleShown) return;
     citeStyleShown = id;
     citeStyle.replaceChildren();
-    for (const s of stylesFor(runtime.citations ?? {}, doc)) opt(citeStyle, s.id, s.name);
+    for (const s of stylesFor(runtime.citations ?? {}, doc)) opt(citeStyle, s.id, say(`common.style.${s.id}`));
     citeStyle.value = id;
   };
   citeRow();

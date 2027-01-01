@@ -60,7 +60,6 @@ const NOT_A_TEXT: Readonly<Record<string, readonly string[]>> = {
 };
 /** These still have so many texts of their own. The numbers only go down: a file leaves the list once its texts are in a table. */
 const NOT_YET: Readonly<Record<string, number>> = {
-  "ui/citations/citationBox.ts": 35, "ui/citations/parts.ts": 4, "ui/citations/sourceForm.ts": 83, "ui/citations/sourcesDialog.ts": 69,
 };
 
 const placeholders = (text: string): string[] => [...new Set(text.match(/\{\w+\}/g) ?? [])].sort();
