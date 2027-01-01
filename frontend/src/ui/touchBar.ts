@@ -256,6 +256,8 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
   for (const type of ["pointerdown", "focusin"]) window.addEventListener(type, onUse, { capture: true, signal });
   let layout: TouchLayout = touchLayoutOf(root);
   let isWriting = deps.startsWriting;
+  /** False after somebody only looked at it for a while: then they go on writing. */
+  let wasOpen: false | undefined;
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string): HTMLElementTagNameMap[K] => Object.assign(document.createElement(tag), { className: cls });
 
   /** In a web component the document only knows its host. */
@@ -611,7 +613,8 @@ opener(MORE, "All tools", (b) => showAll(b));
   const find = (): HTMLButtonElement[] => (deps.role() !== "write" || deps.item("home.editing.find-replace") ? [button(FIND, "Find", () => (leave(), deps.find()))] : []);
 
   const startWriting = (): void => {
-    if (isWriting || deps.role() !== "write" || deps.isViewing()) return;
+    if (deps.role() !== "write" || deps.isViewing()) return;
+    if (isWriting) return deps.onWriting(true); // it was opened to write
     isWriting = true;
     deps.setKeyboard(true); // in the tap itself: later a phone doesn't open it
     deps.focus();
@@ -684,7 +687,8 @@ opener(MORE, "All tools", (b) => showAll(b));
     sync();
     for (const bar of [top, low]) fit(bar);
     place();
-    if (!isOpen || (before === "tablet" && layout !== before)) deps.onWriting(isOpen);
+    if (!isOpen || (before === "tablet" && layout !== before) || wasOpen === false) deps.onWriting(isOpen);
+    wasOpen = isOpen || deps.role() !== "write" || !deps.isViewing() ? undefined : false;
   };
   /** What a narrow one leaves to "...": the last of these first. */
   const DISPENSABLE = ["insert-image", "numbered-list", "underline", "new-comment", "redo", "font-size", "font-family", "bulleted-list", "undo"];
@@ -801,7 +805,7 @@ opener(MORE, "All tools", (b) => showAll(b));
     last = { at: e.timeStamp, x: e.clientX, y: e.clientY };
     if (layout === "tablet") return;
     if (isSecond || deps.isEmpty()) startWriting();
-    else if (isWriting && deps.role() === "write" && !deps.isViewing()) deps.onWriting(true); // it was opened to write
+    else if (isWriting) startWriting();
   }, { signal });
 
   root.classList.add("cw-touched");
