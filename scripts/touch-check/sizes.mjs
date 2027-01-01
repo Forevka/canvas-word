@@ -111,15 +111,54 @@ export async function checkSizes({ page, step, at, size, shot }) {
     await open(["home.paragraph.borders-shading", ".cw-pdlg-modal"]);
     await page.evaluate((n) => keys(n, 30), keyboard);
     const seen = await page.evaluate(() => ({ dialog: box(".cw-pdlg-modal"), last: box(".cw-pdlg-foot button:last-child"), from: visualViewport.offsetTop, to: visualViewport.offsetTop + visualViewport.height }));
-    if (!size.startsWith("tablet")) {
-      assert(seen.dialog.top >= seen.from && seen.dialog.bottom <= seen.to, JSON.stringify(seen));
-      assert(seen.last.bottom <= seen.to, "the button to close it with is hidden");
-    }
+    assert(seen.dialog.top >= seen.from && seen.dialog.bottom <= seen.to, JSON.stringify(seen));
+    assert(seen.last.bottom <= seen.to, "the button to close it with is hidden");
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => keys(0));
+    await open(["insert.links.insert-remove-hyperlink", ".cw-pop .cw-dialog"]);
+    await page.evaluate((n) => keys(n), keyboard);
+    const link = await page.evaluate(() => ({ ...box(".cw-pop"), to: visualViewport.height, most: document.querySelector(".cw-pop").scrollHeight }));
+    assert(link.top >= 0 && link.bottom <= link.to, JSON.stringify(link));
     await page.keyboard.press("Escape");
     // It says that there are no contents to update.
     await page.evaluate(() => root.querySelector('[data-ribbon-item="references.contents.update-contents"]').click());
     await page.locator(".cw-notices > *").waitFor();
     const notice = await page.evaluate(() => ({ notice: box(".cw-notices"), low: box(".cw-tb-low"), to: visualViewport.offsetTop + visualViewport.height }));
     assert(notice.notice.bottom <= (notice.low?.top ?? notice.to), JSON.stringify(notice));
+  });
+
+  if (size !== "phone" && size !== "tablet") return;
+  await step(name("nothing of the host and of an editor with the ribbon changes, and a message is seen in a long page"), async () => {
+    // A dialog of the host's own, an editor with the ribbon, and one with the bar below it.
+    const html = `<div role="dialog" id="own" class="cw-page" style="background:#fff"><h2>Ours</h2><label><input type="checkbox">One</label><button>OK</button></div>
+      <div id="c2" style="height:420px"></div><div id="c" style="height:420px"></div><div style="height:1500px"></div>`;
+    await page.evaluate(() => ((d) => ((d.theme = "dark"), delete d.themeAuto))(document.documentElement.dataset));
+    const looks = () => page.evaluate(() => [...document.querySelectorAll("#own, #own *, #c2 .cw-toolbar, #c2 .cw-toolbar button, #c2 .cw-app")].map((e) => ((r, s) => [e.className, r.width, r.height, s.color, s.backgroundColor].join())(e.getBoundingClientRect(), getComputedStyle(e))));
+    await page.evaluate(mountBar, { html, touch: { bar: false } });
+    await page.evaluate(async () => {
+      window.other = new WordCanvas({ container: document.getElementById("c2"), touch: { bar: false } });
+      await other.whenReady();
+      wc.destroy();
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    const before = await looks();
+    await page.evaluate(async () => {
+      window.wc = new WordCanvas({ container: document.getElementById("c"), touch: { bar: { opens: "writing" } } });
+      await wc.whenReady();
+    });
+    await page.locator("#c .cw-tb").first().waitFor();
+    assert.deepEqual(await looks(), before);
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "dark");
+    await page.evaluate(() => {
+      window.root = document.querySelector("#c .wordcanvas-root");
+      scrollTo(0, 1300);
+      root.querySelector('[data-ribbon-item^="mailings.finish.finish"]').dispatchEvent(new MouseEvent("click", { bubbles: true })); // says what it misses
+    });
+    await page.locator(".cw-notices > *").waitFor();
+    const at = await page.evaluate(() => ({ ...box(".cw-notices"), to: innerHeight }));
+    assert(at.top >= 0 && at.bottom <= at.to, JSON.stringify(at));
+    await page.evaluate(() => wc.destroy());
+    assert.deepEqual(await page.evaluate(() => [document.getElementById("cw-touch-bar"), document.documentElement.getAttribute("style")?.trim() || null]), [null, null]);
+    await page.evaluate(() => other.destroy());
   });
 }
