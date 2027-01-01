@@ -22,6 +22,7 @@ export async function mountBar({ html = `<div id="c" style="position:fixed;inset
   window.wc?.destroy();
   await keys(0);
   document.body.innerHTML = html;
+  document.querySelector("dialog")?.showModal();
   window.pressed = [];
   // Functions can't be handed over from outside the page.
   const own = !host ? {} : {
@@ -350,7 +351,7 @@ export async function checkBar({ page, step, at, size, shot }) {
     assert(!(await state()).low.includes("New comment"));
     await openAll();
     const all = await page.evaluate(() => rows());
-    assert(all.includes("Our office") && all.includes("Send for signature") && !all.includes("Mailings") && !all.includes("Comments and suggestions"), JSON.stringify(all));
+    assert(all.includes("Our office") && all.includes("Send for signature") && !all.includes("Mailings") && all.includes("Comments and suggestions"), JSON.stringify(all));
     assert.match(await page.locator(".cw-tb-list .cw-tb-row", { hasText: /^Download/ }).textContent(), /DownloadWord, web page$/);
     await page.locator(".cw-tb-list .cw-tb-row", { hasText: /^Our office$/ }).tap();
     await shot("bar-host");

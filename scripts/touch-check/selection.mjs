@@ -2,9 +2,10 @@
 import assert from "node:assert/strict";
 
 /** Runs in the page: a document with paragraphs, a table and more pages, and what the checks ask for. */
-async function mountText(options = {}) {
+async function mountText({ html = `<div id="c" style="position:fixed;inset:0"></div>`, ...options } = {}) {
   window.wc?.destroy();
-  document.body.innerHTML = `<div id="c" style="position:fixed;inset:0"></div>`;
+  document.body.innerHTML = html;
+  document.querySelector("dialog")?.showModal();
   window.notices = [];
   window.wc = new WordCanvas({ container: document.getElementById("c"), view: { zoom: 1 }, ...options });
   window.h = await wc.whenReady();
@@ -58,7 +59,7 @@ async function mountText(options = {}) {
     return r?.width ? [r.left + r.width / 2, r.top + r.height / 2] : null;
   };
   // What answers to a finger is loaded by itself.
-  while (matchMedia("(pointer: coarse)").matches && options.touch?.selection !== false && !document.querySelector(".cw-touch-menu")) await new Promise((r) => setTimeout(r, 20));
+  while (matchMedia("(pointer: coarse)").matches && options.touch?.selection !== false && !(document.querySelector(".cw-touch-menu") && (options.touch?.bar === false || options.view?.toolbar === false || document.querySelector(".cw-tb")))) await new Promise((r) => setTimeout(r, 20));
   await new Promise((r) => setTimeout(r, 100));
 }
 export { mountText };
@@ -252,6 +253,7 @@ export async function checkSelection({ page, step, fingers, engine, at, shot }) 
       root.prepend(...[...document.querySelectorAll("style")].map((s) => s.cloneNode(true)));
       window.ed = __cw.editor;
       window.app = root.querySelector(".cw-app");
+      while (!document.querySelector(".cw-touch-menu") || !root.querySelector(".cw-tb")) await new Promise((r) => setTimeout(r, 20));
       await frames2();
     });
     const point = await page.evaluate(async () => {
