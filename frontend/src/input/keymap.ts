@@ -6,6 +6,7 @@ import type { CharStyle, ParaStyle } from "@cw/shared";
 import type { Command } from "../editor/state";
 import { applyHeading, applyNamedStyle, CLEARED_FORMAT, cycleCase, insertColumnBreak, insertEndnoteCmd, insertFootnoteCmd, insertPageBreak, toggleList } from "../editor/commands";
 import { isMac, keyMatches } from "../commands";
+import { say } from "../texts/en/keys";
 
 export type StyleKey = "bold" | "italic" | "underline" | "strikethrough" | "caps" | "smallCaps" | "doubleStrikethrough";
 
@@ -41,57 +42,58 @@ interface Shortcut {
   chord: string;
   /** Other keys for the same, not in the sheet. */
   also?: string;
-  label: string;
-  group: "Formatting" | "Paragraph" | "Insert" | "Breaks" | "History" | "Review";
+  /** A function, as the language isn't known when this is loaded. */
+  label(): string;
+  group: "formatting" | "paragraph" | "insert" | "breaks" | "history" | "review";
   run(deps: KeymapDeps): void;
   /** Works even if the host uses the keys. */
   ours?: true;
   when?: "comment" | "spelling" | "citations";
 }
 
-const heading = (level: number): Shortcut => ({ chord: `Ctrl+Alt+${level}`, label: `Heading ${level}`, group: "Paragraph", run: (d) => d.dispatch(applyHeading(level)) });
+const heading = (level: number): Shortcut => ({ chord: `Ctrl+Alt+${level}`, label: () => say("keys.heading", { level }), group: "paragraph", run: (d) => d.dispatch(applyHeading(level)) });
 
 /** Every editing shortcut; the shortcuts sheet lists them from here. `Ctrl` is `⌘` on macOS.
  *  Left out are those of Word that a browser never hands over: Ctrl+1, 2 and 5 (tabs) and
  *  Ctrl+Shift+N (a private window). */
 export const KEYMAP_ENTRIES: readonly Shortcut[] = [
-  { chord: "Ctrl+B", label: "Bold", group: "Formatting", ours: true, run: (d) => d.toggleStyle("bold") },
-  { chord: "Ctrl+I", label: "Italic", group: "Formatting", ours: true, run: (d) => d.toggleStyle("italic") },
-  { chord: "Ctrl+U", label: "Underline", group: "Formatting", ours: true, run: (d) => d.toggleStyle("underline") },
-  { chord: "Ctrl+Shift+X", also: "Alt+Shift+5", label: "Strikethrough", group: "Formatting", run: (d) => d.toggleStyle("strikethrough") },
-  { chord: "Ctrl+=", label: "Subscript", group: "Formatting", run: (d) => d.toggleBaseline("sub") },
-  { chord: "Ctrl+Shift+=", label: "Superscript", group: "Formatting", run: (d) => d.toggleBaseline("super") },
-  { chord: "Ctrl+Shift+>", label: "Larger font", group: "Formatting", run: (d) => d.stepFontSize(1, "preset") },
-  { chord: "Ctrl+Shift+<", label: "Smaller font", group: "Formatting", run: (d) => d.stepFontSize(-1, "preset") },
-  { chord: "Ctrl+]", label: "Font one point larger", group: "Formatting", run: (d) => d.stepFontSize(1, "point") },
-  { chord: "Ctrl+[", label: "Font one point smaller", group: "Formatting", run: (d) => d.stepFontSize(-1, "point") },
-  { chord: "Shift+F3", label: "Change case", group: "Formatting", run: (d) => d.dispatch(cycleCase()) },
-  { chord: "Ctrl+Space", also: "Ctrl+\\", label: "Clear formatting", group: "Formatting", run: (d) => d.setCharStyle(CLEARED_FORMAT) },
+  { chord: "Ctrl+B", label: () => say("keys.bold"), group: "formatting", ours: true, run: (d) => d.toggleStyle("bold") },
+  { chord: "Ctrl+I", label: () => say("keys.italic"), group: "formatting", ours: true, run: (d) => d.toggleStyle("italic") },
+  { chord: "Ctrl+U", label: () => say("keys.underline"), group: "formatting", ours: true, run: (d) => d.toggleStyle("underline") },
+  { chord: "Ctrl+Shift+X", also: "Alt+Shift+5", label: () => say("keys.strikethrough"), group: "formatting", run: (d) => d.toggleStyle("strikethrough") },
+  { chord: "Ctrl+=", label: () => say("keys.subscript"), group: "formatting", run: (d) => d.toggleBaseline("sub") },
+  { chord: "Ctrl+Shift+=", label: () => say("keys.superscript"), group: "formatting", run: (d) => d.toggleBaseline("super") },
+  { chord: "Ctrl+Shift+>", label: () => say("keys.largerFont"), group: "formatting", run: (d) => d.stepFontSize(1, "preset") },
+  { chord: "Ctrl+Shift+<", label: () => say("keys.smallerFont"), group: "formatting", run: (d) => d.stepFontSize(-1, "preset") },
+  { chord: "Ctrl+]", label: () => say("keys.fontOnePointLarger"), group: "formatting", run: (d) => d.stepFontSize(1, "point") },
+  { chord: "Ctrl+[", label: () => say("keys.fontOnePointSmaller"), group: "formatting", run: (d) => d.stepFontSize(-1, "point") },
+  { chord: "Shift+F3", label: () => say("keys.changeCase"), group: "formatting", run: (d) => d.dispatch(cycleCase()) },
+  { chord: "Ctrl+Space", also: "Ctrl+\\", label: () => say("keys.clearFormatting"), group: "formatting", run: (d) => d.setCharStyle(CLEARED_FORMAT) },
   heading(1),
   heading(2),
   heading(3),
   heading(4),
   heading(5),
   heading(6),
-  { chord: "Ctrl+Alt+0", label: "Normal text", group: "Paragraph", run: (d) => d.dispatch(applyNamedStyle("Normal")) },
-  { chord: "Ctrl+L", label: "Align left", group: "Paragraph", run: (d) => d.align("left") },
-  { chord: "Ctrl+E", label: "Center", group: "Paragraph", run: (d) => d.align("center") },
-  { chord: "Ctrl+R", label: "Align right", group: "Paragraph", run: (d) => d.align("right") },
-  { chord: "Ctrl+J", label: "Justify", group: "Paragraph", run: (d) => d.align("justify") },
-  { chord: "Ctrl+M", label: "Increase indent", group: "Paragraph", run: (d) => d.indent(1) },
-  { chord: "Ctrl+Shift+M", label: "Decrease indent", group: "Paragraph", run: (d) => d.indent(-1) },
-  { chord: "Ctrl+Shift+7", label: "Numbered list", group: "Paragraph", run: (d) => d.dispatch(toggleList("decimal")) },
-  { chord: "Ctrl+Shift+8", also: "Ctrl+Shift+L", label: "Bulleted list", group: "Paragraph", run: (d) => d.dispatch(toggleList("bullet")) },
-  { chord: "Ctrl+K", label: "Link", group: "Insert", run: (d) => d.editLink() },
-  { chord: "Ctrl+Alt+F", label: "Footnote", group: "Insert", run: (d) => d.insert(insertFootnoteCmd()) },
-  { chord: "Ctrl+Alt+D", label: "Endnote", group: "Insert", run: (d) => d.insert(insertEndnoteCmd()) },
-  { chord: "Ctrl+Alt+M", label: "Comment", group: "Insert", when: "comment", run: (d) => d.comment() },
-  { chord: "Ctrl+Alt+C", label: "Citation", group: "Insert", when: "citations", run: (d) => d.cite() },
-  { chord: "F7", label: "Next spelling mistake", group: "Review", when: "spelling", run: (d) => d.spelling() },
-  { chord: "Ctrl+Z", label: "Undo", group: "History", ours: true, run: (d) => d.undo() },
-  { chord: "Ctrl+Shift+Z", also: "Ctrl+Y", label: "Redo", group: "History", ours: true, run: (d) => d.redo() },
-  { chord: "Ctrl+Enter", label: "Page break", group: "Breaks", ours: true, run: (d) => d.insert(insertPageBreak()) },
-  { chord: "Ctrl+Shift+Enter", label: "Column break", group: "Breaks", ours: true, run: (d) => d.insert(insertColumnBreak()) },
+  { chord: "Ctrl+Alt+0", label: () => say("keys.normalText"), group: "paragraph", run: (d) => d.dispatch(applyNamedStyle("Normal")) },
+  { chord: "Ctrl+L", label: () => say("keys.alignLeft"), group: "paragraph", run: (d) => d.align("left") },
+  { chord: "Ctrl+E", label: () => say("keys.center"), group: "paragraph", run: (d) => d.align("center") },
+  { chord: "Ctrl+R", label: () => say("keys.alignRight"), group: "paragraph", run: (d) => d.align("right") },
+  { chord: "Ctrl+J", label: () => say("keys.justify"), group: "paragraph", run: (d) => d.align("justify") },
+  { chord: "Ctrl+M", label: () => say("keys.increaseIndent"), group: "paragraph", run: (d) => d.indent(1) },
+  { chord: "Ctrl+Shift+M", label: () => say("keys.decreaseIndent"), group: "paragraph", run: (d) => d.indent(-1) },
+  { chord: "Ctrl+Shift+7", label: () => say("keys.numberedList"), group: "paragraph", run: (d) => d.dispatch(toggleList("decimal")) },
+  { chord: "Ctrl+Shift+8", also: "Ctrl+Shift+L", label: () => say("keys.bulletedList"), group: "paragraph", run: (d) => d.dispatch(toggleList("bullet")) },
+  { chord: "Ctrl+K", label: () => say("keys.link"), group: "insert", run: (d) => d.editLink() },
+  { chord: "Ctrl+Alt+F", label: () => say("keys.footnote"), group: "insert", run: (d) => d.insert(insertFootnoteCmd()) },
+  { chord: "Ctrl+Alt+D", label: () => say("keys.endnote"), group: "insert", run: (d) => d.insert(insertEndnoteCmd()) },
+  { chord: "Ctrl+Alt+M", label: () => say("keys.comment"), group: "insert", when: "comment", run: (d) => d.comment() },
+  { chord: "Ctrl+Alt+C", label: () => say("keys.citation"), group: "insert", when: "citations", run: (d) => d.cite() },
+  { chord: "F7", label: () => say("keys.nextSpellingMistake"), group: "review", when: "spelling", run: (d) => d.spelling() },
+  { chord: "Ctrl+Z", label: () => say("keys.undo"), group: "history", ours: true, run: (d) => d.undo() },
+  { chord: "Ctrl+Shift+Z", also: "Ctrl+Y", label: () => say("keys.redo"), group: "history", ours: true, run: (d) => d.redo() },
+  { chord: "Ctrl+Enter", label: () => say("keys.pageBreak"), group: "breaks", ours: true, run: (d) => d.insert(insertPageBreak()) },
+  { chord: "Ctrl+Shift+Enter", label: () => say("keys.columnBreak"), group: "breaks", ours: true, run: (d) => d.insert(insertColumnBreak()) },
 ];
 
 /** What the digit keys give without Shift on a French keyboard, which is not typing. */
@@ -139,7 +141,7 @@ export function createKeymapHandler(deps: KeymapDeps): (ev: KeyboardEvent) => vo
     const s = KEYMAP_ENTRIES.find((e) => pressed(e.chord, ev) || (e.also !== undefined && pressed(e.also, ev)));
     if (!s || (!s.ours && deps.isHostShortcut?.(ev))) return;
     const may = s.when === "comment" ? deps.canComment() : s.when === "spelling" ? deps.canCheckSpelling() : s.when === "citations" ? deps.canCite() : deps.canEdit();
-    if (s.group !== "History" && !may) return;
+    if (s.group !== "history" && !may) return;
     s.run(deps);
     ev.preventDefault(); // also stops the proxy's beforeinput, for Enter
   };

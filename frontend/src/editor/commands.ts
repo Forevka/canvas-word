@@ -3,7 +3,7 @@
 
 import { hasRtlChars } from "../layout/bidi";
 import type { Block, CellBorder, CellBorders, CharStyle, EquationBlock, FieldDef, FieldSpec, ImageBlock, MathEquation, ParaStyle, Paragraph, Run, RowProps, SdtProps, SectionBreakType, SdtType, ShapeBlock, ShapeGroupChild, ShapePreset, ShapeTextBody, TableBlock, TableCell, TableRow, TableStyle, TocOptions, TocSwitches, Watermark } from "@cw/shared";
-import { bakeTableStyleRows, DEFAULT_TBL_LOOK, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "@cw/shared";
+import { bakeTableStyleRows, documentLanguage, DEFAULT_TBL_LOOK, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "@cw/shared";
 import { buildTocParagraphs, contentsUpdate, isContentsEntry, keepTocBreaks, sameContent, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isMergeField, resolveReferences } from "@cw/shared";
 import type { BookmarkRange, DocPosition, DocSelection, GridRect, GridSlot } from "@cw/shared";
 import { insertedSpacing, isCollapsed, BAND_CONTAINERS } from "@cw/shared";
@@ -40,7 +40,7 @@ import type { DocFragment } from "../input/clipboard";
 import { deletePageGroupOps, pinPageBreakBeforeOps, reorderPageGroupsOps } from "../layout/pageGroups";
 import { EQUATION_DISPLAY_PX } from "../layout/math/equationLayout";
 import { struckIn, unstruck } from "../review/struck";
-import { agreedDocument, type Command, type EditorState, type Transaction, type TransactionOrigin } from "./state";
+import { agreedDocument, type Command, type EditorState, type OnlyInText, type Transaction, type TransactionOrigin } from "./state";
 import { columnsOf, holdsOnlyBreak, insertBreakOps, joinedBreakOps, removeBreakOps, secondHalf, sectionGeometryAt, setGeometryOps, setRangeGeometryOps, splitBreakOps, type ColumnPreset } from "./sectionOps";
 
 export const caret = (blockId: string, offset: number): DocSelection => ({
@@ -1050,7 +1050,7 @@ export function listBackspaceLadder(state: EditorState): Transaction | null {
 /** Break the section at the caret: the paragraph is split, and what follows starts as `type`
  *  says. Both parts keep the section's page setup, headers and footers. */
 export function insertSectionBreak(type: SectionBreakType = "nextPage"): Command {
-  return inTextOnly("A section break", (state) => {
+  return inTextOnly("sectionBreak", (state) => {
     const base = withSelectionDeleted(state);
     if (!base) return null;
     const c = containerOf(state.doc, base.at.blockId);
@@ -1074,7 +1074,7 @@ export function insertSectionBreak(type: SectionBreakType = "nextPage"): Command
 }
 
 /** A command for what is only in the text itself: in a header or footer somebody is told so. */
-const inTextOnly = (what: string, cmd: Command): Command => Object.assign(cmd, { textOnly: what });
+const inTextOnly = (what: OnlyInText, cmd: Command): Command => Object.assign(cmd, { textOnly: what });
 
 /** What a change of the page setup applies to: the caret's section, everything from its
  *  paragraph on, the paragraphs that are selected, or the whole document. */
@@ -1257,7 +1257,7 @@ export function replaceEntriesOps(doc: EditorState["doc"], old: Paragraph[], fre
  *  per-level styling are preserved, so an imported TOC isn't clobbered with the
  *  editor defaults. An explicit `opts` (the headless backend route) still wins. */
 export function insertTocCmd(opts?: TocOptions): Command {
-  return inTextOnly("A table of contents", (state) => {
+  return inTextOnly("contents", (state) => {
     const existing = tocEntryBlocks(state.doc);
     const effectiveOpts = opts ?? (existing.length > 0 ? tocOptionsFromExisting(state.doc) : undefined);
     const fresh = buildTocParagraphs(agreedDocument(state), effectiveOpts);
@@ -1814,6 +1814,16 @@ const PLACEHOLDER_TEXT: Record<SdtType, string> = {
   date: "Click or tap to enter a date.",
 };
 
+/** They are part of the document, so they are in its language. */
+const PLACEHOLDER_UKRAINIAN: Record<SdtType, string> = {
+  richText: "Клацніть або торкніться тут, щоб ввести текст.",
+  plainText: "Клацніть або торкніться тут, щоб ввести текст.",
+  checkbox: "☐",
+  dropDown: "Виберіть елемент.",
+  comboBox: "Виберіть елемент.",
+  date: "Клацніть або торкніться, щоб ввести дату.",
+};
+
 const SDT_PLACEHOLDER_COLOR = "#767676";
 
 let sdtCounter = 0;
@@ -1850,12 +1860,13 @@ export function insertContentControl(type: SdtType, props: Partial<SdtProps> = {
     if (!block) return null;
     const inherited = styleBehind(state.doc, block, block.runs, at.offset) ?? DEFAULT_CELL_CHAR;
     const isCheckbox = type === "checkbox";
+    const placeholder = (documentLanguage(state.doc) === "uk" ? PLACEHOLDER_UKRAINIAN : PLACEHOLDER_TEXT)[type];
     if (!isCheckbox) full.placeholder = true;
     ops.push({ type: "setSdtProps", id, props: full });
     ops.push({
       type: "insertText",
       at,
-      text: PLACEHOLDER_TEXT[type],
+      text: placeholder,
       style: {
         ...inherited,
         color: isCheckbox ? inherited.color : SDT_PLACEHOLDER_COLOR,
@@ -1863,7 +1874,7 @@ export function insertContentControl(type: SdtType, props: Partial<SdtProps> = {
         link: undefined,
       },
     });
-    const len = PLACEHOLDER_TEXT[type].length;
+    const len = placeholder.length;
     return tr(
       ops,
       {
@@ -2189,7 +2200,7 @@ export function removeContentControl(id: string, deleteContents: boolean): Comma
 // markers (which echo the ref text) can never disagree.
 
 export function insertFootnoteCmd(): Command {
-  return inTextOnly("A footnote", (state) => {
+  return inTextOnly("footnote", (state) => {
     const sel = state.selection;
     if (!sel || !isCollapsed(sel)) return null;
     const at = withSelectionDeleted(state)?.at ?? sel.focus; // not within a number
@@ -2240,7 +2251,7 @@ export function insertFootnoteCmd(): Command {
 // note body lives in Document.endnotes and lays out at the document end.
 
 export function insertEndnoteCmd(): Command {
-  return inTextOnly("An endnote", (state) => {
+  return inTextOnly("endnote", (state) => {
     const sel = state.selection;
     if (!sel || !isCollapsed(sel)) return null;
     const at = withSelectionDeleted(state)?.at ?? sel.focus; // not within a number
@@ -2321,7 +2332,7 @@ export function deleteNoteCmd(kind: "footnote" | "endnote", noteId: string): Com
 
 /** Ctrl+Enter: split at the caret; the new paragraph starts a fresh page. */
 export function insertPageBreak(): Command {
-  return inTextOnly("A page break", (state) => {
+  return inTextOnly("pageBreak", (state) => {
     const base = withSelectionDeleted(state);
     if (!base) return null;
     if (isInCell(state.doc, base.at.blockId)) return null; // no page breaks inside cells
@@ -2336,7 +2347,7 @@ export function insertPageBreak(): Command {
 /** Ctrl+Shift+Enter: split; the new paragraph starts the next newspaper column
  *  (a layout no-op in single-column sections, exactly like Word). */
 export function insertColumnBreak(): Command {
-  return inTextOnly("A column break", (state) => {
+  return inTextOnly("columnBreak", (state) => {
     const base = withSelectionDeleted(state);
     if (!base) return null;
     if (isInCell(state.doc, base.at.blockId)) return null;

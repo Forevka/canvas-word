@@ -1,0 +1,31 @@
+import type { touch as english } from "../en/touch";
+import type { Translation } from "../texts";
+
+export const touch = {
+  "touch.commandPalette": "Палітра команд",
+  "touch.typeACommand": "Введіть команду…",
+  "touch.typeACommand2": "Введіть команду",
+  "touch.noMatchingCommands": "Такої команди немає.",
+  "touch.allTools": "Усі інструменти",
+  "touch.searchAllTools": "Пошук серед інструментів",
+  "touch.noToolHasThisName": "Інструмента з такою назвою немає.",
+  "touch.commentsAndSuggestions": "Коментарі та пропозиції",
+  "touch.mode": "Режим",
+  "touch.download": "Завантажити",
+  "touch.zoom": "Масштаб",
+  "touch.headingsAndPages": "Заголовки й сторінки",
+  "touch.wordCount": "Кількість слів",
+  "touch.style": "Стиль",
+  "touch.fontSize": "Розмір шрифту",
+  "touch.insertTab": "Вставлення",
+  "touch.fontAndParagraph": "Шрифт і абзац",
+  "touch.comments": "Коментарі",
+  "touch.youCanComment": "Ви можете коментувати",
+  "touch.youCanRead": "Ви можете читати",
+  "touch.hideTheKeyboard": "Сховати клавіатуру",
+  "touch.zoomOut": "Зменшити масштаб",
+  "touch.zoomIn": "Збільшити масштаб",
+  "touch.webPage": "вебсторінка",
+  "touch.document": "Документ",
+  "touch.formatting": "Форматування",
+} satisfies Translation<typeof english>;

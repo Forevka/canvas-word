@@ -12,6 +12,7 @@
 //   as one real insert on compositionend.
 
 import { OWN_TYPE } from "./ownClipboard";
+import { say } from "../texts/en/spoken";
 
 /** What a paste or a drop brings. */
 export interface Clip {
@@ -83,8 +84,8 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
   el.spellcheck = false;
   el.setAttribute("role", "textbox");
   el.setAttribute("aria-multiline", "true");
-  el.setAttribute("aria-label", "Document editor");
-  el.setAttribute("aria-description", `${deps.hasToolbar ? "Alt+F10 goes to the toolbar. " : ""}Escape, then Tab leaves the document.`);
+  el.setAttribute("aria-label", say("spoken.documentEditor"));
+  el.setAttribute("aria-description", say(deps.hasToolbar ? "spoken.keysWithToolbar" : "spoken.keys"));
   // Soft-keyboard hints. Mobile keyboards read these off the focused element;
   // they're inert on desktop. `enterkeyhint=enter` matches insertParagraph.
   el.setAttribute("inputmode", "text");

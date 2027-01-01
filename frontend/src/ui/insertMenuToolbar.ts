@@ -5,6 +5,7 @@
 
 import { createFloatingBar, injectCtxBarCss, type ContextToolbar } from "./contextToolbar";
 import type { AnchorRect } from "./floatingBarPosition";
+import { say } from "../texts/en/bars";
 
 export interface InsertMenuToolbarDeps {
   /** True when the caret is collapsed in an empty paragraph. */
@@ -20,12 +21,12 @@ export function createInsertMenuToolbar(deps: InsertMenuToolbarDeps): ContextToo
   injectCtxBarCss();
   // Gutter placement so the chip sits in the left margin beside the empty line,
   // not centered above it over the previous line's text (critique L4).
-  const fb = createFloatingBar({ className: "cw-ctxbar cw-insertbar", ariaLabel: "Insert", place: { mode: "gutter", gap: 6 } });
+  const fb = createFloatingBar({ className: "cw-ctxbar cw-insertbar", ariaLabel: say("common.insert"), place: { mode: "gutter", gap: 6 } });
 
   const b = document.createElement("button");
   b.type = "button";
-  b.textContent = "＋ Insert";
-  b.title = "Insert a block";
+  b.textContent = say("bars.insertBlock");
+  b.title = say("bars.insertBlockTip");
   b.addEventListener("click", () => deps.openMenu(b));
   fb.el.appendChild(b);
 

@@ -22,6 +22,7 @@ import {
   insertSectionBreak, insertTable, insertText, insertTocCmd, setParaProps,
 } from "./commands";
 import type { Command, EditorState } from "./state";
+import { say } from "../texts/en/menus";
 
 const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const p = (id: string, text: string): Paragraph => ({ kind: "paragraph", id, revision: 0, runs: [{ text, style: DEFAULT_CHAR_STYLE }], style: DEFAULT_PARA_STYLE });
@@ -144,8 +145,9 @@ describe("what is inserted in a header", () => {
   });
 
   it("isn't what only the text can have", () => {
-    const names = [insertPageBreak(), insertColumnBreak(), insertSectionBreak(), insertFootnoteCmd(), insertEndnoteCmd(), insertTocCmd()].map((c) => c.textOnly);
-    expect(names).toEqual(["A page break", "A column break", "A section break", "A footnote", "An endnote", "A table of contents"]);
+    const names = [insertPageBreak(), insertColumnBreak(), insertSectionBreak(), insertFootnoteCmd(), insertEndnoteCmd(), insertTocCmd()].map((c) => say(`menus.${c.textOnly!}OnlyInText`));
+    const isNot = (what: string) => `${what} isn't possible in a header or footer. Esc goes back to the text.`;
+    expect(names).toEqual(["A page break", "A column break", "A section break", "A footnote", "An endnote", "A table of contents"].map(isNot));
     expect(insertTable(1, 1).textOnly).toBeUndefined();
     expect(insertCaptionListCmd("Figure")(state(withHeader(p("h", "x")), "h"))).toBeNull();
   });

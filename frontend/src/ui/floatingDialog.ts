@@ -57,7 +57,12 @@ export function makeFloatingDialog(o: FloatingDialogOptions): void {
   const toRight = (top: number): void => place(window.innerWidth - modal.offsetWidth - 24, top);
   toRight(72);
   // For fingers in what can be seen, as a keyboard may be open. Once it has its content, and so its height.
-  if (window.matchMedia?.("(pointer: coarse)").matches) queueMicrotask(() => {
+  // Elsewhere only when that content made it wider than the window has room for, or its close button can't be reached.
+  queueMicrotask(() => {
+    if (!window.matchMedia?.("(pointer: coarse)").matches) {
+      if (modal.getBoundingClientRect().right > window.innerWidth) toRight(72);
+      return;
+    }
     const { top, bottom } = seenOfWindow();
     toRight(Math.max(top + 6, Math.min(top + 72, bottom - modal.offsetHeight - 6)) - zeroOfFixed());
   });

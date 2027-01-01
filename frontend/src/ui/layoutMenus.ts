@@ -1,12 +1,13 @@
 // The menus of the "Section break", "Columns" and "Watermark" buttons.
 
-import { isCollapsed, type DocSelection, type Document, type SectionBreakType, type Watermark } from "@cw/shared";
+import { documentLanguage, isCollapsed, type DocSelection, type Document, type SectionBreakType, type Watermark } from "@cw/shared";
 import { insertSectionBreak, pageSetupAt, setColumnsCmd, setWatermarkCmd, type ColumnPreset, type SectionScope } from "../editor/commands";
 import { columnsOf } from "../editor/sectionOps";
 import { PLAIN_WATERMARK } from "../layout/watermark";
 import type { Command } from "../editor/state";
 import type { MenuEntry } from "./contextMenu";
 import { ICONS } from "./icons";
+import { say } from "../texts/en/layoutMenus";
 
 export interface LayoutMenuEditor {
   getDocument(): Document;
@@ -15,27 +16,27 @@ export interface LayoutMenuEditor {
   focus(): void;
 }
 
-const BREAKS: [SectionBreakType, string][] = [
-  ["nextPage", "On the next page"],
-  ["continuous", "On the same page (continuous)"],
-  ["evenPage", "On the next even page"],
-  ["oddPage", "On the next odd page"],
-];
+const BREAKS = [
+  ["nextPage", "layoutMenus.nextPage"],
+  ["continuous", "layoutMenus.continuous"],
+  ["evenPage", "layoutMenus.evenPage"],
+  ["oddPage", "layoutMenus.oddPage"],
+] as const satisfies readonly (readonly [SectionBreakType, string])[];
 
-const COLUMNS: [ColumnPreset, string, string][] = [
-  ["one", "One", ICONS.columnsOne],
-  ["two", "Two", ICONS.columns],
-  ["three", "Three", ICONS.columnsThree],
-  ["left", "Left (narrow, wide)", ICONS.columnsLeft],
-  ["right", "Right (wide, narrow)", ICONS.columnsRight],
-];
+const COLUMNS = [
+  ["one", "layoutMenus.one", ICONS.columnsOne],
+  ["two", "layoutMenus.two", ICONS.columns],
+  ["three", "layoutMenus.three", ICONS.columnsThree],
+  ["left", "layoutMenus.left", ICONS.columnsLeft],
+  ["right", "layoutMenus.right", ICONS.columnsRight],
+] as const satisfies readonly (readonly [ColumnPreset, string, string])[];
 
 export function sectionBreakMenu(editor: LayoutMenuEditor): MenuEntry[] {
   return [
-    { kind: "header", label: "Start a new section" },
+    { kind: "header", label: say("layoutMenus.startANewSection") },
     ...BREAKS.map(([type, label]): MenuEntry => ({
       kind: "item",
-      label,
+      label: say(label),
       onClick: () => {
         editor.dispatch(insertSectionBreak(type));
         editor.focus();
@@ -46,9 +47,9 @@ export function sectionBreakMenu(editor: LayoutMenuEditor): MenuEntry[] {
 
 export function pageNumberMenu(editor: { insertPageNumber(where: "header" | "footer" | "caret"): void; focus(): void }): MenuEntry[] {
   return [
-    { kind: "item", label: "In the Header", onClick: () => editor.insertPageNumber("header") },
-    { kind: "item", label: "In the Footer", onClick: () => editor.insertPageNumber("footer") },
-    { kind: "item", label: "At the Caret", onClick: () => { editor.insertPageNumber("caret"); editor.focus(); } },
+    { kind: "item", label: say("layoutMenus.inTheHeader"), onClick: () => editor.insertPageNumber("header") },
+    { kind: "item", label: say("layoutMenus.inTheFooter"), onClick: () => editor.insertPageNumber("footer") },
+    { kind: "item", label: say("layoutMenus.atTheCaret"), onClick: () => { editor.insertPageNumber("caret"); editor.focus(); } },
   ];
 }
 
@@ -61,7 +62,7 @@ export function columnsMenu(editor: LayoutMenuEditor, more: () => void): MenuEnt
   const presets = (scope: SectionScope): MenuEntry[] =>
     COLUMNS.map(([preset, label, icon]) => ({
       kind: "item",
-      label,
+      label: say(label),
       icon,
       ...(JSON.stringify(columnsOf(preset, setup)) === now ? { shortcut: "✓" } : {}),
       onClick: () => {
@@ -70,13 +71,13 @@ export function columnsMenu(editor: LayoutMenuEditor, more: () => void): MenuEnt
       },
     }));
   return [
-    { kind: "header", label: selected ? "Selected text" : "This section" },
+    { kind: "header", label: selected ? say("layoutMenus.selectedText") : say("layoutMenus.thisSection") },
     ...presets(selected ? "selection" : "section"),
     { kind: "sep" },
-    ...(selected ? [{ kind: "submenu", label: "Whole section", items: presets("section") } as const] : []),
-    { kind: "submenu", label: "From here on", items: presets("fromHere") },
+    ...(selected ? [{ kind: "submenu", label: say("layoutMenus.wholeSection"), items: presets("section") } as const] : []),
+    { kind: "submenu", label: say("layoutMenus.fromHereOn"), items: presets("fromHere") },
     { kind: "sep" },
-    { kind: "item", label: "More columns…", onClick: more },
+    { kind: "item", label: say("layoutMenus.moreColumns"), onClick: more },
   ];
 }
 
@@ -88,10 +89,11 @@ export function watermarkMenu(editor: LayoutMenuEditor, add: (cmd: Command) => v
     add(setWatermarkCmd(watermark));
     editor.focus();
   };
-  const ready = ["DRAFT", "CONFIDENTIAL"];
+  // They go into the document, so they are in its language.
+  const ready = documentLanguage(editor.getDocument()) === "uk" ? ["ЧЕРНЕТКА", "КОНФІДЕНЦІЙНО"] : ["DRAFT", "CONFIDENTIAL"];
   const current = now?.kind === "text" && ready.includes(now.text) ? now.text : null;
   return [
-    { kind: "header", label: known ? "Behind the text of every page" : "Not available on this server yet" },
+    { kind: "header", label: known ? say("layoutMenus.behindTheTextOfEveryPage") : say("layoutMenus.notAvailableOnThisServerYet") },
     ...ready.map((text): MenuEntry => ({
       kind: "item",
       label: text,
@@ -100,8 +102,8 @@ export function watermarkMenu(editor: LayoutMenuEditor, add: (cmd: Command) => v
       ...(current === text ? { shortcut: "✓" } : {}),
       onClick: set({ kind: "text", text, ...PLAIN_WATERMARK, ...(now?.notOnFirst ? { notOnFirst: true } : {}) }),
     })),
-    { kind: "item", label: "Custom watermark…", feature: "watermark", disabled: !known, ...(now && !current ? { shortcut: "✓" } : {}), onClick: custom },
+    { kind: "item", label: say("layoutMenus.customWatermark"), feature: "watermark", disabled: !known, ...(now && !current ? { shortcut: "✓" } : {}), onClick: custom },
     { kind: "sep" },
-    { kind: "item", label: "Remove watermark", disabled: !now || !known, onClick: () => { editor.dispatch(setWatermarkCmd(null)); editor.focus(); } },
+    { kind: "item", label: say("layoutMenus.removeWatermark"), disabled: !now || !known, onClick: () => { editor.dispatch(setWatermarkCmd(null)); editor.focus(); } },
   ];
 }

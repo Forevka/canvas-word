@@ -52,7 +52,6 @@ import { isOnByDefault, type AutoformatRule } from "./editor/autoformat";
 import { languagesOf, proofingOf, setProofing, type Ranges } from "./editor/proofing";
 import type { PaletteCommand } from "./ui/commandPalette";
 import { keepPullsInside } from "./input/pull";
-import { KEYMAP_ENTRIES } from "./input/keymap";
 import { createImageContextToolbar } from "./ui/imageContextToolbar";
 import { createShapeContextToolbar } from "./ui/shapeContextToolbar";
 import { createLinkContextToolbar } from "./ui/linkContextToolbar";
@@ -393,10 +392,10 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
       const cmds = (runtime.commands ?? [])
         .filter((c) => c.keybinding && c.label)
         .map((c) => ({ chord: (Array.isArray(c.keybinding) ? c.keybinding[0] : c.keybinding) as string, label: c.label as string }));
-      withShortcutsCheatsheet(({ showShortcutsCheatsheet }) => {
+      withShortcutsCheatsheet(({ shortcutsIn, showShortcutsCheatsheet }) => {
         if (teardown.signal.aborted) return;
         showShortcutsCheatsheet(surfaces, [
-          { title: say("ribbon.tabReview"), items: fromHost.spellcheck ? KEYMAP_ENTRIES.filter((e) => e.group === "Review") : [] },
+          { title: say("ribbon.tabReview"), items: fromHost.spellcheck ? shortcutsIn("review") : [] },
           { title: say("ribbon.commands"), items: cmds },
         ], (e) => e.when === "citations" && !features.on("citations"));
       });
