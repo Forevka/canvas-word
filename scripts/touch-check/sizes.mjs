@@ -113,6 +113,18 @@ export async function checkSizes({ page, step, at, size, shot }) {
     const seen = await page.evaluate(() => ({ dialog: box(".cw-pdlg-modal"), last: box(".cw-pdlg-foot button:last-child"), from: visualViewport.offsetTop, to: visualViewport.offsetTop + visualViewport.height }));
     assert(seen.dialog.top >= seen.from && seen.dialog.bottom <= seen.to, JSON.stringify(seen));
     assert(seen.last.bottom <= seen.to, "the button to close it with is hidden");
+    if (size.startsWith("tablet")) {
+      // Where somebody has put it, it stays while the text scrolls.
+      await page.evaluate(() => keys(0));
+      const put = await page.evaluate(async () => {
+        const dialog = document.querySelector(".cw-pdlg-modal");
+        dialog.style.top = `${innerHeight - 90}px`;
+        app.scrollBy(0, 100);
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return innerHeight - dialog.getBoundingClientRect().top;
+      });
+      assert.equal(Math.round(put), 90);
+    }
     await page.keyboard.press("Escape");
     await page.evaluate(() => keys(0));
     await open(["insert.links.insert-remove-hyperlink", ".cw-pop .cw-dialog"]);
@@ -125,6 +137,14 @@ export async function checkSizes({ page, step, at, size, shot }) {
     await page.locator(".cw-notices > *").waitFor();
     const notice = await page.evaluate(() => ({ notice: box(".cw-notices"), low: box(".cw-tb-low"), to: visualViewport.offsetTop + visualViewport.height }));
     assert(notice.notice.bottom <= (notice.low?.top ?? notice.to), JSON.stringify(notice));
+  });
+
+  await step(name("room that a host leaves under the editor doesn't bring a message over the bar"), async () => {
+    await page.evaluate(mountBar, { html: `<div id="c" style="position:fixed;inset:0 0 34px"></div>`, touch: { bar: { opens: "writing" } } });
+    await page.evaluate(() => root.querySelector('[data-ribbon-item="references.contents.update-contents"]').click());
+    await page.locator(".cw-notices > *").waitFor();
+    const at = await page.evaluate(() => ({ notice: box(".cw-notices").bottom, low: box(".cw-tb-low")?.top ?? innerHeight }));
+    assert(at.notice <= at.low, JSON.stringify(at));
   });
 
   if (size !== "phone" && size !== "tablet") return;
