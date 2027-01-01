@@ -64,7 +64,7 @@ import { createSelectionController } from "./input/selectionController";
 import { nextReviewStop, reviewStops, wordAt, type ReviewKind, type ReviewStop } from "./editor/reviewStops";
 import { createObjectFrame } from "./input/objectController";
 import { bandRegionRect, createBandHoverController } from "./input/bandHoverController";
-import { clipOf, createImeProxy, type Clip } from "./input/imeProxy";
+import { clipOf, createImeProxy, restOf, type Clip } from "./input/imeProxy";
 import { createHeldTyping } from "./input/heldTyping";
 import { createKeymapHandler, inField, type StyleKey } from "./input/keymap";
 import { contentBetween } from "./input/sameContent";
@@ -916,6 +916,9 @@ export function createEditor(
   let selection: DocSelection | null = null;
   /** The word that is being composed: shown in the text, but not recorded yet. */
   let transient: { at: DocPosition; len: number } | null = null;
+  /** The same once it was recorded in the middle of it, as something else was done to the text: where it is, as long as
+   *  nobody has changed it. The keyboard goes on with it, so what comes takes its place. */
+  let kept: { start: DocPosition; end: DocPosition; text: string } | null = null;
   let clickedObject = false; // by somebody who can't select it
   let cellSelection: CellSelection | null = null; // rectangular table-cell selection
   let pendingStyle: Partial<CharStyle> | null = null;
@@ -1440,9 +1443,11 @@ export function createEditor(
   };
 
   const heldTyping = options.onUnplaced && createHeldTyping(options.onUnplaced);
+  const isSelected = (sel: DocSelection | null): boolean =>
+    sel === selection || (!!sel && !!selection && (["anchor", "focus"] as const).every((end) => sel[end].blockId === selection![end].blockId && sel[end].offset === selection![end].offset));
   const setSelection = (next: DocSelection | null): void => {
-    if (transient) {
-      proxy.settle(); // the word stays where it was composed
+    if ((transient || kept) && !isSelected(next)) {
+      endWord(); // it stays where it was composed
       next = fitSelection(next);
     }
     heldTyping?.end();
@@ -1478,6 +1483,7 @@ export function createEditor(
   /** Scrolls to the caret, or the moving end of what is selected, if it can't be seen. For what
    *  the user does by keyboard; a click or somebody else's edit must not move the page. */
   const followCaret = (): void => {
+    if (isTaking) return;
     const caret = selection && caretRect(tree, selection.focus, scope());
     if (caret) paint.ensureVisible(caret, "nearest", options.room);
   };
@@ -2372,6 +2378,7 @@ export function createEditor(
       dispatch(toggleCharStyle(key));
       return;
     }
+    takeWord(); // what it has already stays as it is, and isn't underlined
     if (!selection) return;
     const block = blockById(doc, selection.focus.blockId);
     const inherited = block ? typingStyleAt(block.runs, selection.focus.offset) : undefined;
@@ -2389,6 +2396,7 @@ export function createEditor(
   // suggestion + comment ranges travel through every applied core op, then GC
   // drops records whose text was removed.
   const rebaseReviewLayer = (mapPosition: (p: DocPosition) => DocPosition): void => {
+    if (kept) kept = { ...kept, start: mapPosition(kept.start), end: mapPosition(kept.end) };
     review = rebaseReview(review, mapPosition);
     mapCommentDraft(mapPosition);
   };
@@ -2655,9 +2663,14 @@ export function createEditor(
   };
 
   const dispatch = (cmd: Command): void => {
-    if (transient) proxy.settle(); // it would count letters that nobody else has
     if (cmd.textOnly && onlyInText(cmd.textOnly)) return;
-    const trn = overPlaceholder(cmd)(state());
+    const over = overPlaceholder(cmd);
+    if (transient?.len) {
+      const does = over(state());
+      if (!does || (does.ops.length === 0 && !does.reviewOps?.length && isSelected(does.selectionAfter))) return; // the word goes on as if nothing was
+      takeWord(); // it would count letters that nobody else has
+    }
+    const trn = over(state());
     if (trn) commit(trn);
   };
 
@@ -2729,7 +2742,7 @@ export function createEditor(
   };
 
   const undo = (): void => {
-    if (transient) proxy.settle();
+    if (transient || kept) endWord();
     if (!mayReplay(undoMgr.nextUndo)) return;
     const { takeBack, foreign } = undoMgr.nextUndo ?? {};
     if (takeBack) {
@@ -2770,7 +2783,7 @@ export function createEditor(
   };
 
   const redo = (): void => {
-    if (transient) proxy.settle();
+    if (transient || kept) endWord();
     if (!mayReplay(undoMgr.nextRedo)) return;
     const entry = undoMgr.popRedo();
     if (!entry) return;
@@ -2881,7 +2894,7 @@ export function createEditor(
 
   const commitResolution = (resolve: () => Resolution | null): void => {
     if (mode === "view") return; // it changes the text
-    if (transient) proxy.settle();
+    takeWord();
     const r = resolve();
     if (!r) return;
     // The caret may be in a paragraph that goes.
@@ -3253,7 +3266,66 @@ export function createEditor(
     if (!heldTyping?.takes(text) && text.trim() !== "") options.onUnplaced?.(text);
   };
 
+  /** As much of the word as is in the text for good, and can't be found there any more. */
+  let taken = "";
+  /** The word is put into the text, which nobody asked to see: the page stays where it is. */
+  let isTaking = false;
+  const inPlace = (take: () => void): void => {
+    const was = isTaking;
+    isTaking = true;
+    try {
+      take();
+    } finally {
+      isTaking = was;
+    }
+  };
+  /** Somebody goes elsewhere, and the word is over. */
+  const endWord = (): void => inPlace(() => proxy.settle());
+  /** The word is recorded as it is now, and the keyboard goes on with it. */
+  const takeWord = (): void => {
+    if (!transient?.len) return;
+    const [text, before] = [composed, doc];
+    inPlace(() => onCompositionEnd(text));
+    const end = selection?.focus;
+    if (end && blockText(end.blockId)?.slice(end.offset - text.length, end.offset) === text && doc !== before) kept = { start: { ...end, offset: end.offset - text.length }, end, text };
+    else taken = text;
+  };
+  const blockText = (id: string): string | undefined => ((b) => b && textOfRuns(b.runs))(blockById(doc, id));
+  /** What the keyboard has now takes the place of what was recorded of the word. False if that isn't there any more. */
+  const goOn = (data: string): boolean => {
+    const { start, end, text } = kept!;
+    if (data === text) return true;
+    const at = [start, { ...end, offset: end.offset - text.length }].find((p) => p.offset >= 0 && blockText(p.blockId)?.slice(p.offset, p.offset + text.length) === text);
+    if (!at) {
+      [kept, taken] = [null, text];
+      return false;
+    }
+    let same = 0;
+    while (same < text.length && text[same] === data[same]) same++;
+    if (/[\ud800-\udbff]/.test(text[same - 1] ?? "")) same--; // half a letter
+    const { runs } = blockById(doc, at.blockId)!;
+    const from = { ...at, offset: at.offset + same };
+    const [was, now] = [at.offset + text.length, at.offset + data.length];
+    const isNew = same === text.length;
+    // What was chosen for the next letters is for those, not for what the word had already.
+    const style = { ...typingStyleAt(runs, from.offset + (isNew ? 0 : 1)), ...(isNew ? pendingStyle : {}) } as CharStyle;
+    const moved = (p: DocPosition): DocPosition => (p.blockId !== at.blockId || p.offset <= from.offset && p.offset !== was ? p : { ...p, offset: p.offset >= was ? p.offset + now - was : Math.min(p.offset, now) });
+    const before = doc;
+    commit({
+      ops: [
+        ...(isNew ? [] : [{ type: "deleteRange", blockId: at.blockId, start: from.offset, end: was } as const]),
+        ...(same < data.length ? [{ type: "insertText", at: from, text: data.slice(same), style } as const] : []),
+      ],
+      selectionAfter: selection && { ...selection, anchor: moved(selection.anchor), focus: moved(selection.focus) },
+      origin: "typing",
+    });
+    if (doc !== before) kept = { start: at, end: { ...at, offset: now }, text: data };
+    return true;
+  };
+
   const onCompositionStart = (): void => {
+    if (kept || transient?.len) return; // without an end before it, it is the same word
+    taken = "";
     homeless = heldTyping?.takes("") ?? false;
     if (!homeless && mode === "view") return; // it isn't written here anyway, so nothing of it can be lost
     heldTyping?.composing(true);
@@ -3263,7 +3335,10 @@ export function createEditor(
     transient = selection ? { at: selection.focus, len: 0 } : null;
   };
 
-  const onCompositionUpdate = (data: string): void => {
+  const onCompositionUpdate = (all: string): void => {
+    if (kept && goOn(all)) return;
+    const data = restOf(all, taken);
+    if (taken && !transient && !homeless) transient = selection ? { at: selection.focus, len: 0 } : null;
     if (transient || homeless) composed = data;
     if (!transient) return;
     if (transient.len === 0) {
@@ -3295,9 +3370,16 @@ export function createEditor(
     commit({ ops, selectionAfter: { anchor: caretPos, focus: caretPos }, origin: "transient" });
   };
 
-  const onCompositionEnd = (data: string): void => {
+  const onCompositionEnd = (all: string): void => {
     if (destroyed) return;
-    composed = "";
+    if (kept && goOn(all)) {
+      const { text } = kept;
+      kept = null;
+      if (text !== all) keepUnplaced(restOf(all, text)); // nobody may write here any more
+      return;
+    }
+    const data = restOf(all, taken);
+    composed = taken = "";
     heldTyping?.composing(false);
     if (!transient) {
       if (homeless) keepUnplaced(data);
@@ -3388,7 +3470,7 @@ export function createEditor(
   // What is pressed is meant for the text with the word in it, and others' edits, which waited for
   // it, come in before the place is looked for. A tap comes as a mouse as well.
   const onPressed = (ev: Event): void => {
-    if (!ev.composedPath().includes(proxy.el)) proxy.settle();
+    if (!ev.composedPath().includes(proxy.el)) endWord();
   };
   window.addEventListener("mousedown", onPressed, true);
 
@@ -3512,6 +3594,7 @@ export function createEditor(
       dispatch(setCharStyleCmd(patch));
       return;
     }
+    takeWord();
     if (!selection) return;
     pendingStyle = { ...(pendingStyle ?? {}), ...patch }; // applies to next typed text
     mirror.announce("formatting set for next text");
@@ -3771,7 +3854,7 @@ export function createEditor(
     const clip = readOwn(data);
     if (!clip || inInlineControl()) return false;
     const put = (missing: number): boolean => {
-      if (transient) proxy.settle();
+      if (transient || kept) endWord();
       const trn = overPlaceholder(insertExcerpt(clip.excerpt, { review, same: clip.from === clipSource, author: options.shared?.() ? reviewAuthor() : undefined, citations: takesCitations(), captionLists: options.takesCaptionLists?.() !== false }))(state());
       if (!trn) {
         const at = selection && locateParagraph(doc, selection.focus.blockId)?.kind;
@@ -5282,7 +5365,7 @@ export function createEditor(
 
   /** A finger was held at a point of the window. */
   const holdAt = (clientX: number, clientY: number): { on: TouchHeld; isNewWord?: boolean } | null => {
-    proxy.settle();
+    endWord();
     closeContextMenu(); // it was for another place
     void loadOwnClip(); // copying has to be done within the tap
     const pt = paint.clientToPage(clientX, clientY);
@@ -5456,7 +5539,7 @@ export function createEditor(
           ends: selectionEnds,
           items: touchItems,
           more: moreItem,
-          settle: () => proxy.settle(),
+          settle: endWord,
           focus: () => proxy.focusForKey(),
           taps: () => taps,
           onMenu: () => options.onTouchMenu?.(),

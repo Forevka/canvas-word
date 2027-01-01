@@ -29,6 +29,11 @@ export const clipOf = (data: DataTransfer | null): Clip => ({
   own: data?.getData(OWN_TYPE) || null,
 });
 
+/** What is new in `data`, if `taken` of it is in the text already: a keyboard that doesn't notice goes on with all of
+ *  the word. If it has changed it, as from "n" to "に", nobody can tell where the word is by now: rather a letter too
+ *  many than a word too few. */
+export const restOf = (data: string, taken: string): string => (data.startsWith(taken) ? data.slice(taken.length) : taken.startsWith(data) ? "" : data);
+
 export interface ImeProxyDeps {
   /** View-only mode: keep the proxy focusable (so the copy/keyboard path still
    *  works) but suppress the soft keyboard and announce read-only to AT. The
@@ -58,7 +63,7 @@ export interface ImeProxy {
   /** Whether a phone's own keyboard comes with the focus. */
   setKeyboard(isWanted: boolean): void;
   hasFocus(): boolean;
-  /** Takes the word that is being composed as it is now. What else the keyboard has of it is a new one. */
+  /** Ends the word that is being composed as it is now, because somebody goes elsewhere. What else the keyboard has of it is a new one. */
   settle(): void;
   /** Position the proxy at the caret (container-relative CSS pixels). */
   moveTo(left: number, top: number, height: number): void;
@@ -192,24 +197,21 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
     deps.onInput();
     deps.onCompositionStart();
   };
-  /** A keyboard that doesn't notice that we took the word goes on with all of it. If it has changed it, as from
-   *  "n" to "に", nobody can tell where the word is by now: rather a letter too many than a word too few. */
-  const restOf = (data: string): string => (data.startsWith(settled) ? data.slice(settled.length) : settled.startsWith(data) ? "" : data);
   const onCompositionUpdate = (ev: CompositionEvent): void => {
     const data = ev.data ?? "";
     if (!composing) {
-      if (!restOf(data)) return;
+      if (!restOf(data, settled)) return;
       composing = true;
       deps.onInput();
       deps.onCompositionStart();
     }
-    composed = settled ? restOf(data) : data;
+    composed = restOf(data, settled);
     deps.onCompositionUpdate(composed);
   };
   const onCompositionEnd = (ev: CompositionEvent): void => {
     if (!composing) return; // it was taken
     composing = false;
-    deps.onCompositionEnd(settled ? restOf(ev.data ?? "") : ev.data ?? "");
+    deps.onCompositionEnd(restOf(ev.data ?? "", settled));
     // Discard whatever the browser staged in the proxy; on touch, restore the
     // sentinel (re-arming Backspace) instead of leaving it empty.
     if (coarse) seed();
