@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
-import type { Page } from "playwright";
+import type { BrowserContextOptions, Page } from "playwright";
 import { createApp } from "../../backend/src/app";
 import { signDocToken, tokenAuthorizer } from "../../backend/src/auth/docToken";
 import { loadDocument } from "../../backend/src/store/history";
@@ -86,8 +86,8 @@ const step = async (name: string, fn: () => Promise<void>): Promise<void> => {
   console.log(`ok   ${name} (${Date.now() - t} ms)`);
 };
 type Ev = Record<string, unknown> & { event: string };
-const open = async (who: string, doc?: string, before?: (page: Page) => Promise<unknown>): Promise<Page> => {
-  const page = await (await browser.newContext({ viewport: { width: 1300, height: 900 } })).newPage();
+const open = async (who: string, doc?: string, before?: (page: Page) => Promise<unknown>, device: BrowserContextOptions = { viewport: { width: 1300, height: 900 } }): Promise<Page> => {
+  const page = await (await browser.newContext(device)).newPage();
   await before?.(page);
   page.setDefaultTimeout(8_000);
   const loading = new Set<string>();
@@ -285,6 +285,23 @@ try {
     );
     assert(!(await text(ada)).includes("NOPE"));
     await bob.context().close();
+    // On a phone: a finger is held on a word.
+    const phone = await open("bob", docId, undefined, { viewport: { width: 390, height: 664 }, hasTouch: true, isMobile: true });
+    const page = await phone.locator(".cw-app [data-page='0']").boundingBox();
+    const finger = await phone.context().newCDPSession(phone);
+    const menu = phone.locator(".cw-touch-menu");
+    // Where the first line is depends on how the page fits.
+    for (let y = page!.y + page!.height * 0.08; !(await menu.locator("[data-item=copy]").isVisible()); y += 6) {
+      assert(y < 600, "no word was found to hold");
+      await finger.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: page!.x + page!.width * 0.2, y }] });
+      await phone.waitForTimeout(600);
+      await finger.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await phone.waitForTimeout(250);
+    }
+    assert.deepEqual(await menu.locator("button:visible").evaluateAll((all) => all.map((b) => b.getAttribute("aria-label")).filter((n) => n !== "More")), ["Copy", "Comment", "Find"]);
+    await menu.locator("[data-item=comment]").tap();
+    await phone.locator(".cw-comment-bubble textarea").waitFor();
+    await phone.context().close();
   });
 
   await step("comments that can't be loaded are not said to be none, and come by themselves", async () => {

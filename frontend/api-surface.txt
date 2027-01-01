@@ -452,6 +452,10 @@
 . interface ToolbarContext.objectRect
 . interface ToolbarContext.selection
 . interface ToolbarContext.selectionRect
+. type TouchMenuBuiltin
+. interface TouchOptions
+. interface TouchOptions.menu?
+. interface TouchOptions.selection?
 . type TrackedExport
 . interface UserInfo
 . interface UserInfo.firstName
@@ -542,6 +546,7 @@
 . interface WordCanvasOptions.saveTracked?
 . interface WordCanvasOptions.spellcheck?
 . interface WordCanvasOptions.theme?
+. interface WordCanvasOptions.touch?
 . interface WordCanvasOptions.user?
 . interface WordCanvasOptions.view?
 . interface WordCanvasViewOptions

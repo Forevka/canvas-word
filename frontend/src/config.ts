@@ -373,6 +373,22 @@ export function resolveFloatingToolbar(input?: FloatingToolbarConfig): ResolvedF
   };
 }
 
+// ---- fingers ----------------------------------------------------------------
+
+/** What the menu for fingers has. `find` comes by itself only where the text can't be changed. */
+export type TouchMenuBuiltin = "cut" | "copy" | "paste" | "comment" | "select" | "selectAll" | "find" | "more";
+
+/** Selecting with a finger, on phones and tablets. */
+export interface TouchOptions {
+  /** Holding a word selects it, with two handles and a menu at the text. Default true. With false
+   *  a finger only taps and scrolls. */
+  selection?: boolean;
+  /** What that menu offers, in this order; each only where it can do something. Your own buttons
+   *  are those of `floatingToolbar`, without `active`. False for none: then the bar of
+   *  `floatingToolbar` stays at the text. */
+  menu?: false | (TouchMenuBuiltin | FloatingToolbarButtonSpec)[];
+}
+
 // ---- contextual floating toolbars (public embedder API) ---------------------
 
 /** What an embedder-registered context toolbar sees to decide whether to show and

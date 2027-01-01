@@ -35,6 +35,8 @@ export interface CommentControllerDeps {
   getMode: () => EditMode;
   /** Commenting is allowed although the document is view-only. */
   commentOnly: () => boolean;
+  /** The menu for fingers has it, at the same place. */
+  isOfferedElsewhere: () => boolean;
   scope: () => GeoScope | undefined;
   reviewAuthor: () => UserInfo;
   mentionableUsers: () => UserInfo[];
@@ -62,7 +64,7 @@ export interface CommentController {
 
 export function createCommentController(deps: CommentControllerDeps): CommentController {
   const {
-    container, caretToContainer, getSelection, selectedRange, getCellSelection, getTree, getDoc, getMode, commentOnly,
+    container, caretToContainer, getSelection, selectedRange, getCellSelection, getTree, getDoc, getMode, commentOnly, isOfferedElsewhere,
     scope, reviewAuthor, mentionableUsers, avatar, addComment, focusProxy,
   } = deps;
 
@@ -191,7 +193,7 @@ export function createCommentController(deps: CommentControllerDeps): CommentCon
 
   const updateAffordance = (): void => {
     if (bubble) return; // composer open → leave it; chip is irrelevant
-    const anchor = getMode() === "suggest" || (getMode() === "view" && commentOnly()) ? anchorAt() : null;
+    const anchor = isOfferedElsewhere() ? null : getMode() === "suggest" || (getMode() === "view" && commentOnly()) ? anchorAt() : null;
     if (!anchor) {
       hideChip();
       return;
