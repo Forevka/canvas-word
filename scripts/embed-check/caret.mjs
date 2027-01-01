@@ -213,7 +213,7 @@ export async function checkCaretInView(page, step) {
 
   await step("a phone's keyboard doesn't cover the caret, nor the end of the document", async () => {
     await page.addInitScript(() => {
-      const v = Object.assign(new EventTarget(), { offsetLeft: 0, offsetTop: 0, scale: 1, get width() { return innerWidth; }, height: 0 });
+      const v = Object.assign(new EventTarget(), { offsetLeft: 0, offsetTop: 0, get pageLeft() { return scrollX; }, get pageTop() { return scrollY; }, scale: 1, get width() { return innerWidth; }, height: 0 });
       Object.defineProperty(window, "visualViewport", { value: v });
       window.keyboard = (height) => {
         v.height = innerHeight - height;
