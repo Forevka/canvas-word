@@ -1,5 +1,6 @@
 // What the save indicator says while a document lives on the server. It claims
 // "Saved" only for what the server has confirmed.
+import { say } from "../texts/en/saving";
 import type { ConnectionStatus } from "./SyncClient";
 
 export interface Badge {
@@ -13,37 +14,37 @@ export const offersCopy = ({ state, unsaved }: ConnectionStatus): boolean =>
   state === "failed" || (unsaved ? unsaved === "long" : state === "offline");
 
 export function onlineBadge(status: ConnectionStatus): Badge {
-  const { state, pending, unsaved } = status;
-  const unsent = `${pending} unsent change${pending === 1 ? "" : "s"}`;
-  const kept = pending > 0 ? ` ${unsent} will be sent when the connection is back; keep this tab open.` : "";
+  const { state, pending: n, unsaved } = status;
+  const copy = say("saving.copy");
+  const sentences = (...all: string[]): string => all.filter(Boolean).join(" ");
+  const kept = n > 0 ? say("saving.sentLater", { n }) : "";
   if (unsaved) {
-    const copy = offersCopy(status) ? " Click or press Ctrl+S to download a copy." : "";
     return {
       cls: "dirty",
-      text: "Not saved. Trying again…",
-      tip: `The server can't save at the moment. ${unsent} will be saved as soon as it can; keep this tab open.${copy}`,
+      text: say("saving.notSaved"),
+      tip: sentences(say("saving.cantSave"), say("saving.savedLater", { n }), offersCopy(status) ? copy : ""),
     };
   }
   switch (state) {
     case "online":
-      return pending > 0
-        ? { cls: "saving", text: "Saving…", tip: "Sending your changes to the server…" }
-        : { cls: "saved", text: "Saved", tip: "All changes are saved on the server." };
+      return n > 0
+        ? { cls: "saving", text: say("saving.saving"), tip: say("saving.sending") }
+        : { cls: "saved", text: say("saving.saved"), tip: say("saving.allSaved") };
     case "connecting":
-      return { cls: "saving", text: "Connecting…", tip: `Connecting to the server…${kept}` };
+      return { cls: "saving", text: say("saving.connecting"), tip: sentences(say("saving.connectingTip"), kept) };
     case "reconnecting":
-      return { cls: "saving", text: "Reconnecting…", tip: `The connection dropped.${kept}` };
+      return { cls: "saving", text: say("saving.reconnecting"), tip: sentences(say("saving.dropped"), kept) };
     case "offline":
       return {
         cls: "dirty",
-        text: pending > 0 ? `Offline — ${unsent}` : "Offline",
-        tip: `Can't reach the server; still trying.${kept} Click or press Ctrl+S to download a copy.`,
+        text: n > 0 ? say("saving.offlineWith", { n }) : say("saving.offline"),
+        tip: sentences(say("saving.offlineTip"), kept, copy),
       };
     case "failed":
       return {
         cls: "dirty",
-        text: pending > 0 ? `Disconnected — ${unsent}` : "Disconnected",
-        tip: "The server no longer accepts changes to this document. Click or press Ctrl+S to download a copy.",
+        text: n > 0 ? say("saving.disconnectedWith", { n }) : say("saving.disconnected"),
+        tip: sentences(say("saving.disconnectedTip"), copy),
       };
   }
 }

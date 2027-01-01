@@ -13,6 +13,7 @@
 import { injectCssOnce } from "./styles";
 import { makeFloatingDialog } from "./floatingDialog";
 import type { SurfaceHandle, SurfaceManager } from "./surfaceManager";
+import { say } from "../texts/en/common";
 
 /** Dialogs opened on this page so far, for unique ids. */
 let shells = 0;
@@ -87,7 +88,7 @@ export function createDialogShell(o: DialogShellOptions): DialogShell {
   titleEl.textContent = o.title;
   const xBtn = document.createElement("button");
   xBtn.className = `${o.prefix}-x`;
-  xBtn.setAttribute("aria-label", "Close");
+  xBtn.setAttribute("aria-label", say("common.close"));
   xBtn.textContent = "×";
   head.append(titleEl, ...(o.headExtras ?? []), xBtn);
 

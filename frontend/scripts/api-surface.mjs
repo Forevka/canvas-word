@@ -21,7 +21,8 @@ const entries = Object.entries(pkg.exports).map(([name, e]) => ({ name, file: jo
 const srcFiles = { wordcanvas: join(root, "src/wordcanvas.ts"), runtime: join(root, "src/app/runtime.ts") };
 const configPath = join(root, "tsconfig.json");
 const { options } = ts.parseJsonConfigFileContent(ts.readConfigFile(configPath, ts.sys.readFile).config, ts.sys, root);
-const program = ts.createProgram([...entries.map((e) => e.file), ...Object.values(srcFiles)], options);
+const [textsSrc, textsPath] = [join(root, "src/texts/en/index.ts"), join(root, "types/texts.d.ts")];
+const program = ts.createProgram([...entries.map((e) => e.file), ...Object.values(srcFiles), textsSrc], options);
 const checker = program.getTypeChecker();
 
 const exportsOf = (file) => {
@@ -58,6 +59,20 @@ for (const { name, file } of entries) {
   }
 }
 const current = lines.join("\n") + "\n";
+
+// types/texts.d.ts has every text of the interface: for whoever translates it, and for the keys of `language.texts`.
+const typeIn = (sym) => checker.typeToString(checker.getTypeOfSymbol(sym), undefined, ts.TypeFormatFlags.NoTruncation);
+const english = checker.getTypeOfSymbol(exportsOf(textsSrc).find((e) => e.name === "english").sym).getProperties();
+const texts = [
+  "// Made from src/texts/en by `npm run api:update`: not to be changed by hand.",
+  "",
+  "/** The texts of the interface in English. `{name}` in one stands for what is only known when it is shown, such as a name or a number. */",
+  "export declare const english: {",
+  ...english.map((p) => `  readonly ${JSON.stringify(p.name)}: ${typeIn(p)};`),
+  "};",
+  "export type TextKey = keyof typeof english;",
+  "",
+].join("\n");
 
 const problems = [];
 const MIRRORED = ["WordCanvas", "WordCanvasOptions", "WordCanvasEventMap", "EditorHandle", "WordCanvasViewOptions"];
@@ -105,10 +120,12 @@ for (const d of probed.getSemanticDiagnostics(probed.getSourceFile(probePath))) 
 
 if (process.argv.includes("--update")) {
   writeFileSync(snapshotPath, current);
+  writeFileSync(textsPath, texts);
   console.log(`api-surface.txt: ${lines.length} entries`);
 } else {
   const saved = new Set(readFileSync(snapshotPath, "utf8").trim().split(/\r?\n/));
   const now = new Set(lines);
+  if (ts.sys.readFile(textsPath)?.replaceAll("\r\n", "\n") !== texts) problems.push("types/texts.d.ts is not what src/texts/en says");
   for (const l of saved) if (!now.has(l)) problems.push(`removed or changed: ${l}`);
   for (const l of now) if (!saved.has(l)) problems.push(`added: ${l}`);
 }

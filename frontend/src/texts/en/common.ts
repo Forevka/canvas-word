@@ -1,0 +1,40 @@
+// Texts that many parts of the editor share. Every other table can read them too.
+import { reader } from "../texts";
+
+export const common = {
+  "common.close": "Close",
+  "common.dismiss": "Dismiss",
+  "common.cancel": "Cancel",
+  "common.ok": "OK",
+  "common.apply": "Apply",
+  "common.save": "Save",
+  "common.update": "Update",
+  "common.edit": "Edit",
+  "common.change": "Change",
+  "common.remove": "Remove",
+  "common.delete": "Delete",
+  "common.insert": "Insert",
+  "common.add": "Add",
+  "common.replace": "Replace",
+  "common.create": "Create",
+  "common.done": "Done",
+  "common.next": "Next",
+  "common.back": "Back",
+  "common.none": "None",
+  "common.search": "Search",
+  "common.print": "Print",
+  "common.copy": "Copy",
+  "common.copyText": "Copy text",
+  "common.copied": "Copied",
+  "common.undo": "Undo",
+  "common.redo": "Redo",
+  "common.left": "Left",
+  "common.center": "Center",
+  "common.right": "Right",
+  "common.top": "Top",
+  "common.middle": "Middle",
+  "common.bottom": "Bottom",
+  "common.preparingToPrint": "Preparing to print…",
+} as const;
+
+export const say = reader(common);

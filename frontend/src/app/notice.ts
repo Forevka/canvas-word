@@ -2,6 +2,7 @@
 // images couldn't be embedded in the export". Deliberately self-contained
 // (inline styles, no dependency on ui/styles.ts) so it renders identically no
 // matter how the editor is embedded, and stacks bottom-right without stealing focus.
+import { say } from "../texts/en/common";
 
 export type NoticeKind = "warning" | "info";
 
@@ -99,7 +100,7 @@ function show(open: Set<() => void>, message: string, kind: NoticeKind = "warnin
     cursor: keep === undefined ? "pointer" : "auto",
   } satisfies Partial<CSSStyleDeclaration>);
   card.setAttribute("role", "status");
-  if (keep === undefined) card.title = "Dismiss";
+  if (keep === undefined) card.title = say("common.dismiss");
 
   const icon = document.createElement("span");
   icon.textContent = c.icon;
@@ -177,14 +178,14 @@ function keptText(kept: string, close: () => void, onCopied?: () => void): HTMLE
     background: "rgba(255,255,255,0.08)",
     borderRadius: "4px",
   } satisfies Partial<CSSStyleDeclaration>);
-  const copy = button("Copy text", () => {
+  const copy = button(say("common.copyText"), () => {
     // Not every page may use the clipboard; selected, the text is one key away.
     const select = (): void => (quote.focus(), getSelection()?.selectAllChildren(quote));
     if (!navigator.clipboard) return select();
     navigator.clipboard.writeText(kept).then(() => {
-      copy.textContent = "Copied";
+      copy.textContent = say("common.copied");
       onCopied?.();
     }, select);
   });
-  return [quote, copy, button("Close", close)];
+  return [quote, copy, button(say("common.close"), close)];
 }

@@ -9,6 +9,9 @@ import { createVersionHistory } from "./ui/versionHistory";
 import { createFeatures, type Feature } from "./features";
 import { lazyDialog, loadDialogsAhead } from "./ui/lazyDialog";
 import { offersCopy, onlineBadge } from "./sync/onlineBadge";
+import { say } from "./texts/en/app";
+import { say as saySaving } from "./texts/en/saving";
+import { chosenLocale } from "./texts/texts";
 import { SyncClient } from "./sync/SyncClient";
 import { createEditor, type CurrentFormat, type Editor, type EditMode, type InspectorProbe, type SearchState } from "./index";
 import type { Command } from "./editor/state";
@@ -1375,22 +1378,24 @@ const withCurrentLists = (go: () => void): void => {
   const outdated = look();
   if (!outdated || outdated.state === knownOutdated) return go();
   const { contents, lists } = outdated;
-  const what = [...(contents ? ["table of contents"] : []), ...(lists.length > 0 ? [`list${lists.length === 1 ? "" : "s"} of figures or tables`] : [])];
-  const says = `The ${what.join(" and the ")} ${what.length > 1 || lists.length > 1 ? "are" : "is"} out of date`;
+  const what = contents
+    ? (["outdatedContents", "outdatedContentsAndList", "outdatedContentsAndLists"] as const)[Math.min(lists.length, 2)]!
+    : lists.length === 1 ? "outdatedList" : "outdatedLists";
   if (editor.getMode() === "view") {
     knownOutdated = outdated.state;
-    showNotice(`${says} in this document, and so in the PDF.`, "info");
+    showNotice(say(`app.${what}InPdf`), "info");
     return go();
   }
   withOutdatedDialog(({ openOutdatedDialog }) => openOutdatedDialog({
-    surfaces, says,
+    surfaces,
+    says: say(`app.${what}`),
     onUpdate: () => {
       editor.dispatch(updateOutdatedCmd(outdated));
       const left = look();
       knownOutdated = left?.state;
       if (left) showNotice(editor.getMode() === "suggest"
-        ? "New lines in the contents are suggestions for now. They will be in the PDF once they are accepted."
-        : "Not everything in the contents could be updated.", "info");
+        ? say("app.newLinesAreSuggestions")
+        : say("app.notAllUpdated"), "info");
       go();
     },
     onLeave: () => {
@@ -4023,14 +4028,14 @@ if (toolbar) {
   // Where does a save actually go? Host pipeline > online autosync > nowhere.
   // (A backend saves nothing until the document has been shared to it.)
   const saveTargetNow = (): "host" | "online" | "none" => (runtime.onSave ? "host" : sync ? "online" : "none");
-  let docTitle = runtime.documentTitle?.trim() || "Untitled document";
+  let docTitle = runtime.documentTitle?.trim() || saySaving("saving.untitled");
   let savedHead = editor.getChangeHead(); // "clean" baseline (changes recorded since load)
   let lastSavedAt: number | null = null;
   let lastDownloadAt: number | null = null;
   let saving = false;
 
   const stripExt = (n: string): string => n.replace(/\.[^.]+$/, "").trim() || n;
-  const fmtTime = (ts: number): string => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const fmtTime = (ts: number): string => new Date(ts).toLocaleTimeString(chosenLocale(), { hour: "2-digit", minute: "2-digit" });
   const isDirty = (): boolean => editor.getChangeHead() !== savedHead;
   const applyTitle = (): void => {
     titleEl.textContent = docTitle;
@@ -4044,18 +4049,18 @@ if (toolbar) {
     let text: string;
     let tip: string;
     if (saving) {
-      cls = "saving"; text = "Saving…"; tip = "Saving your document…";
+      cls = "saving"; text = saySaving("saving.saving"); tip = saySaving("saving.savingTip");
     } else if (saveTarget === "online") {
       ({ cls, text, tip } = onlineBadge(sync!.status()));
     } else if (saveTarget === "host") {
-      if (dirty) { cls = "dirty"; text = "Unsaved changes"; tip = "You have unsaved changes. Press Ctrl+S to save."; }
-      else if (lastSavedAt != null) { cls = "saved"; text = `Saved ${fmtTime(lastSavedAt)}`; tip = "All changes saved."; }
-      else { cls = "clean"; text = "No unsaved changes"; tip = "Press Ctrl+S to save."; }
+      if (dirty) { cls = "dirty"; text = saySaving("saving.unsaved"); tip = saySaving("saving.unsavedTip"); }
+      else if (lastSavedAt != null) { cls = "saved"; text = saySaving("saving.savedAt", { time: fmtTime(lastSavedAt) }); tip = saySaving("saving.savedTip"); }
+      else { cls = "clean"; text = saySaving("saving.nothingUnsaved"); tip = saySaving("saving.pressToSave"); }
     } else {
       // "none": nothing persists this session — be honest, never claim "Saved".
-      if (dirty) { cls = "dirty"; text = "Unsaved changes"; tip = "This document isn't connected to storage. Press Ctrl+S to download a .docx copy."; }
-      else if (lastDownloadAt != null) { cls = "clean"; text = `Copy downloaded ${fmtTime(lastDownloadAt)}`; tip = "A .docx copy was downloaded. The live document still isn't connected to storage."; }
-      else { cls = "clean"; text = "Not saved"; tip = "This document isn't connected to storage. Press Ctrl+S to download a .docx copy."; }
+      if (dirty) { cls = "dirty"; text = saySaving("saving.unsaved"); tip = saySaving("saving.noStorage"); }
+      else if (lastDownloadAt != null) { cls = "clean"; text = saySaving("saving.copyAt", { time: fmtTime(lastDownloadAt) }); tip = saySaving("saving.copyTip"); }
+      else { cls = "clean"; text = saySaving("saving.notStored"); tip = saySaving("saving.noStorage"); }
     }
     // The server saves by itself, and pressing it would do nothing but when that fails: then
     // it downloads a copy.
@@ -4071,7 +4076,7 @@ if (toolbar) {
     refreshSaveState();
   };
   setDocTitle = (title: string): void => {
-    docTitle = title.trim() || "Untitled document";
+    docTitle = title.trim() || saySaving("saving.untitled");
     applyTitle();
   };
   setDocTitleFromFile = (name: string | null): void => {
