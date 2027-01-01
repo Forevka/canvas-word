@@ -71,6 +71,15 @@ export function bringIntoView(container: Element, at: () => Box, align: "nearest
   }
 }
 
+/** The web components that `e` is in. What happens by scrolling in one isn't told outside of it. */
+export function shadowsAround(e: Node): ShadowRoot[] {
+  const out: ShadowRoot[] = [];
+  for (let r = e.getRootNode(); r instanceof ShadowRoot; r = r.host.getRootNode()) out.push(r);
+  return out;
+}
+/** Whether `e` is in `outer`, also through web components. */
+export const isWithin = (outer: EventTarget | null, e: Node): boolean => outer === window || (outer instanceof Node && (outer.contains(e) || shadowsAround(e).some((r) => outer.contains(r.host))));
+
 /** What can be seen of `container`. */
 export const seenOf = (container: Element): Box => scrollersOf(container).map(areaOf).reduce(shared, seenOfWindow());
 

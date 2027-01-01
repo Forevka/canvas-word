@@ -10,6 +10,7 @@ import { attachMentionAutocomplete, type MentionAutocomplete } from "../review/m
 import { selectionRects, type CaretRect, type GeoScope } from "../layout/geometry";
 import type { LayoutTree } from "../layout/layoutTree";
 import type { CellSelection, EditMode } from "./state";
+import { isFingerFirst } from "../ui/touchLayout";
 
 /** A comment that isn't sent yet. */
 export interface CommentDraft {
@@ -116,6 +117,7 @@ export function createCommentController(deps: CommentControllerDeps): CommentCon
     if (!range || !anchorAt()) return;
     show({ text: "", range });
     const ta = draft?.ta;
+    if (isFingerFirst()) ta?.focus(); // a phone opens its keyboard only within the tap
     setTimeout(() => ta?.focus(), 0);
   };
   const openDraft = (d: CommentDraft): boolean => !draft?.ta.value.trim() && show(d);

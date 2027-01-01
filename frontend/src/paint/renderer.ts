@@ -62,7 +62,7 @@ import type { RunPaint, BulletShape } from "./paintStyle";
 import type { UnderlineStyle } from "@cw/shared";
 import { DEFAULT_THEME, type ResolvedTheme } from "../config";
 import { ZOOM_MAX, ZOOM_MIN } from "../uiConstants";
-import { bringIntoView, seenOf } from "./intoView";
+import { bringIntoView, seenOf, shadowsAround } from "./intoView";
 import { ALL_PIXELS, coarseScale, detailOf, holds, type Area, type Detail } from "./canvasSize";
 
 /** Paint a default-bullet marker as a vector shape (disc / ring / square), the
@@ -604,8 +604,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     else lookAround();
   };
   // An event of scrolling doesn't leave a web component, so each one around is asked as well.
-  const scrolling: EventTarget[] = [window, container];
-  for (let r = container.getRootNode(); r instanceof ShadowRoot; r = r.host.getRootNode()) scrolling.push(r);
+  const scrolling: EventTarget[] = [window, container, ...shadowsAround(container)];
   for (const e of scrolling) e.addEventListener("scroll", onMove, { capture: true, passive: true });
   window.addEventListener("resize", onMove);
   // More can be seen without either: a keyboard goes away, a panel beside the editor closes.
