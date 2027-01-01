@@ -736,6 +736,7 @@ const editorOpts = {
     ...(runtime.touch?.menu === undefined ? {} : { menu: runtime.touch.menu && runtime.touch.menu.map((b) => (typeof b === "string" ? b : touchButton(b))) || null }),
     // The host's own in the bar that this menu stands in for.
     formatting: config.floatingToolbar.enabled ? config.floatingToolbar.buttons.flatMap((b) => (typeof b === "string" ? [] : [touchButton(b)])) : [],
+    isFormattingAtCaret: config.floatingToolbar.onCaret,
   },
   onTouchMenu: () => scheduleRefreshContextToolbars(),
   onFind: (text: string | null) => openFind(text),

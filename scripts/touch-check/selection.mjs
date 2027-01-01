@@ -313,6 +313,24 @@ export async function checkSelection({ page, step, fingers, engine, at, shot }) 
     await page.evaluate(() => document.activeElement?.blur());
     await page.keyboard.press("Shift+ArrowRight");
     await wait(page, () => !menu() && !knob("end") && document.activeElement.getAttribute("aria-label") === "Document editor");
+    // The first letter counts already.
+    const start = () => page.evaluate(() => h.getDocument().blocks.find((b) => b.id === "second").runs.map((r) => r.text).join("").slice(0, 14));
+    const word = await page.evaluate(() => at("second", 5));
+    await page.evaluate(() => document.activeElement?.blur());
+    await holdFor(word);
+    await page.keyboard.type("hello");
+    await wait(page, () => selected().s?.[3] === 8);
+    assert.equal(await start(), "On hello we wa");
+    // After a tap beside the editor they are for what is there.
+    await holdFor(word);
+    await page.evaluate(() => {
+      document.activeElement?.blur();
+      document.body.insertAdjacentHTML("beforeend", `<p id="beside" style="position:fixed;z-index:9;left:0;bottom:0;width:80px;height:44px;margin:0">Beside</p>`);
+    });
+    await page.locator("#beside").tap();
+    await page.keyboard.type("xy");
+    await page.evaluate(() => frames2());
+    assert.equal(await start(), "On hello we wa", "keys for the page around it changed the text");
   });
 
   await step(name("what somebody else writes meanwhile moves what stays selected along"), async () => {
@@ -379,6 +397,30 @@ export async function checkSelection({ page, step, fingers, engine, at, shot }) 
     await press("cut");
     await page.getByText("The browser didn't let us copy, so nothing was cut.").first().waitFor();
     assert.deepEqual([await text(), (await seen()).texts], [before, ["Tuesday"]], "text went that isn't on the clipboard");
+    // While the clipboard takes its time somebody writes, elsewhere and then in the word.
+    const cutWhile = async (blockId) => {
+      await page.evaluate(() => navigator.clipboard.write = () => new Promise((done) => (window.copied = done)));
+      await press("cut");
+      await wait(page, () => window.copied);
+      await page.evaluate((blockId) => {
+        const next = structuredClone(h.getDocument());
+        const at = { blockId, offset: blockId === "second" ? 6 : 0 };
+        const { runs } = next.blocks.find((b) => b.id === blockId);
+        runs[0].text = runs[0].text.slice(0, at.offset) + "Q" + runs[0].text.slice(at.offset);
+        ed.applyRemote(next, [{ type: "insertText", at, text: "Q" }]);
+        copied();
+        window.copied = null;
+      }, blockId);
+    };
+    await restart(); // without the messages, which are over the text
+    await holdFor(await place("second", 5));
+    await cutWhile("second");
+    await page.getByText("The text was copied, but not cut").first().waitFor();
+    assert((await text()).join().includes("TueQsday"), JSON.stringify(await text()));
+    await restart();
+    await holdFor(await place("first", 12));
+    await cutWhile("line80");
+    await wait(page, () => h.getDocument().blocks[0].runs.map((r) => r.text).join("").startsWith("Rooms are  by two"));
   });
 
   await step(name("who only reads can copy and search"), async () => {
@@ -399,7 +441,7 @@ export async function checkSelection({ page, step, fingers, engine, at, shot }) 
       const own = (id, label) => ({ id, label, onClick: (editor) => (window.asked = [id, typeof editor.getSelection]) });
       window.WordCanvas = class extends Plain {
         constructor(o) {
-          super({ ...o, ...(o.own === "menu" ? { touch: { menu: ["copy", own("own.ask", "Ask"), "find"] } } : { floatingToolbar: { buttons: ["bold", own("own.one", "First of ours"), own("own.two", "Second of ours")] } }) });
+          super({ ...o, ...(o.own === "menu" ? { touch: { menu: ["copy", own("own.ask", "Ask"), "find"] } } : o.own === "long" ? { touch: { menu: ["copy", ...["Ask", "Translate", "Send"].map((w) => own("own." + w, w + " this to all of the colleagues in the office"))] } } : { floatingToolbar: { buttons: ["bold", own("own.one", "First of ours"), own("comment", "Second of ours")] } }) });
         }
       };
     });
@@ -410,13 +452,23 @@ export async function checkSelection({ page, step, fingers, engine, at, shot }) 
     if (!all.includes("Second of ours")) {
       await press("more");
       await page.locator(".cw-menu-touch [role=menuitem]", { hasText: "Second of ours" }).tap();
-    } else await press("own\\.two");
-    assert.deepEqual(await page.evaluate(() => asked), ["own.two", "function"]);
+    } else await page.locator(".cw-touch-menu button", { hasText: "Second of ours" }).tap();
+    assert.deepEqual(await page.evaluate(() => asked), ["comment", "function"], "it has the name of one of ours");
     await restart({ own: "menu" });
     const now = await holdFor(await place("first", 12));
     assert.deepEqual(now.menu, ["Copy", "Ask", "Find"]);
     await press("own\\.ask");
     assert.deepEqual(await page.evaluate(() => asked), ["own.ask", "function"]);
+    if (at.endsWith("phone")) {
+      // What has no room is behind "...", and nothing that the host didn't choose.
+      await restart({ own: "long" });
+      const { menu: some } = await holdFor(await place("first", 12));
+      assert.equal(some.at(-1), "More");
+      await press("more");
+      const rows = await page.locator(".cw-menu-touch [role=menuitem]").allTextContents();
+      assert(rows.length > 0 && rows.every((t) => t.includes("colleagues")), JSON.stringify(rows));
+      await closeMore();
+    }
     await page.evaluate(() => (window.WordCanvas = window.WC));
     await restart({ touch: { menu: false } });
     await hold(await place("first", 12));

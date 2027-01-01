@@ -74,3 +74,4 @@ Before a release that changes any of this, on an iPhone and an Android phone:
     editor and paste in a mail.
 12. Tap a word twice, quickly: it is selected, with the handles.
 13. Hold a word in the last line that is seen above the keyboard: the menu isn't under the keyboard. Choose "...": all of that list can be reached.
+14. On a tablet with a keyboard: hold a word with a finger and type. The word is replaced, from the first letter on. Hold another and press Backspace.

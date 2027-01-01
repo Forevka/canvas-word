@@ -26,6 +26,8 @@ export interface TouchMenuItem {
   label: string;
   /** innerHTML instead of the label, which is then its name. */
   icon?: string | undefined;
+  /** "...", which stays when there is no room. */
+  isMore?: boolean;
   /** `rest`: what the menu had no room for. Only the last one, "...", gets any. */
   run(rest: TouchMenuItem[]): void;
 }
@@ -130,6 +132,8 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
   container.style.setProperty("-webkit-touch-callout", "none");
 
   let isFinger = false;
+  /** The last tap was in the text, and not on something else of the page, whose keys aren't ours. */
+  let isLastHere = false;
   /** The selection was made by finger, and has handles. */
   let hasHandles = false;
   /** What the menu is for, also while it is hidden because something moves. */
@@ -207,7 +211,7 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
     const ends = menuFor && !isMoving() ? all : null;
     const items = ends ? deps.items(menuFor!) : [];
     if (!ends || items.length === 0) return showMenu(false);
-    const isInList = items.some((i) => i.id === "more");
+    const isInList = items.some((i) => i.isMore);
     if (!isInList) items.push(deps.more(menuFor!));
     const name = items.map((i) => `${i.id}\n${i.label}`).join("\n");
     if (menu.dataset["items"] !== name) {
@@ -231,7 +235,7 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
     menu.style.left = menu.style.top = "0";
     // What has no room is behind "...", which stays.
     const buttons = [...menu.children] as HTMLElement[];
-    const more = buttons.find((b) => b.dataset["item"] === "more")!;
+    const more = buttons[items.findIndex((i) => i.isMore)]!;
     for (const b of buttons) b.hidden = false;
     more.hidden = !isInList;
     const isTooWide = (): boolean => menu.offsetWidth > seen.right - seen.left - 12;
@@ -248,10 +252,10 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
   };
   let current: TouchMenuItem[] = [];
   menu.addEventListener("click", (e) => {
-    const id = (e.target as Element).closest<HTMLElement>("[data-item]")?.dataset["item"];
-    const item = current.find((i) => i.id === id);
+    // By its place: a host's own button may have a name that is also one of ours.
+    const item = current[[...menu.children].indexOf((e.target as Element).closest("[data-item]")!)];
     if (!item) return;
-    const rest = current.filter((_, i) => (menu.children[i] as HTMLElement).hidden && current[i]!.id !== "more");
+    const rest = current.filter((_, i) => (menu.children[i] as HTMLElement).hidden && !current[i]!.isMore);
     hideMenu();
     item.run(rest);
   });
@@ -535,6 +539,7 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
   window.addEventListener("pointerdown", (ev) => {
     if (menu.contains(ev.target as Node)) return;
     const isInside = ev.composedPath().includes(container);
+    isLastHere = isInside;
     if (isInside && ev.pointerType !== "touch") {
       isFinger = hasHandles = false;
       menuFor = null;
@@ -545,7 +550,7 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
     if (ev.key === "Escape") hideMenu();
     const at = document.activeElement;
     // Holding a word leaves the keys of a phone alone. Those of a real keyboard are for what is selected.
-    if (hasHandles && (!at || at === document.body)) deps.focus();
+    if (hasHandles && isLastHere && (!at || at === document.body)) deps.focus();
     const isCtrl = ev.ctrlKey || ev.metaKey;
     if ((ev.shiftKey && /^(Arrow|Home|End|Page)/.test(ev.key)) || (isCtrl && ev.key.toLowerCase() === "a")) {
       isFinger = hasHandles = false; // selected by keyboard, that gets what a mouse gets

@@ -173,7 +173,7 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
   ```
 
   The names are `cut`, `copy`, `paste`, `comment`, `select`, `selectAll`, `find` and `more`. Your own buttons of
-  `floatingToolbar` are in it too, unless you choose what it has. What has no room is behind "...". While the menu is seen, your `contextToolbars` are not. Style it with
+  `floatingToolbar` are in it too, unless you choose what it has. What has no room is behind "...", with what a right click offers if `more` is in the menu. While the menu is seen, your `contextToolbars` are not. Style it with
   `.cw-touch-menu`, or set `--cw-touch-menu-bg` and `--cw-touch-menu-fg` on `:root`; the handles take `--cw-touch-accent`. In an iframe, copying and
   pasting need `<iframe allow="clipboard-read; clipboard-write">`.
 

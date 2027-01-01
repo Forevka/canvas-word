@@ -51,6 +51,8 @@ export interface ImeProxyDeps {
 export interface ImeProxy {
   el: HTMLDivElement;
   focus(): void;
+  /** While a key is going down: it is meant for the text, though it was pressed elsewhere. */
+  focusForKey(): void;
   hasFocus(): boolean;
   /** Position the proxy at the caret (container-relative CSS pixels). */
   moveTo(left: number, top: number, height: number): void;
@@ -199,6 +201,10 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
 
   return {
     el,
+    focusForKey(): void {
+      this.focus();
+      pressedElsewhere = false;
+    },
     focus(): void {
       el.focus({ preventScroll: true });
       seed(); // arm Backspace on touch the moment we take focus
