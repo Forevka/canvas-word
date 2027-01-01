@@ -151,6 +151,132 @@ export async function checkEdges({ page, step, fingers, engine, at, size, shot }
     assert.equal(await first(), WORDS, "and all of it taken back");
   });
 
+  /** The caret in front of "charlie". */
+  const openThere = () =>
+    page.evaluate(async ([mount, text]) => {
+      await (0, eval)(`(${mount})`)();
+      const doc = h.getDocument();
+      const [p, ...rest] = doc.blocks;
+      await wc.setDocument({ ...doc, blocks: [{ ...p, runs: [{ ...p.runs[0], text }] }, ...rest] });
+      h = await wc.whenReady();
+      window.ed = __cw.editor;
+      ed.setSelection({ anchor: { blockId: "first", offset: 12 }, focus: { blockId: "first", offset: 12 } });
+      ed.focus();
+      window.composing = "";
+      window.runs = () => h.getDocument().blocks[0].runs;
+    }, [String(mountText), WORDS]);
+
+  await step(name("a syllable goes on where it is, whatever a command does meanwhile"), async () => {
+    /** Some keyboards begin anew after we have touched the text, without an end before it. */
+    const begin = () => page.evaluate(() => void document.activeElement.dispatchEvent(new CompositionEvent("compositionstart", { data: "", bubbles: true })));
+    const dispatch = (ops, by = 0) => page.evaluate(([ops, by]) => ed.dispatch((s) => ({ ops, selectionAfter: { anchor: { ...s.selection.anchor, offset: s.selection.anchor.offset + by }, focus: { ...s.selection.focus, offset: s.selection.focus.offset + by } }, origin: "command" })), [ops, by]);
+    const WITH = "Alpha bravo 한charlie delta echo";
+    const commands = {
+      "one that changes no text": [() => page.evaluate(() => ed.align("center")), WITH],
+      "one that does nothing": [() => page.evaluate(() => ed.dispatch(() => null)), WITH],
+      "one without a change": [() => dispatch([]), WITH],
+      "the same selection again": [() => page.evaluate(() => ed.setSelection(ed.getSelection())), WITH],
+      "text in front of it": [() => dispatch([{ type: "insertText", at: { blockId: "first", offset: 0 }, text: "So: " }], 4), `So: ${WITH}`],
+      "text behind it": [() => dispatch([{ type: "insertText", at: { blockId: "first", offset: 20 }, text: "s" }]), "Alpha bravo 한charlies delta echo"],
+    };
+    for (const mode of ["edit", "suggest"]) for (const [what, [run, now]] of Object.entries(commands)) for (const isNew of [false, true]) {
+      if (mode === "suggest" && (isNew || what !== "one that changes no text")) continue;
+      await openThere();
+      await page.evaluate((mode) => ed.setMode(mode), mode);
+      await compose("ㅎ");
+      await compose("하");
+      const before = await page.evaluate(() => ed.canUndo());
+      await run();
+      if (/nothing|without|same/.test(what)) assert.equal(await page.evaluate(() => ed.canUndo()), before, `${what}: the syllable was recorded`);
+      if (isNew) await begin();
+      await compose("한");
+      await run(); // a host may do so with every change
+      await compose("하");
+      await compose("한");
+      await finish();
+      assert.equal(await first(), now.replace("So: ", "So: So: ").replace("charlies", "charliess"), `${what}, ${mode}${isNew ? ", begun anew" : ""}`);
+      await page.evaluate(() => ed.focus());
+      await page.keyboard.type("!");
+      assert.match(await first(), /한!/, `${what}: what is typed next`);
+      await page.evaluate(() => { while (ed.canUndo()) ed.undo(); });
+      assert.equal(await first(), WORDS, `${what}, ${mode}: all of it taken back`);
+    }
+    // Somebody takes back what was recorded of it: nothing of it is lost, and nothing else is touched.
+    await openThere();
+    await compose("하");
+    await page.evaluate(() => ed.align("center"));
+    await dispatch([{ type: "deleteRange", blockId: "first", start: 12, end: 13 }], -1);
+    await compose("한");
+    await finish();
+    assert.equal(await first(), WITH, "its place was deleted");
+  });
+
+  await step(name("bold, chosen in the middle of a word, is for the letters after it"), async () => {
+    for (const [key, chord] of [["bold", "b"], ["underline", "u"], ["italic", "i"]]) {
+      await openThere();
+      await compose("ㅎ");
+      await compose("하");
+      await page.evaluate((key) => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, code: `Key${key.toUpperCase()}`, [/Mac/.test(navigator.platform) ? "metaKey" : "ctrlKey"]: true, isComposing: true, bubbles: true, cancelable: true })), chord);
+      await compose("한");
+      await finish();
+      await page.evaluate(() => ed.focus());
+      await page.keyboard.type("x");
+      const styles = await page.evaluate((key) => Object.fromEntries(["한", "x"].map((t) => [t, !!runs().find((r) => r.text.includes(t)).style[key]])), key);
+      assert.deepEqual(styles, { 한: false, x: true }, key);
+      assert.equal(await first(), "Alpha bravo 한xcharlie delta echo");
+    }
+  });
+
+  await step(name("a word that is held far from the one being composed is the one under the finger"), async () => {
+    const mount = (html) =>
+      page.evaluate(async ([mount, html]) => {
+        await (0, eval)(`(${mount})`)({ html });
+        const doc = h.getDocument();
+        const [p] = doc.blocks;
+        await wc.setDocument({ ...doc, blocks: Array.from({ length: 150 }, (_, i) => ({ ...p, id: `n${i}`, runs: [{ ...p.runs[0], text: `Number${i}` }] })) });
+        h = await wc.whenReady();
+        window.ed = __cw.editor;
+        window.composing = "";
+        ed.setSelection({ anchor: { blockId: "n0", offset: 3 }, focus: { blockId: "n0", offset: 3 } });
+        ed.focus();
+      }, [String(mountText), html]);
+    for (const html of [undefined, `<div style="height:200px">Above</div><div id="c"></div><div style="height:900px">Below</div>`]) for (const way of ["hold", "tap"]) {
+      await mount(html);
+      if (way === "tap" && !isTablet) await tap("Edit");
+      const place = await page.evaluate(async () => {
+        const scroller = app.scrollHeight > app.clientHeight + 1 ? app : document.scrollingElement;
+        window.scrolled = () => scroller.scrollTop;
+        // What a new document has still to do can scroll as well.
+        const go = async (top) => {
+          for (let calm = 0; calm < 5; calm = Math.abs(scroller.scrollTop - top) < 2 ? calm + 1 : 0) {
+            if (calm === 0) scroller.scrollTop = top;
+            await frames2();
+          }
+        };
+        window.goThere = () => go(2200);
+        await go(2200);
+        // A paragraph in the middle of what is seen. Asked now, as looking for a place ends the word.
+        const r = app.getBoundingClientRect();
+        const y = (Math.max(r.top, 0) + Math.min(r.bottom, innerHeight)) / 2;
+        const all = Array.from({ length: 150 }, (_, i) => [`n${i}`, window.at(`n${i}`, 3)]).filter(([, p]) => p);
+        const [id, point] = all.sort(([, a], [, b]) => Math.abs(a[1] - y) - Math.abs(b[1] - y))[0];
+        ed.setSelection({ anchor: { blockId: "n0", offset: 3 }, focus: { blockId: "n0", offset: 3 } });
+        await go(0);
+        return { id, point };
+      });
+      await compose("hello");
+      place.top = await page.evaluate(async () => (await goThere(), scrolled()));
+      assert(place.top > 1000, `it only scrolled to ${place.top}`);
+      if (way === "hold") await hold(place.point);
+      else await page.touchscreen.tap(...place.point);
+      await until((id) => ed.getSelection()?.focus.blockId === id, place.id);
+      if (way === "hold") assert.equal(await page.evaluate(() => selected().texts[0]), `Number${place.id.slice(1)}`);
+      assert(Math.abs((await page.evaluate(() => scrolled())) - place.top) < 2, `${way}: the page went from ${place.top} to ${await page.evaluate(() => scrolled())}`);
+      await finish();
+      assert.equal(await page.evaluate(() => h.getDocument().blocks[0].runs.map((r) => r.text).join("")), "Numhellober0");
+    }
+  });
+
   const restart = (options) => page.evaluate(mountBar, options);
   const write = async () => {
     await page.evaluate(() => select(3, 3));
@@ -380,6 +506,23 @@ export async function checkEdges({ page, step, fingers, engine, at, size, shot }
   }
 
   if (size === "phone") {
+    await step(name("opened to write, or after a look at it, the text gets large enough as well"), async () => {
+      const zoom = () => page.evaluate(() => ed.getZoom());
+      const tapText = async () => page.touchscreen.tap(...(await page.evaluate(() => ((b) => [b.left + b.width / 2, b.top + b.height / 4])(box(".cw-app")))));
+      const isLarge = () => until(() => ed.getZoom() * 16 >= 11.9);
+      await restart({ empty: true, touch: { bar: { opens: "writing" } } });
+      const all = await zoom();
+      assert(all < 0.5);
+      await tapText();
+      await isLarge();
+      await restart();
+      await write();
+      await page.evaluate(() => ed.setMode("view"));
+      await until((all) => Math.abs(ed.getZoom() - all) < 0.01, all);
+      await page.evaluate(() => ed.setMode("edit"));
+      await isLarge();
+    });
+
     await step(name("who begins to write can read what they write, and sees the whole page after it"), async () => {
       const zoom = () => page.evaluate(() => ed.getZoom());
       await restart();

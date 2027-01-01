@@ -468,6 +468,33 @@ try {
     await phone.context().close();
   });
 
+  await step("a syllable that goes on after a command, and after what somebody else types, is the same for everybody", async () => {
+    const words = "Alpha bravo charlie. ";
+    const edit = (page: Page, op: object): Promise<void> => page.evaluate((op) => (window as any).__cw.editor.dispatch((s: any) => ({ ops: [op], selectionAfter: s.selection, origin: "command" })), op);
+    await edit(ada, { type: "insertText", at: { blockId: "two", offset: 0 }, text: words });
+    await until("the words everywhere", async () => (await text(cy)).includes(words));
+    await ada.evaluate(() => {
+      const { editor } = (window as any).__cw;
+      editor.setSelection({ anchor: { blockId: "two", offset: 12 }, focus: { blockId: "two", offset: 12 } });
+      editor.focus();
+    });
+    const keys = await ada.context().newCDPSession(ada);
+    const compose = (text: string) => keys.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+    await compose("하");
+    await ada.evaluate(() => (window as any).__cw.editor.align("center"));
+    await edit(cy, { type: "insertText", at: { blockId: "two", offset: 0 }, text: "So: " });
+    await until("what the other typed", async () => (await text(ada)).includes("So: Alpha"));
+    await compose("한");
+    await keys.send("Input.insertText", { text: "한" });
+    let all: string[] = [];
+    await until("the same text for everybody", async () => {
+      all = await Promise.all([ada, cy].map(text));
+      return all.every((t) => t === all[0] && t.includes("So: Alpha bravo 한charlie. "));
+    }, 5_000).catch((e: Error) => Promise.reject(new Error(`${e.message}: ${JSON.stringify(all)}`)));
+    await edit(ada, { type: "deleteRange", blockId: "two", start: 0, end: words.length + 5 });
+    await until("as before", async () => !(await text(cy)).includes("Alpha"));
+  });
+
   await step("rights that change in mid-session change the editor", async () => {
     const vi = await open("vi", docId);
     const toolbar = vi.locator(".cw-toolbar");
