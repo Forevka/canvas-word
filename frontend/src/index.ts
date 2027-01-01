@@ -910,6 +910,8 @@ export function createEditor(
   const deletedView = createDeletedView();
   let tree: LayoutTree = engine.layout(doc, undefined, { arrange: deletedView.of(doc, review), struck: struckText(review) });
   let selection: DocSelection | null = null;
+  /** The word that is being composed: shown in the text, but not recorded yet. */
+  let transient: { at: DocPosition; len: number } | null = null;
   let clickedObject = false; // by somebody who can't select it
   let cellSelection: CellSelection | null = null; // rectangular table-cell selection
   let pendingStyle: Partial<CharStyle> | null = null;
@@ -1435,6 +1437,10 @@ export function createEditor(
 
   const heldTyping = options.onUnplaced && createHeldTyping(options.onUnplaced);
   const setSelection = (next: DocSelection | null): void => {
+    if (transient) {
+      proxy.settle(); // the word stays where it was composed
+      next = fitSelection(next);
+    }
     heldTyping?.end();
     // Word: entering a placeholder control selects its whole content, so the
     // first keystroke replaces the prompt text.
@@ -2645,6 +2651,7 @@ export function createEditor(
   };
 
   const dispatch = (cmd: Command): void => {
+    if (transient) proxy.settle(); // it would count letters that nobody else has
     if (cmd.textOnly && onlyInText(cmd.textOnly)) return;
     const trn = overPlaceholder(cmd)(state());
     if (trn) commit(trn);
@@ -2718,6 +2725,7 @@ export function createEditor(
   };
 
   const undo = (): void => {
+    if (transient) proxy.settle();
     if (!mayReplay(undoMgr.nextUndo)) return;
     const { takeBack, foreign } = undoMgr.nextUndo ?? {};
     if (takeBack) {
@@ -2758,6 +2766,7 @@ export function createEditor(
   };
 
   const redo = (): void => {
+    if (transient) proxy.settle();
     if (!mayReplay(undoMgr.nextRedo)) return;
     const entry = undoMgr.popRedo();
     if (!entry) return;
@@ -3221,8 +3230,6 @@ export function createEditor(
 
   // ---- IME composition: transient preview edits outside the undo stack -----
 
-  let transient: { at: DocPosition; len: number } | null = null;
-
   const compositionStyle = (at: DocPosition): CharStyle | undefined => {
     const block = blockById(doc, at.blockId);
     const inherited = block ? typingStyleAt(block.runs, at.offset) : undefined;
@@ -3371,18 +3378,29 @@ export function createEditor(
     onCompositionEnd,
   });
 
+  // What is pressed is meant for the text with the word in it, and others' edits, which waited for
+  // it, come in before the place is looked for. A tap comes as a mouse as well.
+  const onPressed = (ev: Event): void => {
+    if (!ev.composedPath().includes(proxy.el)) proxy.settle();
+  };
+  window.addEventListener("mousedown", onPressed, true);
+
   const mirror = createA11yMirror(proxy.el);
   proxy.el.addEventListener("focus", () => void loadOwnClip(), { once: true });
   // Somebody who comes here by keyboard needs a caret to move. After a moment, because a
   // click places its own.
   proxy.el.addEventListener("focus", () => setTimeout(() => proxy.hasFocus() && placeFirstCaret()));
 
+  let taps = 0;
   const controller = createSelectionController({
     container,
     getTree: () => tree,
     getDoc: () => doc,
     getSelection: () => selection,
-    setSelection,
+    setSelection: (sel) => {
+      taps++;
+      setSelection(sel);
+    },
     getClipboard: (cut) => clipboardPayload(cut),
     onCopied: (copied) => void addPicture(copied),
     setCellSelection,
@@ -3746,6 +3764,7 @@ export function createEditor(
     const clip = readOwn(data);
     if (!clip || inInlineControl()) return false;
     const put = (missing: number): boolean => {
+      if (transient) proxy.settle();
       const trn = overPlaceholder(insertExcerpt(clip.excerpt, { review, same: clip.from === clipSource, author: options.shared?.() ? reviewAuthor() : undefined, citations: takesCitations(), captionLists: options.takesCaptionLists?.() !== false }))(state());
       if (!trn) {
         const at = selection && locateParagraph(doc, selection.focus.blockId)?.kind;
@@ -5185,7 +5204,7 @@ export function createEditor(
       const focus = contextMenu?.isOpen() ? contextMenu.hasFocus() : byKey;
       contextMenu?.close();
       const all = features.menu([...spellingEntries, ...entries]);
-      if (all.length > 0) contextMenu = showContextMenu(clientX, clientY, all, { focus, isTouch: !!finger, onClose: () => finger && options.onTouchMenu?.() });
+      if (all.length > 0) contextMenu = showContextMenu(clientX, clientY, all, { focus, isTouch: !!finger, over: finger && container, onClose: () => finger && options.onTouchMenu?.() });
     };
     const caret = selection && !(finger && cellSelection) && (finger || isCollapsed(selection)) && !selectedObject && mode !== "view" ? selection.focus : null;
     const word = caret && spelling.at(caret.blockId, caret.offset);
@@ -5256,6 +5275,7 @@ export function createEditor(
 
   /** A finger was held at a point of the window. */
   const holdAt = (clientX: number, clientY: number): { on: TouchHeld; isNewWord?: boolean } | null => {
+    proxy.settle();
     closeContextMenu(); // it was for another place
     void loadOwnClip(); // copying has to be done within the tap
     const pt = paint.clientToPage(clientX, clientY);
@@ -5271,7 +5291,7 @@ export function createEditor(
       const way: MenuEntry = band
         ? { kind: "item", label: `${tree.pages[pt.pageIndex]?.[band]?.length ? "Edit" : "Add"} ${band === "header" ? "Header" : "Footer"}`, onClick: () => editBand(band, pt.pageIndex) }
         : { kind: "item", label: "Close Header/Footer", onClick: () => setStory(null) };
-      contextMenu = showContextMenu(clientX, clientY, [way], { focus: false, isTouch: true });
+      contextMenu = showContextMenu(clientX, clientY, [way], { focus: false, isTouch: true, over: container });
       return null;
     }
     if (activeStory && activeStory.pageIndex !== pt.pageIndex) setStory({ ...activeStory, pageIndex: pt.pageIndex });
@@ -5429,7 +5449,9 @@ export function createEditor(
           ends: selectionEnds,
           items: touchItems,
           more: moreItem,
+          settle: () => proxy.settle(),
           focus: () => proxy.focusForKey(),
+          taps: () => taps,
           onMenu: () => options.onTouchMenu?.(),
         });
       }, () => {});
@@ -6179,6 +6201,7 @@ export function createEditor(
       bandHover.destroy();
       spelling.destroy();
       mirror.destroy();
+      window.removeEventListener("mousedown", onPressed, true);
       proxy.destroy();
       container.removeEventListener("dragover", onDragOver);
       container.removeEventListener("drop", onDrop);

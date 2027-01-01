@@ -428,6 +428,46 @@ try {
     });
   });
 
+  await step("a word that is cut with a finger while another is being composed is cut for everybody, and no other", async () => {
+    const words = "Alpha bravo charlie delta echo. ";
+    const phone = await open("ada", docId, undefined, { viewport: { width: 390, height: 664 }, hasTouch: true, isMobile: true });
+    const edit = (op: object): Promise<void> => phone.evaluate((op) => (window as any).__cw.editor.dispatch((s: any) => ({ ops: [op], selectionAfter: s.selection, origin: "command" })), op);
+    await edit({ type: "insertText", at: { blockId: "two", offset: 0 }, text: words });
+    await until("the words everywhere", async () => (await text(cy)).includes(words));
+    await phone.locator(".cw-touch-menu").waitFor({ state: "attached" });
+    const finger = await phone.context().newCDPSession(phone);
+    // One in front of the word and one after it: what comes after it was counted with letters that nobody else had.
+    for (const [word, left] of [["Alpha", " bravo hellocharlie delta echo. "], ["echo", "Alpha bravo hellocharlie delta . "]] as const) {
+      const [x, y, before] = await phone.evaluate(async ([from, to]) => {
+        const { editor } = (window as any).__cw;
+        const caret = (offset: number) => (editor.setSelection({ anchor: { blockId: "two", offset }, focus: { blockId: "two", offset } }), editor.getSelectionAnchorRect());
+        caret(from);
+        editor.focus();
+        await new Promise((r) => setTimeout(r, 200));
+        const at = caret(from);
+        caret(to);
+        return [at.left, at.top + at.height / 2, editor.getSelectionAnchorRect().left] as const;
+      }, [words.indexOf(word) + 2, words.indexOf("charlie")] as const);
+      await finger.send("Input.imeSetComposition", { text: "hello", selectionStart: 5, selectionEnd: 5 });
+      const after = await phone.evaluate(() => (window as any).__cw.editor.getSelectionAnchorRect().left as number);
+      await finger.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: word === "echo" ? x + after - before : x, y }] });
+      await phone.waitForTimeout(600);
+      await finger.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await phone.locator(".cw-touch-menu [data-item=cut]").tap();
+      let all: string[] = [];
+      await until("the same text for everybody", async () => {
+        all = await Promise.all([phone, cy, ada].map(text));
+        return all.every((t) => t === all[0] && t.includes(`\n${left}`));
+      }, 5_000).catch((e: Error) => Promise.reject(new Error(`${e.message}: ${JSON.stringify(all)}`)));
+      await edit({ type: "deleteRange", blockId: "two", start: 0, end: left.length });
+      await edit({ type: "insertText", at: { blockId: "two", offset: 0 }, text: words });
+      await until("the words again", async () => (await text(cy)).includes(words));
+    }
+    await edit({ type: "deleteRange", blockId: "two", start: 0, end: words.length });
+    await until("as before", async () => !(await text(ada)).includes("Alpha"));
+    await phone.context().close();
+  });
+
   await step("rights that change in mid-session change the editor", async () => {
     const vi = await open("vi", docId);
     const toolbar = vi.locator(".cw-toolbar");
