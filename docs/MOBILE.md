@@ -14,14 +14,17 @@ and 1180 × 746 points, in Chromium and in the WebKit that comes with Playwright
 | **Swipe back.** Two fingers on a trackpad, or one on Android, past the side of the page go back in the history ([Chrome](https://developer.chrome.com/blog/overscroll-behavior)) | Stopped by the same property. A swipe from the edge of an iPhone's screen can't be stopped by a page | Phone |
 | **The browser takes a gesture over** and tells the page no more than `pointercancel` ([MDN](https://developer.mozilla.org/en-US/docs/Web/API/Pointer_events)). Two fingers then scroll instead of zooming | Fixed: two fingers are followed with touch events, which can be kept from the browser. Handles to drag have `touch-action: none` | `check:touch`: Chromium with real input |
 | **A finger's events go to what it came down on**, also after that was removed ([MDN](https://developer.mozilla.org/en-US/docs/Web/API/Touch/target)). A page that is no longer seen would end a zoom | Fixed: followed there | `check:touch`: canvases taken out halfway |
-| **The page's zoom against ours.** Without `touch-action` two fingers zoom everything ([MDN](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/touch-action)). A trackpad sends the wheel with Ctrl, in many small steps, but in Safari [`gesturestart`](https://developer.mozilla.org/en-US/docs/Web/API/Element/gesturestart_event) | Fixed: only the document zooms, over the document. The ribbon still lets the page be zoomed, for people who need that | `check:touch`: fingers, wheel, trackpad |
+| **The page's zoom against ours.** Without `touch-action` two fingers zoom everything ([MDN](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/touch-action)). A trackpad sends the wheel with Ctrl, in many small steps, but in Safari [`gesturestart`](https://developer.mozilla.org/en-US/docs/Web/API/Element/gesturestart_event) | Fixed: only the document zooms, over the document. The bars still let the page be zoomed, for people who need that | `check:touch`: fingers, wheel, trackpad |
 | **Double tap zooms** the page, for example on "+" ([WebKit](https://webkit.org/blog/5610/)) | Fixed with `touch-action: manipulation` | Phone |
 | **A canvas over the limit stays blank**: 16.7 million pixels on an iPhone ([what is reported](https://pqina.nl/blog/canvas-area-exceeds-the-maximum-limit/)), 67 million since [WebKit 271002](https://bugs.webkit.org/show_bug.cgi?id=271002) | Fixed. A large page has a coarse canvas, and a sharp one over what is seen of it (`paint/canvasSize.ts`). It is made anew after scrolling, typing, and when a keyboard or a panel goes away | `check:touch`, `canvasSize.test.ts` |
 | **All canvases together have a limit**: [224 MB was reported](https://developer.apple.com/forums/thread/112218). Safari keeps what was removed until it cleans up | Fixed: pages out of view are let go when all together take more than 134 MB, and a canvas gives its memory back at once. What is seen is always painted, with a sharp part for each page of it when zoomed in, so many pages seen at once can take more. The limit is for each editor, so several on one page can still be too much | `check:touch`: also where the host scrolls |
 | **A canvas loses its content**, when memory is short ([MDN: contextlost](https://developer.mozilla.org/en-US/docs/Web/API/HTMLCanvasElement/contextlost_event)) | Painted again when it comes back, and whenever the tab is seen again | Phone |
 | **Another number of pixels to a point**, after moving to another screen or zooming the browser ([MDN](https://developer.mozilla.org/en-US/docs/Web/API/Window/devicePixelRatio)) | Fixed: painted again | Nothing yet |
 | **Fields with text under 16px** make an iPhone zoom in and stay there ([CSS-Tricks](https://css-tricks.com/?p=339455); Apple doesn't document it) | Fixed for the editor's fields, only on iPhones and iPads | Phone |
-| **The keyboard covers the page.** Only the visual viewport gets smaller, on Android too since Chrome 108 ([Chrome](https://developer.chrome.com/blog/viewport-resize-behavior), [MDN](https://developer.mozilla.org/en-US/docs/Web/API/VisualViewport)) | The caret is kept in view, and the end of the document gets room. The status bar and dialogs near the bottom are covered | `check:embed` with a made-up keyboard |
+| **The keyboard covers the page.** Only the visual viewport gets smaller, on Android too since Chrome 108 ([Chrome](https://developer.chrome.com/blog/viewport-resize-behavior), [MDN](https://developer.mozilla.org/en-US/docs/Web/API/VisualViewport)) | Fixed: the bar with the tools is above the keyboard (`ui/touchBar.ts`), and the pages end at it. The caret is kept in view. Dialogs near the bottom are covered | `check:touch` and `check:embed` with a made-up keyboard; phone |
+| **An iPhone moves the page up under the keyboard**, so what is fixed at the top leaves the screen ([MDN: offsetTop](https://developer.mozilla.org/en-US/docs/Web/API/VisualViewport/offsetTop)) | Fixed: the bars follow what is seen | `check:touch`; phone |
+| **A tap on a button takes the focus**, and with it the keyboard and the selection | Fixed: the buttons keep it where it is | `check:touch`: the field never loses it |
+| **The keyboard only opens within a tap**, and a phone looks at [`inputmode`](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Global_attributes/inputmode) only when the focus comes | The pencil sets it and gives the focus anew, in the tap itself. To read, it is `none` | `check:touch`; phone |
 | **`100vh` is higher than what is seen** while the browser's bars are there ([web.dev](https://web.dev/blog/viewport-units)) | The editor takes the size of its container. One dialog used it: now `dvh` | Phone |
 | **The notch and the bar at the bottom** cover a page with `viewport-fit=cover` ([WebKit](https://webkit.org/blog/7929/designing-websites-for-iphone-x/)) | Open: the host has to leave room, as in [EMBEDDING.md](./EMBEDDING.md) | |
 | **Turning the phone** | A page that fits the width still does, until somebody zooms by hand. Fixed for tablets that start sideways | `check:touch` |
@@ -34,22 +37,20 @@ and 1180 × 746 points, in Chromium and in the WebKit that comes with Playwright
 | **Composed input on Android**: every word is a composition and keys say nothing ([W3C list](https://lists.w3.org/Archives/Public/public-editing-tf/2017Jun/0005.html)) | Text comes from `beforeinput` and composition events, never from keys. A character in the hidden field keeps Backspace working | Phone |
 | **Dictation** comes as input or as a composition, depending on the system | Not tried on a phone | Phone |
 | **Controls that only appear under a mouse** ([MDN: hover](https://developer.mozilla.org/en-US/docs/Web/CSS/@media/hover)) | Fixed: the button that deletes pages. Links in the document need Ctrl: open, see below | |
-| **Targets too small for a finger**: Apple asks for [44 points](https://developer.apple.com/design/human-interface-guidelines/buttons), WCAG for [24 at least](https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum.html) | 40 up to a width of 760 points. A tablet has the small ones of a computer. Open | |
+| **Targets too small for a finger**: Apple asks for [44 points](https://developer.apple.com/design/human-interface-guidelines/buttons), WCAG for [24 at least](https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum.html) | The bars, their lists and the menu at the text have 44. Colours and dialogs are smaller. Open | |
 | **Listeners that hold up scrolling** ([Chrome](https://developer.chrome.com/blog/scrolling-intervention)) | Those for touch have to, to keep two fingers and a pull from the browser. They do little, and are on the editor, not on the window | |
 | **Battery** | Nothing runs while nothing happens: painting is asked for when something changes, and the caret blinks in CSS. While two fingers move, what is painted is stretched and painted anew once they stay | |
 
 ## Still open, what hurts most first
 
-1. **The ribbon takes a large part of a phone's screen**, before the keyboard opens.
-2. **No autocorrect, suggestions or capitals** on a touch keyboard. The hidden field would have to hold the words around the caret, as they are in the document.
-3. **Leaving the page without being asked, on an iPhone.** Without a server, what wasn't saved is gone. The editor would have to tell the host when the tab goes into the background.
-4. **A connection that died unnoticed in the background** is only found out when something is typed. Until then somebody who only reads doesn't see what others write. It takes a sign of life after the tab comes back.
-5. **Links can't be followed with a tap**, only by holding them, then "..." and "Open Hyperlink". Entries of a table of contents not at all: they need Ctrl.
-6. **Pictures, columns of tables and dialogs can't be moved with a finger.** They listen to the mouse only.
-7. **Each tap opens the keyboard**, also when somebody only reads a document they may edit.
-8. **Small buttons on tablets**, over 760 points wide.
-9. **A pull inside a dialog, or in an editor in an iframe,** can still refresh the page.
-10. **`viewport-fit=cover`**: the status bar lies under the bar at the bottom of the screen, unless the host leaves room.
+1. **No autocorrect, suggestions or capitals** on a touch keyboard. The hidden field would have to hold the words around the caret, as they are in the document.
+2. **Leaving the page without being asked, on an iPhone.** Without a server, what wasn't saved is gone. The editor would have to tell the host when the tab goes into the background.
+3. **A connection that died unnoticed in the background** is only found out when something is typed. Until then somebody who only reads doesn't see what others write. It takes a sign of life after the tab comes back.
+4. **Links can't be followed with a tap**, only by holding them, then "..." and "Open Hyperlink". Entries of a table of contents not at all: they need Ctrl.
+5. **Pictures, columns of tables and dialogs can't be moved with a finger.** They listen to the mouse only.
+6. **Small targets** among the colours, in the panels at the side and in dialogs.
+7. **A pull inside a dialog, or in an editor in an iframe,** can still refresh the page.
+8. **`viewport-fit=cover`**: the bar lies under the bar at the bottom of the screen, unless the host leaves room.
 
 ## What only a real phone can show
 
@@ -57,12 +58,12 @@ Playwright's WebKit is Safari's engine on Linux. It has no fingers of its own, s
 canvases nor the gestures, keyboard, menus and memory of an iPhone. In Chromium the fingers are real input, but no version without a window refreshes a page when it is pulled.
 Before a release that changes any of this, on an iPhone and an Android phone:
 
-1. Open a document of ten pages. Pull down at its top, on the page and on the ribbon: nothing is loaded again.
+1. Open a document of ten pages. Pull down at its top, on the page and on the bar: nothing is loaded again.
 2. Zoom in as far as it goes with two fingers, and go to all four corners of the first and the last page: nothing blank, and sharp a moment after you stop.
 3. Zoom while moving both fingers: what is between them stays there.
 4. Scroll through all pages and back, twice: nothing blank.
 5. Open another app for a minute and come back: the pages are there, and the document is online.
-6. Tap into the last line: the keyboard comes and the line stays in view. Type with suggestions, by swiping, by dictation, and delete a word.
+6. Tap the pencil, then into the last line: the keyboard comes and the line stays in view. Type with suggestions, by swiping, by dictation, and delete a word.
 7. Tap a field, such as the font size or a comment: the page doesn't zoom in.
 8. Open the document again, and turn the phone before you zoom: the page fits. (After zooming by hand, your zoom stays.)
 9. Hold a word: it is selected, with a handle at each end and the menu over it. No magnifier or menu of the phone's own comes as well, and the keyboard
@@ -72,6 +73,16 @@ Before a release that changes any of this, on an iPhone and an Android phone:
 11. Copy a word, tap where it should go, tap there again and choose "Paste": an iPhone asks with a button of its own, once. Tap beside that button: the
     editor says that it couldn't paste. Then copy something in another app, such as a paragraph with bold words from a mail, and paste that. Copy in the
     editor and paste in a mail.
-12. Tap a word twice, quickly: it is selected, with the handles.
+12. Tap a word twice, quickly: it is selected, with the handles. On a phone the keyboard comes as well.
 13. Hold a word in the last line that is seen above the keyboard: the menu isn't under the keyboard. Choose "...": all of that list can be reached.
 14. On a tablet with a keyboard: hold a word with a finger and type. The word is replaced, from the first letter on. Hold another and press Backspace.
+15. On a phone, open a document and tap in it: no keyboard. Tap the pencil: the keyboard comes at once, with the bar right above it and no gap between them, also
+    while it slides in, with the row of suggestions, and after switching to the emoji and back. The line with the caret stays in view.
+16. Select a word, then tap B, the list of styles and a colour: the keyboard stays, and so does the selection.
+17. While writing, scroll to the top and to the end of the document and back: both bars stay where they are. On an iPhone, pull the page down a little
+    over the keyboard.
+18. Tap "...": the keyboard goes away and the list has the whole screen. Search for "table": the keyboard comes, and the field stays in view. Close it: the
+    keyboard is back for the text, or comes with the next tap into it.
+19. Turn the phone while writing. Sideways there is one bar above the keyboard, and at least two lines of text over it.
+20. On a tablet, try the floating and the split keyboard: the bar at the top stays, and nothing of the document is left out of reach.
+21. With VoiceOver or TalkBack: each button of the bars says its name, and B says whether it is on.

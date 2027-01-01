@@ -22,6 +22,9 @@ const CSS = `
 .cw-off { display: none !important; } /* a feature that the host leaves out */
 .cw-viewing .cw-changes { display: none !important; } /* what only does something where the text can be changed */
 
+/* The bar for fingers is there instead (ui/touchBar.ts). */
+.cw-touched > :is(.cw-toolbar, .cw-statusbar, .cw-skip) { display: none !important; }
+
 /* ===== Word-style ribbon ============================================ */
 /* Someone who may only read the document: pages, find and zoom, nothing to edit with. */
 .cw-reader .cw-skip, .cw-reader .cw-toolbar, .cw-reader .cw-ruler-row, .cw-reader .cw-vruler { display: none !important; }

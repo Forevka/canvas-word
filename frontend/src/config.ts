@@ -7,6 +7,7 @@
 //
 // Defaults below ARE the library's built-in look; omit any field to keep it.
 
+import type { RibbonButtonSpec } from "./ribbon";
 import type { EditorTypography, Stylesheet } from "@cw/shared";
 import { makeDefaultStylesheet } from "@cw/shared";
 import type { DocSelection } from "@cw/shared";
@@ -378,6 +379,17 @@ export function resolveFloatingToolbar(input?: FloatingToolbarConfig): ResolvedF
 /** What the menu for fingers has. `find` comes by itself only where the text can't be changed. */
 export type TouchMenuBuiltin = "cut" | "copy" | "paste" | "comment" | "select" | "selectAll" | "find" | "more";
 
+/** The bar with the tools, on phones and tablets. */
+export interface TouchBarOptions {
+  /** The id of a ribbon button, yours or ours, that is always in view, such as "myco.sign". */
+  pinned?: string;
+  /** On a phone a document opens to be read: a tap doesn't call up the keyboard, the pencil and a
+   *  double tap do. With "writing" a tap does. Default "reading". */
+  opens?: "reading" | "writing";
+  /** Your buttons for those who can only read, behind "...". */
+  forReaders?: RibbonButtonSpec[];
+}
+
 /** Selecting with a finger, on phones and tablets. */
 export interface TouchOptions {
   /** Holding a word selects it, with two handles and a menu at the text. Default true. With false
@@ -387,6 +399,11 @@ export interface TouchOptions {
    *  are those of `floatingToolbar`, without `active`. False for none: then the bar of
    *  `floatingToolbar` stays at the text. */
   menu?: false | (TouchMenuBuiltin | FloatingToolbarButtonSpec)[];
+  /** The bar for fingers in place of the ribbon: at the top, and on a phone above the keyboard
+   *  while somebody writes. All of the ribbon is behind its "...", with what `customizeRibbon` and
+   *  `features` made of it. Default true. With false the ribbon is there as with a mouse. Not with
+   *  `view.toolbar: false`. */
+  bar?: boolean | TouchBarOptions;
 }
 
 // ---- contextual floating toolbars (public embedder API) ---------------------

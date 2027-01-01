@@ -177,6 +177,30 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
   `.cw-touch-menu`, or set `--cw-touch-menu-bg` and `--cw-touch-menu-fg` on `:root`; the handles take `--cw-touch-accent`. In an iframe, copying and
   pasting need `<iframe allow="clipboard-read; clipboard-write">`.
 
+  On these devices a bar takes the place of the ribbon, the rulers and the status bar. On a phone, a document opens to be read: a tap doesn't call up the
+  keyboard, the pencil and a double tap do, and then the bar is above it. Everything of the ribbon is behind "...", by search and by tab. Your own tabs and
+  buttons, `customizeRibbon` and `features` work there without a change. In the lists each button has its `tooltip` as its name, so give it one.
+  Somebody who may only comment or read, or an editor with `readonly`, gets a bar with what they may do.
+
+  ```ts
+  new WordCanvas({
+    container,
+    touch: {
+      bar: {
+        pinned: "acme.sign",   // a button of the ribbon, yours or ours, that is always in view
+        opens: "writing",      // the keyboard comes with the first tap; default "reading"
+        forReaders: [{ id: "acme.keep", label: "Keep a copy", onClick: () => keep() }], // behind "..." for those who only read
+      },
+      // bar: false            the ribbon and the status bar as with a mouse
+    },
+  });
+  ```
+
+  With `view.toolbar: false` there is no bar either. `view.ruler: true` brings the ruler back. Where the editor is as tall as its document and your page
+  scrolls, the bars stay where one looks. A header of yours that stays at the top of the screen covers the upper one: give the editor a height of its own
+  then. The colours are `--cw-tb-bg`, `--cw-tb-fg`, `--cw-tb-line` and `--cw-tb-accent` on `.wordcanvas-root`. What fits is decided by the width of the
+  editor, not of the screen: under 600 points it is a phone's. A narrow one leaves some buttons to "...", never the one in `pinned`.
+
 ## Showing people your way
 
 Beside a comment, where one is written and in the list of people to @-mention, the editor shows initials on a colour. `avatar` draws
