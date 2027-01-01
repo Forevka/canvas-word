@@ -200,6 +200,14 @@ const FONT = "home.font.";
 const PARA = "home.paragraph.";
 
 const STYLE_ID = "cw-touch-bar";
+const SEEN_ID = "cw-touch-seen";
+/** What the keyboard leaves of the window, for the dialogs beside the editor. In a sheet of ours: nothing is set on the host's elements. */
+export function setSeen(top: number, height: number): void {
+  injectCssOnce(SEEN_ID, "");
+  const css = `:root{--cw-seen-top:${top}px;--cw-seen-height:${height}px;}`;
+  const sheet = document.getElementById(SEEN_ID)!;
+  if (sheet.textContent !== css) sheet.textContent = css;
+}
 /** How many there are in the page. The styles go with the last, as the host may make an editor for a mouse next. */
 let bars = 0;
 
@@ -209,8 +217,7 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
   bars++;
   signal.addEventListener("abort", () => {
     if (--bars) return;
-    document.getElementById(STYLE_ID)?.remove();
-    for (const name of ["--cw-seen-top", "--cw-seen-height"]) document.documentElement.style.removeProperty(name);
+    for (const id of [STYLE_ID, SEEN_ID]) document.getElementById(id)?.remove();
   }, { once: true });
   // A web component has its own copy of the styles, made before this was loaded.
   const around = root.getRootNode();

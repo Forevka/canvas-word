@@ -6179,7 +6179,7 @@ if (toolbar) {
 
   // ---- phones and tablets ---------------------------------------------------
   if (hasTouchBar) {
-    void import("./ui/touchBar").then(({ createTouchBar }) => {
+    void import("./ui/touchBar").then(({ createTouchBar, setSeen }) => {
       if (teardown.signal.aborted) return;
       let wasBottom = seenOfWindow().bottom;
       const placeOthers = (): void => {
@@ -6190,9 +6190,7 @@ if (toolbar) {
         // Over the lower bar, if that is where the keyboard or the window ends. An editor in a long page can be anywhere.
         const { bottom } = touchBar.room();
         raiseNotices(teardown.signal, document.documentElement.clientHeight - (bottom < seen.bottom && seen.bottom - bottom < 150 ? bottom : seen.bottom));
-        // What the keyboard leaves of the window, for the dialogs beside the editor.
-        document.documentElement.style.setProperty("--cw-seen-top", `${seen.top}px`);
-        document.documentElement.style.setProperty("--cw-seen-height", `${seen.bottom - seen.top}px`);
+        setSeen(seen.top, seen.bottom - seen.top);
         // The keyboard has come. Otherwise a dialog stays where somebody has put it.
         const isLess = seen.bottom < wasBottom - 1;
         wasBottom = seen.bottom;
