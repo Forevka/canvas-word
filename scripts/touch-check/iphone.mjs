@@ -325,4 +325,29 @@ export async function checkIphone({ page, step, fingers, at, size, shot }) {
       assert(await page.evaluate(() => !!part(".cw-comment-bubble")));
     }
   });
+
+  await step(name("a comment is all to be seen with wide buttons, large letters and the reason why it wasn't sent"), async () => {
+    for (const isReading of [false, true]) for (const why of [undefined, "Not saved: you may have to sign in again, or can't open it any more. ".repeat(3)]) for (const letters of ["", "font-size:22px !important"]) {
+      await restart();
+      if (!isReading && !isTablet) await page.locator('.cw-tb .cw-tb-btn[aria-label^="Edit"]').first().tap();
+      await page.evaluate(([isReading, why, letters]) => {
+        const at = (offset) => ({ blockId: "line20", offset });
+        ed.setSelection({ anchor: at(0), focus: at(5) });
+        if (!isReading) ed.focus();
+        if (!ed.openCommentDraft({ text: "Is this right?", range: { start: at(0), end: at(5) }, why })) throw new Error("no comment");
+        const box = root.querySelector(".cw-comment-bubble");
+        for (const [i, text] of ["Kommentar verwerfen", "Kommentar veröffentlichen"].entries()) box.querySelectorAll("button")[i].textContent = text;
+        for (const e of box.querySelectorAll("textarea, button, .cw-draft-why")) e.style.cssText += letters;
+        box.querySelector("textarea").focus({ preventScroll: true });
+      }, [isReading, why, letters]);
+      await page.evaluate((n) => keys(n), KEYS);
+      const when = `${isReading ? "reading" : "writing"}${why ? ", not sent" : ""}${letters && ", large letters"}`;
+      await free(when);
+      await shot(`comment-wide${why ? "-why" : ""}${letters && "-large"}`);
+      const [box, field, ...others] = await page.evaluate(() => [".cw-comment-bubble", ".cw-comment-bubble textarea", ".cw-comment-bubble .cw-btn:first-child", ".cw-comment-bubble .cw-btn:last-child", ".cw-comment-bubble .cw-draft-why"].map(part).filter(Boolean));
+      assert.equal(others.length, why ? 3 : 2);
+      assert(field.width >= 60 && field.height >= 40, `${when}: the field is ${field.width} x ${field.height}`);
+      for (const r of [field, ...others]) assert(r.width >= 44 && r.height > 12 && r.left >= box.left && r.right <= box.right && r.top >= box.top && r.bottom <= box.bottom, `${when}: ${JSON.stringify(r)} isn't in the box at ${JSON.stringify(box)}`);
+    }
+  });
 }
