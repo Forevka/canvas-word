@@ -304,6 +304,7 @@ export function partialPPrXml(p: Partial<ParaStyle>, list?: StyleList): string {
   if (Object.keys(ind).length > 0) out.push(el("w:ind", ind));
   if (p.contextualSpacing === true) out.push(el("w:contextualSpacing"));
   else if (p.contextualSpacing === false) out.push(el("w:contextualSpacing", { "w:val": "0" }));
+  if (p.pageBreakBefore !== undefined) out.push(el("w:pageBreakBefore", p.pageBreakBefore ? undefined : { "w:val": "0" }));
   if (p.keepWithNext !== undefined) out.push(el("w:keepNext", p.keepWithNext ? undefined : { "w:val": "0" }));
   if (p.keepLinesTogether !== undefined) out.push(el("w:keepLines", p.keepLinesTogether ? undefined : { "w:val": "0" }));
   // Minor paragraph props (issue #62) — see documentXml.pPrXml. In a style patch

@@ -21,12 +21,19 @@ export interface ListLevel {
   bulletChar?: string;
   /** Text indent for paragraphs at this level (added to ParaStyle.indentLeftPx). */
   indentLeftPx: number;
-  /** Marker hangs this far left of the text origin. */
+  /** The number hangs this far left of the text's other lines. Where no tab comes after it (`numberSuffix`), the
+   *  first line goes on right behind it, and a negative value starts it further in. */
   hangingPx: number;
   start: number;
   markerStyle?: Partial<CharStyle>;
   /** Properties from a Word file that the model doesn't know (see carried.ts). */
   carried?: import("./carried").Carried;
+}
+
+/** What stands between a level's number and the text (w:suff): a tab to where the text is, which is usual, a space, or nothing. */
+export function numberSuffix({ carried }: ListLevel): "tab" | "space" | "nothing" {
+  const said = /w:val="(space|nothing)"/.exec(carried?.["w:suff"] ?? "")?.[1];
+  return (said as "space" | "nothing" | undefined) ?? "tab";
 }
 
 export interface ListDefinition {

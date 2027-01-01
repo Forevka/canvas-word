@@ -650,6 +650,7 @@ export interface ListLevel {
   text: string;
   bulletChar?: string;
   indentLeftPx: number;
+  /** How far before `indentLeftPx` the number starts. Negative: how far behind it. */
   hangingPx: number;
   start: number;
   markerStyle?: Partial<CharStyle>;

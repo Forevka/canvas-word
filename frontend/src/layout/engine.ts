@@ -20,7 +20,7 @@ import { placeLists } from "./derivedText";
 // Section resolution moved to the shared model core; re-export so existing
 // importers of these from "./engine" (and the layout tests) keep working.
 export { effectiveSection, resolveSections } from "@cw/shared";
-import { countListItem, markerText, pageNumberText, type ListDefinition, type ListLevel } from "@cw/shared";
+import { countListItem, markerText, numberSuffix, pageNumberText, type ListDefinition, type ListLevel } from "@cw/shared";
 import { isFloating } from "./layoutTree";
 import type { InlineFragment, LayoutTree, LineBox, Page, PlacedBlock, PlacedImage, PlacedShape, PlacedTableCell, PlacedWatermark } from "./layoutTree";
 import { standingOf, type Standing } from "./standing";
@@ -82,6 +82,18 @@ const listLevelIn = (lists: NonNullable<Document["lists"]>, style: ParaStyle): L
   const def: ListDefinition | undefined = ref ? lists[ref.listId] : undefined;
   return (ref && def?.levels?.[Math.min(ref.level, def.levels.length - 1)]) ?? null;
 };
+
+/** A paragraph's number or bullet. `hangingPx`: how far before its text it starts. `inLine`: no tab comes after it, so
+ *  the first line goes on right behind it. */
+interface Marker {
+  text: string;
+  style: CharStyle;
+  hangingPx: number;
+  inLine?: true;
+}
+
+/** By block id: the numbers that the first line goes on behind, without a tab. `width` is what they move it by. */
+let activeInLine = new Map<string, NoteMark>();
 
 /** By block id: whether a paragraph's box goes on from the one above it, or into the one below.
  *  Set like the lists. */
@@ -393,7 +405,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
   // layout we prune both caches to this set, so deleted blocks can't leak.
   let touched: Set<string> | null = null;
 
-  const getLines: GetLines = Object.assign((p: Paragraph, width: number, mark?: NoteMark): LineBox[] => {
+  const getLines: GetLines = Object.assign((p: Paragraph, width: number, mark: NoteMark | undefined = activeInLine.get(p.id)): LineBox[] => {
     touched?.add(p.id);
     return atWidth(linesCache, p, mark ? `${width} ${mark.width}` : width, widthsKept, () => paragraphLines(p, width, prepCache, mark));
   }, {
@@ -411,7 +423,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
     listCtx: CellListCtx,
   ): ReturnType<typeof measureTable> => {
     touched?.add(t.id);
-    return atWidth(tableCache, t, width, widthsKept, () => measureTable(t, width, getLinesF, listCtx, activeStandOut));
+    return atWidth(tableCache, t, activeInLine.size > 0 ? [width, ...inLineIn(t)].join(" ") : width, widthsKept, () => measureTable(t, width, getLinesF, listCtx, activeStandOut));
   };
 
   // Fourth cache tier: per-page header/footer layout. On a 98-page report this is
@@ -496,6 +508,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
       }
       activeSqueeze = mode >= 15;
       activeStandOut = standOut;
+      activeInLine = new Map();
       activeJoins = new Map();
       activeSpaces = new Map();
       activeSpacing = { sum: display.doc.sumParagraphSpacing === true, atPageBreak: mode < 15 };
@@ -743,6 +756,19 @@ const markerStyleOf = (p: Paragraph, level: ListLevel): CharStyle | undefined =>
   const base = p.runs[0]?.style;
   return base && { ...base, ...(level.markerStyle ?? {}) };
 };
+
+/** Where the number of a paragraph whose text starts at `x` stands: that far before its first line, which needn't start
+ *  there if it is centred or on the right. `width` is that of a line. */
+function markerLeft({ id, style }: Paragraph, x: number, line: LineBox | undefined, { hangingPx, inLine }: Marker, width: number): number {
+  if (!inLine && style.align !== "center" && style.align !== "right") return x - hangingPx;
+  const [first] = (line?.fragments ?? []).map((f) => f.x).sort((a, b) => a - b);
+  if (first !== undefined) return x + first - hangingPx;
+  const indent = activeInLine.get(id)?.width ?? 0;
+  return x + (style.align === "center" ? (indent + width) / 2 : style.align === "right" ? width : indent) - hangingPx;
+}
+
+/** What those of a table move their lines by. */
+const inLineIn = (t: TableBlock): number[] => t.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks.flatMap((b) => (b.kind === "table" ? inLineIn(b) : [activeInLine.get(b.id)?.width ?? 0]))));
 
 /** What the number or bullet takes, which stands in the paragraph's first line. In Word that
  *  is only what it has above the baseline. */
@@ -1808,7 +1834,7 @@ function layoutDocument(
   const counters = new Map<string, number[]>();
   // Marker x is resolved at PLACEMENT time (placed.x - hangingPx) — with
   // columns, the numbering pass can't know which column the paragraph lands in.
-  const markers = new Map<string, { text: string; style: CharStyle; hangingPx: number }>();
+  const markers = new Map<string, Marker>();
   const countersBefore = new Map<string, number[]>();
   const numberParagraph = (p: Paragraph): void => {
     const before = arranged && !arranged.isNew(p.id) ? countListItem(countersBefore, lists, p.style.list) : undefined;
@@ -1819,11 +1845,14 @@ function layoutDocument(
     if (text.length === 0) return;
     const style = markerStyleOf(p, lvl);
     if (!style) return;
-    markers.set(p.id, {
-      text,
-      style,
-      hangingPx: lvl.hangingPx,
-    });
+    const suffix = numberSuffix(lvl);
+    if (suffix === "tab") {
+      markers.set(p.id, { text, style, hangingPx: lvl.hangingPx });
+      return;
+    }
+    const width = measureTextWidth(suffix === "space" ? `${text} ` : text, charStyleToFont(style));
+    markers.set(p.id, { text, style, hangingPx: width, inLine: true });
+    activeInLine.set(p.id, { text, style, width: width - lvl.hangingPx });
   };
 
   // Numbering runs over the whole body in reading order BEFORE measurement —
@@ -2321,13 +2350,8 @@ function layoutDocument(
    *  start (placedX). RTL: the indent gutter is on the RIGHT, so the marker hangs
    *  just past the line's (right-aligned) right edge, pushed to the far side of the
    *  gutter to mirror the LTR gap. */
-  const markerX = (
-    block: Paragraph,
-    placedX: number,
-    line: LineBox | undefined,
-    marker: { text: string; style: CharStyle; hangingPx: number },
-  ): number => {
-    if (block.style.direction !== "rtl") return placedX - marker.hangingPx;
+  const markerX = (block: Paragraph, placedX: number, line: LineBox | undefined, marker: Marker): number => {
+    if (block.style.direction !== "rtl") return markerLeft(block, placedX, line, marker, textWidthOf(block));
     let rightEdge = 0;
     for (const f of line?.fragments ?? []) rightEdge = Math.max(rightEdge, f.x + f.width);
     const markerW = measureTextWidth(marker.text, charStyleToFont(marker.style));
@@ -2864,7 +2888,7 @@ function layoutDocument(
 
       for (;;) {
         const snapshot = runCursors.slice();
-        const indent = first && !seg.apart ? p.style.indentFirstLinePx : 0;
+        const indent = (first && !seg.apart ? p.style.indentFirstLinePx : 0) + (first ? (activeInLine.get(p.id)?.width ?? 0) : 0);
         const indents = indentOf(p) + indent + rightIndentOf(p);
         let top = y;
         let box = lineBoxAt(top);
@@ -4330,9 +4354,10 @@ function blockMinMax(
 ): Pick<ColMinMax, "min" | "max"> {
   if (b.kind === "paragraph") {
     const indent = b.style.indentLeftPx + listCtx.indentOf(b) + (b.style.indentRightPx ?? 0);
+    const number = Math.max(0, activeInLine.get(b.id)?.width ?? 0);
     return {
-      min: getLines.longestWord(b) + indent,
-      max: naturalExtent(b, getLines) + indent,
+      min: getLines.longestWord(b) + indent + number,
+      max: naturalExtent(b, getLines) + indent + number,
     };
   }
   if (b.kind === "image") {
@@ -4632,7 +4657,7 @@ const cellRotAngle = (rot: CellRot): number => (rot === "cw" ? Math.PI / 2 : -Ma
  *  per-paragraph marker map filled by the numbering pass. */
 interface CellListCtx {
   indentOf: (p: Paragraph) => number;
-  markers: Map<string, { text: string; style: CharStyle; hangingPx: number }>;
+  markers: Map<string, Marker>;
 }
 
 /** Lists are body-only, so band (header/footer) tables carry no list geometry. */
@@ -5149,7 +5174,7 @@ function placeTable(
             // horizontal path — they're painted under the cell's rotation transform,
             // so their local-frame coords map onto the page correctly.
             const marker = it.from ? undefined : listCtx.markers.get(it.block.id);
-            if (marker) placedPara.marker = { text: marker.text, style: marker.style, x: Math.max(0, lx - marker.hangingPx) };
+            if (marker) placedPara.marker = { text: marker.text, style: marker.style, x: Math.max(0, markerLeft(it.block, lx, placedPara.lines[0], marker, innerH - lx - (it.block.style.indentRightPx ?? 0))) };
             decorate(
               placedPara,
               it.block,
@@ -5239,7 +5264,7 @@ function placeTable(
           };
           const marker = it.from ? undefined : listCtx.markers.get(it.block.id);
           if (marker) {
-            placedPara.marker = { text: marker.text, style: marker.style, x: Math.max(cx + 1, lx - marker.hangingPx) };
+            placedPara.marker = { text: marker.text, style: marker.style, x: Math.max(cx + 1, markerLeft(it.block, lx, placedPara.lines[0], marker, innerWidth - (lx - cx - mgn.left) - (it.block.style.indentRightPx ?? 0))) };
           }
           // Paragraph border/shading box, sized to the cell's content width minus
           // this paragraph's indents (same as body flow, scoped to the cell).

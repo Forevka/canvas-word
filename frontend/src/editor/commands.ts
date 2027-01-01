@@ -145,7 +145,7 @@ function innerOf(doc: EditorState["doc"], blockId: string): Inner | null {
 
 /** Ops that delete from a place in the paragraph at `fi` up to one in that at `ti`, and join
  *  the two. A picture in between goes to `objects`, for `withoutObjects`. */
-function joinInside(state: EditorState, blocks: readonly Block[], fi: number, start: number, ti: number, end: number, objects: Set<Block>): Op[] {
+function joinInside(state: EditorState, blocks: readonly Block[], fi: number, start: number, ti: number, end: number, objects: Set<Block>, keepsLast = false): Op[] {
   const ops: Op[] = [];
   let into: string | null = null;
   for (let i = fi; i <= ti; i++) {
@@ -163,9 +163,33 @@ function joinInside(state: EditorState, blocks: readonly Block[], fi: number, st
     if (from < to) ops.push({ type: "deleteRange", blockId: b.id, start: from, end: to });
     if (into === null) into = b.id;
     else ops.push({ type: "mergeParagraphs", firstBlockId: into });
+    if (keepsLast && i === ti && into === blocks[fi]!.id && start === 0) ops.push(...lookOfRest(state, blocks[fi]!, b, end));
   }
   return ops;
 }
+
+/** What of a paragraph's style is about its place and not its look. */
+const OF_ITS_PLACE = ["sectionBreak", "pageBreakBefore", "pageBreakOnly", "columnBreakBefore", "markShown"] as const satisfies readonly (keyof ParaStyle)[];
+
+/** The op to follow a join whose first paragraph has no text: as in Word that one is gone, and what is left looks as the
+ *  second, with its number. It begins a page or a column if one of them did. */
+function lookOf(first: Paragraph, second: Paragraph): Op[] {
+  const patch: Partial<Record<keyof ParaStyle, unknown>> = {};
+  for (const key of new Set([...Object.keys(first.style), ...Object.keys(second.style)] as (keyof ParaStyle)[])) {
+    if (!(OF_ITS_PLACE as readonly string[]).includes(key) && first.style[key] !== second.style[key]) patch[key] = second.style[key];
+  }
+  for (const key of ["pageBreakBefore", "columnBreakBefore"] as const) if (second.style[key] && !first.style[key]) patch[key] = true;
+  if (patch.pageBreakBefore && second.style.pageBreakOnly) patch.pageBreakOnly = second.style.pageBreakOnly;
+  return Object.keys(patch).length > 0 ? [{ type: "setParaStyle", blockId: first.id, patch: patch as Partial<ParaStyle> }] : [];
+}
+
+/** The same where everything from the start of `first` to `end` in `last` is deleted. While suggesting, its text stays. */
+const lookOfRest = (state: EditorState, first: Block, last: Block, end: number): Op[] =>
+  !state.review && first.kind === "paragraph" && last.kind === "paragraph" && end < textOfRuns(last.runs).length ? lookOf(first, last) : [];
+
+/** Joins the paragraph after `first` to it. */
+const joinOps = (first: Block | undefined, second: Block | undefined): Op[] =>
+  first?.kind !== "paragraph" ? [] : [{ type: "mergeParagraphs", firstBlockId: first.id }, ...(second?.kind === "paragraph" && textOfRuns(first.runs) === "" && !isHiddenParagraph(first) ? lookOf(first, second) : [])];
 
 /** Where the first and the last paragraph are. */
 const endsOf = (blocks: readonly Block[]): [number, number] => {
@@ -251,15 +275,16 @@ function cellsEmptied(state: EditorState, onlyFirst: boolean): { ops: Op[]; at: 
 
 /** What Backspace, Delete and cutting do with a selection. */
 function deleteSelected(state: EditorState): Transaction | null {
-  const base = state.cellSelection ? cellsEmptied(state, false) : withSelectionDeleted(state);
+  const base = state.cellSelection ? cellsEmptied(state, false) : withSelectionDeleted(state, true);
   return base && tr(base.ops, caret(base.at.blockId, base.at.offset), "typing");
 }
 
 /** Ops that remove the selected range. Cross-block: trim first tail, trim last
  *  head, drop middles (ANY top-level block kind, images and tables included),
  *  merge first+last. Caret lands at the range start.
- *  Returns null for a range that isn't in one story. `all`: it is everything in it. */
-function deleteRangeOps(state: EditorState, from: DocPosition, to: DocPosition, all = false): Op[] | null {
+ *  Returns null for a range that isn't in one story. `all`: it is everything in it. `keepsLast`: nothing is written in its
+ *  place, so if the first paragraph goes as a whole, what is left of the last one keeps its look. */
+function deleteRangeOps(state: EditorState, from: DocPosition, to: DocPosition, all = false, keepsLast = false): Op[] | null {
   // Part of such a field can't go: the whole field does.
   if (from.blockId !== to.blockId || from.offset !== to.offset) {
     from = { ...from, offset: wholeFieldAround(state.doc, from)?.start ?? from.offset };
@@ -274,7 +299,7 @@ function deleteRangeOps(state: EditorState, from: DocPosition, to: DocPosition, 
   const [a, z] = [innerOf(state.doc, from.blockId), innerOf(state.doc, to.blockId)];
   if (a && z && a.blocks === z.blocks) {
     const objects = new Set<Block>();
-    const ops = joinInside(state, a.blocks, a.at, from.offset, z.at, to.offset, objects);
+    const ops = joinInside(state, a.blocks, a.at, from.offset, z.at, to.offset, objects, keepsLast);
     return withoutObjects(state, a.table, objects, ops);
   }
   if (a || z) return clearAcross(state, from, to, all);
@@ -307,6 +332,7 @@ function deleteRangeOps(state: EditorState, from: DocPosition, to: DocPosition, 
   }
   if (!hiddenBetween) {
     ops.push({ type: "mergeParagraphs", firstBlockId: from.blockId });
+    if (keepsLast && from.offset === 0) ops.push(...lookOfRest(state, docBlocks[fi]!, docBlocks[ti]!, to.offset));
     if (fromC.where === "body") ops.push(...joinedBreakOps(state.doc, fi, ti));
   }
   return ops;
@@ -349,6 +375,7 @@ function besideText(doc: EditorState["doc"], from: DocPosition, to: DocPosition)
 
 export function withSelectionDeleted(
   state: EditorState,
+  keepsLast = false,
 ): { ops: Op[]; at: DocPosition } | null {
   if (state.cellSelection) return cellsEmptied(state, true);
   const sel = state.selection;
@@ -359,7 +386,7 @@ export function withSelectionDeleted(
   }
   const [from, last] = orderedRange(state, sel);
   const to = sel.all ? (endOfText(state.doc, last) ?? last) : last;
-  const ops = deleteRangeOps(state, from, to, sel.all);
+  const ops = deleteRangeOps(state, from, to, sel.all, keepsLast);
   if (ops === null) return null;
   if (sel.all) ops.unshift(...besideText(state.doc, from, to).map((b): Op => ({ type: "removeBlock", blockId: b.id })));
   return { ops, at: { ...from, offset: wholeFieldAround(state.doc, from)?.start ?? from.offset } };
@@ -684,7 +711,7 @@ export function deleteBackward(by: "letter" | "word" = "letter"): Command {
         }
         if (prevBlock.kind !== "paragraph") return null;
         return tr(
-          [{ type: "mergeParagraphs", firstBlockId: prevBlock.id }],
+          joinOps(prevBlock, cell.blocks[loc.pi]),
           caret(prevBlock.id, textOfRuns(prevBlock.runs).length),
           "command",
         );
@@ -695,7 +722,7 @@ export function deleteBackward(by: "letter" | "word" = "letter"): Command {
         const shape = containerBlocks(state.doc, loc.where)[loc.bi] as ShapeBlock;
         const prevBlock = shape.text!.blocks[loc.pi - 1]!;
         return tr(
-          [{ type: "mergeParagraphs", firstBlockId: prevBlock.id }],
+          joinOps(prevBlock, shape.text!.blocks[loc.pi]),
           caret(prevBlock.id, textOfRuns(prevBlock.runs).length),
           "command",
         );
@@ -737,7 +764,7 @@ export function deleteBackward(by: "letter" | "word" = "letter"): Command {
     if (prev.kind !== "paragraph") return null; // table boundary: stop
     const prevLen = textOfRuns(prev.runs).length;
     return tr(
-      [{ type: "mergeParagraphs", firstBlockId: prev.id }, ...(found.where === "body" ? joinedBreakOps(state.doc, found.index - 1, found.index) : [])],
+      [...joinOps(prev, here), ...(found.where === "body" ? joinedBreakOps(state.doc, found.index - 1, found.index) : [])],
       caret(prev.id, prevLen),
       "command", // structural deletes don't coalesce with typing
     );
@@ -777,14 +804,14 @@ export function deleteForward(by: "letter" | "word" = "letter"): Command {
           );
         }
         if (nextBlock?.kind === "paragraph") {
-          return tr([{ type: "mergeParagraphs", firstBlockId: blockId }], caret(blockId, offset), "command");
+          return tr(joinOps(cell.blocks[loc.pi], nextBlock), caret(blockId, offset), "command");
         }
       }
       // Inside a shape's text box body: merge with the next paragraph in the box.
       if (loc?.kind === "shape") {
         const shape = containerBlocks(state.doc, loc.where)[loc.bi] as ShapeBlock;
         if (shape.text!.blocks[loc.pi + 1]) {
-          return tr([{ type: "mergeParagraphs", firstBlockId: blockId }], caret(blockId, offset), "command");
+          return tr(joinOps(shape.text!.blocks[loc.pi], shape.text!.blocks[loc.pi + 1]), caret(blockId, offset), "command");
         }
       }
       return null;
@@ -805,7 +832,7 @@ export function deleteForward(by: "letter" | "word" = "letter"): Command {
     }
     if (next.kind !== "paragraph") return null;
     const breaks = found.where === "body" ? joinedBreakOps(state.doc, found.index, found.index + 1) : [];
-    return tr([{ type: "mergeParagraphs", firstBlockId: blockId }, ...breaks], caret(blockId, offset), "command");
+    return tr([...joinOps(here, next), ...breaks], caret(blockId, offset), "command");
   };
 }
 
@@ -2431,6 +2458,10 @@ function caretInlineFieldKey(block: Block, offset: number): string | null {
   return before !== null && before === after ? before : null;
 }
 
+/** Whether `next` is more text of the same kind as `here`, and not a heading or the start of a page. */
+const goesOn = ({ style: here }: Paragraph, { style: next }: Paragraph): boolean =>
+  here.namedStyle === next.namedStyle && !next.pageBreakBefore && !next.columnBreakBefore && !here.list === !next.list;
+
 /** Insert an atomic block (image/shape/table/equation) at a collapsed top-level
  *  caret: split the paragraph there and slot the block between head and tail. When
  *  the caret sits inside a field/TOC/SDT, splitting would corrupt it (A2), so the
@@ -2472,13 +2503,14 @@ function insertBlockAtCaret(state: EditorState, makeBlock: () => Block): Transac
   if (inBand.where && at.offset === 0) return tr([{ type: "insertBlock", index: bi, block, ...inBand }], sel, "command");
 
   // A picture or table at the start of a paragraph goes in front of it, without an empty line, and
-  // takes the place of an empty one. A break before the paragraph has to stay before it: split there.
+  // takes the place of an empty one. After a table that stays where no such text follows, as at the end of a chapter:
+  // there would be no place to go on writing. A break before the paragraph has to stay before it: split there.
   // So does a table at the very start, to have a line above, and after a table, which it would join.
   const inFront = block.kind === "image" || (block.kind === "table" && bi > 0 && blocks[bi - 1]!.kind !== "table");
   if (inFront && at.offset === 0 && here.kind === "paragraph" && !here.style.pageBreakBefore && !here.style.columnBreakBefore) {
     const next = blocks[bi + 1];
     const front: Op = { type: "insertBlock", index: bi, block };
-    if (textOfRuns(here.runs) !== "" || here.style.sectionBreak || next?.kind !== "paragraph") return tr([front], sel, "command");
+    if (textOfRuns(here.runs) !== "" || here.style.sectionBreak || next?.kind !== "paragraph" || (block.kind === "table" && !goesOn(here, next))) return tr([front], sel, "command");
     return tr([{ type: "removeBlock", blockId: here.id }, front], caret(next.id, 0), "command");
   }
 
@@ -4308,8 +4340,10 @@ function restyleOps(block: Paragraph, char: Partial<CharStyle>, para: Partial<Pa
   const ops: Op[] = [];
   const paraPatch: Partial<ParaStyle> = { ...para };
   // The number of a numbered heading goes with its style.
-  const given = sheet && block.style.namedStyle !== undefined ? resolveStyle(sheet, block.style.namedStyle).para.list : undefined;
-  if (given && !para.list && block.style.list?.listId === given.listId) paraPatch.list = undefined;
+  const before = sheet && block.style.namedStyle !== undefined ? resolveStyle(sheet, block.style.namedStyle).para : undefined;
+  if (before?.list && !para.list && block.style.list?.listId === before.list.listId) paraPatch.list = undefined;
+  // And so does the new page that it begins.
+  if (before?.pageBreakBefore && para.pageBreakBefore === undefined && block.style.pageBreakBefore) paraPatch.pageBreakBefore = false;
   if (styleId !== undefined) paraPatch.namedStyle = styleId;
   ops.push({ type: "setParaStyle", blockId: block.id, patch: paraPatch });
   if (Object.keys(char).length > 0) {
@@ -4541,6 +4575,13 @@ export function upsertNamedStyle(spec: NamedStyleSpec): Command {
   };
 }
 
+/** What a style can take over from a paragraph: how it looks, not that a page or section was broken there. */
+function lookFor(block: Paragraph, before?: Partial<ParaStyle>): Partial<ParaStyle> {
+  const { namedStyle: _omit, ...para } = block.style;
+  for (const key of OF_ITS_PLACE) delete para[key];
+  return before?.pageBreakBefore === undefined ? para : { ...para, pageBreakBefore: block.style.pageBreakBefore === true };
+}
+
 /** Word's "Update <style> to Match Selection": redefine the style from the caret
  *  formatting (self-contained — drops basedOn), then re-bake referencing content. */
 export function updateStyleToSelection(styleId: string): Command {
@@ -4557,8 +4598,7 @@ export function updateStyleToSelection(styleId: string): Command {
     if (styleType(existing) === "character") {
       return upsertNamedStyle({ id: styleId, name: existing.name, type: "character", char })(state);
     }
-    const { namedStyle: _omit, ...para } = block.style;
-    return upsertNamedStyle({ id: styleId, name: existing.name, type: "paragraph", char, para })(state);
+    return upsertNamedStyle({ id: styleId, name: existing.name, type: "paragraph", char, para: lookFor(block, resolveStyle(sheet, styleId).para) })(state);
   };
 }
 
@@ -4571,8 +4611,7 @@ export function createStyleFromSelection(name: string): Command {
     if (!block) return null;
     const char = typingStyleAt(block.runs, sel.focus.offset);
     if (!char) return null;
-    const { namedStyle: _omit, ...para } = block.style;
-    return upsertNamedStyle({ name, type: "paragraph", char, para })(state);
+    return upsertNamedStyle({ name, type: "paragraph", char, para: lookFor(block) })(state);
   };
 }
 

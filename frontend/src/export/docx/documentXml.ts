@@ -478,10 +478,15 @@ function sdtPrXml(props: SdtProps | undefined, ctx: PartCtx): string {
 // ---------------------------------------------------------------------------
 // Paragraphs
 
+/** What a paragraph gets from its style. */
+function byStyle(style: ParaStyle, ctx: PartCtx): Partial<ParaStyle> | undefined {
+  const sheet = ctx.citing.doc.stylesheet;
+  return sheet && resolveStyle(sheet, style.namedStyle ?? sheet.defaultStyleId).para;
+}
+
 /** The indents, if one that the paragraph's style has isn't there: Word has to be told. */
 function noIndentXml(style: ParaStyle, ctx: PartCtx): string | undefined {
-  const sheet = ctx.citing.doc.stylesheet;
-  const named = sheet && resolveStyle(sheet, style.namedStyle ?? sheet.defaultStyleId).para;
+  const named = byStyle(style, ctx);
   if (!named || style.list || (["indentLeftPx", "indentRightPx", "indentFirstLinePx"] as const).every((k) => style[k] || !named[k])) return undefined;
   return indentXml({ indentLeftPx: style.indentLeftPx, indentRightPx: style.indentRightPx ?? 0, indentFirstLinePx: style.indentFirstLinePx });
 }
@@ -514,6 +519,7 @@ function pPrXml(style: ParaStyle, ctx: PartCtx, markRun?: CharStyle, breakOnly =
     c.push(el("w:numPr", undefined, el("w:numId", { "w:val": 0 })));
   }
   if (style.pageBreakBefore && !breakOnly) c.push(el("w:pageBreakBefore"));
+  else if (!style.pageBreakBefore && byStyle(style, ctx)?.pageBreakBefore) c.push(el("w:pageBreakBefore", { "w:val": "0" })); // its style would begin a page
   const next = style.keepWithNext && !String(style.carried?.[LOOSE] ?? "").includes("next");
   if (style.keepWithNext !== undefined) c.push(el("w:keepNext", next ? undefined : { "w:val": "0" }));
   if (style.keepLinesTogether !== undefined) c.push(el("w:keepLines", style.keepLinesTogether ? undefined : { "w:val": "0" }));

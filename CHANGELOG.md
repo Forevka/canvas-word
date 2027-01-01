@@ -5,6 +5,22 @@ All notable changes to **`@forevka/wordcanvas`** are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **A numbered heading in the middle is there with its number**, as in Word: "CHAPTER 1. BRIDGES" as a whole, also over several lines, on the right, in a
+  table, and while it is still empty. The number used to stay at the left.
+- **The title comes right behind its number where the document says so** (a space or nothing in place of a tab), however long the number gets. It used to
+  start at a fixed place, so a long number ran into it or a short one left a gap.
+- **"Page break before" of a style** is read from Word files, written into them, and goes again when a paragraph gets another style. A paragraph that is
+  told not to begin a page although its style does stays where it is.
+- **Deleting an empty line no longer changes the look of the next one.** What comes after it keeps its style, its number and its new page. The same goes
+  for paragraphs that are selected from their start and deleted.
+- **A table at the end of a chapter leaves a line below it** to go on writing. The table used to take the last empty line, and only the next heading
+  was left.
+- "Update style to match selection" and a new style from the selection no longer make every paragraph of that style begin a page because this one did.
+
 ## [0.19.0] — 2027-01-01
 
 Phones, tablets and trackpads: every corner of a page can be reached, zooming stays where your fingers are, text can be selected with a finger, and

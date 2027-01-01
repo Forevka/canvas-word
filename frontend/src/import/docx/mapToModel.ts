@@ -1623,6 +1623,7 @@ function mapCharPatch(props: IRRunProps): Partial<CharStyle> {
 function mapParaPatch(props: IRParaProps): Partial<ParaStyle> {
   const out: Partial<ParaStyle> = {};
   applyParaProps(out, props);
+  if (props.pageBreakBefore !== undefined) out.pageBreakBefore = props.pageBreakBefore;
   if (props.outlineLevel !== undefined) out.outlineLevel = props.outlineLevel;
   return out;
 }
