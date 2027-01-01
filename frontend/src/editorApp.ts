@@ -29,6 +29,7 @@ import type { CompareResult, EditorHandle, Participant, TextFormat, TrackedExpor
 import { buildShell } from "./app/shell";
 import { colourName } from "./ui/colourName";
 import { seenOfWindow } from "./paint/intoView";
+import { putAbove } from "./ui/aboveHost";
 import { isFingerFirst, placeForList, touchLayoutOf } from "./ui/touchLayout";
 import type { TouchBar } from "./ui/touchBar";
 import { ensureWordCanvasStyles } from "./ui/styles";
@@ -276,7 +277,7 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
   keepPullsInside(shell.root, app, teardown.signal);
   // This instance's dialogs/overlays and its Escape handling (never shared with
   // another editor on the page). Also decides which editor owns a page-level key.
-  const surfaces = createSurfaceManager(shell.root, () => editor.focus());
+  const surfaces = createSurfaceManager(shell.root, () => touchBar?.isInTheWay() || editor.focus());
   // destroy() can come while a document is still loading (the host's token endpoint
   // may take a while). There is no handle yet, so clean up what exists so far.
   let loading: ReturnType<typeof showBusy> | null = null;
@@ -304,6 +305,8 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
   // narrow widths is remembered so it reopens when there's room again.
   let autoFit = false;
   let applyingFit = false; // true only while WE call setZoom, so onZoomChange can tell manual zoom apart
+  /** Fits the page of another document, on a phone or a tablet. */
+  let fitAgain: () => void = () => {};
   let autoCollapsedOutline = false;
   let setOutlineOpen: (v: boolean) => void = () => {};
   let isOutlineOpen: () => boolean = () => false;
@@ -951,7 +954,7 @@ const setAccess = (next: DocumentRole): void => {
   const [review, zoom, scrollTop, draft] = [editor.getReview(), editor.getZoom(), app.scrollTop, editor.takeCommentDraft()];
   replaceDocument(editor.getDocument());
   editor.seedReview(review);
-  editor.setZoom(zoom);
+  if (!(hasTouchBar && autoFit)) editor.setZoom(zoom); // or it fits already
   app.scrollTop = scrollTop;
   if (draft && !editor.openCommentDraft(draft)) showNotice(NOT_SENT, "warning", 0, draft.text, draft.onSettled);
   sync?.setPaused(false); // the old editor's preview, if any, went with it
@@ -1221,6 +1224,7 @@ const replaceDocument = (next: typeof doc): void => {
   navAnew();
   resetSaveBaseline(); // fresh editor ⇒ change head is back at 0; re-baseline "clean"
   window.__cw = { doc, tree: undefined, engine, editor, createLayoutEngine, sampleDoc, stressDoc, persist };
+  if (hasTouchBar && autoFit) fitAgain();
 };
 
 /** Closes the message about the changes that the file opened last couldn't keep. */
@@ -1256,7 +1260,7 @@ const setDocumentFromApi = (next: Document): void => {
   const zoom = editor.getZoom();
   detachCollabSession();
   replaceDocument(clone);
-  editor.setZoom(zoom);
+  if (!(hasTouchBar && autoFit)) editor.setZoom(zoom); // or it fits already
   requestAnimationFrame(() => {
     app.scrollTop = Math.min(scrollTop, Math.max(0, app.scrollHeight - app.clientHeight));
   });
@@ -1888,7 +1892,7 @@ if (toolbar) {
   const onPopKey = (e: KeyboardEvent): void => {
     if (e.key === "Escape") {
       closePop();
-      editor.focus();
+      if (!touchBar?.isInTheWay()) editor.focus();
     }
   };
   /** Open `content` in a popover anchored under `anchor`, clamped on-screen. */
@@ -1897,7 +1901,8 @@ if (toolbar) {
     const pop = el("div", "cw-pop");
     pop.addEventListener("mousedown", (e) => e.preventDefault()); // keep editor focus
     pop.appendChild(content);
-    document.body.appendChild(pop);
+    if (touchBar) putAbove(pop, shell.root, 40);
+    else document.body.appendChild(pop);
     const b = anchor instanceof HTMLElement ? shownOf(anchor).getBoundingClientRect() : anchor;
     const aTop = b.top;
     const aBottom = "bottom" in b ? b.bottom : b.top + b.height;
@@ -1932,6 +1937,7 @@ if (toolbar) {
         if (isChosen) touchBar?.chosen();
       },
       isTouch: !!touchBar,
+      over: touchBar ? shell.root : undefined,
       from: touchBar && r ? { top: r.top, bottom: r.top + r.height } : undefined,
     });
   };
@@ -5938,9 +5944,25 @@ if (toolbar) {
     if (pageW <= 0 || avail <= 0) return editor.getZoom();
     return Math.max(0.3, Math.min(1, avail / pageW));
   };
+  /** Somebody writes on a phone, where a page that fits is too small to read what one writes. */
+  let isWritingClose = false;
+  const READABLE_PX = 12;
+  /** The text at the caret in a size that can be read, but never more than its real one. A heading doesn't make the text under it small. */
+  const writingZoom = (): number => Math.max(fitWidthZoom(), Math.min(1, READABLE_PX / Math.min(16, editor.currentFormat().fontSizePx ?? 16)));
+  const applyWriting = (isWriting: boolean): void => {
+    if (isWriting === isWritingClose || (isWriting && (!autoFit || touchBarOptions.zoomsToWrite === false))) return;
+    isWritingClose = isWriting;
+    if (!autoFit) return; // somebody has zoomed meanwhile
+    const z = isWriting ? writingZoom() : fitWidthZoom();
+    if (Math.abs(z - editor.getZoom()) < 0.005) return;
+    // What is in the middle stays there, and the caret in view.
+    applyingFit = true;
+    editor.keepCaretSeen(() => editor.setZoom(z));
+    applyingFit = false;
+  };
   const applyFitWidth = (): void => {
-    const z = fitWidthZoom();
     const before = editor.getZoom();
+    const z = isWritingClose ? writingZoom() : fitWidthZoom();
     if (Math.abs(z - before) < 0.005) return;
     // Hold the top of the view, not its middle as a manual zoom does. Side panels that fold
     // away while the editor opens would otherwise scroll the first lines out of sight.
@@ -5991,6 +6013,7 @@ if (toolbar) {
     // A tablet that is held sideways can be turned: then the page has to fit, though it does already.
     if (runtime.view?.zoom == null && (fitWidthZoom() < 1 || matchMedia("(pointer: coarse)").matches)) {
       autoFit = true;
+      fitAgain = applyFitWidth;
       applyFitWidth();
     }
     applyResponsive(shell.root.getBoundingClientRect().width);
@@ -6202,7 +6225,7 @@ if (toolbar) {
         }
       };
       touchBar = createTouchBar({
-        root: shell.root, workarea: shell.workarea, app, statusbar: shell.statusbar, bodies, identity: docIdent, modes: modeSel, undo: undoQat, redo: redoQat, save: saveQat,
+        root: shell.root, workarea: shell.workarea, app, statusbar: shell.statusbar, bodies, identity: docIdent, modes: modeSel, undo: undoQat, redo: redoQat, save: saveQat, review: reviewBtn,
         role: () => (access === "none" ? access : readonly ? "read" : access),
         isViewing: () => editor.getMode() === "view",
         isEmpty: () => {
@@ -6240,6 +6263,7 @@ if (toolbar) {
         toggleNavigator: () => setOutlineOpen(!isOutlineOpen()),
         openMenu: menuUnder,
         focus: () => editor.focus(),
+        onWriting: applyWriting,
         setKeyboard: (isWanted) => editor.setKeyboard(isWanted),
         keepCaretSeen: (change) => editor.keepCaretSeen(change),
         onPlaced: () => placeOthers(),

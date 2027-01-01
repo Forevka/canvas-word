@@ -456,6 +456,7 @@
 . interface TouchBarOptions.forReaders?
 . interface TouchBarOptions.opens?
 . interface TouchBarOptions.pinned?
+. interface TouchBarOptions.zoomsToWrite?
 . type TouchMenuBuiltin
 . interface TouchOptions
 . interface TouchOptions.bar?
