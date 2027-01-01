@@ -317,7 +317,7 @@ function walkBlocks(nodes: XmlNode[], out: IRBlock[], ctx: ParseCtx, citedOnly =
     if (ctx.sources && node.tagName === "w:p" && ctx.fieldTrack.depth === 0) {
       const end = bibliographyEnd(nodes, index, spare);
       if (end >= 0) {
-        out.push({ kind: "bibliography", all: !citedOnly, ...(ctx.blockSdtStack.length ? { sdtPath: [...ctx.blockSdtStack] } : {}) });
+        out.push({ kind: "bibliography", all: !citedOnly, ...(isLocked(findDeep(node, "w:fldChar")) ? { locked: true as const } : {}), ...(ctx.blockSdtStack.length ? { sdtPath: [...ctx.blockSdtStack] } : {}) });
         skipTo = end;
         continue;
       }
@@ -522,6 +522,11 @@ function fieldToken(instr: string, ctx: ParseCtx): { text: string; fieldId?: str
 /** A field that belongs to another program (Zotero, Mendeley, EndNote) or to the host. */
 const isForeign = (def: FieldDef): boolean => isCustomFieldInstruction(def.instruction);
 
+const isLocked = (begin: XmlNode | undefined): boolean => {
+  const lock = begin && attr(begin, "w:fldLock");
+  return lock !== undefined && !isOff(lock);
+};
+
 /** Such a field, and any other that isn't modelled, stays one, with what it said last: lost,
  *  it would say the same for ever in the file that is saved. The list of a TOC and the text of a link
  *  aren't such fields, nor are those that have more to them than their instruction. What somebody
@@ -539,8 +544,7 @@ function keptField(instr: string, begin: XmlNode | undefined, ctx: ParseCtx, bra
   }
   const { name, args } = parseFieldInstruction(instr);
   if (!name || /^(TOC|FORM\w+)$/.test(name) || (name === "HYPERLINK" && (!ctx.fieldTokens || args.some((a) => /^\\l$/i.test(a))))) return undefined;
-  const lock = begin && attr(begin, "w:fldLock");
-  if (lock !== undefined && !isOff(lock)) return undefined;
+  if (isLocked(begin)) return undefined;
   // `MACROBUTTON None {Name}`: here braces mean a field in the instruction, and it would be saved as one.
   if (braces) return undefined;
   if (!ctx.fieldTokens) return /^(?:PAGE)?REF$/.test(name) && isTocBookmark(args[0] ?? "") ? undefined : addField(instr, name, undefined, ctx);
@@ -748,7 +752,7 @@ function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: Fi
       }
       case "w:fldSimple": {
         const instr = attr(node, "w:instr") ?? "";
-        const merge = field.depth === 0 ? mergeField(instr, ctx) ?? citationField(instr, ctx) : undefined;
+        const merge = field.depth === 0 ? mergeField(instr, ctx) ?? citationField(instr, node, ctx) : undefined;
         const inline = ctx.trackFields && !merge ? inlineField(instr, ctx, out.at(-1)) : undefined;
         const token = inline ? { text: pageTokenFor(inline.spec!), fieldId: inline.id } : ctx.fieldTokens && !merge ? fieldToken(instr, ctx) : undefined;
         if (token?.text) {
@@ -1028,12 +1032,12 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
 }
 
 /** Registers a CITATION field. */
-function citationField(instruction: string, ctx: ParseCtx): string | undefined {
+function citationField(instruction: string, begin: XmlNode | undefined, ctx: ParseCtx): string | undefined {
   const parsed = parseFieldInstruction(instruction);
   const spec = parsed.name === "CITATION" ? parseFieldSpec(parsed, FIELD_SPEC_STYLE) : undefined;
   if (!spec) return undefined;
   const id = `field${ctx.fieldTrack.next.n++}`;
-  ctx.fieldTrack.registry[id] = { id, instruction, name: parsed.name, kind: "builtin", spec };
+  ctx.fieldTrack.registry[id] = { id, instruction, name: parsed.name, kind: "builtin", spec, ...(isLocked(begin) ? { locked: true } : {}) };
   return id;
 }
 
@@ -1137,7 +1141,7 @@ function handleFldChar(
         break;
       }
       // Citations are objects wherever they stand, since each counts in the numbering.
-      field.resultFieldId = mergeField(field.instr, ctx) ?? citationField(field.instr, ctx);
+      field.resultFieldId = mergeField(field.instr, ctx) ?? citationField(field.instr, field.forms.at(-1)?.begin, ctx);
       if (field.resultFieldId) break;
       // Built-in inline field → a field object (body only; bands keep the token
       // path below for back-compat). PAGE/NUMPAGES emit a tagged {page}/{pages}

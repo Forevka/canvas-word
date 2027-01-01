@@ -242,7 +242,8 @@ A numbered style (`ieee`, `vancouver`, `dstu`) numbers the sources as they are c
 Ukrainian alphabet, then others in Cyrillic letters, then those in Latin ones.
 
 Citations are numbered and the list is made from the whole document, whatever the order of the calls. They stay live in
-the editor and in Word. A tag without a source gives a warning (`source-missing:<tag>`).
+the editor, and in Word where it has such a style: with `dstu`, or a numbered list by the alphabet, they are locked there
+([what that means](EMBEDDING.md)). A tag without a source gives a warning (`source-missing:<tag>`).
 
 ### Captions & what refers to them
 

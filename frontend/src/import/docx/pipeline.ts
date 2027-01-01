@@ -2,8 +2,8 @@
 // footer parts) → IR → Document. Pure (no worker/DOM references) so the whole
 // pipeline runs under vitest in Node; worker.ts is just transport around this.
 
-import type { Block, BandContainer, Document, FieldDef, Paragraph, SectionProps, TextWatermark, Watermark } from "@cw/shared";
-import { BAND_CONTAINERS, DEFAULT_CITATION_STYLE, effectiveSection, markImportedTocEntries, paragraphsOf, rememberListed, parseTocInstruction, textOfRuns, TOC_ENTRY_NUMBER } from "@cw/shared";
+import type { BibliographyData, Block, BandContainer, Document, FieldDef, Paragraph, SectionProps, TextWatermark, Watermark } from "@cw/shared";
+import { BAND_CONTAINERS, DEFAULT_CITATION_STYLE, effectiveSection, isBibliography, lockedForWord, markImportedTocEntries, paragraphsOf, rememberListed, parseTocInstruction, textOfRuns, TOC_ENTRY_NUMBER } from "@cw/shared";
 import { amountBefore, READ_PAGE } from "../../export/docx/wordPages";
 import { watermarkSize } from "../../layout/watermark";
 import type { Carried } from "@cw/shared";
@@ -288,6 +288,11 @@ export function runImport(
     const cites = doc.citationSettings ?? carriedSources(parts, new Map()).settings;
     doc.citationSettings = { ...(cites ?? { style: DEFAULT_CITATION_STYLE }), order: settings.sourceOrder };
   }
+  // Then the locks are ours, and go with the style.
+  if (lockedForWord(doc.citationSettings)) {
+    for (const def of Object.values(doc.fields ?? {})) delete def.locked;
+    unlockLists(doc.blocks);
+  }
   if (partReader.dropped) warnings.add("parts-dropped", "Some of the document's properties or custom XML could not be kept, because they are too large or refer to something that is missing.");
 
   return {
@@ -452,6 +457,14 @@ interface ParsedSettings {
   sourceOrder?: "alphabet";
   /** Another, see VERTICAL_ROOM_VAR. */
   verticalRoom?: string;
+}
+
+/** Lists of sources that only we locked. */
+function unlockLists(blocks: readonly Block[]): void {
+  for (const b of blocks) {
+    if (isBibliography(b)) delete (b.data as BibliographyData).locked;
+    else if (b.kind === "table") for (const row of b.rows) for (const cell of row.cells) unlockLists(cell.blocks);
+  }
 }
 
 /** Decode the document-level settings.xml bits the model cares about. */

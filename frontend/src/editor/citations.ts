@@ -44,6 +44,7 @@ import {
   type Run,
   type Source,
   tokensIn,
+  type BibliographyData,
 } from "@cw/shared";
 import { splitBreakOps } from "./sectionOps";
 import { caret, findFieldRanges, orderedRange, tr } from "./commands";
@@ -163,7 +164,7 @@ function retagOps(doc: Document, tags: ReadonlyMap<string, string>): Op[] {
       // Two sources of one citation can turn out to be one.
       if (!items.has(key)) items.set(key, { ...it, tag });
     }
-    return [{ type: "setField", id: def.id, def: citationDef(def.id, [...items.values()], def.spec.lcid) }];
+    return [{ type: "setField", id: def.id, def: citationDef(def.id, [...items.values()], def.spec.lcid, def.locked) }];
   });
 }
 
@@ -327,9 +328,9 @@ export const citeInsteadCmd = (tag: string, other: string): Command => (state) =
 // ---------------------------------------------------------------------------
 // Citations
 
-export const citationDef = (id: string, items: CitationItem[], lcid?: string): FieldDef => {
+export const citationDef = (id: string, items: CitationItem[], lcid?: string, locked?: boolean): FieldDef => {
   const spec = { type: "CITATION" as const, items, ...(lcid ? { lcid } : {}) };
-  return { id, instruction: buildInstruction(spec), name: "CITATION", kind: "builtin", spec };
+  return { id, instruction: buildInstruction(spec), name: "CITATION", kind: "builtin", spec, ...(locked ? { locked } : {}) };
 };
 
 /** What a new citation says where it stands, for the text that is kept with it. */
@@ -369,7 +370,7 @@ export function editCitationCmd(fieldId: string, items: readonly CitationItem[],
     if (items.length === 0) return removeCitationCmd(fieldId)(state);
     const add = addSourceOps(state.doc, sources, state.shared, true);
     const cited = items.map((it) => ({ ...it, tag: add.tags.get(it.tag) ?? it.tag }));
-    return tr([...add.ops, { type: "setField", id: fieldId, def: citationDef(fieldId, cited, def.spec.lcid) }], state.selection, "command");
+    return tr([...add.ops, { type: "setField", id: fieldId, def: citationDef(fieldId, cited, def.spec.lcid, def.locked) }], state.selection, "command");
   };
 }
 
@@ -475,6 +476,6 @@ export function insertBibliographyCmd(all = false): Command {
 export function setBibliographyCmd(blockId: string, all: boolean): Command {
   return (state) => {
     const list = bibliographiesIn(state.doc.blocks).find((b) => b.id === blockId);
-    return list ? tr([{ type: "setCustomBlockData", blockId, data: all ? { all: true } : {} }], state.selection, "command") : null;
+    return list ? tr([{ type: "setCustomBlockData", blockId, data: { ...(all ? { all } : {}), ...((list.data as BibliographyData | undefined)?.locked ? { locked: true } : {}) } }], state.selection, "command") : null;
   };
 }

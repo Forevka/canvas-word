@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import {
-  bakeReview, BIBLIOGRAPHY_BLOCK, blankDocument, buildInstruction, emptyReview, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, displayDocument, isBibliography, resolveSections, textOfRuns,
+  applyOp, bakeReview, BIBLIOGRAPHY_BLOCK, blankDocument, buildInstruction, emptyReview, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, displayDocument, isBibliography, resolveSections, textOfRuns,
   type Block, type CitationItem, type Document, type FieldDef, type Paragraph, type Run, type Source,
 } from "@cw/shared";
 import { CONTENT_TYPES_XML, makeDocx, REL_TYPES, relsXml } from "../../import/docx/fixture";
@@ -11,6 +11,8 @@ import { runImport } from "../../import/docx/pipeline";
 import { runExport } from "../../review/ooxml/exportReview";
 import { runImport as runReviewImport } from "../../review/ooxml/importReview";
 import { exportText } from "../text";
+import { editCitationCmd, setBibliographyCmd } from "../../editor/citations";
+import type { Command } from "../../editor/state";
 import { writeDocx } from "./writeDocx";
 
 const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
@@ -147,6 +149,24 @@ describe("a file from Word", () => {
     expect(partsOf(runImport(zipSync(file)).doc)["word/document.xml"]).toContain(`>${code}<`);
   });
 
+  it("keeps the locks that somebody else put on its fields, also where the citation is changed here", () => {
+    const file = unzipSync(wordFile());
+    const lock = (xml: string): string => xml.replace(/w:fldCharType="begin"/g, 'w:fldCharType="begin" w:fldLock="1"');
+    for (const part of ["word/document.xml", "word/footnotes.xml"]) file[part] = strToU8(lock(strFromU8(file[part]!)));
+    const { doc: d } = runImport(zipSync(file));
+    expect(says(d)).toEqual(says(doc));
+    const count = (x: Document): number[] => ["word/document.xml", "word/footnotes.xml"].map((p) => partsOf(x)[p]!.match(/w:fldLock="true"/g)?.length ?? 0);
+    expect(count(doc)).toEqual([0, 0]);
+    expect(count(d)).toEqual([3, 1]);
+    expect(count(runImport(writeDocx(d).bytes).doc)).toEqual([3, 1]);
+    const changed = (command: Command): Document => command({ doc: d, selection: null })!.ops.reduce((x, op) => applyOp(x, op).doc, d);
+    expect(count(changed(editCitationCmd(Object.keys(d.fields!)[0]!, [{ tag: "Fil05" }])))).toEqual([3, 1]);
+    expect(count(changed(setBibliographyCmd(d.blocks.find(isBibliography)!.id, false)))).toEqual([3, 1]);
+    // Simple fields have it too.
+    file["word/document.xml"] = strToU8(strFromU8(file["word/document.xml"]!).replace("</w:body>", '<w:p><w:fldSimple w:instr=" CITATION Riv21 " w:fldLock="true"><w:r><w:t>(?)</w:t></w:r></w:fldSimple></w:p></w:body>'));
+    expect(count(runImport(zipSync(file)).doc)).toEqual([4, 1]);
+  });
+
   it("has each source once if the file has its list twice", () => {
     const file = unzipSync(wordFile());
     const twice = (list: string): Document => {
@@ -247,6 +267,37 @@ describe("a document of ours", () => {
     expect(xml).toContain('w:name="Mine"');
     expect(xml).not.toContain("SourceOrder");
     expect(partsOf({ ...doc, citationSettings: { style: "dstu", order: "alphabet" } })["word/settings.xml"]!.match(/SourceOrder/g)).toHaveLength(1);
+  });
+
+  const locks = (xml: string): string[] => [...xml.matchAll(/<w:fldChar ([^>]*w:fldCharType="begin"[^>]*)\/>/g)].map((m) => (m[1]!.includes('w:fldLock="true"') ? "locked" : "open"));
+
+  it("locks citations and the list where Word would make others of them, and nowhere else", () => {
+    const said = (style: "ieee" | "vancouver" | "dstu" | "apa", order?: "alphabet"): string[] => locks(partsOf({ ...make(style), citationSettings: { style, ...(order ? { order } : {}) } })["word/document.xml"]!);
+    for (const style of ["ieee", "vancouver", "apa"] as const) expect(said(style)).toEqual(["open", "open"]);
+    for (const style of ["ieee", "vancouver", "dstu"] as const) expect(said(style, "alphabet")).toEqual(["locked", "locked"]);
+    expect(said("dstu")).toEqual(["locked", "locked"]);
+    expect(said("apa", "alphabet")).toEqual(["open", "open"]);
+  });
+
+  it("opens its own locks again with another style", () => {
+    const back = runImport(writeDocx(make("dstu")).bytes).doc;
+    expect(says(back)).toEqual(says(make("dstu")));
+    expect(JSON.stringify(back)).not.toContain('"locked"');
+    expect(locks(partsOf({ ...back, citationSettings: { style: "apa" } })["word/document.xml"]!)).toEqual(["open", "open"]);
+  });
+
+  it("cites a page in Ukrainian in ДСТУ also after Word marked the text as English", () => {
+    const text = (lang?: string): Document => ({ ...make("dstu"), blocks: [para("p", run("So ", lang ? { lang: { val: lang } } : {}), run("(old)", { fieldId: "f" }))] });
+    const file = unzipSync(writeDocx(text()).bytes);
+    const xml = strFromU8(file["word/document.xml"]!);
+    expect(xml).toContain("\\l 1058");
+    file["word/document.xml"] = strToU8(xml.replace(/<w:rPr>/g, '<w:rPr><w:lang w:val="en-US"/>'));
+    const back = runImport(zipSync(file)).doc;
+    expect(back.blocks[0]).toMatchObject({ runs: [{ style: { lang: { val: "en-US" } } }, {}] });
+    expect(says(back)[0]).toContain("с. 5");
+    // In a text that is English to begin with it is "p. 5", and stays that.
+    expect(says(text("en-US"))[0]).toContain("p. 5");
+    expect(says(runImport(writeDocx(text("en-US")).bytes).doc)[0]).toContain("p. 5");
   });
 
   it("keeps a thesis a thesis, whatever it is called", () => {

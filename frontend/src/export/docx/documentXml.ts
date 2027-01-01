@@ -30,7 +30,7 @@ import type {
   TableRow,
 } from "@cw/shared";
 import type { TableStyle, BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec, ShapePreset, ShapeTextBody } from "@cw/shared";
-import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, gridColumnCount, holdsEmptySdt, inRange, isAddinField, isBibliography, isForeignField, isFormField, isHiddenParagraph, isHostField, isPageBreakOnly, isPageStart, itemsOf, normSdtPath, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, PLAIN_LINK, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox, mathToPlainText, resolveTableStyle, withTableLines, verticalRowHeights } from "@cw/shared";
+import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, gridColumnCount, holdsEmptySdt, inRange, isAddinField, isBibliography, isForeignField, isFormField, isHiddenParagraph, isHostField, isPageBreakOnly, isPageStart, itemsOf, lockedForWord, normSdtPath, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, PLAIN_LINK, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox, UKRAINIAN_LCID, mathToPlainText, resolveTableStyle, withTableLines, verticalRowHeights } from "@cw/shared";
 import { EXTERNAL_LINK_COLOR, PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
 import { BEHIND_THIS, withoutPlaces } from "./noteNumber";
@@ -377,6 +377,13 @@ function wordControl(kind: "w:citation" | "w:bibliography", content: string, ctx
   return el("w:sdt", undefined, el("w:sdtPr", undefined, (tag ? el("w:tag", { "w:val": tag }) : "") + id + el(kind)) + el("w:sdtContent", undefined, content));
 }
 
+/** Whether citations are made for Ukrainian text: ДСТУ is, unless the text is English. */
+const inUkrainian = ({ style, language }: DerivedCitations): boolean => (style === "dstu" ? !/^en\b/i.test(language ?? "") : !!language?.startsWith("uk"));
+
+/** The beginning of a field that Word is to leave as it is, where it can't make the same. */
+const citingBegin = (locked: boolean | undefined, ctx: PartCtx): string =>
+  el("w:r", undefined, el("w:fldChar", { "w:fldCharType": "begin", ...(locked || lockedForWord(ctx.citing.doc.citationSettings) ? { "w:fldLock": "true" } : {}) }));
+
 /** A citation as Word has it: a field in a control, with what it says now as its result. */
 function citationXml(def: FieldDef, spec: Extract<FieldSpec, { type: "CITATION" }>, kept: Run[], ctx: PartCtx): string {
   const result = kept.map((r) => el("w:r", undefined, rPrXml(r.style, ctx) + runContent(r.text))).join("");
@@ -388,8 +395,8 @@ function citationXml(def: FieldDef, spec: Extract<FieldSpec, { type: "CITATION" 
   // Without the author Word puts the title there, unless told not to. MLA has only the title then.
   const mla = ctx.citing.derived.style === "mla";
   const items = cited.map((it) => (it.suppressAuthor ? { ...it, suppressTitle: !mla || !!it.locator } : it));
-  const instruction = same ? def.instruction : buildInstruction({ ...spec, items });
-  return wordControl("w:citation", marksLike(rPrXml(kept[0]!.style, ctx), fldRun("begin") + instrRun(instruction) + fldRun("separate") + result + fldRun("end")), ctx);
+  const instruction = same ? def.instruction : buildInstruction({ ...spec, items, ...((spec.lcid === undefined || ctx.citing.derived.style === "dstu") && inUkrainian(ctx.citing.derived) ? { lcid: UKRAINIAN_LCID } : {}) });
+  return wordControl("w:citation", marksLike(rPrXml(kept[0]!.style, ctx), citingBegin(def.locked, ctx) + instrRun(instruction) + fldRun("separate") + result + fldRun("end")), ctx);
 }
 
 /** The list of sources, likewise. */
@@ -398,10 +405,11 @@ function bibliographyXml(block: CustomBlock, ctx: PartCtx): string {
   const paragraphs = bibliographyParagraphs(doc, block, derived);
   const entries = paragraphs.map((p) => paragraphXml(p, ctx));
   const like = (p: Paragraph | undefined, xml: string): string => marksLike(p?.runs[0] ? rPrXml(p.runs[0].style, ctx) : "", xml);
-  const lcid = derived.language?.startsWith("uk") ? " \\l 1058 " : "";
-  entries[0] = injectAfterPPr(entries[0]!, like(paragraphs[0], fldRun("begin") + instrRun(` BIBLIOGRAPHY ${lcid}`) + fldRun("separate")));
+  const lcid = inUkrainian(derived) ? ` \\l ${UKRAINIAN_LCID} ` : "";
+  const data = block.data as BibliographyData | undefined;
+  entries[0] = injectAfterPPr(entries[0]!, like(paragraphs[0], citingBegin(data?.locked, ctx) + instrRun(` BIBLIOGRAPHY ${lcid}`) + fldRun("separate")));
   entries.push(injectBeforePClose(entries.pop()!, like(paragraphs.at(-1), fldRun("end"))));
-  return wordControl("w:bibliography", entries.join(""), ctx, (block.data as BibliographyData | undefined)?.all ? undefined : CITED_ONLY);
+  return wordControl("w:bibliography", entries.join(""), ctx, data?.all ? undefined : CITED_ONLY);
 }
 
 export const CONTROL_OPENED = ["control-as-rich-text", "Content controls that hold more than Word allows in their kind, such as several paragraphs in one for plain text, were written as rich text."] as const;

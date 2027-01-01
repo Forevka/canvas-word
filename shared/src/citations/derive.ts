@@ -16,7 +16,7 @@ import { soundDocument } from "../sound";
 import { hash, itemsOf, knownStyle, sourcesOf } from "./clean";
 import { bibliographyHeading, formatterOf, type CitationFormatter } from "./format";
 import { plain } from "./text";
-import type { BibliographyEntry, CitationItem, CitationOrder, CitationStyleId, RichText } from "./types";
+import { CITATION_STYLES, type BibliographyEntry, type CitationItem, type CitationOrder, type CitationSettings, type CitationStyleId, type RichText } from "./types";
 
 /** The list of sources is a block of its own, which holds only what it should list. */
 export const BIBLIOGRAPHY_BLOCK = "wordcanvas:bibliography";
@@ -24,6 +24,8 @@ export const BIBLIOGRAPHY_STYLE_ID = "Bibliography";
 export interface BibliographyData {
   /** Also list what isn't cited. */
   all?: boolean;
+  /** Somebody locked it in Word, as with `FieldDef.locked`. */
+  locked?: boolean;
 }
 export const isBibliography = (b: Block): b is CustomBlock => b.kind === "custom" && b.customType === BIBLIOGRAPHY_BLOCK;
 export const listsAll = (b: Pick<CustomBlock, "data">): boolean => (b.data as BibliographyData | undefined)?.all === true;
@@ -108,6 +110,24 @@ export function documentLanguage(doc: Document): string | undefined {
   return marked && !/^(uk|ru)\b/i.test(marked) ? marked : undefined;
 }
 
+/** Word's number for Ukrainian, in the instruction of a field. */
+export const UKRAINIAN_LCID = "1058";
+
+/** The same for what citations say. Word puts its own language on text that had none, so a mark of English
+ *  counts for nothing in ДСТУ where a citation says that it is Ukrainian: it would turn "с. 12" into "p. 12". */
+function citingLanguage(doc: Document, style: CitationStyleId): string | undefined {
+  const language = documentLanguage(doc);
+  if (style !== "dstu" || !/^en\b/i.test(language ?? "")) return language;
+  return Object.values(doc.fields ?? {}).some((def) => def.spec?.type === "CITATION" && def.spec.lcid === UKRAINIAN_LCID) ? undefined : language;
+}
+
+/** Whether Word can't make what these settings ask for. Its fields are locked then, or it would put
+ *  (Smith, 2018) in the place of [6] and take the numbers off the list as soon as it updates them. */
+export function lockedForWord(settings: CitationSettings | undefined): boolean {
+  const style = knownStyle(settings?.style);
+  return style === "dstu" || (settings?.order === "alphabet" && CITATION_STYLES.find((s) => s.id === style)!.numbered);
+}
+
 export interface DerivedCitations {
   /** What a citation says, or undefined where its own text has to do: none of its sources is in
    *  the document. */
@@ -147,7 +167,7 @@ export function deriveCitations(doc: Document): DerivedCitations {
   const sources = sourcesOf(doc);
   const style = knownStyle(doc.citationSettings?.style);
   const order: CitationOrder = doc.citationSettings?.order === "alphabet" ? "alphabet" : "cited";
-  const language = documentLanguage(doc);
+  const language = citingLanguage(doc, style);
   const tags = new Set<string>();
   let all = false;
   const lists: CustomBlock[] = [];

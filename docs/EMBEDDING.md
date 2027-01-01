@@ -301,6 +301,10 @@ new WordCanvas({
   ones, then the rest. An entry goes by what it begins with, so in ДСТУ 8302:2015 a work of four authors by its title. Whether a
   source in Cyrillic letters is Ukrainian is told by its `language`, or else by the letters of its title. Editors and servers up to
   0.19 and 0.5 keep the choice, but number as cited; choosing another style there takes it away.
+- Word can make neither ДСТУ 8302:2015 nor a numbered list by the alphabet. In the Word files of such documents the citations and the list
+  are locked, so that Word leaves them as they were saved. What it means for people: a source that they add in Word shows there as
+  (Зима, 2019), and isn't in the list, until the file is opened here again. Whoever wants Word to work them out presses Ctrl+Shift+F11 on them
+  (Ctrl+A for all), and then F9. In all other styles Word updates them as its own. Locks that somebody else put into a file are kept.
 - A `Source` is close to CSL-JSON. `parseCslJson`, `parseBibtex` and `parseRis` of `@forevka/wordcanvas/citations` make
   one from what most services return, and they run on Node too. `readSources` reads any of the three and also says how
   many entries it left out (`skipped`), because nothing in them names a work.

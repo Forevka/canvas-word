@@ -423,7 +423,7 @@ const spec = complete(either<FieldSpec>("type", {
 }));
 /** A field that isn't known, or lacks something, shows what is stored for it. */
 const fieldDef = shape<FieldDef>(
-  { id: text, instruction: text, name: text, kind: word, spec, data: list((v) => (typeof v === "string" ? v : "")), startsBefore: yes, endsAfter: yes },
+  { id: text, instruction: text, name: text, kind: word, spec, data: list((v) => (typeof v === "string" ? v : "")), startsBefore: yes, endsAfter: yes, locked: yes },
   { id: none, instruction: none, name: none, kind: always("custom") },
 );
 
