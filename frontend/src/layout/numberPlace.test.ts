@@ -50,8 +50,8 @@ describe("the number of a centred paragraph", () => {
 
   it("isn't under the text where it is longer than its level has room for: the tab goes to the next stop", () => {
     for (const align of ["center", "right"] as const) {
-      const style = { align, tabStops: [{ posPx: 130, align: "left" as const, leader: "none" as const }] };
-      for (const [own, gap] of [[{}, 96], [style, 130]] as const) {
+      const style = { align, tabStops: [{ posPx: 120, align: "left" as const, leader: "none" as const }] };
+      for (const [own, gap] of [[{}, 96], [style, 120]] as const) {
         const { number, lines, end } = places(doc({}, para(TEXT, { align, ...own })));
         expect(lines[0]! - number).toBeCloseTo(gap, 1);
         expect(gap).toBeGreaterThan(wide("CHAPTER 1."));
