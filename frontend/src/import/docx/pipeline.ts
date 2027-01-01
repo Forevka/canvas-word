@@ -3,11 +3,11 @@
 // pipeline runs under vitest in Node; worker.ts is just transport around this.
 
 import type { Block, BandContainer, Document, FieldDef, Paragraph, SectionProps, TextWatermark, Watermark } from "@cw/shared";
-import { BAND_CONTAINERS, effectiveSection, markImportedTocEntries, paragraphsOf, rememberListed, parseTocInstruction, textOfRuns, TOC_ENTRY_NUMBER } from "@cw/shared";
+import { BAND_CONTAINERS, DEFAULT_CITATION_STYLE, effectiveSection, markImportedTocEntries, paragraphsOf, rememberListed, parseTocInstruction, textOfRuns, TOC_ENTRY_NUMBER } from "@cw/shared";
 import { amountBefore, READ_PAGE } from "../../export/docx/wordPages";
 import { watermarkSize } from "../../layout/watermark";
 import type { Carried } from "@cw/shared";
-import { carrySettings, PartReader, readParts, WORD_GOAL_VAR } from "./carry";
+import { carrySettings, PartReader, readParts, SOURCE_ORDER_VAR, WORD_GOAL_VAR } from "./carry";
 import { VERTICAL_ROOM_VAR } from "./verticalRoom";
 import { findMainDocumentPart } from "./contentTypes";
 import { parseDocumentXml, parseEndnotesXml, parseFootnotesXml, parseHeaderFooterXml, setDrawingTheme } from "./documentParser";
@@ -15,7 +15,7 @@ import { buildStylesheet, buildTableStyles, createMapper, mapSdts, setAutoSpacin
 import { createMediaStore, type MediaStore } from "./media";
 import { parseNumberingXml, EMPTY_NUMBERING } from "./numbering";
 import { findByType, parseRelationships, relsPartFor, type Relationships } from "./relationships";
-import { readSources } from "./sources";
+import { carriedSources, readSources } from "./sources";
 import { keepTableWidths } from "./tableWidth";
 import { createStyleResolver, createTableLayers, parseStylesXml, resolveTableStyle, styledIndent, EMPTY_STYLES } from "./styles";
 import { parseThemeXml, EMPTY_THEME } from "./theme";
@@ -283,6 +283,11 @@ export function runImport(
   partReader.dropped = false; // a drawing's warning is given where it stands
   const parts = readParts(archive, sources.others, partReader);
   if (parts.length > 0) doc.parts = parts;
+  if (settings.sourceOrder) {
+    // With no source yet the style is in the list that is carried.
+    const cites = doc.citationSettings ?? carriedSources(parts, new Map()).settings;
+    doc.citationSettings = { ...(cites ?? { style: DEFAULT_CITATION_STYLE }), order: settings.sourceOrder };
+  }
   if (partReader.dropped) warnings.add("parts-dropped", "Some of the document's properties or custom XML could not be kept, because they are too large or refer to something that is missing.");
 
   return {
@@ -443,6 +448,8 @@ interface ParsedSettings {
   docId?: string;
   /** Our own document variable, for `Document.wordGoal`. */
   wordGoal?: number;
+  /** Another, for `order` of `Document.citationSettings`. */
+  sourceOrder?: "alphabet";
   /** Another, see VERTICAL_ROOM_VAR. */
   verticalRoom?: string;
 }
@@ -453,12 +460,13 @@ function parseSettings(settingsXml: string): ParsedSettings {
   if (!root) return { evenAndOdd: false };
   const out: ParsedSettings = { evenAndOdd: !!onOff(el(root, "w:evenAndOddHeaders") ?? el(root, "w:evenAndOddHeadersAndFooters")) };
   const vars = el(root, "w:docVars");
-  const [goal, room] = [WORD_GOAL_VAR, VERTICAL_ROOM_VAR].map((name) => vars && els(vars, "w:docVar").find((v) => attr(v, "w:name") === name));
-  if (vars && (goal || room)) {
+  const [goal, room, order] = [WORD_GOAL_VAR, VERTICAL_ROOM_VAR, SOURCE_ORDER_VAR].map((name) => vars && els(vars, "w:docVar").find((v) => attr(v, "w:name") === name));
+  if (vars && (goal || room || order)) {
     const words = numAttr(goal, "w:val");
     if (words !== undefined && words > 0) out.wordGoal = Math.round(words);
     if (room) out.verticalRoom = attr(room, "w:val") ?? "";
-    vars.children = vars.children.filter((c) => c !== goal && c !== room); // the rest is carried
+    if (order && attr(order, "w:val") === "alphabet") out.sourceOrder = "alphabet";
+    vars.children = vars.children.filter((c) => c !== goal && c !== room && c !== order); // the rest is carried
     if (vars.children.length === 0) root.children = root.children.filter((c) => c !== vars);
   }
   const twips = numAttr(el(root, "w:defaultTabStop"), "w:val");

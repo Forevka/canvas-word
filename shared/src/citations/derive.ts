@@ -16,7 +16,7 @@ import { soundDocument } from "../sound";
 import { hash, itemsOf, knownStyle, sourcesOf } from "./clean";
 import { bibliographyHeading, formatterOf, type CitationFormatter } from "./format";
 import { plain } from "./text";
-import type { BibliographyEntry, CitationItem, CitationStyleId, RichText } from "./types";
+import type { BibliographyEntry, CitationItem, CitationOrder, CitationStyleId, RichText } from "./types";
 
 /** The list of sources is a block of its own, which holds only what it should list. */
 export const BIBLIOGRAPHY_BLOCK = "wordcanvas:bibliography";
@@ -120,6 +120,8 @@ export interface DerivedCitations {
   entries: readonly BibliographyEntry[];
   heading: string;
   style: CitationStyleId;
+  /** Of the numbers; only a numbered style has any. */
+  order: CitationOrder;
   language: string | undefined;
 }
 
@@ -144,6 +146,7 @@ export function deriveCitations(doc: Document): DerivedCitations {
   if (known) return known;
   const sources = sourcesOf(doc);
   const style = knownStyle(doc.citationSettings?.style);
+  const order: CitationOrder = doc.citationSettings?.order === "alphabet" ? "alphabet" : "cited";
   const language = documentLanguage(doc);
   const tags = new Set<string>();
   let all = false;
@@ -158,10 +161,10 @@ export function deriveCitations(doc: Document): DerivedCitations {
     if (listsAll(b)) all = true;
   });
   const cited = [...tags];
-  const key = JSON.stringify([style, language, all, cited]);
+  const key = JSON.stringify([style, order, language, all, cited]);
   let mine = remembered.get(sources);
   if (mine?.key !== key) {
-    mine = { key, formatter: formatterOf(sources, { style, cited, all, ...(language ? { language } : {}) }), texts: new WeakMap() };
+    mine = { key, formatter: formatterOf(sources, { style, cited, all, order, ...(language ? { language } : {}) }), texts: new WeakMap() };
     remembered.set(sources, mine);
   }
   const m = mine;
@@ -187,6 +190,7 @@ export function deriveCitations(doc: Document): DerivedCitations {
     },
     heading: bibliographyHeading(style, language),
     style,
+    order,
     language,
   };
   byDocument.set(doc, derived);

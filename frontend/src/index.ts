@@ -16,7 +16,7 @@ import type { Held as TouchHeld, Place, TouchMenuItem, TouchSelection } from "./
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
 import { soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, onlyOnce, shareStyles, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes } from "@cw/shared";
 import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
-import { displayDocument, saidByRuns, isBibliography, isContentsEntry, sameShown, struckText, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData, mapSuggestion, mapThread, type MapPosition, withTableLines, applyOps, navigableBandParagraphs, tableById, applyOp, bytesToBase64 } from "@cw/shared";
+import { CITATION_STYLES, deriveCitations, displayDocument, saidByRuns, isBibliography, isContentsEntry, sameShown, struckText, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData, mapSuggestion, mapThread, type MapPosition, withTableLines, applyOps, navigableBandParagraphs, tableById, applyOp, bytesToBase64 } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { uuid } from "./app/uuid";
 import { createLayoutEngine, rowMargins, type LayoutEngine } from "./layout/engine";
@@ -210,7 +210,7 @@ import {
   selectedFormField,
   splitAtFormField,
 } from "./editor/commands";
-import { citationAtPosition, citationsWithoutSource, citingNow, insertBibliographyCmd, keepingCited, onlyOwnEdits, outsideCitations, removeCitationCmd, setBibliographyCmd, withStyle } from "./editor/citations";
+import { citationAtPosition, citationsWithoutSource, citingNow, insertBibliographyCmd, keepingCited, onlyOwnEdits, outsideCitations, removeCitationCmd, setBibliographyCmd, setCitationOrderCmd, withStyle } from "./editor/citations";
 import type { CitedAtCaret } from "./ui/citationContextToolbar";
 import { firstStyle, type CitationEnv, type CitationsOptions } from "./ui/citations/host";
 import type { SdtType } from "@cw/shared";
@@ -2723,7 +2723,10 @@ export function createEditor(
   };
   const citedAtCaret = (): CitedAtCaret | null => {
     const list = selectedObject ? doc.blocks.find((b) => b.id === selectedObject) : undefined;
-    if (list && isBibliography(list)) return { kind: "bibliography", blockId: list.id, all: (list.data as BibliographyData).all === true };
+    if (list && isBibliography(list)) {
+      const { style, order } = deriveCitations(doc);
+      return { kind: "bibliography", blockId: list.id, all: (list.data as BibliographyData).all === true, order: CITATION_STYLES.find((s) => s.id === style)!.numbered ? order : undefined };
+    }
     const at = selection && !selectedObject ? citationAtPosition(doc, selection.focus) : null;
     const [one, more] = at?.items ?? [];
     return at ? { kind: "citation", fieldId: at.fieldId, tag: one && !more && sourcesOf(doc).has(one.tag) ? one.tag : undefined } : null;
@@ -4629,6 +4632,8 @@ export function createEditor(
       } else {
         entries.push(
           item(cited.all ? "List only cited sources" : "List all sources", () => dispatch(setBibliographyCmd(cited.blockId, !cited.all)), { feature: "citations" }),
+          ...(cited.order === "cited" ? [item("Number by the alphabet", () => dispatch(setCitationOrderCmd("alphabet")), { feature: "citations" })]
+            : cited.order ? [item("Number as cited", () => dispatch(setCitationOrderCmd("cited")), { feature: "citations" })] : []),
           item("Sources…", () => openSources(), { feature: "citations" }),
         );
       }

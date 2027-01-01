@@ -17,6 +17,7 @@ import {
   freshId,
   isBibliography,
   itemsOf,
+  knownStyle,
   makeTag,
   newBibliography,
   paragraphsOf,
@@ -30,6 +31,8 @@ import {
   Works,
   type Block,
   type CitationItem,
+  type CitationOrder,
+  type CitationSettings,
   type CitationStyleId,
   type CustomBlock,
   type DocPosition,
@@ -243,6 +246,10 @@ export function onlyOwnEdits(doc: Document, ops: Op[], opposite: readonly Op[]):
   const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
   const goes = (tag: string): boolean => ops.some((op) => op.type === "setSource" && !op.source && op.tag === tag);
   return ops.map((op) => {
+    if (op.type === "setCitationSettings") {
+      const from = opposite.find((o) => o.type === "setCitationSettings");
+      return from ? { ...op, settings: ownSettings(doc.citationSettings, from.settings, op.settings) } : op;
+    }
     if (op.type !== "setSource" || !op.source) return op;
     const to = op.source;
     // With another tag it is one source all the same.
@@ -258,6 +265,17 @@ export function onlyOwnEdits(doc: Document, ops: Op[], opposite: readonly Op[]):
     }
     return { ...op, source };
   });
+}
+
+/** The settings there are `now`, with the style and the order taken back from `from` to `to`, each where
+ *  nobody has chosen another since. */
+function ownSettings(now: CitationSettings | undefined, from: CitationSettings | null, to: CitationSettings | null): CitationSettings | null {
+  const styleOf = (s: CitationSettings | null | undefined): string => JSON.stringify([s?.style, s?.word]);
+  const style = styleOf(now) === styleOf(from) ? to : now;
+  const order = now?.order === from?.order ? to?.order : now?.order;
+  if (!style && !order) return null;
+  const { order: _, ...rest } = style ?? { style: knownStyle(undefined) };
+  return { ...rest, ...(order ? { order } : {}) };
 }
 
 /** Which citation cites which source. */
@@ -397,7 +415,8 @@ export function setCitationStyleCmd(style: CitationStyleId): Command {
     const { doc } = state;
     const was = deriveCitations(doc);
     if (doc.citationSettings && was.style === style) return null;
-    const ops: Op[] = [{ type: "setCitationSettings", settings: { style } }];
+    const order = doc.citationSettings?.order;
+    const ops: Op[] = [{ type: "setCitationSettings", settings: { style, ...(order ? { order } : {}) } }];
     const heading = bibliographyHeading(style, was.language);
     for (const list of bibliographiesIn(doc.blocks)) {
       const above = doc.blocks[doc.blocks.indexOf(list) - 1];
@@ -410,6 +429,14 @@ export function setCitationStyleCmd(style: CitationStyleId): Command {
     return tr(ops, state.selection, "command");
   };
 }
+
+/** Numbers by the alphabet, or as the sources are cited: citations and the list follow. */
+export const setCitationOrderCmd = (order: CitationOrder): Command => (state) => {
+  const was = deriveCitations(state.doc);
+  if (was.order === order) return null;
+  const { order: _, ...settings } = state.doc.citationSettings ?? { style: was.style };
+  return tr([{ type: "setCitationSettings", settings: order === "cited" ? settings : { ...settings, order } }], state.selection, "command");
+};
 
 /** A command, and the style that the host wants in a document that has none yet. */
 export const withStyle = (cmd: Command, style: CitationStyleId | undefined): Command => (state) => {

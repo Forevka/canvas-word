@@ -224,6 +224,31 @@ describe("a document of ours", () => {
     }
   });
 
+  it("keeps the order by the alphabet, as a variable that Word leaves alone, and gives Word the numbers", () => {
+    for (const all of [sources, {}]) {
+      const doc: Document = { ...make("dstu"), sources: all, citationSettings: { style: "dstu", order: "alphabet" } };
+      const parts = partsOf(doc);
+      expect(parts["word/settings.xml"]).toContain('<w:docVar w:name="WordCanvas.SourceOrder" w:val="alphabet"/>');
+      const again = runImport(writeDocx(doc).bytes).doc;
+      expect(again.citationSettings).toMatchObject({ style: "dstu", order: "alphabet" });
+      expect(says(again)).toEqual(says(doc));
+      expect(again.carried?.["w:docVars"]).toBeUndefined();
+    }
+    const order = (o?: "alphabet"): string[] =>
+      [...partsOf({ ...make("dstu"), citationSettings: { style: "dstu", ...(o ? { order: o } : {}) } })["customXml/item1.xml"]!.matchAll(/<b:Tag>(\w+)<\/b:Tag>(?:(?!<\/b:Source>).)*<b:RefOrder>(\d)/g)].map((m) => `${m[1]} ${m[2]}`);
+    expect(order()).toEqual(["Book 1", "Act 2"]);
+    expect(order("alphabet")).toEqual(["Book 2", "Act 1"]);
+  });
+
+  it("goes by what is shown where an older editor only carried that variable", () => {
+    const carried = { settings: '<w:docVars><w:docVar w:name="Mine" w:val="1"/><w:docVar w:name="WordCanvas.SourceOrder" w:val="alphabet"/></w:docVars>' };
+    const doc: Document = { ...make("dstu"), carried: { "w:docVars": carried.settings } };
+    const xml = partsOf(doc)["word/settings.xml"]!;
+    expect(xml).toContain('w:name="Mine"');
+    expect(xml).not.toContain("SourceOrder");
+    expect(partsOf({ ...doc, citationSettings: { style: "dstu", order: "alphabet" } })["word/settings.xml"]!.match(/SourceOrder/g)).toHaveLength(1);
+  });
+
   it("keeps a thesis a thesis, whatever it is called", () => {
     const kinds = [undefined, "Кваліфікаційна робота магістра", "Master's degree project", "Doctoral dissertation", "Thesis"];
     const sources = Object.fromEntries(kinds.map((genre, i) => [`T${i}`, { tag: `T${i}`, type: "thesis" as const, title: "On tides", ...(genre ? { genre } : {}) }]));

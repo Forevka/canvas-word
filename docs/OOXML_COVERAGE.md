@@ -380,6 +380,9 @@ BIBLIOGRAPHY ........................... ✅ the list, worked out by us; without
 ```
 
 - The part is written once: it is taken out of what is carried as custom XML.
+- A numbered list by the alphabet (`citationSettings.order`) is said by the document variable `WordCanvas.SourceOrder`, which
+  Word keeps. Word has no such list: it shows the numbers as they were saved until it updates its fields (F9, or a new
+  citation), and then counts in the order of citing, in the text and in the list. Opened here again, they go by the alphabet.
 - Word has no Vancouver and no ДСТУ. Its ISO 690 (numerical) and GOST styles stand in, under our style's name, so the
   file comes back with the right one. Word shows its own style once its fields are updated.
 - Word knows APA 6 and MLA 7, so there an update also changes a few details ("Reed, Voss, & Lind" for "Reed et al.").

@@ -289,6 +289,7 @@ export function writeDocx(
     ...(doc.sumParagraphSpacing ? { sumParagraphSpacing: true } : {}),
     ...(doc.docId ? { docId: doc.docId } : {}),
     ...(doc.wordGoal !== undefined ? { wordGoal: doc.wordGoal } : {}),
+    ...(doc.citationSettings?.order ? { sourceOrder: doc.citationSettings.order } : {}),
     verticalRoom: rooms,
     ...(doc.carried ? { carried: doc.carried } : {}),
   });

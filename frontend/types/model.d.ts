@@ -3,7 +3,7 @@
 // mirrors shared/src/model — the editor, builder, and exporters all consume
 // this same plain-data shape.
 
-import type { CitationItem, CitationStyleId, Source } from "./citations.js";
+import type { CitationItem, CitationOrder, CitationStyleId, Source } from "./citations.js";
 
 export type UnderlineStyle = "single" | "double" | "thick" | "dotted" | "dash" | "dotDash" | "dotDotDash" | "wave";
 export type EmphasisMark = "dot" | "comma" | "circle" | "underDot";
@@ -838,6 +838,8 @@ export interface Document {
 
 export interface CitationSettings {
   style: CitationStyleId;
+  /** How a numbered style numbers. Absent = as the sources are cited. */
+  order?: CitationOrder;
   /** What a Word file said, written back until another style is chosen. */
   word?: { selectedStyle: string; styleName?: string; version?: string };
 }

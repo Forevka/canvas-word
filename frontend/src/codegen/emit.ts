@@ -255,7 +255,7 @@ class Emitter {
     const d = this.doc;
     if (d.defaultTabStopPx !== undefined) w.line(`b.defaultTabStop(${lit(d.defaultTabStopPx)});`);
     if (d.sources && Object.keys(d.sources).length > 0) w.line(`b.sources(${lit(Object.values(d.sources), "  ")});`);
-    if (d.citationSettings) w.line(`b.citationStyle(${lit(d.citationSettings.style)});`);
+    if (d.citationSettings) w.line(`b.citationStyle(${lit(d.citationSettings.style)}${d.citationSettings.order === "alphabet" ? ', { order: "alphabet" }' : ""});`);
     if (d.watermark?.kind === "text") {
       const { kind, ...mark } = d.watermark;
       w.line(`b.watermark(${lit({ ...mark, diagonal: !!mark.diagonal, semitransparent: !!mark.semitransparent }, "  ")});`);

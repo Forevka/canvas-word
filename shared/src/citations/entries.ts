@@ -314,11 +314,20 @@ export const dstuLanguage = (s: Source): "uk" | "ru" | "en" => {
   return /[ыэъё]/i.test(text) ? "ru" : /[а-яіїєґ]/i.test(text) ? "uk" : "en";
 };
 
+const dstuNames = (s: Source): SourceName[] => creators({ ...s, editor: [] }).names;
+/** Who an entry begins with. Up to three authors stand in front; of more, the first is named after
+ *  the title. A standard and a law begin with their name. */
+export const dstuFront = (s: Source): SourceName[] => {
+  const names = dstuNames(s);
+  return names.length < 4 && !isOthers(names[names.length - 1]) && s.type !== "standard" && s.type !== "law" ? names : [];
+};
+/** What an entry begins with where nobody stands in front. */
+export const dstuHeading = (s: Source): string => joinPlain(" ", s.type === "standard" && s.number && !s.title?.includes(s.number) ? `${s.number}.` : "", s.title);
+
 function dstu(s: Source): RichText {
   const w = DSTU[dstuLanguage(s)];
-  const { names } = creators({ ...s, editor: [] });
-  // Up to three authors stand in front; of more, the first is named after the title.
-  const front = names.length > 0 && names.length < 4 && !isOthers(names[names.length - 1]);
+  const names = dstuNames(s);
+  const front = dstuFront(s).length > 0;
   const by = front ? names.map(familyThenInitials).join(", ") : "";
   const people = (p: readonly SourceName[]): string => (p.length > 3 || isOthers(p[p.length - 1]) ? `${initialsFirst(p[0]!)} ${w.others}` : p.map((n) => initialsFirst(n)).join(", "));
   const eds = hasNames(s.editor) ? `${s.editor.length > 1 ? w.editors : w.editor}${people(s.editor)}` : "";
@@ -346,7 +355,7 @@ function dstu(s: Source): RichText {
   }
   const count = s.pages ? (digits(s.pages) && /^\s*\d+\s*$/.test(s.pages) ? `${s.pages.trim()} ${w.pages}` : s.pages) : "";
   if (s.type === "thesis") return joined(" ", stop(start(rich(joinPlain(" : ", s.title, s.genre ?? w.thesis, s.number), behind(byline)))), stop(out), stop(count), at);
-  if (s.type === "standard") return joined(" ", stop(rich(joinPlain(" ", s.number && !s.title?.includes(s.number) ? `${s.number}.` : "", s.title))), stop(out), stop(count), at);
+  if (s.type === "standard") return joined(" ", stop(rich(dstuHeading(s))), stop(out), stop(count), at);
   if (s.type === "law") {
     const act = joinPlain(" ", s.genre, s.month ? `${w.from} ${dotted(s)}${w.from === "від" ? " р." : ""}` : "", s.number ? `№ ${s.number.replace(/^№\s*/, "")}` : "");
     return joined(" ", stop(joinPlain(" : ", s.title, act)), stop(italic(s.containerTitle)), stop(s.month ? whose : out), stop(labelled(w.issue, s.issue)), stop(pages), at);

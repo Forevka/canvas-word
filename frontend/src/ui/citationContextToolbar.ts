@@ -1,13 +1,15 @@
 // Citation context toolbar: appears at the caret beside a citation, or under a selected list of
 // sources, with what can be done with it.
 
+import type { CitationOrder } from "@cw/shared";
 import { createFloatingBar, injectCtxBarCss, type ContextToolbar } from "./contextToolbar";
 import type { AnchorRect } from "./floatingBarPosition";
 
 /** A citation at the caret, or a list of sources that is selected. */
 export type CitedAtCaret =
   | { kind: "citation"; fieldId: string; tag: string | undefined }
-  | { kind: "bibliography"; blockId: string; all: boolean };
+  /** `order`: of its numbers, if it has any. */
+  | { kind: "bibliography"; blockId: string; all: boolean; order: CitationOrder | undefined };
 
 export interface CitationContextToolbarDeps {
   target(): CitedAtCaret | null;
@@ -18,6 +20,7 @@ export interface CitationContextToolbarDeps {
     remove(fieldId: string): void;
     openSource(tag?: string): void;
     listAll(blockId: string, all: boolean): void;
+    numberBy(order: CitationOrder): void;
     removeList(blockId: string): void;
   };
 }
@@ -57,6 +60,8 @@ export function createCitationContextToolbar(deps: CitationContextToolbarDeps): 
         button("Remove", "Remove this citation", () => deps.actions.remove(t.fieldId), "danger");
       } else {
         button(t.all ? "List only cited sources" : "List all sources", t.all ? "Leave out the sources that the text doesn't cite" : "Also list the sources that the text doesn't cite", () => deps.actions.listAll(t.blockId, !t.all));
+        if (t.order === "cited") button("Number by the alphabet", "Sort the list by the alphabet; the numbers in the text follow", () => deps.actions.numberBy("alphabet"));
+        else if (t.order) button("Number as cited", "Sort the list in the order in which the text cites the sources", () => deps.actions.numberBy("cited"));
         button("Sources", "Open the document's sources", () => deps.actions.openSource());
         button("Remove", "Remove this list", () => deps.actions.removeList(t.blockId), "danger");
       }
