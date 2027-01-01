@@ -294,6 +294,13 @@ export async function checkBar({ page, step, at, size, shot }) {
       await until(() => !box(".cw-float-panel") && root.querySelector(".cw-workarea").style.paddingTop === "");
       assert.equal((await state()).keyboard, writes ? "text" : "none");
     }
+    // Neither over what the sheet has at its top, nor over the panels at the side.
+    if (!isSideways) {
+      await tap("Find");
+      await openAll();
+      assert.equal(await page.evaluate(() => box(".cw-float-panel")), null, "the search is over the sheet");
+      await page.locator(".cw-tb-sheet [aria-label=Close]").tap();
+    }
     await restart();
     for (const [row, panel, other] of [["Comments and suggestions", ".cw-review.open", ".cw-inspector.open"], ["Inspector", ".cw-inspector.open", ".cw-review.open"], ["Comments and suggestions", ".cw-review.open", ".cw-inspector.open"]]) {
       await openAll();
@@ -301,6 +308,35 @@ export async function checkBar({ page, step, at, size, shot }) {
       await until((p) => box(p), panel);
       if (isTablet) break;
       assert.equal(await page.evaluate((p) => box(p), other), null);
+      await tap("Find");
+      const [find, side] = await page.evaluate((p) => [box(".cw-float-panel"), box(p)], panel);
+      assert(side.top >= find.bottom, "the search is over the panel at the side");
+      await page.locator(".cw-float-panel [title^=Close]").tap();
+    }
+    if (isSideways) {
+      // The bars are away while one searches. What is at the caret changes meanwhile, and they fit again after it.
+      await restart({ host: true, touch: { bar: { pinned: "own.sign", opens: "writing" } } });
+      await page.setViewportSize({ width: 667, height: page.viewportSize().height });
+      await openAll();
+      await page.locator(".cw-tb-search").fill("find");
+      await page.locator(".cw-tb-list .cw-tb-row", { hasText: /^Find/ }).first().tap();
+      await until(() => box(".cw-float-panel") && !box(".cw-tb-low"));
+      await page.keyboard.type("line 50");
+      await page.keyboard.press("Enter");
+      await page.locator(".cw-float-panel [title^=Close]").tap();
+      await until(() => box(".cw-tb-low") && ((b) => b.right <= innerWidth && b.width >= 44)([...root.querySelectorAll(".cw-tb-low .cw-tb-btn")].at(-1).getBoundingClientRect()));
+      await page.setViewportSize({ width: 750, height: page.viewportSize().height });
+    }
+    if (isTablet) {
+      // With a keyboard: to the bar, along it, and back.
+      await restart();
+      await page.evaluate(() => (select(3, 3), ed.focus()));
+      await page.keyboard.press("Alt+F10");
+      await until(() => document.activeElement.matches(".cw-tb-chip"));
+      await page.keyboard.press("ArrowRight");
+      assert.match(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), /^Font/);
+      await page.keyboard.press("Escape");
+      await until(() => state().isInText);
     }
   });
 
