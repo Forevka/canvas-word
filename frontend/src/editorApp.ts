@@ -2254,7 +2254,7 @@ if (toolbar) {
     // A finger needs larger ones, and a phone has room for fewer.
     const COLS = touchBar ? Math.min(10, Math.floor((window.innerWidth - 26) / 45)) : 10;
     const wrap = el("div");
-    const grid = el("div", "cw-grid");
+    const grid = el("div", touchBar ? "cw-grid cw-grid-large" : "cw-grid");
     grid.style.gridTemplateColumns = `repeat(${COLS}, ${touchBar ? 44 : 15}px)`;
     const label = el("div", "cw-grid-label");
     label.textContent = "Insert table";
@@ -2349,7 +2349,7 @@ if (toolbar) {
     const section = (title: string, ids: string[]): void => {
       const head = el("div", "cw-grid-cat");
       head.textContent = title;
-      const grid = el("div", "cw-grid");
+      const grid = el("div", touchBar ? "cw-grid cw-grid-large" : "cw-grid");
       grid.setAttribute("role", "group");
       grid.setAttribute("aria-label", title);
       grid.style.gridTemplateColumns = `repeat(${COLS}, ${touchBar ? 44 : 28}px)`;
@@ -6181,17 +6181,22 @@ if (toolbar) {
   if (hasTouchBar) {
     void import("./ui/touchBar").then(({ createTouchBar }) => {
       if (teardown.signal.aborted) return;
+      let wasBottom = seenOfWindow().bottom;
       const placeOthers = (): void => {
         placeFind();
-        if (!touchBar || teardown.signal.aborted) return;
+        // Zoomed in with two fingers, what is seen is a part of the page that moves about.
+        if (!touchBar || teardown.signal.aborted || (window.visualViewport?.scale ?? 1) > 1.01) return;
         const seen = seenOfWindow();
         // Over the lower bar, if that is where the keyboard or the window ends. An editor in a long page can be anywhere.
         const { bottom } = touchBar.room();
-        raiseNotices(teardown.signal, document.documentElement.clientHeight - (bottom < seen.bottom && seen.bottom - bottom < 64 ? bottom : seen.bottom));
+        raiseNotices(teardown.signal, document.documentElement.clientHeight - (bottom < seen.bottom && seen.bottom - bottom < 150 ? bottom : seen.bottom));
         // What the keyboard leaves of the window, for the dialogs beside the editor.
         document.documentElement.style.setProperty("--cw-seen-top", `${seen.top}px`);
         document.documentElement.style.setProperty("--cw-seen-height", `${seen.bottom - seen.top}px`);
-        for (const e of document.querySelectorAll<HTMLElement>(".cw-pop, .cw-floating")) {
+        // The keyboard has come. Otherwise a dialog stays where somebody has put it.
+        const isLess = seen.bottom < wasBottom - 1;
+        wasBottom = seen.bottom;
+        if (isLess) for (const e of document.querySelectorAll<HTMLElement>(".cw-pop, .cw-floating")) {
           const r = e.getBoundingClientRect();
           if (r.bottom <= seen.bottom) continue;
           if (e === activePop) e.style.maxHeight = `${seen.bottom - seen.top - 12}px`;
@@ -6245,9 +6250,6 @@ if (toolbar) {
         signal: teardown.signal,
       });
       placeOthers();
-      teardown.signal.addEventListener("abort", () => {
-        for (const name of ["--cw-seen-top", "--cw-seen-height"]) document.documentElement.style.removeProperty(name);
-      }, { once: true });
       applyResponsive(shell.root.getBoundingClientRect().width);
     }).catch((e: unknown) => {
       // Without a connection, for example. Then the ribbon is there, and a tap calls the keyboard up.

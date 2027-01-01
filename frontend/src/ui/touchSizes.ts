@@ -2,9 +2,9 @@
 // only as long as an editor with the bar for fingers is (touchBar.ts), so that nothing of it is there with a mouse.
 
 /** What an editor opens beside itself, in the page of the host. */
-const BESIDE = ".cw-floating, .cw-pop, .cw-menu, .cw-float-panel, .cw-ctxbar, .cw-fmtbar, .cw-linkbar, .cw-palette, .cw-mention-menu, .cw-dialog";
+const BESIDE = ".cw-floating, .cw-pop, .cw-menu, .cw-float-panel, .cw-ctxbar, .cw-fmtbar, .cw-linkbar, .cw-palette, .cw-mention-menu";
 /** Ours, and nothing of the host or of an editor that has the ribbon. */
-const OURS = `:is(.cw-touched, ${BESIDE})`;
+const OURS = `:is(.cw-touched, .cw-dialog, .cw-who, ${BESIDE})`;
 const FIELD = 'textarea, input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"])';
 
 /** Small explanations and headings, which are too pale to read outdoors. */
@@ -20,8 +20,8 @@ ${OURS} input:is([type="checkbox"], [type="radio"]){width:20px;height:20px;flex:
 .cw-swatches{grid-template-columns:repeat(6, 44px);gap:4px;}
 .cw-swatches button{width:44px;height:44px;border-radius:6px;}
 .cw-pop .pop-action{font-size:16px;}
-.cw-grid{gap:1px;padding:4px;}
-.cw-grid .cell{width:44px !important;height:44px !important;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;}
+.cw-grid-large{gap:1px;padding:4px;}
+.cw-grid-large .cell{width:44px !important;height:44px !important;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;}
 .cw-symp-grid{grid-template-columns:repeat(auto-fill, minmax(44px, 1fr));}
 .cw-symp-grid button{height:44px;}
 .cw-touched .cw-nav-rail{width:44px;flex-basis:44px;}

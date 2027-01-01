@@ -207,7 +207,11 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
   const { root, workarea, bodies, signal } = deps;
   injectCssOnce(STYLE_ID, CSS + TOUCH_SIZES);
   bars++;
-  signal.addEventListener("abort", () => --bars || document.getElementById(STYLE_ID)?.remove(), { once: true });
+  signal.addEventListener("abort", () => {
+    if (--bars) return;
+    document.getElementById(STYLE_ID)?.remove();
+    for (const name of ["--cw-seen-top", "--cw-seen-height"]) document.documentElement.style.removeProperty(name);
+  }, { once: true });
   // A web component has its own copy of the styles, made before this was loaded.
   const around = root.getRootNode();
   if (around instanceof ShadowRoot && !around.getElementById(STYLE_ID)) around.append(Object.assign(document.createElement("style"), { id: STYLE_ID, textContent: CSS + TOUCH_SIZES }));
