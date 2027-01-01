@@ -92,6 +92,11 @@ export async function checkIphone({ page, step, fingers, at, size, shot }) {
     await isSeen("a dialog without the keyboard", ".cw-floating");
     await shifted(KEYS, SHIFT);
     await isSeen("a dialog that was open", ".cw-floating");
+    // The page alone is moved, for another field of it.
+    for (const by of [0, 150]) {
+      await page.evaluate((by) => pan(by, { isShifted: true }), by);
+      await isSeen(`a dialog, and the page is moved by ${by}`, ".cw-floating");
+    }
     await restart();
     await page.evaluate(() => (select(3, 3), ed.focus()));
     await shifted(KEYS, SHIFT);
@@ -171,12 +176,14 @@ export async function checkIphone({ page, step, fingers, at, size, shot }) {
   });
 
   await step(name("who scrolls away from what they write isn't pulled back to it"), async () => {
-    const drag = (fn, arg) => page.evaluate(async ([fn, arg]) => {
-      // A finger comes down first.
-      window.dispatchEvent(new Event("touchstart"));
+    let by = "touchstart";
+    const drag = (fn, arg) => page.evaluate(async ([fn, arg, by]) => {
+      // A finger comes down first, or a wheel turns.
+      window.dispatchEvent(new Event(by));
       return (0, eval)(`(${fn})`)(arg);
-    }, [String(fn), arg]);
+    }, [String(fn), arg, by]);
     for (const isShifted of [false, true]) for (const what of ["the text", "a comment"]) {
+      by = isShifted ? "wheel" : "touchstart";
       await restart({ touch: { bar: { opens: "writing" } } });
       await page.evaluate(() => (select(3, 3), ed.focus()));
       if (what === "a comment") await page.evaluate(() => comment("first"));
@@ -190,6 +197,10 @@ export async function checkIphone({ page, step, fingers, at, size, shot }) {
       for (const by of [5, 15, 30]) await drag(([by, isShifted]) => pan(by, { isShifted }), [by, isShifted]);
       const now = await page.evaluate(() => app.scrollTop);
       assert(Math.abs(now - end) < 60, `${what}${isShifted ? ", moved" : ""}: scrolled to ${end}, and then it was at ${now}`);
+      if (what === "a comment") {
+        await page.keyboard.type("a");
+        await free("typing goes on");
+      }
     }
     // A reply in the panel of an editor in a long page.
     await restart({ html: `<div style="height:80px">Above</div><div id="c" style="height:600px"></div><div style="height:1900px">Below</div>`, touch: { bar: { opens: "writing" } } });
