@@ -4,7 +4,7 @@
 // is the main way to point.
 
 import { ICONS } from "./icons";
-import { seenOfWindow, shadowsAround } from "../paint/intoView";
+import { seenOfWindow, shadowsAround, zeroOfFixed } from "../paint/intoView";
 import type { MenuEntry } from "./contextMenu";
 import { SIZES_BESIDE, SIZES_INSIDE } from "./touchSizes";
 import { shortName, touchLayoutOf, unseen, type TouchLayout } from "./touchLayout";
@@ -723,12 +723,15 @@ opener(MORE, "All tools", (b) => showAll(b));
   /** As tall as its document, it can't become less tall. Found out when it matters, and again when its size changes. */
   let isGrowing: boolean | null = null;
   const pad = (top: number, bottom: number): void => void Object.assign(root.style, { paddingTop: top ? `${top}px` : "", paddingBottom: bottom ? `${bottom}px` : "" });
+  /** Where what is seen was then, and the page. */
+  let placedFor: number[] = [];
   const place = (): void => {
     const seen = seenOfWindow();
+    placedFor = [seen.top, seen.bottom, zeroOfFixed()];
     const [v, height] = [window.visualViewport, document.documentElement.clientHeight];
     // Zooming the page with two fingers makes the seen part smaller as well. With keys of its own a phone
     // only shows a strip, and then it is sure that somebody writes.
-    const isCovered = !!v && v.scale < 1.01 && height - v.height > (root.contains(active()) ? 30 : 100);
+    const isCovered = !!v && v.scale < 1.01 && height - (seen.bottom - seen.top) > (root.contains(active()) ? 30 : 100);
     const box = root.getBoundingClientRect();
     const away = isCovered ? unseen(box, seen) : { top: 0, bottom: 0 };
     root.style.boxSizing = "border-box";
@@ -764,7 +767,12 @@ opener(MORE, "All tools", (b) => showAll(b));
     const under = [top, low].filter((b) => b.offsetHeight && (b === top || isFramed)).map((b) => b.getBoundingClientRect().bottom);
     return { top: Math.max(seen.top, ...under), bottom: !low.offsetHeight || isFramed ? seen.bottom : Math.min(seen.bottom, low.getBoundingClientRect().top) };
   };
-  const placeSoon = (): void => void requestAnimationFrame(() => signal.aborted || place());
+  const placeSoon = (): void => {
+    // An iPhone moves the page for the keyboard, and back: a frame later the bars would be seen elsewhere first.
+    const { top, bottom } = seenOfWindow();
+    if ([top, bottom, zeroOfFixed()].some((y, i) => Math.abs(y - (placedFor[i] ?? y)) >= 1)) place();
+    else requestAnimationFrame(() => signal.aborted || place());
+  };
   window.visualViewport?.addEventListener("scroll", placeSoon, { signal });
   for (const e of [window, ...shadowsAround(root)]) e.addEventListener("scroll", placeSoon, { capture: true, passive: true, signal });
   const onSize = (): void => {

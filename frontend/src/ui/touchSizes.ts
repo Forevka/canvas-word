@@ -96,6 +96,14 @@ export const SIZES_INSIDE = `${sizes(":where(.cw-touched) ", ":where(.cw-touched
 .cw-touched .cw-nav-rail{width:44px;flex-basis:44px;}
 .cw-touched .cw-nav-tab{width:44px;height:44px;}
 .cw-touched .cw-comment-bubble{box-sizing:border-box;}
+/* Sideways the keyboard leaves two lines: what is written and its buttons are in one row. */
+@media (max-height:500px){
+  .cw-touched .cw-comment-bubble{flex-flow:row wrap;align-items:center;gap:6px;padding:6px 10px;width:420px;max-width:calc(100% - 16px);}
+  .cw-touched .cw-review.open{display:block;overflow-y:auto;} /* or its head is all there is above the keyboard */
+  .cw-touched .cw-review-body{overflow:visible;}
+  .cw-touched .cw-comment-bubble .cw-bubble-row{flex:1 1 120px;align-items:center;}
+  .cw-touched .cw-comment-bubble textarea{min-width:60px;padding:10px 0;}
+}
 .cw-touched .cw-comment-chip{z-index:30;} /* under the panels, which lie over the pages here */
 .cw-touched .cw-pill{color:#174ea6 !important;}
 `;

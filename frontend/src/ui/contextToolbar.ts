@@ -6,6 +6,7 @@
 // context is active and renders itself there.
 
 import { anchorInView, placeSelectionBar, type AnchorRect, type Viewport } from "./floatingBarPosition";
+import { zeroOfFixed } from "../paint/intoView";
 import { injectCssOnce } from "./styles";
 
 // Shared look for the built-in context bars (equation / review / TOC / list / insert
@@ -92,7 +93,7 @@ export function createFloatingBar(opts: FloatingBarOptions): FloatingBar {
         opts.place ?? {},
       );
       el.style.left = `${left}px`;
-      el.style.top = `${top}px`;
+      el.style.top = `${top - zeroOfFixed()}px`;
     },
     hide() {
       if (!shown) return;

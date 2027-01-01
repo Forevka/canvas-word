@@ -28,7 +28,7 @@ import { forgetWidths } from "./layout/prepareCache";
 import type { CompareResult, EditorHandle, Participant, TextFormat, TrackedExport, WordCanvasRuntime } from "./app/runtime";
 import { buildShell } from "./app/shell";
 import { colourName } from "./ui/colourName";
-import { seenOfWindow } from "./paint/intoView";
+import { endOfFixed, scrollAlong, seenOfWindow, zeroOfFixed } from "./paint/intoView";
 import { putAbove, zeroOf } from "./ui/aboveHost";
 import { isFingerFirst, placeForList, touchLayoutOf } from "./ui/touchLayout";
 import type { TouchBar } from "./ui/touchBar";
@@ -794,7 +794,7 @@ const editorOpts = {
   onEditLink: (current: string | null): void => {
     const r = editor.getSelectionAnchorRect();
     const anchor = document.createElement("div");
-    anchor.style.cssText = `position:fixed;left:${Math.round(r?.left ?? 120)}px;top:${Math.round(r?.top ?? 90)}px;` +
+    anchor.style.cssText = `position:fixed;left:${Math.round(r?.left ?? 120)}px;top:${Math.round((r?.top ?? 90) - zeroOfFixed())}px;` +
       `width:${Math.round(r?.width ?? 0)}px;height:${Math.round(r?.height ?? 16)}px;pointer-events:none;`;
     document.body.appendChild(anchor);
     openLinkDialog(anchor, current ?? ""); // openPop reads the rect synchronously
@@ -1464,6 +1464,17 @@ const reportCompare = (e: unknown): void => {
 // and the global Ctrl+F shortcut share it.
 let openFind: (text?: string | null) => void = () => {};
 /** Under the bar for fingers, whatever the keyboard covers. */
+/** Scrolls a panel at the side until all of what `field` is in can be seen between the bars. */
+const intoPane = (field: Element): void => {
+  let pane = field.parentElement;
+  while (pane && pane !== shell.root && !/auto|scroll/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
+  if (!pane || pane === shell.root || !touchBar) return;
+  const [box, area, room] = [(field.closest(".cw-reply-box") ?? field).getBoundingClientRect(), pane.getBoundingClientRect(), touchBar.room()];
+  const [top, bottom] = [Math.max(area.top, room.top) + 8, Math.min(area.bottom, room.bottom) - 8];
+  // In an editor as tall as its document it is the page around it that scrolls.
+  if (box.bottom > bottom) scrollAlong(pane, Math.min(box.bottom - bottom, box.top - top));
+  else if (box.top < top) scrollAlong(pane, box.top - top);
+};
 let placeFind: () => void = () => {};
 let closeFind: () => void = () => {};
 
@@ -3963,7 +3974,7 @@ if (toolbar) {
     panel.append(ul);
     const r = fidelityBtn.getBoundingClientRect();
     panel.style.left = `${Math.round(Math.min(r.left, window.innerWidth - 340))}px`;
-    panel.style.top = `${Math.round(r.bottom + 5)}px`;
+    panel.style.top = `${Math.round(r.bottom + 5 - zeroOfFixed())}px`;
     document.body.append(panel);
     fidelityPanelEl = panel;
     fidelityBtn.setAttribute("aria-expanded", "true");
@@ -5183,7 +5194,8 @@ if (toolbar) {
       tabCom.classList.toggle("active", activeTab === "comments");
       const typing = body.querySelector<HTMLTextAreaElement>("textarea:focus");
       const caret = typing && ([typing.selectionStart, typing.selectionEnd] as const);
-      const { scrollTop } = body;
+      const scroller = getComputedStyle(body).overflowY === "visible" ? shell.review : body; // all of it scrolls on a phone that is held sideways
+      const { scrollTop } = scroller;
       body.textContent = "";
       if (reviewMissing) {
         const missing = el("div", "cw-review-missing");
@@ -5194,7 +5206,7 @@ if (toolbar) {
       if (activeTab === "suggestions") renderSuggestions(review);
       else renderComments(review);
       markShown();
-      body.scrollTop = scrollTop;
+      scroller.scrollTop = scrollTop;
       const again = typing && replyBoxOf(typing.dataset["thread"]!);
       if (!again?.value) return;
       again.focus({ preventScroll: true });
@@ -5206,7 +5218,8 @@ if (toolbar) {
       showReview("comments");
       const box = replyBoxOf(threadId);
       box?.parentElement!.classList.add("open");
-      box?.focus();
+      box?.focus({ preventScroll: !!touchBar }); // an iPhone would move the whole page
+      if (box && touchBar) intoPane(box);
     };
     draftReply = (threadId, draft): boolean => {
       if (replies.has(threadId) || !editor.getReview().threads.some((t) => t.id === threadId)) return false;
@@ -5218,6 +5231,7 @@ if (toolbar) {
     };
     // Not scrollIntoView, which also scrolls what the pane is still sliding into.
     const bringIntoPane = (what: HTMLElement): void => {
+      if (touchBar) return intoPane(what);
       const top = what.getBoundingClientRect().top - body.getBoundingClientRect().top;
       if (top < 0 || top > body.clientHeight - 60) body.scrollTop += top - body.clientHeight / 2;
     };
@@ -6222,7 +6236,17 @@ if (toolbar) {
   if (hasTouchBar) {
     void import("./ui/touchBar").then(({ createTouchBar, setSeen }) => {
       if (teardown.signal.aborted) return;
-      let wasBottom = seenOfWindow().bottom;
+      let wasSeen = seenOfWindow();
+      let wasPlaced = "";
+      /** What is written in a panel at the side, such as a reply, comes between the bars and the keyboard with its button. */
+      const showPaneField = (): void => {
+        const { top, bottom } = touchBar!.room();
+        const now = `${Math.round(top)} ${Math.round(bottom)}`;
+        if (now === wasPlaced) return; // somebody scrolls
+        wasPlaced = now;
+        const field = (shell.root.getRootNode() as Node & DocumentOrShadowRoot).activeElement;
+        if (field?.matches("input, textarea") && field.closest(".cw-review, .cw-inspector")) intoPane(field);
+      };
       const placeOthers = (): void => {
         placeFind();
         // Zoomed in with two fingers, what is seen is a part of the page that moves about.
@@ -6230,17 +6254,18 @@ if (toolbar) {
         const seen = seenOfWindow();
         // Over the lower bar, if that is where the keyboard or the window ends. An editor in a long page can be anywhere.
         const { bottom } = touchBar.room();
-        raiseNotices(teardown.signal, document.documentElement.clientHeight - (bottom < seen.bottom && seen.bottom - bottom < 150 ? bottom : seen.bottom));
-        setSeen(seen.top, seen.bottom - seen.top);
-        // The keyboard has come. Otherwise a dialog stays where somebody has put it.
-        const isLess = seen.bottom < wasBottom - 1;
-        wasBottom = seen.bottom;
-        if (isLess) for (const e of document.querySelectorAll<HTMLElement>(".cw-pop, .cw-floating")) {
+        raiseNotices(teardown.signal, endOfFixed() - (bottom < seen.bottom && seen.bottom - bottom < 150 ? bottom : seen.bottom));
+        setSeen(seen.top - zeroOfFixed(), seen.bottom - seen.top);
+        // The keyboard has come or gone. Otherwise a dialog stays where somebody has put it.
+        const isOther = Math.abs(seen.bottom - wasSeen.bottom) > 1 || Math.abs(seen.top - wasSeen.top) > 1;
+        wasSeen = seen;
+        if (isOther) for (const e of document.querySelectorAll<HTMLElement>(".cw-pop, .cw-floating")) {
           const r = e.getBoundingClientRect();
-          if (r.bottom <= seen.bottom) continue;
+          if (r.bottom <= seen.bottom && r.top >= seen.top) continue;
           if (e === activePop) e.style.maxHeight = `${seen.bottom - seen.top - 12}px`;
-          e.style.top = `${Math.max(seen.top + 6, seen.bottom - e.offsetHeight - 6)}px`;
+          e.style.top = `${Math.max(seen.top + 6, Math.min(r.top, seen.bottom - e.offsetHeight - 6)) - zeroOf(e).top}px`;
         }
+        showPaneField();
       };
       touchBar = createTouchBar({
         root: shell.root, workarea: shell.workarea, app, statusbar: shell.statusbar, bodies, identity: docIdent, modes: modeSel, undo: undoQat, redo: redoQat, save: saveQat, review: reviewBtn,
@@ -7334,7 +7359,7 @@ if (!readonly) {
     // Sideways there is hardly room for the text: while somebody searches the bars make some.
     shell.root.classList.toggle("cw-tb-away", isOpen && layout === "sideways");
     const { top, bottom } = touchBar.room();
-    bar.style.setProperty("top", `${top + 6}px`, "important");
+    bar.style.setProperty("top", `${top + 6 - zeroOfFixed()}px`, "important");
     bar.style.setProperty("bottom", "auto", "important");
     // It is as wide as a phone: the text makes room for it, unless that would leave none.
     const room = isOpen && layout !== "tablet" && bottom - top > 120 ? `${bar.offsetHeight + 12}px` : "";

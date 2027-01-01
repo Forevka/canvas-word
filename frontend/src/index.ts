@@ -54,10 +54,11 @@ import type { LayoutTree, Page, PlacedBlock } from "./layout/layoutTree";
 import { getPages } from "./layout/pages";
 import { computeTocEdits } from "./recalc/recalcToc";
 import { createSdtPopup } from "./editor/sdtPopup";
+import { isFingerFirst } from "./ui/touchLayout";
 import { findMatches, hasWorkedOutText, replaceOps, type FindQuery, type Match } from "./editor/find";
 import { createCommentController, type CommentDraft } from "./editor/commentController";
 import { createPaintLayer, type RemoteCaret, type PaintLayerOptions, type ReviewDecorations } from "./paint/renderer";
-import { scrollAlong, seenOf, seenOfWindow } from "./paint/intoView";
+import { bringIntoView, endOfFixed, scrollAlong, seenOf, seenOfWindow, watchKeyboard, zeroOfFixed } from "./paint/intoView";
 import { createChildDocument, type ChildDocument, type StyleContext } from "./child/childDocument";
 export type { ChildDocument, ChildContent, ChildRenderOptions, ChildEditorHandle, StyleContext } from "./child/childDocument";
 import { createSelectionController } from "./input/selectionController";
@@ -866,6 +867,7 @@ export function createEditor(
   const surfaces = options.surfaces ?? createSurfaceManager(container, () => proxy.focus());
   const features = options.features ?? createFeatures();
   let destroyed = false; // a dialog may still be loading
+  const unwatchKeyboard = watchKeyboard();
   // Editor mode. "view" short-circuits the mutation pipeline (commit/undo/redo)
   // so the document can be read/selected/copied but never authored; remote ops
   // bypass it. "suggest" routes edits through the review interceptor. `readonly`
@@ -2987,6 +2989,7 @@ export function createEditor(
     avatar: options.avatar,
     addComment,
     focusProxy: () => proxy.focus(),
+    onShown: (el) => showBox(el),
   });
   const startComment = (): void => {
     if (mode === "view" && !options.commentOnly) return;
@@ -3101,6 +3104,7 @@ export function createEditor(
     scope,
     dispatch,
     focusProxy: () => proxy.focus(),
+    onShown: (el) => showBox(el),
   });
   const closeSdtPopup = (): void => sdtPopupCtl.close();
   container.addEventListener("mousedown", closeSdtPopup);
@@ -5766,17 +5770,61 @@ export function createEditor(
     const [x, y] = at ? [at.left, (at.top + at.bottom) / 2] : [(area.left + area.right) / 2, (area.top + area.bottom) / 2];
     keepCaretSeen(() => applyZoom(next, holdPoint(x, y), x, y));
   };
-  const onViewportResize = (): void => {
-    const was = seen;
-    seen = seenOfWindow();
+  /** How much of the text the keyboard covers, and what a box in the pages needs under the last one. */
+  let covered = 0;
+  const padFor = (more = 0): void => void (container.style.paddingBottom = covered + more > 1 ? `${Math.round(covered + more)}px` : "");
+  /** Brings a box of ours that is in the pages all into view, between the bars and the keyboard. With a mouse the browser does. */
+  const showBox = (box: HTMLElement): void => {
+    if (!isFingerFirst()) return;
+    const at = (): DOMRect => box.getBoundingClientRect();
+    padFor();
+    if (box.matches(".cw-sdt-list")) {
+      const { top, bottom } = { ...seenOfWindow(), ...options.room?.() };
+      box.style.maxHeight = `${Math.max(60, Math.min(240, bottom - top - 24))}px`;
+    }
+    // In a long page the bars make room as it scrolls, which moves the text once more.
+    for (let times = 0; times < 4; times++) {
+      bringIntoView(container, at, "nearest", options.room);
+      const area = seenOfText(); // the bars first, as they move the text
+      const now = at();
+      if (now.top >= area.top - 1 && now.bottom <= area.bottom + 1) return;
+      // At the end of the document it is over what can be scrolled to.
+      if (times > 0 && now.bottom > area.bottom) padFor(now.bottom - area.bottom + 8);
+    }
+  };
+  /** The box of ours that is being written in or chosen from, if it is in the pages. */
+  const openBox = (): HTMLElement | null => {
+    const list = container.querySelector<HTMLElement>(".cw-sdt-list");
+    if (list) return list;
+    const field = (container.getRootNode() as Node & DocumentOrShadowRoot).activeElement;
+    return field && field !== proxy.el && container.contains(field) && field.matches("input, textarea, select") ? (field.closest<HTMLElement>(".cw-comment-bubble, .cw-sdt-list") ?? (field as HTMLElement)) : null;
+  };
+  /** Where what is fixed began, and whether the caret was seen before the keyboard came. An iPhone moves the page a moment after that. */
+  let zero = zeroOfFixed();
+  let keepsCaret = false;
+  const onViewportResize = (ev?: Event): void => {
+    const [was, wasZero] = [seen, zero];
+    [seen, zero] = [seenOfWindow(), zeroOfFixed()];
     options.onKeyboard?.();
-    const covered = Math.min(container.getBoundingClientRect().bottom, document.documentElement.clientHeight) - seen.bottom;
-    container.style.paddingBottom = vv!.scale < 1.01 && covered > 1 ? `${Math.round(covered)}px` : "";
+    covered = vv!.scale < 1.01 ? Math.max(0, Math.min(container.getBoundingClientRect().bottom, endOfFixed()) - seen.bottom) : 0;
+    padFor();
     const caret = selection && caretRect(tree, selection.focus, scope());
     const at = caret && paint.caretInWindow(caret);
-    if (at && proxy.hasFocus() && seen.bottom - seen.top < was.bottom - was.top && at.top >= was.top && at.bottom <= was.bottom) paint.ensureVisible(caret, "nearest", options.room);
+    const moved = zero - wasZero;
+    if (ev?.type === "resize") keepsCaret = !!at && seen.bottom - seen.top < was.bottom - was.top && at.top - moved >= was.top && at.bottom - moved <= was.bottom;
+    if (caret && keepsCaret && proxy.hasFocus()) paint.ensureVisible(caret, "nearest", options.room);
+    const box = openBox();
+    if (box && vv!.scale < 1.01) showBox(box);
+  };
+  /** The page was moved for a field. Scrolling changes nothing of where what is seen begins. */
+  const onViewportMove = (): void => {
+    if (vv!.scale > 1.01) return;
+    const now = seenOfWindow();
+    if (Math.abs(now.top - seen.top) >= 1 || Math.abs(now.bottom - seen.bottom) >= 1 || Math.abs(zeroOfFixed() - zero) >= 1) onViewportResize();
   };
   vv?.addEventListener("resize", onViewportResize);
+  vv?.addEventListener("scroll", onViewportMove);
+  if (vv) window.addEventListener("scroll", onViewportMove, { passive: true });
 
   // Two fingers zoom the document (touch), not the page around it, and move it along. What was
   // between them when they came down stays between them. With touch events, as only those can keep
@@ -6306,7 +6354,10 @@ export function createEditor(
         cancelAnimationFrame(sdtHoverRaf);
         sdtHoverRaf = null;
       }
+      unwatchKeyboard();
       vv?.removeEventListener("resize", onViewportResize);
+      vv?.removeEventListener("scroll", onViewportMove);
+      window.removeEventListener("scroll", onViewportMove);
       if (pinchRaf !== null) cancelAnimationFrame(pinchRaf);
       pinchRaf = null;
       endPinch();

@@ -44,6 +44,8 @@ export interface CommentControllerDeps {
   avatar: AvatarRenderer | undefined;
   addComment: (body: Fragment, mentions: UserInfo[], range: CommentDraft["range"]) => string | null;
   focusProxy: () => void;
+  /** It is open, and may be out of view. */
+  onShown: (el: HTMLElement) => void;
 }
 
 export interface CommentController {
@@ -66,7 +68,7 @@ export interface CommentController {
 export function createCommentController(deps: CommentControllerDeps): CommentController {
   const {
     container, caretToContainer, getSelection, selectedRange, getCellSelection, getTree, getDoc, getMode, commentOnly, isOfferedElsewhere,
-    scope, reviewAuthor, mentionableUsers, avatar, addComment, focusProxy,
+    scope, reviewAuthor, mentionableUsers, avatar, addComment, focusProxy, onShown,
   } = deps;
 
   let bubble: HTMLDivElement | null = null;
@@ -111,14 +113,20 @@ export function createCommentController(deps: CommentControllerDeps): CommentCon
     );
   };
 
+  /** An iPhone would move the whole page for it, and the bars with it. We bring it into view ourselves. */
+  const focus = (ta: HTMLTextAreaElement): void => {
+    const isByUs = isFingerFirst();
+    ta.focus({ preventScroll: isByUs });
+    if (isByUs && bubble?.contains(ta)) onShown(bubble);
+  };
   const openComposer = (): void => {
-    if (draft?.ta.value.trim()) return draft.ta.focus();
+    if (draft?.ta.value.trim()) return focus(draft.ta);
     const range = selectedRange();
     if (!range || !anchorAt()) return;
     show({ text: "", range });
     const ta = draft?.ta;
-    if (isFingerFirst()) ta?.focus(); // a phone opens its keyboard only within the tap
-    setTimeout(() => ta?.focus(), 0);
+    if (isFingerFirst() && ta) focus(ta); // a phone opens its keyboard only within the tap
+    setTimeout(() => ta && focus(ta), 0);
   };
   const openDraft = (d: CommentDraft): boolean => !draft?.ta.value.trim() && show(d);
 
@@ -132,8 +140,6 @@ export function createCommentController(deps: CommentControllerDeps): CommentCon
 
     const el = document.createElement("div");
     el.className = "cw-comment-bubble";
-    const maxLeft = container.clientWidth - 312;
-    el.style.left = `${Math.max(8, Math.min(anchor.left + 6, maxLeft))}px`;
     el.style.top = `${anchor.top + anchor.lineH + 8}px`;
     el.addEventListener("mousedown", (e) => e.stopPropagation());
 
@@ -165,6 +171,8 @@ export function createCommentController(deps: CommentControllerDeps): CommentCon
     }
     el.append(actions);
     container.appendChild(el);
+    const maxLeft = container.clientWidth - (isFingerFirst() ? el.offsetWidth + 8 : 312); // for fingers it has another width sideways
+    el.style.left = `${Math.max(8, Math.min(anchor.left + 6, maxLeft))}px`;
     bubble = el;
     draft = { from: d, range: d.range, ta, mentions };
 

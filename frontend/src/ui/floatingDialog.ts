@@ -7,6 +7,7 @@
 // interactive (edits are seen live), clicks outside don't dismiss it, and it can be
 // dragged by its header out of the way.
 
+import { seenOfWindow, zeroOfFixed } from "../paint/intoView";
 import { injectCssOnce } from "./styles";
 
 const DRAG_CSS = `
@@ -48,12 +49,18 @@ export function makeFloatingDialog(o: FloatingDialogOptions): void {
 
   const place = (left: number, top: number): void => {
     const maxLeft = Math.max(4, window.innerWidth - modal.offsetWidth - 6);
-    const maxTop = Math.max(4, window.innerHeight - 44);
+    const maxTop = Math.max(4, window.innerHeight - zeroOfFixed() - 44);
     modal.style.left = `${Math.min(Math.max(4, left), maxLeft)}px`;
     modal.style.top = `${Math.min(Math.max(4, top), maxTop)}px`;
   };
   // Default to the right so it doesn't cover the (often left-aligned) content.
-  place(window.innerWidth - modal.offsetWidth - 24, 72);
+  const toRight = (top: number): void => place(window.innerWidth - modal.offsetWidth - 24, top);
+  toRight(72);
+  // For fingers in what can be seen, as a keyboard may be open. Once it has its content, and so its height.
+  if (window.matchMedia?.("(pointer: coarse)").matches) queueMicrotask(() => {
+    const { top, bottom } = seenOfWindow();
+    toRight(Math.max(top + 6, Math.min(top + 72, bottom - modal.offsetHeight - 6)) - zeroOfFixed());
+  });
 
   let drag: { dx: number; dy: number } | null = null;
   handle.addEventListener(
@@ -66,7 +73,7 @@ export function makeFloatingDialog(o: FloatingDialogOptions): void {
     },
     { signal },
   );
-  window.addEventListener("mousemove", (ev) => { if (drag) place(ev.clientX - drag.dx, ev.clientY - drag.dy); }, { signal });
+  window.addEventListener("mousemove", (ev) => { if (drag) place(ev.clientX - drag.dx, ev.clientY - drag.dy - zeroOfFixed()); }, { signal });
   window.addEventListener("mouseup", () => { drag = null; }, { signal });
   if (!window.matchMedia?.("(pointer: coarse)").matches) return;
   // Fingers on a tablet. On a phone there is no room to move it to (touchSizes.ts).
@@ -79,7 +86,7 @@ export function makeFloatingDialog(o: FloatingDialogOptions): void {
   }, { signal, passive: true });
   handle.addEventListener("touchmove", (ev) => {
     const at = ev.touches[0];
-    if (drag && at) place(at.clientX - drag.dx, at.clientY - drag.dy);
+    if (drag && at) place(at.clientX - drag.dx, at.clientY - drag.dy - zeroOfFixed());
   }, { signal, passive: true });
   for (const end of ["touchend", "touchcancel"] as const) handle.addEventListener(end, () => { drag = null; }, { signal });
 }
