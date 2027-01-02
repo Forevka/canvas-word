@@ -41,6 +41,7 @@ export * from "./persist/serialize";
 export * from "./change";
 export * from "./sittings";
 export * from "./toc";
+export * from "./ukrainian";
 export * from "./wordCount";
 export * from "./fields";
 export * from "./fieldEval";

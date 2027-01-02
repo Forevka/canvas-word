@@ -13,6 +13,7 @@ import { freshId } from "./ids";
 import { resolveStyle } from "./model/stylesheet";
 import { displayText, listMarkers } from "./references";
 import { soundDocument } from "./sound";
+import { isUkrainian } from "./ukrainian";
 
 /** Parsed `TOC` field switches. See ECMA-376 §17.16.5.68. */
 export interface TocSwitches {
@@ -287,13 +288,13 @@ export function tocEntryStyle(
   return { char, para };
 }
 
-/** The TOC title paragraph's resolved styles, or null when titles are disabled. */
-export function tocTitleStyle(opts: TocOptions): { text: string; char: CharStyle; para: ParaStyle } | null {
+/** The TOC title paragraph's resolved styles, or null when titles are disabled. Without a text in `opts` it is `text`. */
+export function tocTitleStyle(opts: TocOptions, text = "Table of Contents"): { text: string; char: CharStyle; para: ParaStyle } | null {
   if (opts.title === null) return null;
   const t = opts.title ?? {};
   const base = { ...TOC_BASE_CHAR, ...opts.baseChar };
   return {
-    text: t.text ?? "Table of Contents",
+    text: t.text ?? text,
     char: { ...base, fontSizePx: 20, bold: true, ...t.char },
     para: {
       align: "left", lineHeight: 1.4, spaceBeforePx: 8, spaceAfterPx: 12,
@@ -303,7 +304,7 @@ export function tocTitleStyle(opts: TocOptions): { text: string; char: CharStyle
 }
 
 export interface TocOptions {
-  /** TOC title paragraph; null/omit to skip a title. */
+  /** TOC title paragraph; null to skip it. Its text is "Table of Contents", in a Ukrainian document "Зміст". */
   title?: { text?: string; char?: Partial<CharStyle>; para?: Partial<ParaStyle>; namedStyle?: string } | null;
   /** Base char style applied to every entry before per-level overrides. */
   baseChar?: Partial<CharStyle>;
@@ -384,7 +385,7 @@ export function buildTocParagraphs(doc: Document, opts: TocOptions = {}): Paragr
   // heading already, so a generated one would duplicate it).
   const wantTitle = opts.title !== undefined ? opts.title !== null : anchor === undefined;
   if (wantTitle) {
-    const title = tocTitleStyle(opts);
+    const title = tocTitleStyle(opts, isUkrainian(doc) ? "Зміст" : undefined);
     if (title) {
       out.push({
         kind: "paragraph", id: freshId(), revision: 0,

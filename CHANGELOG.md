@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   alphabet: on updating its fields it put (Smith, 2018) in the place of [6] and took the numbers off the list. In these files the fields are locked now, and
   stay as they were saved. A source that is added in Word shows as Word writes it, such as (Зима, 2019), until the file is opened here. Ctrl+Shift+F11
   unlocks a field in Word. In all other styles the fields stay open.
+- **New contents are called "Зміст" in a Ukrainian document**, in place of "Table of Contents".
 
 ### Fixed
 

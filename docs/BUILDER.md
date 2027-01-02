@@ -226,7 +226,8 @@ per data-driven rebuild (the documented rebuild model) so numbers don't accumula
 `TOC` field instruction now, then `build()` generates the entries from the document's
 headings, so headings added *after* the call are still included. Mark headings with
 `.withStyle("Heading1")` (or an outline level). The entries are live (page numbers resolve
-at layout) and round-trip to `.docx` as a real `TOC` field.
+at layout) and round-trip to `.docx` as a real `TOC` field. The title is "Table of Contents", or "Зміст" in a Ukrainian document;
+`title: { text: "…" }` is your own, and `title: null` leaves it out.
 
 ### Sources & citations
 
