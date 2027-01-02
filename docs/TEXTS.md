@@ -99,3 +99,8 @@ are verbs in the infinitive ("Зберегти"), states are nouns or short form
 | Spelling | Правопис | |
 | Word count | Кількість слів | |
 | Share | Поділитися | |
+| Template | Шаблон | |
+| Untitled document | Документ без назви | |
+| Upload, download | Завантажити файл, завантажити як … | the same verb: say which way where it isn't clear |
+| Can read, comment, edit | Може читати, коментувати, редагувати | |
+| Guest | Гість | behind a name: "(гість)" |
