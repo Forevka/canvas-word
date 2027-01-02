@@ -59,6 +59,9 @@ Chromium as slow as a phone. "Phone" in the last column means that only a real o
 8. **In a dialog of the host's**, our own dialogs, such as "Borders & Shading", and our messages open behind it, with a mouse as well. In a modal `<dialog>` they
    can't be reached at all. The menu at the text, lists and colours are in front, but not in a `<dialog>` inside a web component.
 9. **`viewport-fit=cover`**: the bar lies under the bar at the bottom of the screen, unless the host leaves room.
+10. **Sideways with the keyboard open,** an iPhone in Chrome leaves 36 points of the page (`visualViewport.height`), less than the bar needs. A new comment
+    stands partly behind the browser's own buttons.
+11. **"All tools" doesn't close with Escape** when the focus is outside the editor, which it is after a tap on the button. Only with a keyboard of its own.
 
 ## What was measured on an iPhone
 
@@ -78,7 +81,8 @@ with `position: fixed; inset: 0`. `check:touch` makes both up (`madeUpKeyboard` 
 window, and what is read in between is wrong. With `preventScroll` the page doesn't move, but coming back from another app it does, by 34.
 
 **Another app and back, with the keyboard open.** The height was 340 before, 411 as the page was left, 671 while it was hidden and for the first 100 ms after
-it, and then 394.8, though the buttons of the browser still began at 340. That lasted 5 to 6 seconds, until the next "resize" said 340.
+it, and then 394.8, though the buttons of the browser still began at 340. That lasted 5 to 6 seconds, until the next "resize" said 340. On another try it was
+433.5 for up to 15 seconds. The bar stayed in its place both times.
 
 ## What only a real phone can show
 
@@ -87,7 +91,8 @@ canvases nor the gestures, keyboard, menus and memory of an iPhone. In Chromium 
 Before a release that changes any of this, on an iPhone and an Android phone:
 
 Done on that iPhone on 1 January 2027, in Chrome: the basic steps (selecting, zooming, the bars, writing and commenting), except pasting, which needs a page with
-https. They found the two faults above. Step 26 and 32 are to be done again with their repair. Safari, an iPad and Android haven't been tried.
+https. They found the two faults above. Steps 26 and 32 were done again with their repair: good in Chrome, and in Safari the comment with the keyboard open.
+The rest of Safari, an iPad and Android haven't been tried.
 
 1. Open a document of ten pages. Pull down at its top, on the page and on the bar: nothing is loaded again.
 2. Zoom in as far as it goes with two fingers, and go to all four corners of the first and the last page: nothing blank, and sharp a moment after you stop.

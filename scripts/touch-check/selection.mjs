@@ -60,8 +60,11 @@ async function mountText({ html = `<div id="c" style="position:fixed;inset:0"></
     const r = document.querySelector(`.cw-touch-handle-${which}`)?.lastElementChild?.getBoundingClientRect();
     return r?.width ? [r.left + r.width / 2, r.top + r.height / 2] : null;
   };
-  // What answers to a finger is loaded by itself.
-  while (matchMedia("(pointer: coarse)").matches && options.touch?.selection !== false && !(document.querySelector(".cw-touch-menu") && (options.touch?.bar === false || options.view?.toolbar === false || document.querySelector(".cw-tb")))) await new Promise((r) => setTimeout(r, 20));
+  // What answers to a finger is loaded by itself, also after every `setDocument`. Before that, a finger that rests is a tap.
+  window.fingersCount = async () => {
+    while (matchMedia("(pointer: coarse)").matches && options.touch?.selection !== false && !(document.querySelector(".cw-touch-menu") && (options.touch?.bar === false || options.view?.toolbar === false || document.querySelector(".cw-tb")))) await new Promise((r) => setTimeout(r, 20));
+  };
+  await fingersCount();
   await new Promise((r) => setTimeout(r, 100));
 }
 export { mountText };
