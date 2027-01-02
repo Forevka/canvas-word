@@ -2,7 +2,7 @@
 // the document as it was, accepting everything the one that the same edits give directly.
 import { describe, expect, it } from "vitest";
 import {
-  applyEdit, applyOps, bakeReview, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, rejectSuggestion, shownSuggestions, structuralRejectOps,
+  applyEdit, applyOps, bakeReview, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, rejectSuggestion, shownSuggestions, structuralRejectOps, suggestionCards,
   type Document, type Paragraph, type SectionPatch,
 } from "@cw/shared";
 import {
@@ -90,6 +90,7 @@ describe("suggested changes of sections and breaks", () => {
     const doc: Document = { section: PAGE, blocks: [p("a", "", { align: "center", shading: "#eeeeee" }), p("b", "Chapter", { namedStyle: "Heading1", pageBreakBefore })] };
     const editor = suggested(doc, command, sel(at, 0)); // Backspace would take the page break first
     expect(directly(doc, command, sel(at, 0)).blocks.map((b) => b.kind === "paragraph" && [b.style.align, b.style.namedStyle, b.style.pageBreakBefore === true])).toEqual([["left", "Heading1", pageBreakBefore]]);
+    expect(suggestionCards(editor.doc, editor.review).map((c) => c.title)).toEqual([pageBreakBefore ? "Page layout" : "Joined paragraphs"]);
     expect(plain(bakeReview(editor.doc, editor.review, "reject"))).toEqual(plain(doc));
     expect(shape(bakeReview(editor.doc, editor.review, "accept"))).toEqual(shape(directly(doc, command, sel(at, 0))));
     const shown = shownSuggestions(editor.doc, editor.review);
