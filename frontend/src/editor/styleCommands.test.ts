@@ -170,7 +170,12 @@ describe("upsertNamedStyle", () => {
       const heading = after.blocks[1] as Paragraph;
       expect(heading.runs[0]!.style.italic).toBe(true);
       expect([heading.runs[0]!.style.link, heading.runs[0]!.style.fieldId, heading.style.list]).toEqual([undefined, undefined, undefined]);
-      expect(styleById(after.stylesheet!, "Normal")!.char.link).toBeUndefined();
+      const style = styleById(after.stylesheet!, "Normal")!;
+      expect([style.char.link, style.para.list]).toEqual([undefined, undefined]);
+      // The number of a heading goes to those below it, as in Word and as the saved file says.
+      const numbered = baked("c", "Heading1", {}, { list: { listId: "l", level: 0 } });
+      const { doc: next } = run({ doc: docOf(WIDE, numbered, baked("d", "Heading2")), selection: sel(numbered) }, updateStyleToSelection("Heading1"));
+      expect((next.blocks[1] as Paragraph).style.list).toEqual({ listId: "l", level: 0 });
     });
 
     it("and paragraphs that name no style, which have the default one", () => {

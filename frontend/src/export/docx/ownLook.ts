@@ -203,7 +203,8 @@ export class OwnLook {
     const chain: string[] = [];
     let at: string | undefined = id;
     for (; at !== undefined && !this.levels.has(at) && !chain.includes(at); at = this.styles.get(at)?.basedOn) chain.push(at);
-    let level: Levels | undefined = at === undefined || chain.includes(at) ? NOTHING : this.levels.get(at);
+    // What styles say that are based on each other in a circle depends on where one starts.
+    let level: Levels | undefined = at === undefined ? NOTHING : chain.includes(at) ? undefined : this.levels.get(at);
     for (const next of chain.reverse()) {
       const style = this.styles.get(next);
       level = level && style && { run: levelOf([style.run], level.run), para: levelOf([style.para], level.para), list: level.list || style.para.includes("<w:numPr") };
@@ -270,10 +271,10 @@ export class OwnLook {
         if (Object.keys(now).length > 1 || now["w:val"] === undefined) return false;
         const auto = was["w:val"] === undefined || was["w:val"] === "auto";
         if (auto) return !onColor && was["w:themeColor"] === undefined && now["w:val"] === "000000";
-        // The color of the theme counts, not the one beside it, which may be an older one.
+        // Word takes the color of the theme, others the one beside it, which may be an older one.
         const named = was["w:themeColor"];
         const base = named === undefined ? was["w:val"] : themeColor(this.theme, named);
-        return base !== undefined && now["w:val"].toLowerCase() === (named === undefined ? base : applyTintShade(base, was["w:themeTint"], was["w:themeShade"])).toLowerCase();
+        return base !== undefined && now["w:val"].toLowerCase() === was["w:val"]!.toLowerCase() && now["w:val"].toLowerCase() === (named === undefined ? base : applyTintShade(base, was["w:themeTint"], was["w:themeShade"])).toLowerCase();
       }
       if (tag === "w:jc") return now["w:val"] === (was["w:val"] === "start" ? "left" : was["w:val"] === "end" ? "right" : was["w:val"]);
       return sameAttributes(now, was);

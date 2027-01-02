@@ -4544,14 +4544,14 @@ function unsaidLook(doc: EditorState["doc"], sheet: Stylesheet): { char: Look; p
     },
     para: {
       align: "left", indentLeftPx: 0, indentFirstLinePx: 0, spaceBeforePx: px(spacing["before"], 1 / 15) ?? 0, spaceAfterPx: px(spacing["after"], 1 / 15) ?? 0,
-      lineHeight: fixed ? 1 : (px(spacing["line"], 1 / 240) ?? 1), ...(fixed ? { lineRule: fixed, lineHeightPx: px(spacing["line"], 1 / 15) } : {}),
+      lineHeight: fixed ? 1 : Math.round((Number(spacing["line"]) || 240) * (1e4 / 240)) / 1e4, ...(fixed ? { lineRule: fixed, lineHeightPx: px(spacing["line"], 1 / 15) } : {}),
     },
   };
 }
 
 /** What text is, and not how it looks: no style has it. */
 const NOT_LOOK = new Set([
-  "link", "footnoteRef", "endnoteRef", "noteMark", "sdtPath", "fieldId", "charStyleId", "equation", "fitTextPx",
+  "link", "footnoteRef", "endnoteRef", "noteMark", "sdtPath", "fieldId", "charStyleId", "equation", "fitTextPx", "rtl",
   "namedStyle", "sectionBreak", "columnBreakBefore", "tocEntry", "pageBreakOnly", "markShown",
 ]);
 const lookOnly = <T extends object>(style: T, but: readonly string[] = []): Partial<T> =>
@@ -4591,8 +4591,8 @@ function followed(now: Look, before: Look, after: Look, unsaid: Look, own: boole
     const keys = togetherWith(key);
     for (const k of keys) done.add(k);
     if (NOT_LOOK.has(key) || keys.some((k) => except[k] !== undefined)) continue;
-    // Numbers and what we only carry belong to the style that says them.
-    if (!own && (key === "carried" || (keys.includes("list") && before["list"] === undefined))) continue;
+    // What we only carry belongs to the style that says it.
+    if (!own && key === "carried") continue;
     const look = (said: Look): unknown[] => (keys.some((k) => said[k] !== undefined) ? keys.map((k) => said[k] ?? (k in DEFAULT_CHAR_STYLE || k in DEFAULT_PARA_STYLE ? unsaid[k] : undefined)) : keys.map((k) => unsaid[k]));
     const [was, is] = [look(before), look(after)];
     const same = (to: unknown[]): boolean => keys.every((k, i) => sameValue(now[k], to[i]) || (k === "lineHeight" && to[1] !== undefined)); // which counts with no fixed height
@@ -4698,9 +4698,11 @@ export function upsertNamedStyle(spec: NamedStyleSpec): Command {
 }
 
 /** What a style can take over from a paragraph: how it looks, not that a page or section was broken there. */
-function lookFor(block: Paragraph, before?: Partial<ParaStyle>): Partial<ParaStyle> {
+function lookFor(block: Paragraph, before?: Partial<ParaStyle>, ofAll = false): Partial<ParaStyle> {
   const para = lookOnly(block.style, ["carried"]);
   for (const key of OF_ITS_PLACE) delete para[key];
+  // Every heading is based on the default style, and would be an item of the list.
+  if (ofAll && !before?.list) delete para.list;
   return before?.pageBreakBefore === undefined ? para : { ...para, pageBreakBefore: block.style.pageBreakBefore === true };
 }
 
@@ -4721,7 +4723,7 @@ export function updateStyleToSelection(styleId: string): Command {
     if (styleType(existing) === "character") {
       return upsertNamedStyle({ id: styleId, name: existing.name, type: "character", char })(state);
     }
-    return upsertNamedStyle({ id: styleId, name: existing.name, type: "paragraph", char, para: lookFor(block, resolveStyle(sheet, styleId).para) })(state);
+    return upsertNamedStyle({ id: styleId, name: existing.name, type: "paragraph", char, para: lookFor(block, resolveStyle(sheet, styleId).para, styleId === sheet.defaultStyleId) })(state);
   };
 }
 

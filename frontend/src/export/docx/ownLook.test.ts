@@ -71,10 +71,16 @@ it("a file follows its styles again after it was saved here", async () => {
 it("keeps a colour that is only written beside the one of the theme, and what a style of another kind says", () => {
   const theme = '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="x"><a:accent1><a:srgbClr val="112233"/></a:accent1></a:clrScheme></a:themeElements></a:theme>';
   const styles = '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:color w:val="1F497D" w:themeColor="accent1"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Big"><w:name w:val="Big"/><w:rPr><w:sz w:val="60"/></w:rPr></w:style>';
-  const of = (run: string): string => new OwnLook(stylesPartXml(styles), theme, false).apply(p("", "", run));
+  const of = (run: string, from = styles): string => new OwnLook(stylesPartXml(from), theme, false).apply(p("", "", run));
   expect(of('<w:color w:val="1F497D"/>')).toContain("<w:color");
-  expect(of('<w:color w:val="112233"/>')).not.toContain("<w:color");
+  expect(of('<w:color w:val="112233"/>')).toContain("<w:color");
+  expect(of('<w:color w:val="112233"/>', styles.replace("1F497D", "112233"))).not.toContain("<w:color");
   expect(of('<w:rStyle w:val="Big"/><w:sz w:val="60"/>')).toContain("<w:sz");
+});
+
+it("keeps everything where styles are based on each other in a circle", () => {
+  const circle = new OwnLook(stylesPartXml('<w:style w:type="paragraph" w:styleId="A"><w:basedOn w:val="B"/><w:rPr><w:b/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="B"><w:basedOn w:val="A"/></w:style>'), undefined, false);
+  for (const style of ["A", "B"]) expect(circle.apply(p(style, "", '<w:b w:val="0"/>'))).toContain('<w:b w:val="0"/>');
 });
 
 it("goes through a long chain of styles once", () => {
