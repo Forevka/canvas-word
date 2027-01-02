@@ -1186,6 +1186,7 @@ try {
       }
       await check("palette", () => press("P", { ctrlKey: true, shiftKey: true, code: "KeyP" }));
       await check("shortcuts", () => press("/", { ctrlKey: true, code: "Slash" }));
+      for (let i = 0; i < 5 && open().length; i++) { press("Escape"); await wait(20); } // the last way may not have closed it
       return { lost, closed, complaints: [...complaints] };
     });
     assert.deepEqual(lost.lost, []);
