@@ -409,8 +409,9 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
   const getLines: GetLines = Object.assign((p: Paragraph, width: number, mark: NoteMark | undefined = activeInLine.get(p.id)): LineBox[] => {
     touched?.add(p.id);
     return atWidth(linesCache, p, mark ? `${width} ${mark.width} ${mark.closer}` : width, widthsKept, () => {
-      const closer = mark?.closer !== undefined && hasNoRoom(p, width, mark) ? mark.closer : 0;
-      const lines = paragraphLines(p, width, prepCache, mark && closer ? { ...mark, width: mark.width - closer } : mark);
+      const room = mark?.closer === undefined ? "enough" : roomBehind(p, width, mark);
+      const closer = room === "enough" ? 0 : (mark?.closer ?? 0);
+      const lines = paragraphLines(p, width, prepCache, mark && closer ? { ...mark, width: mark.width - closer } : mark, room === "none");
       return closer && lines[0] ? [{ ...lines[0], closer }, ...lines.slice(1)] : lines;
     });
   }, {
@@ -790,13 +791,17 @@ function tabbedFrom({ style }: Paragraph, level: ListLevel, width: number, space
   return stop.align === "left" && stop.posPx - start - width <= 2 * DEFAULT_TAB_STOP_PX ? stop.posPx - start : width + space;
 }
 
-/** Whether the first word would be broken behind a number with its tab, as in a narrow cell, but not behind a space. */
-function hasNoRoom(p: Paragraph, width: number, { width: moved, closer = 0 }: NoteMark): boolean {
+/** Whether the first word fits behind a number with its tab. In a narrow cell it may fit only behind a space, or not at all:
+ *  then it goes below the number, as long as it isn't longer than a whole line. */
+function roomBehind(p: Paragraph, width: number, { width: moved, closer = 0 }: NoteMark): "enough" | "closer" | "none" {
   const style = p.runs.find((r) => r.text !== "")?.style;
-  const word = /^[^\s\u2e80-\uffff]+/.exec(textOfRuns(p.runs))?.[0];
-  if (!style || !word) return false;
-  const over = measureTextWidth(word, charStyleToFont(style)) - (width - p.style.indentFirstLinePx - moved);
-  return over > 0 && over <= closer;
+  const word = /^[^\s\-\u2e80-\uffff]+-?/.exec(textOfRuns(p.runs))?.[0];
+  if (!style || !word) return "enough";
+  const wide = measureTextWidth(word, charStyleToFont(style));
+  const over = wide - (width - p.style.indentFirstLinePx - moved);
+  if (over <= 0) return "enough";
+  if (over <= closer) return "closer";
+  return wide <= width ? "none" : "enough";
 }
 
 /** A list level as it counts for one of its paragraphs: where it doesn't let the number hang, the paragraph's own w:ind may. */
@@ -809,7 +814,7 @@ function levelFor({ style }: Paragraph, level: ListLevel): ListLevel {
 const OVERHANG = 1.3;
 
 /** What those of a table move their lines by. */
-const inLineIn = (t: TableBlock): number[] => t.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks.flatMap((b) => (b.kind === "table" ? inLineIn(b) : [activeInLine.get(b.id)?.width ?? 0]))));
+const inLineIn = (t: TableBlock): number[] => t.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks.flatMap((b) => (b.kind === "table" ? inLineIn(b) : [activeInLine.get(b.id)?.width ?? 0, activeInLine.get(b.id)?.closer ?? 0]))));
 
 /** What the number or bullet takes, which stands in the paragraph's first line. In Word that
  *  is only what it has above the baseline. */
@@ -1136,6 +1141,7 @@ interface RawLine {
   leading?: number;
   lastOfSegment: boolean;
   emptyOffset?: number;
+  numberOnly?: true;
   leaders?: LineBox["leaders"];
   tabArrows?: LineBox["tabArrows"];
   paragraphEnd?: boolean;
@@ -1518,7 +1524,7 @@ function mirrorTabbedLineRtl(rl: RawLine, levels: Int8Array | null, contentWidth
 
 const mayBeSqueezed = (p: Paragraph): boolean => activeSqueeze && p.style.align === "justify";
 
-function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache, mark?: NoteMark): LineBox[] {
+function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache, mark?: NoteMark, markAlone = false): LineBox[] {
   const segments = cache.get(p);
   const lines: LineBox[] = [];
   const levels = paragraphLevels(p);
@@ -1537,6 +1543,11 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache,
   // where a formatting mark lands (¶ for the paragraph's end, ↵ for a soft break
   // between segments). Set after every segment so each one always has an entry.
   const segLastLine: number[] = [];
+  if (mark && markAlone) {
+    const indent = firstIndent;
+    raw.push({ frags: [], width: 0, indent, lineMaxWidth: contentWidth - indent, ...lineBoxOf(p.style, highest(emptyExtent(p, segments[0]!.endStyle), marker)), lastOfSegment: true, emptyOffset: 0, numberOnly: true });
+    first = false;
+  }
   for (let si = 0; si < segments.length; si++) {
     const seg = segments[si]!;
     // Tab path: a segment with hard tabs lays out as one tab-stopped line (the
@@ -1638,6 +1649,7 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache,
     const box: LineBox = { y, height: rl.height, ascent: rl.ascent, fragments: rl.frags.map((rf) => rf.frag) };
     if (rl.leading !== undefined) box.leading = rl.leading;
     if (rl.emptyOffset !== undefined) box.emptyOffset = rl.emptyOffset;
+    if (rl.numberOnly) box.numberOnly = true;
     if (rl.leaders && rl.leaders.length > 0) {
       box.leaders = rl.leaders.map((l) => ({ ...l, x1: l.x1 + startX, x2: l.x2 + startX }));
     }
@@ -1900,7 +1912,7 @@ function layoutDocument(
     const space = measureTextWidth(" ", charStyleToFont(style));
     const width = suffix === "tab" ? tabbedFrom(p, lvl, taken, space) : taken;
     markers.set(p.id, { text, style, hangingPx: width, inLine: true });
-    activeInLine.set(p.id, { text, style, width: width - lvl.hangingPx, ...(width > taken + space ? { closer: width - taken - space } : {}) });
+    activeInLine.set(p.id, { text, style, width: width - lvl.hangingPx, closer: Math.max(0, width - taken - space) });
   };
 
   // Numbering runs over the whole body in reading order BEFORE measurement —

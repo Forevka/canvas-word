@@ -48,7 +48,7 @@ export interface LineBox {
   /** Caret offset a fragment-less line represents (empty paragraph: 0; empty
    *  soft-break segment: the segment's start offset). Geometry indexes it. */
   emptyOffset?: number;
-  /** Only holds the page number of an entry of a table of contents, and no caret. */
+  /** Only holds the page number of an entry of a table of contents, or a list number that leaves the text no room. No caret. */
   numberOnly?: true;
   /** Where the caret stands at the line's end when spaces or a tab follow its text, which are
    *  no fragments: before the first of them, and after each (x is block-relative). As in Word

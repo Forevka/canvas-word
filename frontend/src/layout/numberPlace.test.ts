@@ -3,8 +3,9 @@
 import "./test-canvas-setup";
 
 import { beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, type Block, type Document, type ListLevel, type Paragraph, type ParaStyle } from "@cw/shared";
+import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, type Block, type Document, type ListLevel, type Paragraph, type ParaStyle, type TableBlock } from "@cw/shared";
 import { createLayoutEngine } from "./engine";
+import { caretRect } from "./geometry";
 import { charStyleToFont, measureTextWidth } from "./metrics";
 import type { PlacedBlock } from "./layoutTree";
 
@@ -117,6 +118,27 @@ describe("a number with a tab behind it, as measured in Word with Times New Roma
       const { number, lines } = places(narrow);
       expect([number, lines.length]).toEqual([0, 1]);
       expect(lines[0]).toBeCloseTo(wide("1. "), 1);
+    }
+  });
+
+  it("has a line to itself where the first word fits only below it", () => {
+    const narrow = { ...doc({ text: "%1." }, para(TEXT)), section: { pageWidthPx: wide(TEXT) + 1 + 2 * LEFT, pageHeightPx: 1000, marginPx: { top: 50, right: LEFT, bottom: 50, left: LEFT } } };
+    const tree = engine.layout(narrow);
+    const { lines } = tree.pages[0]!.blocks[0] as PlacedBlock;
+    expect(lines.map((l) => l.fragments.map((f) => f.text).join(""))).toEqual(["", TEXT]);
+    expect(places(narrow).number).toBe(0);
+    expect(caretRect(tree, { blockId: "p", offset: 0 })!.y).toBeCloseTo(50 + lines[1]!.y, 1);
+  });
+
+  it("is laid out afresh in a table when it gets longer and ends at the same stop", () => {
+    const cell = (inside: Paragraph, width: number): TableBlock => ({ kind: "table", id: "t", revision: 0, rows: [{ cells: [{ id: "c", blocks: [inside] }] }], preferredWidth: { type: "px", value: width } });
+    const base = doc({ text: "%1." });
+    for (let width = 70; width < 130; width += 5) {
+      const table = cell(para(TEXT, {}, "inside"), width);
+      const before = (n: number): Document => ({ ...base, blocks: [...Array.from({ length: n }, (_, i) => para("x", {}, `b${i}`)), table] });
+      const engine = createLayoutEngine();
+      engine.layout(before(8));
+      expect(engine.layout(before(9)).pages[0]!.blocks.at(-1)).toEqual(createLayoutEngine().layout(before(9)).pages[0]!.blocks.at(-1));
     }
   });
 
