@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { blankDocument } from "./model/blank";
-import { buildTocInstruction, headingLevels, parseTocInstruction, type TocSwitches } from "./toc";
+import { DEFAULT_CHAR_STYLE } from "./model/defaults";
+import { buildTocInstruction, buildTocParagraphs, headingLevels, parseTocInstruction, type TocSwitches } from "./toc";
 
 describe("TOC switches ⇄ instruction round-trip", () => {
   const cases: { name: string; sw: TocSwitches }[] = [
@@ -27,5 +28,26 @@ describe("headingLevels", () => {
     const styles = [["a", "heading 2"], ["b", "Table heading 1"], ["c", "Clause", "a"], ["d", "Row", "b"]].map(([id, name, basedOn]) => ({ id: id!, name: name!, char: {}, para: {}, ...(basedOn ? { basedOn } : {}) }));
     const level = headingLevels({ ...blankDocument(), stylesheet: { styles, defaultStyleId: "a" } });
     expect(["a", "b", "c", "d"].map(level)).toEqual([2, null, 2, null]);
+  });
+});
+
+describe("the title of the contents", () => {
+  const titled = (heading: string, opts = {}) => {
+    const doc = blankDocument();
+    const p = doc.blocks[0]!;
+    if (p.kind !== "paragraph") throw new Error("a blank document begins with a paragraph");
+    const style = p.runs[0]?.style ?? DEFAULT_CHAR_STYLE;
+    return buildTocParagraphs({ ...doc, blocks: [{ ...p, runs: [{ text: heading, style }], style: { ...p.style, outlineLevel: 1 } }] }, opts).map((e) => e.runs[0]!.text);
+  };
+
+  it("is in the document's language", () => {
+    expect(titled("Мости України і їхня історія")).toEqual(["Зміст", "Мости України і їхня історія"]);
+    expect(titled("Bridges")).toEqual(["Table of Contents", "Bridges"]);
+    expect(titled("Мосты и объекты")).toEqual(["Table of Contents", "Мосты и объекты"]);
+  });
+
+  it("is what the caller says", () => {
+    expect(titled("Мости України і їхня історія", { title: { text: "Розділи" } })[0]).toBe("Розділи");
+    expect(titled("Мости України і їхня історія", { title: null })).toEqual(["Мости України і їхня історія"]);
   });
 });
