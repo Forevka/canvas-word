@@ -9,6 +9,8 @@ import { openCompareView, type CompareViewDeps } from "./compareView";
 export interface Version {
   doc: Document;
   name: string;
+  /** Who changes are by in the Word file, which isn't in the language of the interface. */
+  author?: string;
 }
 
 export interface OpenComparisonDeps extends Pick<CompareViewDeps, "root" | "surfaces" | "mount"> {
@@ -28,7 +30,7 @@ export async function openComparison(d: OpenComparisonDeps, before: Version, aft
     try {
       const comparison = await compareInWorker(from.doc, to.doc, d.signal);
       const { changes, marks, doc } = comparison;
-      const exportDocx = (): Promise<Blob> => d.toDocx(doc, { changes, marks, author: { id: "compared", firstName: to.name, lastName: "" }, at: Date.now() });
+      const exportDocx = (): Promise<Blob> => d.toDocx(doc, { changes, marks, author: { id: "compared", firstName: to.author ?? to.name, lastName: "" }, at: Date.now() });
       let swapped = false;
       const view = openCompareView({
         ...d,

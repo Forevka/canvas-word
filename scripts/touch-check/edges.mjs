@@ -55,6 +55,7 @@ export async function checkEdges({ page, step, fingers, engine, at, size, shot }
         const [p, ...rest] = doc.blocks;
         await wc.setDocument({ ...doc, blocks: [{ ...p, runs: [{ ...p.runs[0], text }] }, ...rest] });
         h = await wc.whenReady();
+        await fingersCount();
         window.ed = __cw.editor;
         window.composing = "";
         // The pages of a browser share its clipboard, and another one copies and pastes at the same time.
@@ -330,6 +331,7 @@ export async function checkEdges({ page, step, fingers, engine, at, size, shot }
         const [p] = doc.blocks;
         await wc.setDocument({ ...doc, blocks: Array.from({ length: 150 }, (_, i) => ({ ...p, id: `n${i}`, runs: [{ ...p.runs[0], text: `Number${i}` }] })) });
         h = await wc.whenReady();
+        await fingersCount();
         window.ed = __cw.editor;
         window.composing = "";
         ed.setSelection({ anchor: { blockId: "n0", offset: 3 }, focus: { blockId: "n0", offset: 3 } });

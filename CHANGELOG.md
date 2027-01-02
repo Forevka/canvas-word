@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Word file. As cited stays the default. In the builder: `citationStyle("dstu", { order: "alphabet" })`, in .NET `CitationOrder.Alphabet`.
   Word has no such list, so its fields are locked there (see "Changed"). Update `@forevka/wordcanvas-server` too, or its exports number as cited.
 - **The interface can speak another language.** `language: "uk"` is the first: it comes with the package and is only loaded where it is chosen. So far it
-  covers the save indicator, the question about outdated contents, the bar at a citation and the question for a name; the rest follows. Any other language, or
+  covers the ribbon, the minimal bar, the side panels without the version history, the status bar, finding and replacing, the settings and most messages; the
+  rest follows. Any other language, or
   your own words for single texts, go in as a table: [docs/EMBEDDING.md](docs/EMBEDDING.md#the-language-of-the-interface). English stays the default and
   looks as before.
 

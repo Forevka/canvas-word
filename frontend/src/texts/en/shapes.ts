@@ -1,0 +1,17 @@
+export const shapes = {
+  "shapes.line": "Line",
+  "shapes.rectangle": "Rectangle",
+  "shapes.roundedRectangle": "Rounded rectangle",
+  "shapes.ellipse": "Ellipse",
+  "shapes.triangle": "Triangle",
+  "shapes.diamond": "Diamond",
+  "shapes.pentagon": "Pentagon",
+  "shapes.hexagon": "Hexagon",
+  "shapes.parallelogram": "Parallelogram",
+  "shapes.trapezoid": "Trapezoid",
+  "shapes.textBox": "Text Box",
+  "shapes.rightArrow": "Right arrow",
+  "shapes.leftArrow": "Left arrow",
+  "shapes.upArrow": "Up arrow",
+  "shapes.downArrow": "Down arrow",
+} as const;
