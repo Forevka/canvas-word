@@ -130,6 +130,23 @@ describe("a number with a tab behind it, as measured in Word with Times New Roma
     expect(caretRect(tree, { blockId: "p", offset: 0 })!.y).toBeCloseTo(50 + lines[1]!.y, 1);
   });
 
+  it("has one line to itself and not one in every column where they are of unequal width and a line high", () => {
+    const narrow = doc({ text: "%1." }, para(TEXT, { widowControl: false }));
+    const room = wide(TEXT) + 1;
+    narrow.section = { pageWidthPx: 2 * room + 5 + 10 + 2 * LEFT, pageHeightPx: 125, marginPx: { top: 50, right: LEFT, bottom: 50, left: LEFT }, columns: { count: 2, gapPx: 10, cols: [{ widthPx: room, spaceAfterPx: 10 }, { widthPx: room + 5, spaceAfterPx: 0 }] } };
+    const pages = engine.layout(narrow).pages.map((page) => page.blocks.map((b) => ("lines" in b ? b.lines.map((l) => l.fragments.map((f) => f.text).join("")) : [])));
+    expect(pages).toEqual([[[""], [TEXT]]]);
+  });
+
+  it("has a line to itself also where the first word is of two sizes", () => {
+    const both = para(TEXT);
+    both.runs = [{ text: "T", style: { ...DEFAULT_CHAR_STYLE, fontSizePx: 8 } }, { text: "heory", style: { ...DEFAULT_CHAR_STYLE, fontSizePx: 20 } }];
+    const room = both.runs.reduce((sum, r) => sum + measureTextWidth(r.text, charStyleToFont(r.style)), 0) + 1;
+    const narrow = { ...doc({ text: "%1." }, both), section: { pageWidthPx: room + 2 * LEFT, pageHeightPx: 1000, marginPx: { top: 50, right: LEFT, bottom: 50, left: LEFT } } };
+    const { lines } = engine.layout(narrow).pages[0]!.blocks[0] as PlacedBlock;
+    expect(lines.map((l) => l.fragments.map((f) => f.text).join(""))).toEqual(["", TEXT]);
+  });
+
   it("is laid out afresh in a table when it gets longer and ends at the same stop", () => {
     const cell = (inside: Paragraph, width: number): TableBlock => ({ kind: "table", id: "t", revision: 0, rows: [{ cells: [{ id: "c", blocks: [inside] }] }], preferredWidth: { type: "px", value: width } });
     const base = doc({ text: "%1." });

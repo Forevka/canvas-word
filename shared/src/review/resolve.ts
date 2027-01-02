@@ -234,17 +234,18 @@ const stepOf = (s: Suggestion): string => s.groupId ?? (isFileAuthor(s.author) ?
  *  a move, is only whole with everything that was done to the structure in the same step, and a
  *  deletion with all that it took: put back one by one, paragraphs can come in another order.
  *  What one step did to the look of a paragraph and its text, as making it a heading does, is
- *  one change. */
+ *  one change; so is the look that an empty paragraph takes over from the one joined to it. */
 export function wholes(review: ReviewLayer): (s: Suggestion) => string {
   const steps = (of: readonly Suggestion[]): Set<string> => new Set(of.map(stepOf));
   const pages = steps([...review.suggestions.filter(isPageLayout), ...movesIn(review.suggestions)]);
   const deletions = steps(review.suggestions.filter(isRemoval));
   const lookOf = (s: Suggestion): string | undefined => (s.kind === "format" ? s.anchor.start.blockId : isParagraphLook(s) ? s.structural!.blockId : undefined);
+  const joined = new Set(review.suggestions.flatMap((s) => (s.structural?.op.type === "mergeParagraphs" ? [`${stepOf(s)} ${s.structural.op.firstBlockId}`] : [])));
   const withPages = new Set(review.suggestions.filter((s) => pages.has(stepOf(s)) && isParagraphLook(s)).map((s) => `${stepOf(s)} ${lookOf(s)}`));
   return (s) => {
     const [step, look] = [stepOf(s), lookOf(s)];
     if (pages.has(step) && (s.kind === "structural" || withPages.has(`${step} ${look}`))) return step;
-    if (deletions.has(step) && (s.kind === "delete" || isRemoval(s))) return step;
+    if (deletions.has(step) && (s.kind === "delete" || isRemoval(s) || (isParagraphLook(s) && joined.has(`${step} ${look}`)))) return step;
     return look === undefined || s.groupId === undefined ? s.id : `${step} ${look}`;
   };
 }

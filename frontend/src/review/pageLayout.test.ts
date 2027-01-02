@@ -86,9 +86,10 @@ describe("suggested changes of sections and breaks", () => {
     }
   });
 
-  it.each([["Delete in it", deleteForward(), "a"], ["Backspace after it", deleteBackward(), "b"]] as const)("an empty line goes, and the next one keeps its look: %s", (_, command, at) => {
-    const doc: Document = { section: PAGE, blocks: [p("a", "", { align: "center", shading: "#eeeeee" }), p("b", "Chapter", { namedStyle: "Heading1", pageBreakBefore: true })] };
-    const editor = suggested(doc, command, sel(at, 0));
+  it.each([["Delete in it", deleteForward(), "a", true], ["Delete in it, without a page break", deleteForward(), "a", false], ["Backspace after it", deleteBackward(), "b", false]] as const)("an empty line goes, and the next one keeps its look: %s", (_, command, at, pageBreakBefore) => {
+    const doc: Document = { section: PAGE, blocks: [p("a", "", { align: "center", shading: "#eeeeee" }), p("b", "Chapter", { namedStyle: "Heading1", pageBreakBefore })] };
+    const editor = suggested(doc, command, sel(at, 0)); // Backspace would take the page break first
+    expect(directly(doc, command, sel(at, 0)).blocks.map((b) => b.kind === "paragraph" && [b.style.align, b.style.namedStyle, b.style.pageBreakBefore === true])).toEqual([["left", "Heading1", pageBreakBefore]]);
     expect(plain(bakeReview(editor.doc, editor.review, "reject"))).toEqual(plain(doc));
     expect(shape(bakeReview(editor.doc, editor.review, "accept"))).toEqual(shape(directly(doc, command, sel(at, 0))));
     const shown = shownSuggestions(editor.doc, editor.review);
