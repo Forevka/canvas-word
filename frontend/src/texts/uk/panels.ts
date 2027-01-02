@@ -43,7 +43,6 @@ export const panels = {
   "panels.deleteBookmark": "Видалити закладку",
   "panels.addBookmark2": "Додати закладку",
   "panels.eGIntroduction": "напр. Vstup",
-  "panels.anonymous": "Анонім",
   "panels.fromTheFile": "з файлу",
   "panels.fromTheFileTip": "Це ім’я було у файлі Word. Чи воно справжнє, ніхто не перевіряв.",
   "panels.fromTheFileLabel": "з файлу. {tip}",

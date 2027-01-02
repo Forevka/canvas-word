@@ -40,7 +40,6 @@ export const panels = {
   "panels.deleteBookmark": "Delete bookmark",
   "panels.addBookmark2": "Add bookmark",
   "panels.eGIntroduction": "e.g. Introduction",
-  "panels.anonymous": "Anonymous",
   "panels.fromTheFile": "from the file",
   "panels.fromTheFileTip": "This name was in a Word file. Nobody has checked that it is right.",
   "panels.fromTheFileLabel": "from the file. {tip}",

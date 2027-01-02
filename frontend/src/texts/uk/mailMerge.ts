@@ -103,4 +103,6 @@ export const mailMerge = {
   "mailMerge.addAFieldToText": "Додати поле до: {label}",
   "mailMerge.thenWrite": "тоді написати",
   "mailMerge.otherwiseWrite": "інакше написати",
+  "mailMerge.columnNumber": "Стовпець {n}",
+  "mailMerge.letterNumber": "Лист {n}",
 } satisfies Translation<typeof english>;

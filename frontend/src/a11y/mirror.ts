@@ -10,6 +10,7 @@
 // screen reader could follow.
 // It mirrors the discipline of the F6 drawing-object layer (see shapeAnnounce).
 
+import { fieldName } from "../texts/inShared";
 import type { EditorState } from "../editor/state";
 import type { Block, Document, ImageBlock } from "@cw/shared";
 import { objectName } from "../texts/objectName";
@@ -94,7 +95,7 @@ export function describe(doc: Document, blocks: Block[], out: Node[]): void {
     list(b.kind === "paragraph" && !!b.style.list && level === null);
     if (b.kind === "paragraph") {
       const role = level !== null ? "heading" : inList ? "item" : "paragraph";
-      out.push({ blockId: b.id, role, level: level ?? (inList ? b.style.list!.level : undefined), text: textOfRuns(withTokenNames(doc, b)) });
+      out.push({ blockId: b.id, role, level: level ?? (inList ? b.style.list!.level : undefined), text: textOfRuns(withTokenNames(doc, b, undefined, fieldName)) });
     } else if (b.kind === "table") {
       out.push({ blockId: null, role: "table-open", text: b.description ?? b.caption });
       for (const row of b.rows) {
@@ -290,7 +291,7 @@ export function createA11yMirror(proxyEl: HTMLElement): A11yMirror {
         const p = blockById(doc, sel.anchor.blockId);
         const a = Math.min(sel.anchor.offset, sel.focus.offset);
         const b = Math.max(sel.anchor.offset, sel.focus.offset);
-        const excerpt = p ? textOfRuns(withTokenNames(doc, p, sliceRuns(p.runs, a, b))) : "";
+        const excerpt = p ? textOfRuns(withTokenNames(doc, p, sliceRuns(p.runs, a, b), fieldName)) : "";
         if (excerpt.trim() === "") return;
         msg = say("spoken.selected", { text: excerpt.length > NAME_CAP ? excerpt.slice(0, NAME_CAP) + "…" : excerpt });
       } else {

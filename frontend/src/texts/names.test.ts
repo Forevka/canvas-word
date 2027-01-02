@@ -8,9 +8,12 @@ import { acceptedWarning, allAcceptedWarning, type AcceptedPlace } from "../revi
 import { warningText, whyNotOpened } from "../ui/fileNotes";
 import { fileNotes } from "./en/fileNotes";
 import { loadLanguage } from "./language";
+import { shared } from "./en/shared";
+import { fieldName, inShared, personName } from "./inShared";
 import { objectName } from "./objectName";
 import { styleTitle } from "./styleTitle";
 import { ENGLISH, useTexts } from "./texts";
+import { writtenTexts } from "./written";
 
 const src = join(__dirname, "..");
 const sources = ts.sys.readDirectory(src, [".ts"], ["**/*.test.ts", "**/*.testutil.ts"], ["import/docx/**/*", "review/ooxml/importReview.ts"]).map((path) => readFileSync(path, "utf8"));
@@ -89,5 +92,34 @@ describe("the styles that Word has itself", () => {
     expect(names.map(styleTitle)).toEqual(names);
     await inUkrainian();
     expect(names.map(styleTitle)).toEqual(["Звичайний", "Заголовок 1", "Заголовок 3", "Heading", "Зміст 2", "Заголовок змісту", "Назва", "Quote 2", "Мій стиль", "constructor", "toString"]);
+  });
+});
+
+describe("what the code says that the editor shares with the server", () => {
+  const folder = join(src, "../../shared/src");
+  const read = (name: string): string => readFileSync(join(folder, name), "utf8");
+
+  it("has a text for every name of a suggestion", () => {
+    const things = /const OBJECTS[^{]*\{([^}]*)\}/.exec(read("review/describe.ts"))![1]!.match(/"[^"]+"/g)!.map((t) => t.slice(1, -1));
+    const nouns = [...new Set([...things, "text box"])];
+    const titles = [...nouns, ...nouns.flatMap((n) => [`New ${n}`, `Deleted ${n}`]), "New footnote", "New endnote", "Deleted footnote", "Deleted endnote",
+      ...writtenTexts("describe.ts", read("review/describe.ts")).filter((t) => !t.includes("{}") && !["New", "Deleted"].includes(t))];
+    expect(titles.length).toBeGreaterThan(30);
+    expect(titles.filter((t) => !Object.hasOwn(shared, `shared.${t}`))).toEqual([]);
+    for (const [key, text] of Object.entries(shared)) expect(key).toBe(`shared.${text}`);
+  });
+
+  /** What is written into the document, a file or a query goes by the document. The rest is said by the editor. */
+  const OF_THE_DOCUMENT = /^(citations|model)\/|^(captions|fieldEval|references|sound|toc|wordCount)\.ts$/;
+  it("has no other texts for people", () => {
+    const found = ts.sys.readDirectory(folder, [".ts"], ["**/*.test.ts", "**/*.testutil.ts"]).map((path) => path.slice(folder.length + 1).replaceAll("\\", "/"))
+      .filter((name) => !OF_THE_DOCUMENT.test(name) && name !== "review/describe.ts").flatMap((name) => writtenTexts(name, read(name)));
+    expect([...new Set(found)].sort()).toEqual(["Anonymous", "Column {}", "Field", "Letter {}", "Unknown author", "number of pages"]);
+  });
+
+  it("is in Ukrainian on the screen", async () => {
+    await inUkrainian();
+    expect([inShared("New row"), fieldName("{page}"), fieldName("{pages}"), inShared("toString")]).toEqual(["Новий рядок", "номер сторінки", "кількість сторінок", "toString"]);
+    expect([{ firstName: "", lastName: "" }, { firstName: "Anonymous", lastName: "" }, { firstName: "Unknown", lastName: "author" }, { firstName: "Ada", lastName: "L" }].map(personName)).toEqual(["Анонім", "Анонім", "Невідомий автор", "Ada L"]);
   });
 });

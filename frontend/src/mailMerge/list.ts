@@ -5,6 +5,8 @@
 import { decodeText, guessEncoding, MAX_RECIPIENT_FIELDS, parseDelimited, toRecipients, type Recipients, type TextEncoding } from "@cw/shared";
 import { say } from "../texts/en/mailMerge";
 
+const column = (n: number): string => say("mailMerge.columnNumber", { n });
+
 export interface RecipientList extends Recipients {
   /** Whether the row with the same number gets a letter. */
   on: boolean[];
@@ -20,15 +22,15 @@ const isOldOffice = (b: Uint8Array): boolean => b[0] === 0xd0 && b[1] === 0xcf;
 export async function readFile(bytes: Uint8Array): Promise<RecipientList> {
   if (isZip(bytes) || isOldOffice(bytes)) {
     const { readXlsx } = await import("./xlsx");
-    return checked(listOf(toRecipients(readXlsx(bytes))));
+    return checked(listOf(toRecipients(readXlsx(bytes), column)));
   }
   return readText(bytes, guessEncoding(bytes));
 }
 
 export const readText = (bytes: Uint8Array, encoding: TextEncoding): RecipientList =>
-  checked(listOf(toRecipients(parseDelimited(decodeText(bytes, encoding))), { bytes, encoding }));
+  checked(listOf(toRecipients(parseDelimited(decodeText(bytes, encoding)), column), { bytes, encoding }));
 
-export const readPasted = (text: string): RecipientList => checked(listOf(toRecipients(parseDelimited(text))));
+export const readPasted = (text: string): RecipientList => checked(listOf(toRecipients(parseDelimited(text), column)));
 
 function checked(list: RecipientList): RecipientList {
   if (list.fields.length === 0) throw new Error(say("mailMerge.thereIsNothingInIt"));
@@ -41,7 +43,7 @@ export function tidy(list: RecipientList): RecipientList | undefined {
   const kept = list.rows.flatMap((row, i) => (row.some((c) => c.trim()) ? [i] : []));
   if (kept.length === 0) return undefined;
   const names = list.fields.map((name, i) => (name.trim() || !kept.some((r) => list.rows[r]![i]?.trim()) ? name : say("mailMerge.column", { number: i + 1 })));
-  return { ...list, ...toRecipients([names, ...kept.map((i) => list.rows[i]!)]), on: kept.map((i) => list.on[i]!) };
+  return { ...list, ...toRecipients([names, ...kept.map((i) => list.rows[i]!)], column), on: kept.map((i) => list.on[i]!) };
 }
 
 /** Puts copied cells into the table, from this cell on. */

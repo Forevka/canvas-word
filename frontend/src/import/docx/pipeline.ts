@@ -3,7 +3,7 @@
 // pipeline runs under vitest in Node; worker.ts is just transport around this.
 
 import type { BibliographyData, Block, BandContainer, Document, FieldDef, Paragraph, SectionProps, TextWatermark, Watermark } from "@cw/shared";
-import { BAND_CONTAINERS, DEFAULT_CITATION_STYLE, documentLanguage, effectiveSection, EMPTY_LIST, listsOfSources, markImportedTocEntries, paragraphsOf, rememberListed, parseTocInstruction, textOfRuns, TOC_ENTRY_NUMBER } from "@cw/shared";
+import { BAND_CONTAINERS, DEFAULT_CITATION_STYLE, documentLanguage, effectiveSection, listsOfSources, markImportedTocEntries, paragraphsOf, rememberListed, saysEmptyList, parseTocInstruction, textOfRuns, TOC_ENTRY_NUMBER } from "@cw/shared";
 import { amountBefore, READ_PAGE } from "../../export/docx/wordPages";
 import { watermarkSize } from "../../layout/watermark";
 import type { Carried } from "@cw/shared";
@@ -80,7 +80,7 @@ export function runImport(
   const settings: ParsedSettings = settingsXml !== undefined ? parseSettings(settingsXml) : { evenAndOdd: false };
   setDrawingTheme(theme);
   // Without sources a list can't be worked out, so it stays as it was read, unless it says that it is empty.
-  const ir = parseDocumentXml(documentXml, mainPart, warnings, Object.keys(sources.sources).length > 0 || (!!settings.sources && documentXml.includes(EMPTY_LIST)));
+  const ir = parseDocumentXml(documentXml, mainPart, warnings, Object.keys(sources.sources).length > 0 || (!!settings.sources && saysEmptyList(documentXml)));
   // Notes and bands have citations too, and one registry is for all.
   const fields = ir.fields ?? {};
   progress("parse", 1);

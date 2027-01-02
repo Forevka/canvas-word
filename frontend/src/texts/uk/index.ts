@@ -31,6 +31,7 @@ import { ribbon } from "./ribbon";
 import { saving } from "./saving";
 import { settings } from "./settings";
 import { shapes } from "./shapes";
+import { shared } from "./shared";
 import { sizePosition } from "./sizePosition";
 import { sources } from "./sources";
 import { spoken } from "./spoken";
@@ -80,6 +81,7 @@ export const ukrainian: Translation<EditorTexts> = {
   ...saving,
   ...settings,
   ...shapes,
+  ...shared,
   ...sizePosition,
   ...sources,
   ...spoken,

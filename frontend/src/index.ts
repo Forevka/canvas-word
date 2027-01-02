@@ -2,6 +2,7 @@
 // One-way data flow: input -> command -> transaction -> applyOp* -> new state
 // -> incremental layout -> paint + caret + proxy reposition (same frame).
 
+import { personName } from "./texts/inShared";
 import { styleTitle } from "./texts/styleTitle";
 import { ownLocale } from "./ui/dateForms";
 import { namesEastAsianFont } from "./fonts/naturalHeights";
@@ -11,7 +12,7 @@ import { createSurfaceManager, type SurfaceManager } from "./ui/surfaceManager";
 import type { Block, CharStyle, Document, EmphasisMark, ImageBlock, Paragraph, ParaStyle, ShapeBlock, ShapePreset, TableBlock, UnderlineStyle } from "@cw/shared";
 import { isInCell, joinLines, parseTocInstruction } from "@cw/shared";
 import type { CommentThread, DocPosition, DocSelection, UserInfo } from "@cw/shared";
-import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
+import { isCollapsed, colorForId, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme, TouchMenuBuiltin } from "./config";
 import type { Held as TouchHeld, Place, TouchMenuItem, TouchSelection } from "./input/touchSelection";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
@@ -1438,7 +1439,7 @@ export function createEditor(
     const list: RemoteCaret[] = [];
     for (const [siteId, peer] of remotePeers) {
       if (!peer.selection) continue;
-      const label = peer.user ? userDisplayName(peer.user) : "";
+      const label = peer.user ? personName(peer.user) : "";
       const rect = caretAnywhere(tree, peer.selection.focus, scope());
       // A range selection also draws translucent highlight rects (text, table
       // cells, SDT content — anything expressible as a DocSelection).

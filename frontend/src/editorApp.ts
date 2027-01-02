@@ -1,3 +1,4 @@
+import { inShared, personName } from "./texts/inShared";
 import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, isContentsEntry, isFileAuthor, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, resolveReferences, sliceRuns, soundDocument, toShownOffset, userDisplayName, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
 import { resolveConfig, type ChromePreset } from "./config";
 import { emptyParagraphFor } from "./builder/blockFactory";
@@ -4204,7 +4205,7 @@ if (toolbar) {
       changes: changesBetween,
       hasNow: () => ({ suggestions: editor.getReview().suggestions.length > 0, comments: editor.getReview().threads.length > 0 }),
       others: () => {
-        const people = new Map(othersHere.map(({ siteId, user }) => [user?.id ?? siteId, user ? userDisplayName(user) : say("panels.somebody")]));
+        const people = new Map(othersHere.map(({ siteId, user }) => [user?.id ?? siteId, user ? personName(user) : say("panels.somebody")]));
         if (runtime.user) people.delete(runtime.user.id); // in another tab
         return [...people.values()];
       },
@@ -4984,7 +4985,7 @@ if (toolbar) {
   const commentFragment = (text: string): Fragment => [{ text, style: COMMENT_STYLE }];
   {
     const reviewEl = shell.review;
-    const authorName = (a: { firstName: string; lastName: string }): string => `${a.firstName} ${a.lastName}`.trim() || say("panels.anonymous");
+    const authorName = personName;
     /** Anybody can write any name into a file, so nobody should take it for that of somebody who signed in. */
     const fromFile = (a: { id: string }): HTMLElement[] => {
       if (!isFileAuthor(a)) return [];
@@ -5054,7 +5055,7 @@ if (toolbar) {
     };
 
     const renderSuggestions = (review: ReturnType<typeof editor.getReview>): void => {
-      const shown = suggestionCards(editor.getDocument(), review);
+      const shown = suggestionCards(editor.getDocument(), review, inShared);
       if (shown.length === 0) {
         if (!reviewMissing) body.append(emptyState("✦", (accessOpts().allowedModes ?? runtime.allowedModes)?.includes("suggest") ?? true
           ? say("panels.noSuggestionsYet")
@@ -5104,7 +5105,7 @@ if (toolbar) {
     // Render a comment body as text + highlighted @mention chips (matched against
     // the comment's resolved mentions; longest display first to avoid overlaps).
     const renderCommentBody = (host: HTMLElement, text: string, mentions?: { firstName: string; lastName: string }[]): void => {
-      const tokens = (mentions ?? []).map((u) => `@${authorName(u)}`).sort((a, b) => b.length - a.length);
+      const tokens = (mentions ?? []).map((u) => `@${userDisplayName(u)}`).sort((a, b) => b.length - a.length);
       if (tokens.length === 0) {
         host.textContent = text;
         return;

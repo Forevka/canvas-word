@@ -5,8 +5,9 @@
 //
 // Pure: the mirror speaks it, and index.ts supplies the line and the page from the layout.
 
+import { fieldName } from "../texts/inShared";
 import type { Document, DocSelection, Paragraph, TableBlock } from "@cw/shared";
-import { blockById, buildTableGrid, containerListOf, gridOriginOfCell, isCollapsed, locateParagraph, own, sliceRuns, textOfRuns, tokenName, tokensIn, withTokenNames } from "@cw/shared";
+import { blockById, buildTableGrid, containerListOf, gridOriginOfCell, isCollapsed, locateParagraph, own, sliceRuns, textOfRuns, tokensIn, withTokenNames } from "@cw/shared";
 import { headingLevelOf } from "./mirror";
 import { say } from "../texts/en/spoken";
 
@@ -98,7 +99,7 @@ function arrival(from: CaretPlace | null, to: CaretPlace, para: Paragraph, text:
     if (level !== null) said.push(level === 0 ? say("spoken.title") : say("spoken.heading", { level }));
     if (para.style.list) said.push(to.marker && /[\p{L}\p{N}]/u.test(to.marker) ? to.marker : say("spoken.bullet"));
   }
-  const line = textOfRuns(withTokenNames(to.doc, para, to.line ? sliceRuns(para.runs, to.line.start, to.line.end) : para.runs));
+  const line = textOfRuns(withTokenNames(to.doc, para, to.line ? sliceRuns(para.runs, to.line.start, to.line.end) : para.runs, fieldName));
   const readable = line.replaceAll("\ufffc", ` ${say("spoken.object")} `).replace(/\s+/g, " ").trim();
   said.push(readable || say("spoken.blank"));
   return said.join(", ");
@@ -124,7 +125,7 @@ export function describeCaretMove(from: CaretPlace | null, to: CaretPlace): stri
     const gone = was.length - text.length;
     // Something deleted at the caret: say what went, as for a key that was pressed.
     if (gone > 0 && was.slice(0, offset) + was.slice(offset + gone) === text) {
-      const removed = textOfRuns(withTokenNames(from.doc, before, sliceRuns(before.runs, offset, offset + gone)));
+      const removed = textOfRuns(withTokenNames(from.doc, before, sliceRuns(before.runs, offset, offset + gone), fieldName));
       return removed.length > 60 ? say("spoken.deletedWords", { n: removed.trim().split(/\s+/).length }) : say("spoken.deleted", { what: spoken(removed) });
     }
     return null;
@@ -132,7 +133,7 @@ export function describeCaretMove(from: CaretPlace | null, to: CaretPlace): stri
 
   if (old.offset === offset) return null;
   const token = tokensIn(to.doc, para).find((t) => t.start === offset);
-  if (token) return tokenName(token.text);
+  if (token) return fieldName(token.text);
   // By the lines, not the offset: where a line wraps, one offset ends it and starts the next.
   const sameLine = !!to.line && from.line?.start === to.line.start;
   if (isOneStep(text, old.offset, offset)) return characterAt(text, offset);

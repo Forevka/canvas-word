@@ -59,9 +59,6 @@ const NOT_A_TEXT: Readonly<Record<string, readonly string[]>> = {
   "input/pasteHtml.ts": ["Consolas, monospace"],
   "sync/collab.ts": ["/docs/{}/changes?{}"],
 };
-/** These still have so many texts of their own. The numbers only go down: a file leaves the list once its texts are in a table. */
-const NOT_YET: Readonly<Record<string, number>> = {
-};
 
 const placeholders = (text: string): string[] => [...new Set(text.match(/\{\w+\}/g) ?? [])].sort();
 const forms = (text: Text): string[] => (typeof text === "string" ? [text] : Object.values(text as Plural));
@@ -110,8 +107,7 @@ describe("the code", () => {
       .filter((f) => !NOT_THE_INTERFACE.some((r) => r.test(f.name)))
       .map((f) => [f.name, writtenTexts(f.name, f.read()).filter((text) => !NOT_A_TEXT[f.name]?.includes(text))] as const)
       .filter(([, texts]) => texts.length > 0);
-    expect(Object.fromEntries(found.filter(([name]) => !(name in NOT_YET)))).toEqual({});
-    expect(Object.fromEntries(found.filter(([name]) => name in NOT_YET).map(([name, texts]) => [name, texts.length]))).toEqual(NOT_YET);
+    expect(Object.fromEntries(found)).toEqual({});
   });
 
   it("asks for no text while it is loaded, as the language isn't known then", () => {

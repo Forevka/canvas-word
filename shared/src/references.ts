@@ -33,9 +33,15 @@ import { itemsOf } from "./citations/clean";
 import { deriveCitations, MIN_WORK, richRuns, WORK_PER_CHARACTER } from "./citations/derive";
 import { plain } from "./citations/text";
 import type { RichText } from "./citations/types";
+import { isUkrainian } from "./ukrainian";
 
 /** Shown by a cross-reference whose target has been deleted. */
 export const MISSING_REFERENCE = "[reference not found]";
+/** What a reference says that has no text or number to show, in the language of the document. */
+const SAYS = {
+  en: { missing: MISSING_REFERENCE, above: "above", below: "below" },
+  uk: { missing: "[посилання не знайдено]", above: "вище", below: "нижче" },
+};
 
 /** A stretch of a paragraph (offsets in the model) that shows `text` instead. */
 export interface ShownRange {
@@ -249,6 +255,7 @@ export function sameShown(a: References, b: References): boolean {
 function resolve(doc: Document, struck?: StruckText): References {
   const numbers = numberedParagraphs(doc);
   const citations = deriveCitations(doc);
+  const says = () => SAYS[isUkrainian(doc) ? "uk" : "en"];
   const places = new Map<string, Place>();
   const headings: Found[][] = []; // by level
   const byStyle = new Map<string, Found[]>(); // by the id of a style
@@ -409,7 +416,7 @@ function resolve(doc: Document, struck?: StruckText): References {
   };
   const textOrMissing = (place: Place, from?: number, to?: number): string | undefined => {
     const text = textOf(place, from, to);
-    return text === "" ? MISSING_REFERENCE : text;
+    return text === "" ? says().missing : text;
   };
 
   const target = (bookmark: string): { place: Place; from: number; to: number } | undefined => {
@@ -435,12 +442,12 @@ function resolve(doc: Document, struck?: StruckText): References {
   const ofStyle = (f: Occurrence, spec: Extract<FieldSpec, { type: "STYLEREF" }>, found: Found | undefined): string | undefined => {
     const list = found?.place.list;
     if (spec.number) return list ? bareNumber(list) : "0";
-    if (!found) return MISSING_REFERENCE;
+    if (!found) return says().missing;
     if (spec.show === "number" || spec.show === "fullNumber" || spec.show === "relativeNumber") return list ? numberFrom(f.place, list, spec.show) : "0";
-    if (spec.show === "position" && !f.inBand) return isBefore(found.place, found.from, f) ? "above" : "below";
+    if (spec.show === "position" && !f.inBand) return isBefore(found.place, found.from, f) ? says().above : says().below;
     const text = (found.text ??= textOf(found.place, found.from, found.to));
     // An empty heading leaves a header empty, as in Word.
-    return text === "" && !f.inBand ? MISSING_REFERENCE : text?.slice(0, MAX_STYLE_TEXT).replace(/[\ud800-\udbff]$/, "");
+    return text === "" && !f.inBand ? says().missing : text?.slice(0, MAX_STYLE_TEXT).replace(/[\ud800-\udbff]$/, "");
   };
 
   const evaluate = (f: Occurrence): string | undefined => {
@@ -450,15 +457,15 @@ function resolve(doc: Document, struck?: StruckText): References {
       return all && ofStyle(f, spec, all[f.foundBefore! - 1] ?? all[0]);
     }
     if (spec.type === "CITATION") {
-      const says = citations.citation(f.id);
-      const text = says && plain(says);
+      const cited = citations.citation(f.id);
+      const text = cited && plain(cited);
       if (!text || (work -= 1 + text.length) < 0) return undefined;
-      f.rich = says;
+      f.rich = cited;
       return text;
     }
     if (spec.type !== "REF" && spec.type !== "NOTEREF" && spec.type !== "PAGEREF") return undefined;
     const to = target(spec.bookmark);
-    if (!to) return MISSING_REFERENCE;
+    if (!to) return says().missing;
     if (spec.type === "PAGEREF") return undefined;
     if (spec.type === "NOTEREF") {
       const { runs } = to.place.p;
@@ -466,11 +473,11 @@ function resolve(doc: Document, struck?: StruckText): References {
       if (work < 0) return undefined;
       const notes = sliceRuns(runs, to.from, Math.min(to.to, textOfRuns(runs).length))
         .filter((r) => r.style.footnoteRef !== undefined || r.style.endnoteRef !== undefined);
-      return textOfRuns(notes) || MISSING_REFERENCE;
+      return textOfRuns(notes) || says().missing;
     }
     const text = (): string | undefined => textOrMissing(to.place, to.from, to.to);
     if (spec.show === undefined) return text();
-    if (spec.show === "position") return isBefore(to.place, to.from, f) ? "above" : "below";
+    if (spec.show === "position") return isBefore(to.place, to.from, f) ? says().above : says().below;
     const list = to.place.list;
     return list ? numberFrom(place, list, spec.show) : text(); // not numbered any more
   };

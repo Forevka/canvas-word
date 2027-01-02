@@ -221,10 +221,9 @@ The editor speaks English. `language` chooses another one:
 new WordCanvas({ container, language: "uk" });
 ```
 
-Ukrainian comes with the package and is loaded only when it is chosen. **It is being built:** so far everything you see
-while writing is in Ukrainian: the ribbon, the minimal bar, the bar for fingers, right-click menus and the small bars at the text, the side panels, the
-status bar, the keyboard shortcuts, messages, and what a screen reader is told. Still in English are the dialogs, mail merge, comparing, the version
-history and the warnings after a file was opened.
+Ukrainian comes with the package and is loaded only when it is chosen. Everything people see or hear from the editor is in it: the ribbon and
+the other bars, menus, dialogs, panels, messages, and what a screen reader is told. Three things stay in English: what the server answers when it refuses
+something, errors for developers, and names that are in the file itself, such as "Normal" in the field where a style is renamed.
 
 Any other language, or your own words, go in as a table. What is missing in it is as the editor has it, or else in English:
 

@@ -101,6 +101,8 @@ export const mailMerge = {
   "mailMerge.addAFieldToText": "Add a field to: {label}",
   "mailMerge.thenWrite": "then write",
   "mailMerge.otherwiseWrite": "otherwise write",
+  "mailMerge.columnNumber": "Column {n}",
+  "mailMerge.letterNumber": "Letter {n}",
 } as const;
 
 export const say = reader({ ...common, ...mailMerge });

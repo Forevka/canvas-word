@@ -7,6 +7,8 @@ import { button, input, make, openDialog, select } from "./dom";
 import { say } from "../texts/en/mailMerge";
 import { textLocale } from "../texts/texts";
 
+const letter = (n: number): string => say("mailMerge.letterNumber", { n });
+
 export interface FinishDialogDeps {
   surfaces: SurfaceManager;
   doc: Document;
@@ -76,7 +78,7 @@ export function openFinishDialog(d: FinishDialogDeps): void {
     const rows = range();
     naming.hidden = together.checked;
     naming.style.display = together.checked ? "none" : "";
-    sample.textContent = rows ? say("mailMerge.theFirstOneIs", { name: letterNames(pattern.value, d.fields, rows.slice(0, 1), format.value)[0]! }) : "";
+    sample.textContent = rows ? say("mailMerge.theFirstOneIs", { name: letterNames(pattern.value, d.fields, rows.slice(0, 1), format.value, letter)[0]! }) : "";
     error.textContent = rows ? "" : say("mailMerge.chooseLettersFrom1To", { all: total });
     go.disabled = !rows;
     go.textContent = rows ? say("mailMerge.makeCount", { n: rows.length }) : say("mailMerge.makeLetters");
@@ -104,7 +106,7 @@ export function openFinishDialog(d: FinishDialogDeps): void {
     const rows = range();
     if (!rows) return;
     const type = format.value;
-    const names = together.checked ? undefined : letterNames(pattern.value, d.fields, rows, type);
+    const names = together.checked ? undefined : letterNames(pattern.value, d.fields, rows, type, letter);
     const status = make("p");
     status.setAttribute("role", "status");
     const done = make("div");
