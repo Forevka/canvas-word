@@ -4,6 +4,7 @@
 import { ICONS } from "./icons";
 import { createFloatingBar, injectCtxBarCss, type ContextToolbar } from "./contextToolbar";
 import type { AnchorRect } from "./floatingBarPosition";
+import { say } from "../texts/en/bars";
 
 export interface EquationContextToolbarActions {
   edit(): void;
@@ -26,7 +27,7 @@ export interface EquationContextToolbarDeps {
 /** The equation bar as a ContextToolbar (priority 29 — just under the image bar). */
 export function createEquationContextToolbar(deps: EquationContextToolbarDeps): ContextToolbar {
   injectCtxBarCss();
-  const fb = createFloatingBar({ className: "cw-ctxbar", ariaLabel: "Equation" });
+  const fb = createFloatingBar({ className: "cw-ctxbar", ariaLabel: say("bars.equation") });
 
   const btn = (icon: string, title: string, onClick: () => void, cls = ""): HTMLButtonElement => {
     const b = document.createElement("button");
@@ -44,14 +45,14 @@ export function createEquationContextToolbar(deps: EquationContextToolbarDeps): 
     fb.el.appendChild(s);
   };
 
-  btn(ICONS.stylePencil, "Edit equation", () => deps.actions.edit());
+  btn(ICONS.stylePencil, say("bars.editEquation"), () => deps.actions.edit());
   sep();
-  btn(ICONS.alignLeft, "Align left", () => deps.actions.alignLeft());
-  btn(ICONS.alignCenter, "Align center", () => deps.actions.alignCenter());
-  btn(ICONS.alignRight, "Align right", () => deps.actions.alignRight());
-  const number = btn(`<span style="font-size:12px">(1)</span>`, "Number this equation", () => deps.actions.number());
+  btn(ICONS.alignLeft, say("bars.alignLeft"), () => deps.actions.alignLeft());
+  btn(ICONS.alignCenter, say("bars.alignCenter"), () => deps.actions.alignCenter());
+  btn(ICONS.alignRight, say("bars.alignRight"), () => deps.actions.alignRight());
+  const number = btn(`<span style="font-size:12px">(1)</span>`, say("bars.numberThisEquation"), () => deps.actions.number());
   sep();
-  btn(ICONS.trash, "Delete equation", () => deps.actions.remove(), "danger");
+  btn(ICONS.trash, say("bars.deleteEquation"), () => deps.actions.remove(), "danger");
 
   return {
     id: "equation",

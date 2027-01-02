@@ -352,7 +352,7 @@ export function insertCitationCmd(items: readonly CitationItem[], sources: reado
     const cited = items.map((it) => ({ ...it, tag: add.tags.get(it.tag) ?? it.tag }));
     const { fieldId: _, link: __, ...style } = typingStyleAt(block.runs, at.offset) ?? bodyStyle(state.doc);
     const id = freshId();
-    const lcid = documentLanguage(state.doc) === "uk" ? "1058" : undefined;
+    const lcid = /^uk\b/i.test(documentLanguage(state.doc) ?? "") ? "1058" : undefined;
     const ops: Op[] = [...add.ops, { type: "setField", id, def: citationDef(id, cited, lcid) }];
     const runs = (text: string): Op => ({ type: "insertRuns", at, runs: [{ text, style: { ...style, fieldId: id } }] });
     const text = saysAfter(state.doc, [...ops, runs("?")], id);

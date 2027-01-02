@@ -11,6 +11,7 @@ import { selectionRects, type CaretRect, type GeoScope } from "../layout/geometr
 import type { LayoutTree } from "../layout/layoutTree";
 import type { CellSelection, EditMode } from "./state";
 import { isFingerFirst, isShownByUs } from "../ui/touchLayout";
+import { say } from "../texts/en/bars";
 
 /** A comment that isn't sent yet. */
 export interface CommentDraft {
@@ -145,7 +146,7 @@ export function createCommentController(deps: CommentControllerDeps): CommentCon
     const row = document.createElement("div");
     row.className = "cw-bubble-row";
     const ta = document.createElement("textarea");
-    ta.placeholder = "Add a comment…  (@ to mention)";
+    ta.placeholder = say("bars.addComment");
     ta.value = d.text;
     row.append(avatarOf(reviewAuthor(), "cw-avatar", 28, avatar), ta);
     const mentions = attachMentionAutocomplete(ta, mentionableUsers, d.mentions, avatar);
@@ -154,10 +155,10 @@ export function createCommentController(deps: CommentControllerDeps): CommentCon
     actions.className = "cw-bubble-actions";
     const cancel = document.createElement("button");
     cancel.className = "cw-btn cw-btn-sm";
-    cancel.textContent = "Cancel";
+    cancel.textContent = say("common.cancel");
     const submit = document.createElement("button");
     submit.className = "cw-btn cw-btn-primary cw-btn-sm";
-    submit.textContent = "Comment";
+    submit.textContent = say("bars.comment");
     submit.disabled = !d.text;
     actions.append(cancel, submit);
     el.append(row);
@@ -210,7 +211,7 @@ export function createCommentController(deps: CommentControllerDeps): CommentCon
     if (!chip) {
       chip = document.createElement("button");
       chip.className = "cw-comment-chip";
-      chip.title = "Leave a comment";
+      chip.title = say("bars.leaveAComment");
       chip.textContent = "💬";
       // stopPropagation is essential: without it the selection controller sees the
       // mousedown and collapses the selection, so openComposer finds nothing.

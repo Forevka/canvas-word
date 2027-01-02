@@ -11,6 +11,7 @@
 // pixels (sizes are document px), matching the object-frame overlay pattern.
 
 import type { Rect } from "../layout/geometry";
+import { say } from "../texts/en/canvas";
 
 export type BandName = "header" | "footer";
 
@@ -84,7 +85,7 @@ export function createBandHoverController(deps: BandHoverDeps): BandHoverControl
   const button = document.createElement("button");
   button.type = "button";
   button.className = "cw-band-hover-edit";
-  button.textContent = "✎ Edit";
+  button.textContent = say("canvas.editBand");
   button.style.cssText =
     "position:absolute;right:6px;padding:3px 9px;font:600 11px/1 system-ui,-apple-system,sans-serif;" +
     `color:#fff;background:${ACCENT};border:none;border-radius:4px;cursor:pointer;pointer-events:auto;` +
@@ -142,7 +143,7 @@ export function createBandHoverController(deps: BandHoverDeps): BandHoverControl
       root.style.height = `${rect.height * z}px`;
 
       const isHeader = band === "header";
-      label.textContent = isHeader ? "Header" : "Footer";
+      label.textContent = isHeader ? say("canvas.header") : say("canvas.footer");
       // Pin the label to the OUTER edge (header top, footer bottom) and the button
       // to the INNER edge (by the body boundary) — Word-like, and it keeps the
       // button within the band whichever way the band is oriented.

@@ -4,6 +4,7 @@
 import { ICONS } from "./icons";
 import { createFloatingBar, injectCtxBarCss, type ContextToolbar } from "./contextToolbar";
 import type { AnchorRect } from "./floatingBarPosition";
+import { say } from "../texts/en/bars";
 
 export interface ListContextToolbarActions {
   promote(): void; // decrease level (outdent)
@@ -23,7 +24,7 @@ export interface ListContextToolbarDeps {
 /** The list-item bar as a ContextToolbar (priority 18). */
 export function createListContextToolbar(deps: ListContextToolbarDeps): ContextToolbar {
   injectCtxBarCss();
-  const fb = createFloatingBar({ className: "cw-ctxbar", ariaLabel: "List" });
+  const fb = createFloatingBar({ className: "cw-ctxbar", ariaLabel: say("bars.list") });
 
   const iconBtn = (icon: string, title: string, onClick: () => void): void => {
     const b = document.createElement("button");
@@ -47,10 +48,10 @@ export function createListContextToolbar(deps: ListContextToolbarDeps): ContextT
     fb.el.appendChild(s);
   };
 
-  iconBtn(ICONS.indentDecrease, "Promote (decrease level)", () => deps.actions.promote());
-  iconBtn(ICONS.indentIncrease, "Demote (increase level)", () => deps.actions.demote());
+  iconBtn(ICONS.indentDecrease, say("bars.promote"), () => deps.actions.promote());
+  iconBtn(ICONS.indentIncrease, say("bars.demote"), () => deps.actions.demote());
   sep();
-  textBtn("Remove", "Remove list formatting", () => deps.actions.removeList());
+  textBtn(say("common.remove"), say("bars.removeListFormatting"), () => deps.actions.removeList());
 
   return {
     id: "list",

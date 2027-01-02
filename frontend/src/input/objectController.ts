@@ -10,6 +10,7 @@
 import { zeroOfFixed } from "../paint/intoView";
 import type { Rect } from "../layout/geometry";
 import { ICONS } from "../ui/icons";
+import { say } from "../texts/en/canvas";
 
 // ── rotate-handle angle math (pure, unit-tested) ─────────────────────────────
 
@@ -290,7 +291,7 @@ export function createObjectFrame(deps: ObjectFrameDeps): ObjectFrame {
   rotateHandle.className = "cw-obj-handle";
   rotateHandle.dataset["rotate"] = "1";
   rotateHandle.setAttribute("role", "button");
-  rotateHandle.setAttribute("aria-label", "Rotate");
+  rotateHandle.setAttribute("aria-label", say("canvas.rotate"));
   rotateHandle.style.cssText =
     "position:absolute;display:none;box-sizing:border-box;width:18px;height:18px;" +
     "background:#fff;border:1.5px solid #1a73e8;border-radius:50%;pointer-events:auto;" +

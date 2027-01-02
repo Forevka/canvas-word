@@ -8,6 +8,7 @@
 import { createDialogShell } from "./dialogShell";
 import type { SurfaceManager } from "./surfaceManager";
 import { KEYMAP_ENTRIES } from "../input/keymap";
+import { say } from "../texts/en/keys";
 
 export interface ShortcutGroup {
   title: string;
@@ -54,62 +55,67 @@ function keysFor(chord: string): HTMLElement {
   return wrap;
 }
 
+type Entry = (typeof KEYMAP_ENTRIES)[number];
+/** The shortcuts of a group, without what this editor doesn't offer. */
+export const shortcutsIn = (group: Entry["group"], off: (entry: Entry) => boolean = () => false): ShortcutGroup["items"] =>
+  KEYMAP_ENTRIES.filter((e) => e.group === group && !off(e)).map((e) => ({ chord: e.chord, label: e.label() }));
+
 /** Show the cheat sheet. `extraGroups` (e.g. embedder commands with keybindings)
  *  are appended after the built-ins. `off` leaves out what this editor doesn't offer. */
-export function showShortcutsCheatsheet(surfaces: SurfaceManager, extraGroups: ShortcutGroup[] = [], off: (entry: (typeof KEYMAP_ENTRIES)[number]) => boolean = () => false): void {
+export function showShortcutsCheatsheet(surfaces: SurfaceManager, extraGroups: ShortcutGroup[] = [], off: (entry: Entry) => boolean = () => false): void {
   const groups: ShortcutGroup[] = [
-    ...(["Formatting", "Paragraph", "Insert", "Breaks", "History"] as const).map((group) => ({ title: group, items: KEYMAP_ENTRIES.filter((e) => e.group === group && !off(e)) })),
+    ...(["formatting", "paragraph", "insert", "breaks", "history"] as const).map((group) => ({ title: say(`keys.${group}`), items: shortcutsIn(group, off) })),
     {
-      title: "Clipboard",
+      title: say("keys.clipboard"),
       items: [
-        { chord: "Ctrl+X", label: "Cut" },
-        { chord: "Ctrl+C", label: "Copy" },
-        { chord: "Ctrl+V", label: "Paste" },
-        { chord: "Ctrl+Shift+V", label: "Paste without formatting" },
+        { chord: "Ctrl+X", label: say("keys.cut") },
+        { chord: "Ctrl+C", label: say("keys.copy") },
+        { chord: "Ctrl+V", label: say("keys.paste") },
+        { chord: "Ctrl+Shift+V", label: say("keys.pasteWithoutFormatting") },
       ],
     },
     {
-      title: "Lists",
+      title: say("keys.lists"),
       items: [
-        { chord: "Tab", label: "Demote list item" },
-        { chord: "Shift+Tab", label: "Promote list item" },
+        { chord: "Tab", label: say("keys.demoteListItem") },
+        { chord: "Shift+Tab", label: say("keys.promoteListItem") },
       ],
     },
     {
-      title: "Tab key",
+      title: say("keys.tabKey"),
       items: [
-        { chord: "Tab", label: "Tab, indent or next cell" },
-        { chord: "Shift+Tab", label: "Less indent or cell before" },
-        { chord: "Escape, then Tab", label: "Leave the document" },
+        { chord: "Tab", label: say("keys.tabIndentOrNextCell") },
+        { chord: "Shift+Tab", label: say("keys.lessIndentOrCellBefore") },
+        { chord: say("keys.escapeThenTab"), label: say("keys.leaveTheDocument") },
       ],
     },
     {
-      title: "Getting around",
+      title: say("keys.gettingAround"),
       items: [
-        { chord: "Alt+F10", label: "Go to the ribbon" },
-        { chord: "Shift+F10", label: "Menu for what is at the cursor" },
-        { chord: "F6", label: "Next picture, shape or equation" },
-        { chord: "/", label: "Insert, on an empty line" },
-        { chord: "Escape", label: "Back to the text" },
+        { chord: "Alt+F10", label: say("keys.goToTheRibbon") },
+        { chord: "Shift+F10", label: say("keys.menuForWhatIsAtTheCursor") },
+        { chord: "F6", label: say("keys.nextPictureShapeOrEquation") },
+        { chord: "/", label: say("keys.insertOnAnEmptyLine") },
+        { chord: "Escape", label: say("keys.backToTheText") },
       ],
     },
     {
-      title: "Application",
+      title: say("keys.application"),
       items: [
-        { chord: "Ctrl+S", label: "Save" },
-        { chord: "Ctrl+P", label: "Print" },
-        { chord: "Ctrl+F", label: "Find" },
-        { chord: isMac ? "Ctrl+Shift+H" : "Ctrl+H", label: "Replace" },
-        { chord: "F3", label: "Find next" },
-        { chord: "Ctrl+Shift+P", label: "Command palette" },
-        { chord: "Ctrl+/", label: "Keyboard shortcuts" },
-        { chord: "Ctrl+F1", label: "Collapse / expand ribbon" },
+        { chord: "Ctrl+S", label: say("keys.save") },
+        { chord: "Ctrl+P", label: say("keys.print") },
+        { chord: "Ctrl+F", label: say("keys.find") },
+        { chord: isMac ? "Ctrl+Shift+H" : "Ctrl+H", label: say("keys.replace") },
+        { chord: "F3", label: say("keys.findNext") },
+        { chord: "Ctrl+Shift+P", label: say("keys.commandPalette") },
+        { chord: "Ctrl+/", label: say("keys.keyboardShortcuts") },
+        { chord: "Ctrl+F1", label: say("keys.collapseExpandRibbon") },
       ],
     },
     ...extraGroups,
   ].filter((g) => g.items.length > 0);
 
-  const shell = createDialogShell({ surfaces, prefix: "cw-keys", cssId: "cw-keys-styles", css: CSS, title: "Keyboard shortcuts" });
+  const shell = createDialogShell({ surfaces, prefix: "cw-keys", cssId: "cw-keys-styles", css: CSS, title: say("keys.keyboardShortcuts") });
   const cols = document.createElement("div");
   cols.className = "cw-keys-cols";
   shell.body.append(cols);

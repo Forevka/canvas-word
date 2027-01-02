@@ -64,6 +64,7 @@ import { DEFAULT_THEME, type ResolvedTheme } from "../config";
 import { ZOOM_MAX, ZOOM_MIN } from "../uiConstants";
 import { bringIntoView, seenOf, shadowsAround, type Room } from "./intoView";
 import { ALL_PIXELS, coarseScale, detailOf, holds, type Area, type Detail } from "./canvasSize";
+import { say } from "../texts/en/canvas";
 
 /** Paint a default-bullet marker as a vector shape (disc / ring / square), the
  *  canvas counterpart of the PDF painter's drawBulletShape — both consume the same
@@ -356,12 +357,12 @@ export interface PaintScheduler {
 const SELECTION_DIFF_COLOR = "rgb(64, 64, 64)";
 const SELECTION_DIFF_ALPHA = 0.5;
 
-const SECTION_BREAK_LABEL: Record<SectionBreakType, string> = {
-  nextPage: "Section break (next page)",
-  continuous: "Section break (continuous)",
-  evenPage: "Section break (even page)",
-  oddPage: "Section break (odd page)",
-};
+const SECTION_BREAK_LABEL = {
+  nextPage: "canvas.nextPage",
+  continuous: "canvas.continuous",
+  evenPage: "canvas.evenPage",
+  oddPage: "canvas.oddPage",
+} as const satisfies Record<SectionBreakType, string>;
 
 // Content-control / field adornment chrome shared geometry. The two adornment
 // blocks differ in colour + rect treatment (SDT strokes a frame, fields fill +
@@ -1576,7 +1577,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         ctx.setLineDash([]);
         ctx.fillStyle = "#c0392b";
         ctx.font = "12px sans-serif";
-        ctx.fillText(`Unregistered block: ${customType}`, 6, Math.min(height - 6, 18));
+        ctx.fillText(say("canvas.unregisteredBlock", { type: customType }), 6, Math.min(height - 6, 18));
       }
       ctx.restore();
       return;
@@ -1799,7 +1800,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
   /** The end of a section: a double dotted rule from the text to the edge of its column with
    *  the kind of break in the middle, cut off where the column ends. */
   function paintSectionBreak(ctx: CanvasRenderingContext2D, end: NonNullable<PlacedBlock["sectionBreak"]>, from: number, y: number): void {
-    const label = SECTION_BREAK_LABEL[end.type];
+    const label = say(SECTION_BREAK_LABEL[end.type]);
     ctx.save();
     ctx.beginPath();
     ctx.rect(from, y - 10, Math.max(0, end.right - from), 20);

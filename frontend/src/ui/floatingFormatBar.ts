@@ -18,6 +18,7 @@ import { injectCssOnce } from "./styles";
 import { showContextMenu, type MenuEntry } from "./contextMenu";
 import type { AnchorRect } from "./floatingBarPosition";
 import { createFloatingBar, type ContextToolbar } from "./contextToolbar";
+import { say } from "../texts/en/bars";
 
 /** The edits a built-in bar button performs — each keeps the current selection. */
 export interface FloatingFormatBarActions {
@@ -53,26 +54,26 @@ export interface FloatingFormatBarDeps {
 }
 
 /** A small, Word-like highlight palette for the highlight dropdown, plus "None". */
-const HIGHLIGHT_COLORS: { label: string; value: string }[] = [
-  { label: "Yellow", value: "#ffff00" },
-  { label: "Bright green", value: "#00ff00" },
-  { label: "Turquoise", value: "#00ffff" },
-  { label: "Pink", value: "#ff00ff" },
-  { label: "Gray", value: "#bfbfbf" },
-];
+const HIGHLIGHT_COLORS = [
+  { label: "bars.yellow", value: "#ffff00" },
+  { label: "bars.brightGreen", value: "#00ff00" },
+  { label: "bars.turquoise", value: "#00ffff" },
+  { label: "bars.pink", value: "#ff00ff" },
+  { label: "bars.gray", value: "#bfbfbf" },
+] as const;
 
 /** Word's standard colours, for text. */
-const TEXT_COLORS: { label: string; value: string }[] = [
-  { label: "Black", value: "#000000" },
-  { label: "Gray", value: "#7f7f7f" },
-  { label: "Dark red", value: "#c00000" },
-  { label: "Red", value: "#e00000" },
-  { label: "Orange", value: "#ed7d31" },
-  { label: "Green", value: "#00803c" },
-  { label: "Blue", value: "#0070c0" },
-  { label: "Dark blue", value: "#002060" },
-  { label: "Purple", value: "#7030a0" },
-];
+const TEXT_COLORS = [
+  { label: "bars.black", value: "#000000" },
+  { label: "bars.gray", value: "#7f7f7f" },
+  { label: "bars.darkRed", value: "#c00000" },
+  { label: "bars.red", value: "#e00000" },
+  { label: "bars.orange", value: "#ed7d31" },
+  { label: "bars.green", value: "#00803c" },
+  { label: "bars.blue", value: "#0070c0" },
+  { label: "bars.darkBlue", value: "#002060" },
+  { label: "bars.purple", value: "#7030a0" },
+] as const;
 const chip = (color: string): string => `<span style="display:inline-block;width:12px;height:12px;border:1px solid #999;background:${color}"></span>`;
 
 const SIZE_PRESETS = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 72];
@@ -111,7 +112,7 @@ const CSS = `
 export function createFloatingFormatBar(deps: FloatingFormatBarDeps): ContextToolbar {
   injectCssOnce("cw-fmtbar-styles", CSS);
 
-  const fb = createFloatingBar({ className: "cw-fmtbar", ariaLabel: "Text formatting" });
+  const fb = createFloatingBar({ className: "cw-fmtbar", ariaLabel: say("bars.textFormatting") });
   const bar = fb.el;
 
   // Hidden native colour picker for text colour (applied on `change` so a drag is
@@ -168,7 +169,7 @@ export function createFloatingFormatBar(deps: FloatingFormatBarDeps): ContextToo
 
   // ---- built-in control builders -------------------------------------------
   const buildFont = (): void => {
-    const b = button("cw-fmtbar-font", "Font", () => {
+    const b = button("cw-fmtbar-font", say("common.font"), () => {
       const cur = deps.format().fontFamily?.toLowerCase();
       openMenu(
         b,
@@ -184,14 +185,14 @@ export function createFloatingFormatBar(deps: FloatingFormatBarDeps): ContextToo
     });
     const lbl = document.createElement("span");
     lbl.className = "lbl";
-    lbl.textContent = "Font";
+    lbl.textContent = say("common.font");
     b.append(lbl, caret());
     refreshers.push((f) => {
       if (f.fontFamily) {
         const match = deps.fonts().find((x) => x.value.toLowerCase() === f.fontFamily!.toLowerCase());
         lbl.textContent = match ? match.label : f.fontFamily;
       } else {
-        lbl.textContent = "Font";
+        lbl.textContent = say("common.font");
       }
     });
   };
@@ -201,8 +202,8 @@ export function createFloatingFormatBar(deps: FloatingFormatBarDeps): ContextToo
       const px = deps.format().fontSizePx;
       return px !== null ? deps.pxToPt(px) : 11;
     };
-    button("", "Shrink font", () => act(() => deps.actions.setFontSizePt(curPt() - 1))).textContent = "A−";
-    const sizeBtn = button("cw-fmtbar-size", "Font size", () =>
+    button("", say("bars.shrinkFont"), () => act(() => deps.actions.setFontSizePt(curPt() - 1))).textContent = "A−";
+    const sizeBtn = button("cw-fmtbar-size", say("bars.fontSize"), () =>
       openMenu(
         sizeBtn,
         SIZE_PRESETS.map(
@@ -214,7 +215,7 @@ export function createFloatingFormatBar(deps: FloatingFormatBarDeps): ContextToo
         ),
       ),
     );
-    button("", "Grow font", () => act(() => deps.actions.setFontSizePt(curPt() + 1))).textContent = "A+";
+    button("", say("bars.growFont"), () => act(() => deps.actions.setFontSizePt(curPt() + 1))).textContent = "A+";
     refreshers.push((f) => {
       sizeBtn.textContent = f.fontSizePx !== null ? String(deps.pxToPt(f.fontSizePx)) : "";
     });
@@ -239,13 +240,13 @@ export function createFloatingFormatBar(deps: FloatingFormatBarDeps): ContextToo
         b.style.borderBottomColor = color;
         deps.actions.setColor(color);
       });
-    const b = button("cw-fmtbar-color", "Font colour", () =>
+    const b = button("cw-fmtbar-color", say("bars.fontColour"), () =>
       openMenu(b, [
-        ...TEXT_COLORS.map((c): MenuEntry => ({ kind: "item", label: c.label, icon: chip(c.value), onClick: () => pick(c.value) })),
+        ...TEXT_COLORS.map((c): MenuEntry => ({ kind: "item", label: say(c.label), icon: chip(c.value), onClick: () => pick(c.value) })),
         { kind: "sep" },
         {
           kind: "item",
-          label: "More colours…",
+          label: say("bars.moreColours"),
           onClick: () => {
             colorInput.value = lastColor;
             colorInput.onchange = () => pick(colorInput.value);
@@ -258,18 +259,18 @@ export function createFloatingFormatBar(deps: FloatingFormatBarDeps): ContextToo
   };
 
   const buildHighlight = (): void => {
-    const b = toggleButton("cw-fmtbar-hl", "Text highlight colour", () =>
+    const b = toggleButton("cw-fmtbar-hl", say("bars.textHighlightColour"), () =>
       openMenu(b, [
         ...HIGHLIGHT_COLORS.map(
           (c): MenuEntry => ({
             kind: "item",
-            label: c.label,
+            label: say(c.label),
             icon: chip(c.value),
             onClick: () => act(() => deps.actions.setHighlight(c.value)),
           }),
         ),
         { kind: "sep" },
-        { kind: "item", label: "No colour", onClick: () => act(() => deps.actions.clearHighlight()) },
+        { kind: "item", label: say("bars.noColour"), onClick: () => act(() => deps.actions.clearHighlight()) },
       ]),
     );
     b.append(document.createTextNode("H"), caret());
@@ -277,7 +278,7 @@ export function createFloatingFormatBar(deps: FloatingFormatBarDeps): ContextToo
   };
 
   const buildClear = (): void => {
-    button("", "Clear all formatting", () => act(() => deps.actions.clearFormatting())).textContent = "⌫";
+    button("", say("bars.clearAllFormatting"), () => act(() => deps.actions.clearFormatting())).textContent = "⌫";
   };
 
   const buildCustom = (spec: FloatingToolbarButtonSpec): void => {
@@ -303,13 +304,13 @@ export function createFloatingFormatBar(deps: FloatingFormatBarDeps): ContextToo
       case "fontSize":
         return buildFontSize();
       case "bold":
-        return buildToggle("cw-fmtbar-b", "Bold (Ctrl+B)", "B", "bold", (f) => f.bold);
+        return buildToggle("cw-fmtbar-b", say("bars.bold"), "B", "bold", (f) => f.bold);
       case "italic":
-        return buildToggle("cw-fmtbar-i", "Italic (Ctrl+I)", "I", "italic", (f) => f.italic);
+        return buildToggle("cw-fmtbar-i", say("bars.italic"), "I", "italic", (f) => f.italic);
       case "underline":
-        return buildToggle("cw-fmtbar-u", "Underline (Ctrl+U)", "U", "underline", (f) => f.underline);
+        return buildToggle("cw-fmtbar-u", say("bars.underline"), "U", "underline", (f) => f.underline);
       case "strikethrough":
-        return buildToggle("cw-fmtbar-s", "Strikethrough", "S", "strikethrough", (f) => f.strikethrough);
+        return buildToggle("cw-fmtbar-s", say("bars.strikethrough"), "S", "strikethrough", (f) => f.strikethrough);
       case "color":
         return buildColor();
       case "highlight":

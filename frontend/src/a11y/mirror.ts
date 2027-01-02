@@ -13,6 +13,7 @@
 import type { EditorState } from "../editor/state";
 import type { Block, Document, ImageBlock } from "@cw/shared";
 import { bibliographyParagraphs, blockById, CARRIED_OBJECT, type CarriedObject, deriveCitations, isBibliography, isCollapsed, resolveReferences, sliceRuns, struckText, styleById, textOfRuns, withTokenNames } from "@cw/shared";
+import { say } from "../texts/en/spoken";
 
 export interface A11yMirror {
   /** Take over the document and selection, after a moment: on a long document this must not
@@ -78,7 +79,7 @@ interface Node {
 }
 
 /** What an image is called: its alternative text, if somebody wrote one. */
-export const imageName = (img: ImageBlock): string => (img.alt ? `Image: ${img.alt}` : "Image without a description");
+export const imageName = (img: ImageBlock): string => (img.alt ? say("spoken.image", { alt: img.alt }) : say("spoken.imageWithoutDescription"));
 
 /** Walk the block tree (recursing tables) into an ordered node list. */
 export function describe(doc: Document, blocks: Block[], out: Node[]): void {
@@ -108,14 +109,14 @@ export function describe(doc: Document, blocks: Block[], out: Node[]): void {
     } else if (b.kind === "image") {
       out.push({ blockId: b.id, role: "object", text: imageName(b) });
     } else if (b.kind === "equation") {
-      out.push({ blockId: b.id, role: "object", text: "Equation" });
+      out.push({ blockId: b.id, role: "object", text: say("spoken.equation") });
     }
     else if (b.kind === "custom" && b.customType === CARRIED_OBJECT) {
       const { label, alt } = b.data as CarriedObject;
       out.push({ blockId: b.id, role: "object", text: alt ? `${label}: ${alt}` : label });
     }
     else if (isBibliography(b)) {
-      out.push({ blockId: b.id, role: "object", text: ["List of sources", ...bibliographyParagraphs(doc, b, deriveCitations(doc)).map((p) => textOfRuns(p.runs))].join("\n") });
+      out.push({ blockId: b.id, role: "object", text: [say("spoken.listOfSources"), ...bibliographyParagraphs(doc, b, deriveCitations(doc)).map((p) => textOfRuns(p.runs))].join("\n") });
     }
     // Shapes (floating, anchored) and other custom blocks are announced through the
     // F6 drawing-object layer, not the in-flow reading mirror.
@@ -152,7 +153,7 @@ export function createA11yMirror(proxyEl: HTMLElement): A11yMirror {
   const root = document.createElement("div");
   root.id = `cw-a11y-doc-${seq}`;
   root.setAttribute("role", "document");
-  root.setAttribute("aria-label", "Document contents");
+  root.setAttribute("aria-label", say("spoken.documentContents"));
   root.style.cssText = SR_ONLY;
   container.appendChild(root);
   proxyEl.setAttribute("aria-owns", root.id);
@@ -289,12 +290,12 @@ export function createA11yMirror(proxyEl: HTMLElement): A11yMirror {
         const b = Math.max(sel.anchor.offset, sel.focus.offset);
         const excerpt = p ? textOfRuns(withTokenNames(doc, p, sliceRuns(p.runs, a, b))) : "";
         if (excerpt.trim() === "") return;
-        msg = `Selected: ${excerpt.length > NAME_CAP ? excerpt.slice(0, NAME_CAP) + "…" : excerpt}`;
+        msg = say("spoken.selected", { text: excerpt.length > NAME_CAP ? excerpt.slice(0, NAME_CAP) + "…" : excerpt });
       } else {
         const ai = orderedIds.indexOf(sel.anchor.blockId);
         const fi = orderedIds.indexOf(sel.focus.blockId);
         const n = ai >= 0 && fi >= 0 ? Math.abs(fi - ai) + 1 : 2;
-        msg = `Selected ${n} paragraphs`;
+        msg = say("spoken.selectedParagraphs", { n });
       }
       live.textContent = msg;
     }, 300);

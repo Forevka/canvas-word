@@ -6,6 +6,7 @@
 import { ICONS } from "./icons";
 import { createFloatingBar, injectCtxBarCss, type ContextToolbar } from "./contextToolbar";
 import type { AnchorRect } from "./floatingBarPosition";
+import { say } from "../texts/en/bars";
 
 export interface TableContextToolbarActions {
   mergeCells(): void;
@@ -29,7 +30,7 @@ export interface TableContextToolbarDeps {
  *  three floating object bars converge on one look (issue #244 C4). */
 export function createTableContextToolbar(deps: TableContextToolbarDeps): ContextToolbar {
   injectCtxBarCss();
-  const fb = createFloatingBar({ className: "cw-ctxbar cw-iconbar", ariaLabel: "Table" });
+  const fb = createFloatingBar({ className: "cw-ctxbar cw-iconbar", ariaLabel: say("bars.table") });
 
   const btn = (icon: string, title: string, onClick: () => void, cls = ""): void => {
     const b = document.createElement("button");
@@ -46,15 +47,15 @@ export function createTableContextToolbar(deps: TableContextToolbarDeps): Contex
     fb.el.appendChild(s);
   };
 
-  btn(ICONS.mergeCells, "Merge cells", () => deps.actions.mergeCells());
+  btn(ICONS.mergeCells, say("bars.mergeCells"), () => deps.actions.mergeCells());
   sep();
-  btn(ICONS.rowAbove, "Insert row above", () => deps.actions.insertRowAbove());
-  btn(ICONS.rowBelow, "Insert row below", () => deps.actions.insertRowBelow());
-  btn(ICONS.colLeft, "Insert column left", () => deps.actions.insertColumnLeft());
-  btn(ICONS.colRight, "Insert column right", () => deps.actions.insertColumnRight());
+  btn(ICONS.rowAbove, say("bars.insertRowAbove"), () => deps.actions.insertRowAbove());
+  btn(ICONS.rowBelow, say("bars.insertRowBelow"), () => deps.actions.insertRowBelow());
+  btn(ICONS.colLeft, say("bars.insertColumnLeft"), () => deps.actions.insertColumnLeft());
+  btn(ICONS.colRight, say("bars.insertColumnRight"), () => deps.actions.insertColumnRight());
   sep();
-  btn(ICONS.deleteRow, "Delete rows", () => deps.actions.deleteRow(), "danger");
-  btn(ICONS.deleteCol, "Delete columns", () => deps.actions.deleteColumn(), "danger");
+  btn(ICONS.deleteRow, say("bars.deleteRows"), () => deps.actions.deleteRow(), "danger");
+  btn(ICONS.deleteCol, say("bars.deleteColumns"), () => deps.actions.deleteColumn(), "danger");
 
   return {
     id: "table",

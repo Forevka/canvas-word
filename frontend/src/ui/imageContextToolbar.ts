@@ -7,6 +7,7 @@
 import { ICONS } from "./icons";
 import { createFloatingBar, injectCtxBarCss, type ContextToolbar } from "./contextToolbar";
 import type { AnchorRect } from "./floatingBarPosition";
+import { say } from "../texts/en/bars";
 
 export interface ImageContextToolbarActions {
   wrapInline(): void;
@@ -27,7 +28,7 @@ export interface ImageContextToolbarDeps {
  *  always wins over a text selection). */
 export function createImageContextToolbar(deps: ImageContextToolbarDeps): ContextToolbar {
   injectCtxBarCss();
-  const fb = createFloatingBar({ className: "cw-ctxbar cw-iconbar", ariaLabel: "Image" });
+  const fb = createFloatingBar({ className: "cw-ctxbar cw-iconbar", ariaLabel: say("bars.image") });
 
   const ibtn = (icon: string, title: string, onClick: () => void, cls = ""): void => {
     const b = document.createElement("button");
@@ -43,14 +44,14 @@ export function createImageContextToolbar(deps: ImageContextToolbarDeps): Contex
     fb.el.appendChild(s);
   };
 
-  ibtn(ICONS.wrapInline, "In line with text", () => deps.actions.wrapInline());
-  ibtn(ICONS.wrapSquare, "Wrap text (square)", () => deps.actions.wrapSquare());
+  ibtn(ICONS.wrapInline, say("bars.inLineWithText"), () => deps.actions.wrapInline());
+  ibtn(ICONS.wrapSquare, say("bars.wrapText"), () => deps.actions.wrapSquare());
   sep();
-  ibtn(ICONS.alignLeft, "Align left", () => deps.actions.alignLeft());
-  ibtn(ICONS.alignCenter, "Align center", () => deps.actions.alignCenter());
-  ibtn(ICONS.alignRight, "Align right", () => deps.actions.alignRight());
+  ibtn(ICONS.alignLeft, say("bars.alignLeft"), () => deps.actions.alignLeft());
+  ibtn(ICONS.alignCenter, say("bars.alignCenter"), () => deps.actions.alignCenter());
+  ibtn(ICONS.alignRight, say("bars.alignRight"), () => deps.actions.alignRight());
   sep();
-  ibtn(ICONS.trash, "Delete image (Del)", () => deps.actions.remove(), "danger");
+  ibtn(ICONS.trash, say("bars.deleteImage"), () => deps.actions.remove(), "danger");
 
   return {
     id: "image",

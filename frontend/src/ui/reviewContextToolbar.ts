@@ -4,6 +4,7 @@
 
 import { createFloatingBar, injectCtxBarCss, type ContextToolbar } from "./contextToolbar";
 import type { AnchorRect } from "./floatingBarPosition";
+import { say } from "../texts/en/bars";
 
 /** The review item under the caret, as reported by the host. */
 export interface ReviewCaretInfo {
@@ -32,7 +33,7 @@ export interface ReviewContextToolbarDeps {
 /** The review bar as a ContextToolbar (priority 26 — above the hyperlink bar). */
 export function createReviewContextToolbar(deps: ReviewContextToolbarDeps): ContextToolbar {
   injectCtxBarCss();
-  const fb = createFloatingBar({ className: "cw-ctxbar cw-reviewbar", ariaLabel: "Review" });
+  const fb = createFloatingBar({ className: "cw-ctxbar cw-reviewbar", ariaLabel: say("bars.review") });
 
   let current: ReviewCaretInfo | null = null;
   const button = (label: string, title: string, cls: string, onClick: () => void): HTMLButtonElement => {
@@ -48,11 +49,11 @@ export function createReviewContextToolbar(deps: ReviewContextToolbarDeps): Cont
   };
 
   // Suggestion actions.
-  const acceptBtn = button("Accept", "Accept this change", "", () => deps.actions.accept(current!.id));
-  const rejectBtn = button("Reject", "Reject this change", "danger", () => deps.actions.reject(current!.id));
+  const acceptBtn = button(say("common.accept"), say("bars.acceptThisChange"), "", () => deps.actions.accept(current!.id));
+  const rejectBtn = button(say("common.reject"), say("bars.rejectThisChange"), "danger", () => deps.actions.reject(current!.id));
   // Comment actions.
-  const replyBtn = button("Open", "Go to this comment thread", "", () => deps.actions.open(current!.id));
-  const resolveBtn = button("Resolve", "Resolve this comment", "", () => deps.actions.resolve(current!.id));
+  const replyBtn = button(say("common.open"), say("bars.goToThisCommentThread"), "", () => deps.actions.open(current!.id));
+  const resolveBtn = button(say("common.resolve"), say("bars.resolveThisComment"), "", () => deps.actions.resolve(current!.id));
 
   const setVisible = (b: HTMLButtonElement, on: boolean): void => {
     b.style.display = on ? "" : "none";
