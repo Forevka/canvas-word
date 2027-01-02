@@ -13,7 +13,7 @@ export interface TocLevelStyle {
 }
 
 export interface TocOptions {
-  /** TOC title paragraph; null/omit to skip a title. */
+  /** TOC title paragraph; null or omitted: no title. Without `text` it is "Table of Contents", in a Ukrainian document "Зміст". */
   title?: { text?: string; char?: Partial<CharStyle>; para?: Partial<ParaStyle>; namedStyle?: string } | null;
   /** Base char style applied to every entry before per-level overrides. */
   baseChar?: Partial<CharStyle>;

@@ -5,7 +5,10 @@ All notable changes to **`@forevka/wordcanvas`** are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.20.0] — 2027-01-02
+
+An editor in Ukrainian, numbered sources by the alphabet, and Word files that follow their styles. It goes with `@forevka/wordcanvas-server` 0.6.0,
+which exports in the same way. Update both: an older server numbers sources as they are cited, and says some things in a Ukrainian document in English.
 
 ### Added
 
@@ -27,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A changed style reaches the styles based on it.** "Normal" in another font takes headings, captions and table text along, as far as they don't
   say otherwise and nothing was formatted by hand there. In text of the style itself a changed property is set everywhere, as before, but the others
   are left alone: a bold word stays bold when only the font changes. "Update style to match selection" no longer takes a link or a field into the style.
+- **New contents are called "Зміст" in a document in Ukrainian**, in place of "Table of Contents".
 - In a document in Ukrainian, a reference to a place says "вище" or "нижче", and one whose target is gone "[посилання не знайдено]". An empty list of sources or
   of captions says so in Ukrainian too. Update `@forevka/wordcanvas-server` with it, or its exports say it in English.
 - **Word leaves citations and the list of sources alone where it can't make the same.** Word has no ДСТУ 8302:2015 and no numbered list by the
