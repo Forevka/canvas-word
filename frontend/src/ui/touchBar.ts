@@ -9,6 +9,7 @@ import type { MenuEntry } from "./contextMenu";
 import { SIZES_BESIDE, SIZES_INSIDE } from "./touchSizes";
 import { isFramed as isInFrame, shortName, touchLayoutOf, unseen, type TouchLayout } from "./touchLayout";
 import { say } from "../texts/en/touch";
+import { markLanguage } from "../texts/texts";
 
 /** Who uses it: may change the text, only comment, or only read. None where nothing could be opened. */
 export type TouchRole = "write" | "comment" | "read" | "none";
@@ -128,7 +129,7 @@ const CSS = `
 [data-cw-bar=tablet] .cw-tb-chip span{max-width:130px;}
 .cw-tb-chip::after{content:"";flex:0 0 auto;width:6px;height:6px;margin:-4px 1px 0 8px;border:solid currentColor;border-width:0 1.500px 1.500px 0;transform:rotate(45deg);}
 .cw-tb .cw-tb-out{display:none;}
-.cw-tb-tight{gap:0 !important;padding:0 2px !important;}.cw-tb-tight .cw-tb-sep{display:none;}.cw-tb-tight .cw-tb-chip{margin:0 2px;padding:0 7px;}.cw-tb-tight .cw-tb-chip span{max-width:74px;}
+.cw-tb-tight{gap:0 !important;padding:0 2px !important;}.cw-tb-tight .cw-tb-sep{display:none;}.cw-tb-tight .cw-tb-chip{margin:0 2px;padding:0 7px;}.cw-tb-tight .cw-tb-chip span{max-width:74px;}.cw-tb-tight[lang] .cw-tb-chip span{max-width:80px;}
 .cw-tb-role{display:flex;align-items:center;gap:8px;padding-left:12px;color:var(--cw-tb-soft);font-size:16px;min-width:0;}
 .cw-tb-role svg{width:20px;height:20px;flex:0 0 auto;}
 .cw-tb .cw-doc-ident{flex:1 1 auto;justify-content:center;max-width:none;padding:0 6px;}
@@ -281,6 +282,7 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
   workarea.append(pill, sheet);
   // The text keeps the keyboard and the selection, whatever is pressed.
   for (const part of [top, low, sheet]) {
+    markLanguage(part);
     part.addEventListener("mousedown", (e) => {
       if (!(e.target as Element).closest("input, select")) e.preventDefault();
     });

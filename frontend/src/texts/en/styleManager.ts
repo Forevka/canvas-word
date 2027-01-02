@@ -26,6 +26,9 @@ export const styleManager = {
   "styleManager.tableStyle": "Table style",
   "styleManager.modify": "Modify",
   "styleManager.default": "default",
+  "styleManager.bullets": "bullets",
+  "styleManager.numbers": "numbers",
+  "styleManager.multilevel": "multilevel",
 } as const;
 
 export const say = reader({ ...common, ...styleManager });

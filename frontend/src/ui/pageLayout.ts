@@ -55,6 +55,7 @@ const SIZES: Record<string, { w: number; h: number }> = {
   A4: { w: 794, h: 1123 },
   Legal: { w: 816, h: 1344 },
 };
+const MARGIN_NAMES = { Normal: "pageLayout.marginsNormal", Narrow: "pageLayout.marginsNarrow", Wide: "pageLayout.marginsWide" } as const;
 const MARGINS: Record<string, { top: number; right: number; bottom: number; left: number }> = {
   Normal: { top: 96, right: 96, bottom: 96, left: 96 },
   Narrow: { top: 48, right: 48, bottom: 48, left: 48 },
@@ -283,7 +284,7 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   const mRight = makeNum(draft.margin.right, (px) => { draft.margin.right = px; });
   const marginPresets = el("div", "cw-pl-presets");
   for (const k of Object.keys(MARGINS)) {
-    const chip = el("button", "cw-pl-chip", k);
+    const chip = el("button", "cw-pl-chip", say(MARGIN_NAMES[k as keyof typeof MARGIN_NAMES]));
     chip.type = "button";
     chip.addEventListener("click", () => {
       const m = MARGINS[k]!;

@@ -2,6 +2,7 @@
 // under a host-provided container, returning references the app wires into.
 // Mirrors the original markup: toolbar, work area (outline drawer + editor pane
 // with ruler + scrolling page canvas), status bar.
+import { markLanguage } from "../texts/texts";
 
 export interface EditorShell {
   root: HTMLDivElement;
@@ -52,6 +53,9 @@ export function buildShell(container: HTMLElement): EditorShell {
   const review = div("cw-review", "aside");
   const inspector = div("cw-inspector", "aside");
   const statusbar = div("cw-statusbar") as HTMLDivElement;
+
+  // What a screen reader reads out with another voice than the page. Not around what has texts of the document.
+  for (const part of [toolbar, statusbar]) markLanguage(part);
 
   rulerRow.append(rulerCorner, ruler);
   mainRow.append(vruler, app);

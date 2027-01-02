@@ -55,6 +55,10 @@ export const tableDialog = {
   "tableDialog.heightPx": "Height (px)",
   "tableDialog.indentPx": "Indent (px)",
   "tableDialog.cellMarginsPx": "Default cell margins (px)",
+  "tableDialog.letterTop": "T",
+  "tableDialog.letterRight": "R",
+  "tableDialog.letterBottom": "B",
+  "tableDialog.letterLeft": "L",
 } as const;
 
 export const say = reader({ ...common, ...tableDialog });

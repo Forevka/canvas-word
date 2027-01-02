@@ -59,4 +59,7 @@ export const pageLayout = {
   "pageLayout.wholeDocument": "Увесь документ",
   "pageLayout.applyTo": "Застосувати до",
   "pageLayout.continue": "далі",
+  "pageLayout.marginsNormal": "Звичайні",
+  "pageLayout.marginsNarrow": "Вузькі",
+  "pageLayout.marginsWide": "Широкі",
 } satisfies Translation<typeof english>;

@@ -59,6 +59,9 @@ export const pageLayout = {
   "pageLayout.wholeDocument": "Whole document",
   "pageLayout.applyTo": "Apply to",
   "pageLayout.continue": "continue",
+  "pageLayout.marginsNormal": "Normal",
+  "pageLayout.marginsNarrow": "Narrow",
+  "pageLayout.marginsWide": "Wide",
 } as const;
 
 export const say = reader({ ...common, ...pageLayout });

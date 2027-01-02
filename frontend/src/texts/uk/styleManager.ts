@@ -26,4 +26,7 @@ export const styleManager = {
   "styleManager.tableStyle": "Стиль таблиці",
   "styleManager.modify": "Змінити",
   "styleManager.default": "типовий",
+  "styleManager.bullets": "маркери",
+  "styleManager.numbers": "номери",
+  "styleManager.multilevel": "багаторівневий",
 } satisfies Translation<typeof english>;

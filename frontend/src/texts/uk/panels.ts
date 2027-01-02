@@ -9,7 +9,7 @@ export const panels = {
   "panels.filterHeadings": "Фільтр заголовків…",
   "panels.filterHeadings2": "Фільтр заголовків",
   "panels.objects": "Об’єкти",
-  "panels.marks": "Позначки",
+  "panels.marks": "Закладки",
   "panels.image": "Зображення",
   "panels.noObjectsYet": "Зображень, фігур, таблиць і формул ще немає.",
   "panels.reorderPages": "Переставити сторінки…",

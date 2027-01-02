@@ -55,4 +55,8 @@ export const tableDialog = {
   "tableDialog.heightPx": "Висота (пкс)",
   "tableDialog.indentPx": "Відступ (пкс)",
   "tableDialog.cellMarginsPx": "Типові поля клітинок (пкс)",
+  "tableDialog.letterTop": "В",
+  "tableDialog.letterRight": "П",
+  "tableDialog.letterBottom": "Н",
+  "tableDialog.letterLeft": "Л",
 } satisfies Translation<typeof english>;

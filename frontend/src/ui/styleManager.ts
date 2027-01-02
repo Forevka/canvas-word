@@ -322,11 +322,13 @@ export function showStyleManager(opts: StyleManagerOptions): StyleManagerHandle 
     return c;
   };
 
+  /** The lists that the editor makes itself are called by what they are, in the language of the interface. */
+  const listTitle = (id: string): string => (id === "bullets" ? say("styleManager.bullets") : id === "numbers" ? say("styleManager.numbers") : id === "multilevel" ? say("styleManager.multilevel") : id);
   const listCard = (def: ListDefinition): HTMLElement => {
     const c = el("button", "cw-sm-card");
     if (selKind === "list" && selId === def.id) c.classList.add("sel");
     const nm = el("div", "nm");
-    nm.append(document.createTextNode(def.id));
+    nm.append(document.createTextNode(listTitle(def.id)));
     const sw = el("div", "sw");
     c.append(nm, sw);
     child.render(sw, { kind: "listSample", listDef: def, levels: 2 }, { fit: true, widthPx: 180, maxHeightPx: 34 });

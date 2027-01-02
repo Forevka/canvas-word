@@ -513,10 +513,10 @@ export function showTableProperties(init: TablePropertiesInit, cb: TableProperti
     dmRow.appendChild(label);
     return input;
   };
-  const mTop = mkMargin("T", m0?.top);
-  const mRight = mkMargin("R", m0?.right);
-  const mBottom = mkMargin("B", m0?.bottom);
-  const mLeft = mkMargin("L", m0?.left);
+  const mTop = mkMargin(say("tableDialog.letterTop"), m0?.top);
+  const mRight = mkMargin(say("tableDialog.letterRight"), m0?.right);
+  const mBottom = mkMargin(say("tableDialog.letterBottom"), m0?.bottom);
+  const mLeft = mkMargin(say("tableDialog.letterLeft"), m0?.left);
   const applyMargins = (): void => {
     const num = (i: HTMLInputElement): number => {
       const v = Number(i.value);

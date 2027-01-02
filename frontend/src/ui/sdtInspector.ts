@@ -111,11 +111,11 @@ export function showSdtInspector(
   const editable =
     opts.editable === true && typeof opts.onSave === "function" && typeof opts.mountEditor === "function";
   let childEditor: SdtInspectorEditor | null = null;
-  const title = props.alias?.trim() || SDT_TYPE_LABEL[props.type];
+  const title = props.alias?.trim() || say(SDT_TYPE_LABEL[props.type]);
 
   const badge = document.createElement("span");
   badge.className = "cw-sdt-badge";
-  badge.textContent = SDT_TYPE_LABEL[props.type];
+  badge.textContent = say(SDT_TYPE_LABEL[props.type]);
   const shell = createDialogShell({
     surfaces: opts.surfaces,
     prefix: "cw-sdt",
@@ -154,7 +154,7 @@ export function showSdtInspector(
     return c;
   };
 
-  addProp(say("controls.type"), SDT_TYPE_LABEL[props.type]);
+  addProp(say("controls.type"), say(SDT_TYPE_LABEL[props.type]));
   addProp(say("controls.title"), props.alias ? codeEl(props.alias) : italic("—"));
   addProp(say("controls.tag"), props.tag ? codeEl(props.tag) : italic("—"));
   if (props.type === "checkbox") addProp(say("controls.checked"), props.checked ? say("controls.yes") : say("controls.no"));

@@ -11,7 +11,7 @@ import { lazyDialog, loadDialogsAhead } from "./ui/lazyDialog";
 import { offersCopy, onlineBadge } from "./sync/onlineBadge";
 import { inEnglish, say, type Label } from "./texts/en/app";
 import { say as saySaving } from "./texts/en/saving";
-import { chosenLocale, formatNumber } from "./texts/texts";
+import { chosenLocale, formatNumber, textLocale } from "./texts/texts";
 import { SyncClient } from "./sync/SyncClient";
 import { createEditor, type CurrentFormat, type Editor, type EditMode, type InspectorProbe, type SearchState } from "./index";
 import type { Command } from "./editor/state";
@@ -2971,14 +2971,8 @@ if (toolbar) {
   toggle(txtBtn("LTR", "ribbon.leftToRightParagraph", () => editor.dispatch(setDirection("ltr"))), (f) => f.direction !== "rtl");
   toggle(txtBtn("RTL", "ribbon.rightToLeftParagraph", () => editor.dispatch(setDirection("rtl"))), (f) => f.direction === "rtl");
   sep();
-  const SPACINGS = [
-    { v: 1, l: "1.0" },
-    { v: 1.15, l: "1.15" },
-    { v: 1.5, l: "1.5" },
-    { v: 2, l: "2.0" },
-    { v: 2.5, l: "2.5" },
-    { v: 3, l: "3.0" },
-  ];
+  const spacing = new Intl.NumberFormat(textLocale(), { minimumFractionDigits: 1 });
+  const SPACINGS = [1, 1.15, 1.5, 2, 2.5, 3].map((v) => ({ v, l: spacing.format(v) })); // "1.0", "1.15"
   let curLineHeight: number | null = null;
   // Opens the full Paragraph dialog (borders, shading, line-spacing rule, widow
   // control, vertical alignment, …) seeded from the caret paragraph's style. One OK
@@ -5419,7 +5413,7 @@ if (toolbar) {
     };
     const insNumber = (value: number, min: number, max: number, onCommit: (n: number) => void): HTMLInputElement => {
       const i = document.createElement("input");
-      i.type = "number"; i.min = String(min); i.max = String(max); i.step = "1";
+      i.type = "number"; i.lang = "en"; i.min = String(min); i.max = String(max); i.step = "1";
       i.value = String(value);
       i.addEventListener("change", () => { const n = Number(i.value); if (Number.isFinite(n)) onCommit(n); editor.focus(); });
       return i;
@@ -5427,7 +5421,7 @@ if (toolbar) {
     // A decimal-stepped numeric input (page margins in inches etc.).
     const insDecimal = (value: number, min: number, max: number, step: number, onCommit: (n: number) => void): HTMLInputElement => {
       const i = document.createElement("input");
-      i.type = "number"; i.min = String(min); i.max = String(max); i.step = String(step);
+      i.type = "number"; i.lang = "en"; i.min = String(min); i.max = String(max); i.step = String(step);
       i.value = String(value);
       i.addEventListener("change", () => { const n = Number(i.value); if (Number.isFinite(n)) onCommit(n); editor.focus(); });
       return i;
@@ -5491,7 +5485,7 @@ if (toolbar) {
       justify: () => ({ letter: say("panels.letterJustify"), name: say("panels.justify") }),
     };
     const lineLabel = (lh: number): string =>
-      lh === 1 ? say("panels.lineSingle") : lh === 1.15 ? "1.15" : lh === 1.5 ? "1.5" : lh === 2 ? say("panels.lineDouble") : String(lh);
+      lh === 1 ? say("panels.lineSingle") : lh === 2 ? say("panels.lineDouble") : formatNumber(lh, false);
     const paragraphSummary = (f: ReturnType<typeof editor.currentFormat>, ps: ParaStyle | null): string => {
       const lh = ps?.lineHeight ?? 1;
       return say("panels.paragraphSummary", { align: ALIGNED[f.align ?? "left"]().name, line: lineLabel(lh), before: toPt(ps?.spaceBeforePx ?? 0), after: toPt(ps?.spaceAfterPx ?? 0) });
@@ -5507,7 +5501,7 @@ if (toolbar) {
       }))));
       const lh = ps?.lineHeight ?? 1;
       insRow(sec, say("panels.lineSpacing"), insSelect(
-        [{ value: "1", label: say("panels.lineSingle") }, { value: "1.15", label: "1.15" }, { value: "1.5", label: "1.5" }, { value: "2", label: say("panels.lineDouble") }],
+        [{ value: "1", label: say("panels.lineSingle") }, { value: "1.15", label: formatNumber(1.15) }, { value: "1.5", label: formatNumber(1.5) }, { value: "2", label: say("panels.lineDouble") }],
         String(lh),
         (v) => {
           // Clearing lineRule/lineHeightPx via Object.assign (exactOptionalPropertyTypes).
