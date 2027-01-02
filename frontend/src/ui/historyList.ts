@@ -24,7 +24,7 @@ const CSS = `
 .cw-hist-row .who{color:#323130;}
 .cw-hist-row .what{color:#605e5c;font-size:12px;}
 .cw-hist-row .name{color:#1a3e72;font-size:12px;font-weight:600;}
-.cw-hist-row>.edits{flex:0 0 100%;margin:0 0 4px 20px;border-left:2px solid #e1dfdd;}
+.cw-hist-row>.edits{box-sizing:border-box;flex:0 0 calc(100% - 20px);margin:0 0 4px 20px;border-left:2px solid #e1dfdd;}
 .cw-hist-row>.edits button{display:block;width:100%;padding:3px 8px;font-size:12px;color:#605e5c;}
 .cw-hist .cw-hist-line{padding:10px 12px;color:#605e5c;}
 .cw-hist .cw-hist-earlier{display:block;width:100%;padding:10px 12px;color:#1a3e72;font-weight:600;}
