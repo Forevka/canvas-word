@@ -304,7 +304,8 @@ export function tocTitleStyle(opts: TocOptions, text = "Table of Contents"): { t
 }
 
 export interface TocOptions {
-  /** TOC title paragraph; null to skip it. Its text is "Table of Contents", in a Ukrainian document "Зміст". */
+  /** TOC title paragraph; null to skip it. Omitted: one for contents that are new in the editor, none where the
+   *  document has a place for them. Without `text` it is "Table of Contents", in a Ukrainian document "Зміст". */
   title?: { text?: string; char?: Partial<CharStyle>; para?: Partial<ParaStyle>; namedStyle?: string } | null;
   /** Base char style applied to every entry before per-level overrides. */
   baseChar?: Partial<CharStyle>;
