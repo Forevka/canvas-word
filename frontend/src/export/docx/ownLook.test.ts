@@ -1,10 +1,11 @@
 // What a saved .docx leaves to its styles, and what has to stay beside the text.
 import { describe, expect, it } from "vitest";
-import { strFromU8, unzipSync } from "fflate";
+import { strFromU8, strToU8, unzipSync } from "fflate";
 import { documentXml, makeDocx, stylesPartXml } from "../../import/docx/fixture";
 import { runImport } from "../../import/docx/pipeline";
 import { runExport } from "../pipeline";
 import { OwnLook } from "./ownLook";
+import { writeDocx } from "./writeDocx";
 
 const DEFAULTS = '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia" w:cs="Georgia"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="160"/></w:pPr></w:pPrDefault></w:docDefaults>';
 const STYLES = `${DEFAULTS}<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:jc w:val="both"/><w:ind w:firstLine="709"/></w:pPr></w:style>`
@@ -44,6 +45,17 @@ describe("a saved paragraph", () => {
     expect(body(p("Gone", all, '<w:sz w:val="24"/>'))).toContain(all);
     expect(body(p("", `${all}<w:pPrChange w:id="1" w:author="A"><w:pPr><w:pStyle w:val="Chapter"/></w:pPr></w:pPrChange>`, ""))).toContain(all);
   });
+});
+
+it("a picture doesn't get the first line indent of the text", () => {
+  const svg = strToU8('<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>');
+  const ofPicture = (styles: string): string => {
+    const { doc } = runImport(makeDocx({ "word/document.xml": documentXml(p("", "", "")), "word/styles.xml": stylesPartXml(styles) }));
+    const parts = unzipSync(writeDocx({ ...doc, blocks: [...doc.blocks, { kind: "image", id: "i", revision: 0, src: "blob:svg", widthPx: 100, heightPx: 50, align: "center" }] }, { "blob:svg": svg }).bytes);
+    return strFromU8(parts["word/document.xml"]!).split("<w:p>").find((x) => x.includes("wp:inline"))!;
+  };
+  expect(ofPicture(STYLES)).toContain('<w:ind w:firstLine="0"/>');
+  expect(ofPicture(STYLES.replace('<w:ind w:firstLine="709"/>', ""))).not.toContain("<w:ind");
 });
 
 it("a file follows its styles again after it was saved here", async () => {

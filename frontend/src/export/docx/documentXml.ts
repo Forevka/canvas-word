@@ -46,7 +46,7 @@ import { borderEdgeXml, hexColor as hex } from "./mappings";
 import { hasRtlChars, paragraphLevels } from "../../layout/bidi";
 import { MediaManager } from "./mediaPack";
 import { REL, RelManager } from "./relationships";
-import { objectParagraphXml, objectSpacingXml, paraBordersXml, paraCoreXml, runPropsXml, shdClearXml, shdFillXml } from "./styleProps";
+import { NO_INDENT, objectParagraphXml, objectSpacingXml, paraBordersXml, paraCoreXml, runPropsXml, shdClearXml, shdFillXml } from "./styleProps";
 import { CARRIED_OBJECT, carriedXml, embeddedXml, gradientXml, objectXml, type PartWriter } from "./carry";
 import { formEdges, formOf, type Form, type FormEdge } from "./formFields";
 import { orderChildren, PPR_ORDER, SECTPR_ORDER, TBLPR_ORDER, TCPR_ORDER } from "./schemaOrder";
@@ -1142,7 +1142,7 @@ export function blockXml(block: Block, ctx: PartCtx): string {
   const isIndent = (s: string): boolean => s.startsWith("<w:ind ");
   return xml
     .replace("<w:pPr>", (all) => all + said.filter((s) => !isIndent(s)).join(""))
-    .replace(/<w:spacing [^>]*>/, (all) => all + said.filter(isIndent).join(""));
+    .replace(NO_INDENT, said.find(isIndent) ?? NO_INDENT);
 }
 
 /** A registered custom block has no native OOXML. If its type supplies `toOOXML`

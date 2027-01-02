@@ -179,6 +179,9 @@ function spacingXml(style: ParaStyle | (ObjectSpacing & { lineHeight: number }))
 export const objectSpacingXml = (spacing: ObjectSpacing | undefined): string =>
   spacingXml({ spaceBeforePx: 0, spaceAfterPx: 0, ...spacing, lineHeight: spacing?.lineHeight ?? 1 });
 
+/** Said outright: without it, a picture had the indent that the style of the text has, half a first line beside the middle. */
+export const NO_INDENT = el("w:ind", { "w:left": 0, "w:right": 0, "w:firstLine": 0 });
+
 /** A paragraph that holds a w:drawing and nothing else. */
 export function objectParagraphXml(spacing: ObjectSpacing | undefined, align: "left" | "center" | "right", drawing: string): string {
   // Word takes the height of the line from the run, or in old files from the paragraph's mark.
@@ -186,8 +189,8 @@ export function objectParagraphXml(spacing: ObjectSpacing | undefined, align: "l
     spacing?.fontFamily !== undefined && spacing.fontSizePx !== undefined
       ? partialRPrXml({ fontFamily: spacing.fontFamily, fontSizePx: spacing.fontSizePx })
       : "";
-  // w:spacing, w:jc, w:rPr is their order in CT_PPr.
-  return el("w:p", undefined, el("w:pPr", undefined, objectSpacingXml(spacing) + el("w:jc", { "w:val": align }) + font) + el("w:r", undefined, font + drawing));
+  // w:spacing, w:ind, w:jc, w:rPr is their order in CT_PPr.
+  return el("w:p", undefined, el("w:pPr", undefined, objectSpacingXml(spacing) + NO_INDENT + el("w:jc", { "w:val": align }) + font) + el("w:r", undefined, font + drawing));
 }
 
 // The spacing/indent/jc/tabs core shared by every full pPr: returned as a LIST of

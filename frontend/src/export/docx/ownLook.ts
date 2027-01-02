@@ -149,6 +149,13 @@ export class OwnLook {
         const now = { style: own ? attributesOf(own.xml)["w:val"] : this.defaultOf["paragraph"], whole: suggested || joined || object };
         joined = suggested;
         paragraphs.push(now);
+        const ind = object && !suggested && !joined ? said.find((e) => e.tag === "w:ind") : undefined;
+        const levels = this.levelsOf(now.style);
+        if (pPr && ind && levels && !levels.list && !around.at(-1)?.tags.has("w:ind")) {
+          // Its indent isn't said where no style has one.
+          put(at, pPr.end, `<w:pPr>${said.map((e) => (e === ind ? this.apart("w:ind", e.xml, [this.defaults.para, levels.para]) : e.xml)).join("")}</w:pPr>`);
+          tags.lastIndex = pPr.end;
+        }
         if (!pPr || now.whole) continue;
         const inner = this.paragraph(said, now.style, around.at(-1));
         put(at, pPr.end, inner === "" ? "" : `<w:pPr>${inner}</w:pPr>`);
@@ -284,6 +291,7 @@ export class OwnLook {
     for (const { names: together, unsaid } of groups) {
       const mine = together.filter((k) => k in now);
       if (mine.length === 0) continue;
+      if (mine.join() === "w:firstLine" && now["w:firstLine"] === "0" && !together.some((k) => k in was)) delete now["w:firstLine"];
       const before = together.some((k) => k in was) ? { ...Object.fromEntries(Object.entries(unsaid).filter(([k]) => k === "w:lineRule")), ...was } : unsaid;
       if (together.every((k) => now[k] === before[k])) for (const k of mine) delete now[k];
     }
