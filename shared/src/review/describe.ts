@@ -22,6 +22,9 @@ export interface SuggestionCard {
   inserted: string;
 }
 
+/** Puts what a card says itself, such as "New row" and "picture", into the language of who reads it. */
+type Call = (name: string) => string;
+
 const OBJECTS: Record<Block["kind"], string> = { paragraph: "paragraph", table: "table", image: "picture", shape: "shape", equation: "formula", custom: "object" };
 const nameOf = (b: Block): string => (b.kind === "shape" && b.text ? "text box" : OBJECTS[b.kind]);
 
@@ -66,47 +69,48 @@ function titleOfAll(doc: Document, all: readonly Suggestion[]): string {
 }
 
 /** Without the numbers of notes, and what stands for a formula. */
-const textOf = (runs: readonly Run[]): string =>
-  runs.map((r) => (isNote(r) ? "" : r.style.fieldId !== undefined ? r.text.replace(TOKEN, tokenName) : r.text)).join("").replaceAll("\uFFFC", "");
+const textIn = (call: Call) => (runs: readonly Run[]): string =>
+  runs.map((r) => (isNote(r) ? "" : r.style.fieldId !== undefined ? r.text.replace(TOKEN, (token) => call(tokenName(token))) : r.text)).join("").replaceAll("\uFFFC", "");
 
 /** What is in one paragraph of a suggestion. If that is only a note, it is what the note says. */
-const wordsOf = (doc: Document, runs: readonly Run[]): string =>
+const wordsOf = (doc: Document, runs: readonly Run[], textOf: ReturnType<typeof textIn>): string =>
   runs.every(isNote) ? runs.map(({ style: s }) => textOfBlocks((s.footnoteRef ? doc.footnotes?.[s.footnoteRef] : doc.endnotes?.[s.endnoteRef!]) ?? [], textOf)).join("\n") : textOf(runs);
 
-const textsOf = (doc: Document, all: readonly Suggestion[], kind: "insert" | "delete"): { id: string; at: number; text: string }[] =>
-  all.filter((s) => s.kind === kind).flatMap((s) => rangesOf(s).flatMap((r) => stretches(doc, r))).map(({ p, from, to }) => ({ id: p.id, at: from, text: wordsOf(doc, withTokenNames(doc, p, sliceRuns(p.runs, from, to))) }));
+const textsOf = (doc: Document, all: readonly Suggestion[], kind: "insert" | "delete", call: Call): { id: string; at: number; text: string }[] =>
+  all.filter((s) => s.kind === kind).flatMap((s) => rangesOf(s).flatMap((r) => stretches(doc, r))).map(({ p, from, to }) => ({ id: p.id, at: from, text: wordsOf(doc, withTokenNames(doc, p, sliceRuns(p.runs, from, to), (token) => call(tokenName(token))), textIn(call)) }));
 
 /** What a row or column has of its own: a merged cell that goes on beside it stays. */
-function textOfLine(rows: readonly TableRow[], axis: Axis, index: number): string {
+function textOfLine(rows: readonly TableRow[], axis: Axis, index: number, textOf: ReturnType<typeof textIn>): string {
   const lines = linesOf(rows, axis);
   const own = new Set((lines[index] ?? []).filter((c) => c && !lines[index - 1]?.includes(c) && !lines[index + 1]?.includes(c)));
   return [...own].map((c) => textOfBlocks(c!.blocks, textOf)).join(axis === "row" ? "\t" : "\n");
 }
 
 /** What a record took out of the document. */
-function removed({ structural }: Suggestion, alone: boolean): string {
+function removed({ structural }: Suggestion, alone: boolean, call: Call): string {
   const { op, inverse } = structural ?? {};
+  const textOf = textIn(call);
   if (op?.type === "removeBlock" && inverse?.type === "insertBlock") {
     const { block } = inverse;
-    return textOfBlocks([block], textOf) || (alone || block.kind === "paragraph" ? "" : `(${nameOf(block)})`);
+    return textOfBlocks([block], textOf) || (alone || block.kind === "paragraph" ? "" : `(${call(nameOf(block))})`);
   }
   if (op?.type === "removeTableRow" && inverse?.type === "insertTableRow") return textOfRow(inverse.row, textOf);
   if (op?.type === "removeTableColumn" && inverse?.type === "setTableStructure") {
-    return textOfLine(inverse.rows, "column", op.colIndex);
+    return textOfLine(inverse.rows, "column", op.colIndex, textOf);
   }
   if (op?.type === "setTableStructure" && inverse?.type === "setTableStructure") {
     const { row, column } = op.change ?? {};
-    return row && !row.back ? textOfLine(inverse.rows, "row", row.index) : column && !column.back ? textOfLine(inverse.rows, "column", column.index) : "";
+    return row && !row.back ? textOfLine(inverse.rows, "row", row.index, textOf) : column && !column.back ? textOfLine(inverse.rows, "column", column.index, textOf) : "";
   }
   return "";
 }
 
 /** What the suggestions delete, in the order in which it is or was in the document. */
-function deletedBy(doc: Document, all: readonly Suggestion[]): string {
+function deletedBy(doc: Document, all: readonly Suggestion[], call: Call): string {
   // What is put in again is only moved.
   const back = new Set(all.flatMap(({ structural }) => (structural?.op.type === "insertBlock" ? [structural.op.block.id] : [])));
-  const gone = all.filter(({ structural }) => structural?.op.type !== "removeBlock" || !back.has(structural.op.blockId)).map((s) => ({ s, text: removed(s, all.length === 1) })).filter((x) => x.text.trim());
-  const texts = textsOf(doc, all, "delete");
+  const gone = all.filter(({ structural }) => structural?.op.type !== "removeBlock" || !back.has(structural.op.blockId)).map((s) => ({ s, text: removed(s, all.length === 1, call) })).filter((x) => x.text.trim());
+  const texts = textsOf(doc, all, "delete", call);
   if (texts.length > 0 && gone.length > 0) {
     // Whole paragraphs were between the end of one and the start of another, which are joined now.
     const order = new Map([...everyBlock(doc.blocks)].map((b, i) => [b.id, i]));
@@ -124,8 +128,8 @@ function deletedBy(doc: Document, all: readonly Suggestion[]): string {
 }
 
 /** What is settled together, as one card. */
-export const describeSuggestions = (doc: Document, all: readonly Suggestion[]): Omit<SuggestionCard, "suggestion"> =>
-  ({ title: titleOfAll(doc, all), deleted: deletedBy(doc, all), inserted: textsOf(doc, all, "insert").map((t) => t.text).join("\n").trim() });
+export const describeSuggestions = (doc: Document, all: readonly Suggestion[], call: Call = (name) => name): Omit<SuggestionCard, "suggestion"> =>
+  ({ title: call(titleOfAll(doc, all)), deleted: deletedBy(doc, all, call), inserted: textsOf(doc, all, "insert", call).map((t) => t.text).join("\n").trim() });
 
 /** Where each block and cell of the text begins and ends, counted in blocks. */
 function placesIn(blocks: readonly Block[], places = new Map<string, [first: number, last: number]>()): Map<string, [first: number, last: number]> {
@@ -161,7 +165,7 @@ function placeOf(places: ReturnType<typeof placesIn>, { anchor, structural }: Su
 }
 
 /** The suggestions to show somebody in the order of the text, one for what is settled together. */
-export function suggestionCards(doc: Document, review: ReviewLayer): SuggestionCard[] {
+export function suggestionCards(doc: Document, review: ReviewLayer, call?: Call): SuggestionCard[] {
   const whole = wholes(review);
   const together = new Map<string, Suggestion[]>();
   for (const s of review.suggestions) {
@@ -173,5 +177,5 @@ export function suggestionCards(doc: Document, review: ReviewLayer): SuggestionC
   return shownSuggestions(doc, review)
     .map((suggestion) => ({ suggestion, place: placeOf(places, suggestion) }))
     .sort((a, b) => a.place[0] - b.place[0] || a.place[1] - b.place[1] || 0)
-    .map(({ suggestion }) => ({ suggestion, ...describeSuggestions(doc, together.get(whole(suggestion))!) }));
+    .map(({ suggestion }) => ({ suggestion, ...describeSuggestions(doc, together.get(whole(suggestion))!, call) }));
 }

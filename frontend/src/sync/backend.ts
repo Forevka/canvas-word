@@ -2,6 +2,8 @@
 // credential is attached (and renewed) in one place. The host's `getAuthToken` supplies a
 // token and the server judges it. The editor only looks how long one lasts, to renew it in time.
 
+import { say } from "../texts/en/saving";
+
 /** What a token is needed for. */
 export interface AuthTokenRequest {
   docId: string;
@@ -36,7 +38,7 @@ const LIMITS = { answer: 30_000, document: 60_000 };
 
 /** What a browser says then is not for people ("Failed to fetch"), and each says it differently. */
 const unreachable = (e: unknown): never => {
-  throw e instanceof TypeError ? new Error("the server can't be reached", { cause: e }) : e;
+  throw e instanceof TypeError ? new Error(say("saving.unreachable"), { cause: e }) : e;
 };
 
 /** Fails once nothing has come for `ms`. What does come, however slowly, starts it anew. */
@@ -45,7 +47,7 @@ async function fetchUnlessSilent(url: string, init: RequestInit, ms: number): Pr
   let timer: ReturnType<typeof setTimeout>;
   const wait = (): void => {
     clearTimeout(timer);
-    timer = setTimeout(() => quit.abort(new Error("the server does not answer")), ms);
+    timer = setTimeout(() => quit.abort(new Error(say("saving.noAnswer"))), ms);
   };
   const done = (): void => clearTimeout(timer);
   wait();
@@ -141,7 +143,7 @@ export class Backend {
       if (res.ok) return res;
       if (res.status === 401 && token && attempt === 0) continue;
       const detail = await res.json().then((b: { error?: string }) => b.error, () => undefined);
-      const message = `${detail ?? (res.status >= 500 ? "the server has a problem" : "request failed")} (${res.status})`;
+      const message = `${detail ?? (res.status >= 500 ? say("saving.serverProblem") : say("saving.requestFailed"))} (${res.status})`;
       if (res.status === 401 || res.status === 403) throw new AuthError(res.status, message);
       throw new BackendError(res.status, message);
     }

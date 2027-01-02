@@ -2,15 +2,15 @@
 
 Everything people read in the editor belongs into tables in [`frontend/src/texts`](../frontend/src/texts): the ribbon, menus, dialogs, messages, tooltips, names
 for screen readers, what is drawn on the canvas. English comes with the code, Ukrainian is a file of its own that is only loaded where it is chosen.
-Files whose texts are still in the code are listed as `NOT_YET` in `texts.test.ts`; the list only gets shorter.
+`texts.test.ts` fails if a text is written into the code. What `shared` says, such as "New row" for a suggestion, goes through `texts/inShared.ts`.
 How somebody who embeds the editor chooses a language is in [EMBEDDING.md](EMBEDDING.md#the-language-of-the-interface).
 
 ## Adding or changing a text
 
 ```ts
-import { say } from "../texts/en/outdated"; // each part of the editor has a table
+import { say } from "../texts/en/saving"; // each part of the editor has a table, and "common" comes with each
 
-title.textContent = say("outdated.updateContents");
+button.textContent = say("common.close");
 badge.textContent = say("saving.offlineWith", { n: pending });
 ```
 
@@ -59,6 +59,7 @@ are verbs in the infinitive ("Зберегти"), states are nouns or short form
 | Superscript, Subscript | Верхній індекс, Нижній індекс | |
 | Highlight | Виділення кольором | |
 | Style | Стиль | |
+| Normal, Heading 1, Title, Subtitle | Звичайний, Заголовок 1, Назва, Підзаголовок | only on the screen; the file keeps the name |
 | Paragraph | Абзац | |
 | Heading | Заголовок | |
 | Alignment, Justify | Вирівнювання, За шириною | |
@@ -91,6 +92,9 @@ are verbs in the infinitive ("Зберегти"), states are nouns or short form
 | Mail merge, recipient | Злиття, одержувач | |
 | Comment | Коментар | |
 | Suggestion, tracked change | Пропозиція, виправлення | |
+| Insertion, deletion, formatting | Вставлення, видалення, форматування | kinds of suggestions |
+| New, deleted | Новий, видалений | goes with the gender of the thing |
+| Anonymous, unknown author | Анонім, невідомий автор | on the screen; files and the server keep the English |
 | Editing, Suggesting, Viewing | Редагування, Пропозиції, Перегляд | modes |
 | Accept, reject | Прийняти, відхилити | |
 | Resolve, reopen | Вирішити, відкрити знову | |

@@ -2,6 +2,7 @@
 import { dateExample, dateForms, ownLocale } from "./dateForms";
 import { createDialogShell } from "./dialogShell";
 import type { SurfaceManager } from "./surfaceManager";
+import { say } from "../texts/en/dateDialog";
 
 export interface DateDialogOptions {
   surfaces: SurfaceManager;
@@ -26,19 +27,19 @@ const CSS = `
 
 export function showDateDialog(opts: DateDialogOptions): void {
   const locale = ownLocale();
-  const shell = createDialogShell({ surfaces: opts.surfaces, prefix: "cw-dd", cssId: "cw-dd-styles", css: CSS, title: "Date", ...(opts.onClose ? { onClose: opts.onClose } : {}) });
+  const shell = createDialogShell({ surfaces: opts.surfaces, prefix: "cw-dd", cssId: "cw-dd-styles", css: CSS, title: say("dateDialog.date"), ...(opts.onClose ? { onClose: opts.onClose } : {}) });
   const list = document.createElement("select");
-  list.setAttribute("aria-label", "How the date is written");
+  list.setAttribute("aria-label", say("dateDialog.howTheDateIsWritten"));
   const forms = dateForms(locale);
   for (const format of forms) list.append(new Option(dateExample(format, locale), format));
   list.size = forms.length;
   const update = document.createElement("input");
   update.type = "checkbox";
   const label = document.createElement("label");
-  label.append(update, " Update automatically");
+  label.append(update, ` ${say("dateDialog.updateAutomatically")}`);
   const note = document.createElement("div");
   note.className = "cw-dd-note";
-  note.textContent = "An updating date shows the day on which Word opens the file. Here, right-click it and choose Update Field.";
+  note.textContent = say("dateDialog.anUpdatingDateShowsTheDay");
   shell.body.append(list, label, note);
   const button = (text: string, primary: boolean, act: () => void): void => {
     const b = document.createElement("button");
@@ -53,8 +54,8 @@ export function showDateDialog(opts: DateDialogOptions): void {
     shell.close();
     opts.onApply(chosen, locale, update.checked);
   };
-  button("Cancel", false, shell.close);
-  button("Insert", true, apply);
+  button(say("common.cancel"), false, shell.close);
+  button(say("common.insert"), true, apply);
   list.addEventListener("dblclick", apply);
   list.addEventListener("keydown", (e) => void (e.key === "Enter" && apply()));
   list.focus();

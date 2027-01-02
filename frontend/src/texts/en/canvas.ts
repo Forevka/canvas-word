@@ -14,6 +14,17 @@ export const canvas = {
   "canvas.header": "Header",
   "canvas.footer": "Footer",
   "canvas.unregisteredBlock": "Unregistered block: {type}",
+  "canvas.objectChart": "Chart",
+  "canvas.objectSmartArt": "SmartArt",
+  "canvas.objectFormula": "Formula",
+  "canvas.objectTable": "Table",
+  "canvas.objectDocument": "Document",
+  "canvas.objectSlides": "Slides",
+  "canvas.objectDrawing": "Drawing",
+  "canvas.objectPicture": "Picture",
+  "canvas.objectFile": "File",
+  "canvas.objectObject": "Object",
+  "canvas.noListItems": "(no list items)",
 } as const;
 
 export const say = reader({ ...common, ...canvas });

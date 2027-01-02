@@ -3,6 +3,17 @@
 // and in the document they would go to everybody who can open it.
 
 import { decodeText, guessEncoding, MAX_RECIPIENT_FIELDS, parseDelimited, toRecipients, type Recipients, type TextEncoding } from "@cw/shared";
+import { say } from "../texts/en/mailMerge";
+
+/** What a column is called that has no name. It becomes the name of a field in the document, so it is in its language. */
+const column = (ukrainian: boolean) => (n: number): string => (ukrainian ? `Стовпець ${n}` : `Column ${n}`);
+
+/** A list to type in, for a document in Ukrainian or not. */
+export const blank = (ukrainian = false): RecipientList => ({
+  fields: ukrainian ? ["Ім’я", "Прізвище", "Адреса"] : ["First name", "Last name", "Address"],
+  rows: Array.from({ length: 5 }, () => ["", "", ""]),
+  on: Array.from({ length: 5 }, () => true),
+});
 
 export interface RecipientList extends Recipients {
   /** Whether the row with the same number gets a letter. */
@@ -16,31 +27,31 @@ export const listOf = (r: Recipients, file?: RecipientList["file"]): RecipientLi
 const isZip = (b: Uint8Array): boolean => b[0] === 0x50 && b[1] === 0x4b;
 const isOldOffice = (b: Uint8Array): boolean => b[0] === 0xd0 && b[1] === 0xcf;
 
-export async function readFile(bytes: Uint8Array): Promise<RecipientList> {
+export async function readFile(bytes: Uint8Array, ukrainian = false): Promise<RecipientList> {
   if (isZip(bytes) || isOldOffice(bytes)) {
     const { readXlsx } = await import("./xlsx");
-    return checked(listOf(toRecipients(readXlsx(bytes))));
+    return checked(listOf(toRecipients(readXlsx(bytes), column(ukrainian))));
   }
-  return readText(bytes, guessEncoding(bytes));
+  return readText(bytes, guessEncoding(bytes), ukrainian);
 }
 
-export const readText = (bytes: Uint8Array, encoding: TextEncoding): RecipientList =>
-  checked(listOf(toRecipients(parseDelimited(decodeText(bytes, encoding))), { bytes, encoding }));
+export const readText = (bytes: Uint8Array, encoding: TextEncoding, ukrainian = false): RecipientList =>
+  checked(listOf(toRecipients(parseDelimited(decodeText(bytes, encoding)), column(ukrainian)), { bytes, encoding }));
 
-export const readPasted = (text: string): RecipientList => checked(listOf(toRecipients(parseDelimited(text))));
+export const readPasted = (text: string, ukrainian = false): RecipientList => checked(listOf(toRecipients(parseDelimited(text), column(ukrainian))));
 
 function checked(list: RecipientList): RecipientList {
-  if (list.fields.length === 0) throw new Error("There is nothing in it.");
-  if (list.rows.length === 0) throw new Error("There is only one row in it. The first row has the names of the fields, and the recipients come below.");
+  if (list.fields.length === 0) throw new Error(say("mailMerge.thereIsNothingInIt"));
+  if (list.rows.length === 0) throw new Error(say("mailMerge.thereIsOnlyOneRowIn"));
   return list;
 }
 
 /** Without the rows and columns that were left empty, and every column with a name of its own. */
-export function tidy(list: RecipientList): RecipientList | undefined {
+export function tidy(list: RecipientList, ukrainian = false): RecipientList | undefined {
   const kept = list.rows.flatMap((row, i) => (row.some((c) => c.trim()) ? [i] : []));
   if (kept.length === 0) return undefined;
-  const names = list.fields.map((name, i) => (name.trim() || !kept.some((r) => list.rows[r]![i]?.trim()) ? name : `Column ${i + 1}`));
-  return { ...list, ...toRecipients([names, ...kept.map((i) => list.rows[i]!)]), on: kept.map((i) => list.on[i]!) };
+  const names = list.fields.map((name, i) => (name.trim() || !kept.some((r) => list.rows[r]![i]?.trim()) ? name : column(ukrainian)(i + 1)));
+  return { ...list, ...toRecipients([names, ...kept.map((i) => list.rows[i]!)], column(ukrainian)), on: kept.map((i) => list.on[i]!) };
 }
 
 /** Puts copied cells into the table, from this cell on. */

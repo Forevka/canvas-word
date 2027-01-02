@@ -4,13 +4,14 @@ import { MAX_RECIPIENT_FIELDS } from "@cw/shared";
 import { openArchive, type Archive } from "../import/docx/zip";
 import { ImportError } from "../import/docx/types";
 import { attrOf, child, elsOf, parsePart, type XmlEl } from "../review/ooxml/xml";
+import { say } from "../texts/en/mailMerge";
 
 /** A small file can unpack to gigabytes, and ten thousand cells can share one long text. This
  *  is a list of some 80,000 people with 20 columns, in bytes of XML and in letters. */
 const [MAX_UNPACKED, MAX_LETTERS] = [64_000_000, 64_000_000];
 /** Excel takes no longer format. */
 const MAX_FORMAT = 255;
-const tooLarge = (): Error => new Error("This workbook is too large. Copy the recipients into a workbook of their own.");
+const tooLarge = (): Error => new Error(say("mailMerge.thisWorkbookIsTooLargeCopy"));
 
 /** Formats that a workbook names by number only. */
 const BUILT_IN: Record<number, string> = {
@@ -29,7 +30,7 @@ export function readXlsx(bytes: Uint8Array, locale?: string): string[][] {
     } catch (e) {
       const code = e instanceof ImportError ? e.code : undefined;
       if (code === "TOO_LARGE") throw tooLarge();
-      throw new Error(code === "ENCRYPTED" ? "This workbook has a password, or is of an old kind (.xls). Save it as .xlsx without a password." : "This is not an Excel workbook (.xlsx).");
+      throw new Error(code === "ENCRYPTED" ? say("mailMerge.thisWorkbookHasAPasswordOr") : say("mailMerge.thisIsNotAnExcelWorkbook"));
     }
   };
   // Some programs put a prefix before every name.
@@ -43,7 +44,7 @@ export function readXlsx(bytes: Uint8Array, locale?: string): string[][] {
   const target = named(part("xl/_rels/workbook.xml.rels"), "Relationship").find((r) => attrOf(r, "Id") === attrOf(sheet, "r:id"));
   const path = attrOf(target, "Target");
   const data = path && part(path.startsWith("/") ? path.slice(1) : `xl/${path}`);
-  if (!data) throw new Error("There is no sheet in this workbook that can be read.");
+  if (!data) throw new Error(say("mailMerge.thereIsNoSheetInThis"));
 
   const strings = named(part("xl/sharedStrings.xml"), "si").map(stringOf);
   const styles = part("xl/styles.xml");

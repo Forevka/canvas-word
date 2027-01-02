@@ -4,6 +4,7 @@
 // thunk) plus any embedder commands. Registers with the surface manager (row 5)
 // so it shares the one Escape / z-order.
 
+import { markLanguage } from "../texts/texts";
 import { injectCssOnce } from "./styles";
 import type { SurfaceHandle, SurfaceManager } from "./surfaceManager";
 import { say } from "../texts/en/touch";
@@ -69,6 +70,7 @@ export function showCommandPalette(commands: PaletteCommand[], surfaces: Surface
     e.preventDefault(); // or the press takes the focus from the text again
     close();
   });
+  markLanguage(backdrop);
   document.body.appendChild(backdrop);
 
   let surface: SurfaceHandle | null = null;

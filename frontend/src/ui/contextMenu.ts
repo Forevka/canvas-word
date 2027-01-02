@@ -6,6 +6,7 @@
 // destructive styling, optional leading icons. Dismisses on outside-press,
 // Escape, blur, or after an item runs. Clamps inside the viewport.
 
+import { markLanguage } from "../texts/texts";
 import { placeForList } from "./touchLayout";
 import type { Feature } from "../features";
 import { seenOfWindow } from "../paint/intoView";
@@ -211,6 +212,7 @@ export function showContextMenu(
     const panel = document.createElement("div");
     panel.className = "cw-menu";
     panel.setAttribute("role", "menu");
+    markLanguage(panel);
     panel.addEventListener("contextmenu", (e) => e.preventDefault());
     // Keep the editor's focus (its hidden IME proxy) while the menu is used:
     // items fire on mouseup, so suppressing the default mousedown stops the menu

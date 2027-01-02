@@ -5,6 +5,7 @@
 // is a `ContextToolbar` — a small object that reports an anchor rect when its
 // context is active and renders itself there.
 
+import { markLanguage } from "../texts/texts";
 import { anchorInView, placeSelectionBar, type AnchorRect, type Viewport } from "./floatingBarPosition";
 import { zeroOfFixed } from "../paint/intoView";
 import { injectCssOnce } from "./styles";
@@ -78,6 +79,7 @@ export function createFloatingBar(opts: FloatingBarOptions): FloatingBar {
   }
   // Never steal the selection: act on click/mouseup, suppress the mousedown.
   el.addEventListener("mousedown", (e) => e.preventDefault());
+  markLanguage(el);
   document.body.appendChild(el);
 
   let shown = false;

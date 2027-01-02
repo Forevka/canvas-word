@@ -14,6 +14,7 @@ import type { CharStyle, ParaStyle } from "@cw/shared";
 import type { NamedStyleSpec } from "../editor/commands";
 import { TOOLBAR_FONTS } from "../fonts/clones";
 import { injectCssOnce } from "./styles";
+import { say } from "../texts/en/styleEditor";
 
 export interface StyleEditorController {
   read(): NamedStyleSpec;
@@ -112,21 +113,21 @@ export function mountTextStyleEditor(host: HTMLElement, init: TextStyleEditorIni
   const nameInput = el("input");
   nameInput.type = "text";
   nameInput.value = init.spec.name;
-  nameInput.placeholder = "Style name";
+  nameInput.placeholder = say("styleEditor.styleName");
   nameInput.addEventListener("input", fire);
-  idGrp.append(field("Name", nameInput));
+  idGrp.append(field(say("styleEditor.name"), nameInput));
 
   const basedSel = el("select");
-  option(basedSel, "", "(no base style)");
+  option(basedSel, "", say("styleEditor.text2"));
   for (const o of init.basedOnOptions) option(basedSel, o.id, o.name);
   basedSel.value = init.spec.basedOn ?? "";
   basedSel.addEventListener("change", fire);
-  idGrp.append(field("Based on", basedSel));
+  idGrp.append(field(say("styleEditor.basedOn"), basedSel));
   root.append(idGrp);
 
   // -- Character --------------------------------------------------------------
   const cGrp = el("div", "cw-se-grp");
-  cGrp.append(el("h3", undefined, "Font"));
+  cGrp.append(el("h3", undefined, say("common.font")));
 
   const fontSel = el("select");
   for (const f of TOOLBAR_FONTS) option(fontSel, f.value, f.label);
@@ -143,7 +144,7 @@ export function mountTextStyleEditor(host: HTMLElement, init: TextStyleEditorIni
   sizeInput.addEventListener("input", () => { markC("fontSizePx"); fire(); });
 
   const fontRow = el("div", "cw-se-row");
-  fontRow.append(field("Family", fontSel), field("Size (pt)", sizeInput));
+  fontRow.append(field(say("styleEditor.family"), fontSel), field(say("styleEditor.size"), sizeInput));
   cGrp.append(fontRow);
 
   const tgls = el("div", "cw-se-tgls");
@@ -155,7 +156,7 @@ export function mountTextStyleEditor(host: HTMLElement, init: TextStyleEditorIni
     const b = el("button", "cw-se-tgl", glyph[k]);
     b.type = "button";
     b.dataset.k = k;
-    b.title = k;
+    b.title = say(`styleEditor.${k}`);
     if (tglState[k]) b.classList.add("active");
     b.addEventListener("click", () => {
       tglState[k] = !tglState[k];
@@ -165,34 +166,34 @@ export function mountTextStyleEditor(host: HTMLElement, init: TextStyleEditorIni
     });
     tgls.append(b);
   }
-  cGrp.append(field("Style", tgls));
+  cGrp.append(field(say("styleEditor.style"), tgls));
 
   // Color + highlight
   const colorInput = el("input");
   colorInput.type = "color";
   colorInput.value = toHex(ch.color ?? "#202124");
   colorInput.addEventListener("input", () => { markC("color"); fire(); });
-  cGrp.append(field("Text color", colorInput));
+  cGrp.append(field(say("styleEditor.textColor"), colorInput));
 
   const hlWrap = el("div", "cw-se-color");
   const hlInput = el("input");
   hlInput.type = "color";
   hlInput.value = toHex(ch.highlightColor ?? "#ffff00");
   let hlOn = ch.highlightColor !== undefined;
-  const hlNone = el("button", undefined, hlOn ? "Clear" : "None");
+  const hlNone = el("button", undefined, hlOn ? say("styleEditor.clear") : say("common.none"));
   hlNone.type = "button";
-  hlInput.addEventListener("input", () => { hlOn = true; hlNone.textContent = "Clear"; markC("highlightColor"); fire(); });
-  hlNone.addEventListener("click", () => { hlOn = false; hlNone.textContent = "None"; markC("highlightColor"); fire(); });
+  hlInput.addEventListener("input", () => { hlOn = true; hlNone.textContent = say("styleEditor.clear"); markC("highlightColor"); fire(); });
+  hlNone.addEventListener("click", () => { hlOn = false; hlNone.textContent = say("common.none"); markC("highlightColor"); fire(); });
   hlWrap.append(hlInput, hlNone);
-  cGrp.append(field("Highlight", hlWrap));
+  cGrp.append(field(say("styleEditor.highlight"), hlWrap));
 
   const vaSel = el("select");
-  option(vaSel, "", "Normal");
-  option(vaSel, "super", "Superscript");
-  option(vaSel, "sub", "Subscript");
+  option(vaSel, "", say("styleEditor.normal"));
+  option(vaSel, "super", say("styleEditor.superscript"));
+  option(vaSel, "sub", say("styleEditor.subscript"));
   vaSel.value = ch.verticalAlign ?? "";
   vaSel.addEventListener("change", () => { markC("verticalAlign"); fire(); });
-  cGrp.append(field("Position", vaSel));
+  cGrp.append(field(say("styleEditor.position"), vaSel));
   root.append(cGrp);
 
   // -- Paragraph (paragraph styles only) -------------------------------------
@@ -211,10 +212,10 @@ export function mountTextStyleEditor(host: HTMLElement, init: TextStyleEditorIni
 
   if (isPara) {
     const pGrp = el("div", "cw-se-grp");
-    pGrp.append(el("h3", undefined, "Paragraph"));
+    pGrp.append(el("h3", undefined, say("styleEditor.paragraph")));
 
     alignSel = el("select");
-    for (const a of ALIGNS) option(alignSel, a!, a!.charAt(0).toUpperCase() + a!.slice(1));
+    for (const a of ALIGNS) option(alignSel, a!, say(`common.${a!}`));
     alignSel.value = pa.align ?? "left";
     alignSel.addEventListener("change", () => { markP("align"); fire(); });
 
@@ -222,29 +223,29 @@ export function mountTextStyleEditor(host: HTMLElement, init: TextStyleEditorIni
     lineInput.type = "number"; lineInput.min = "0.5"; lineInput.max = "4"; lineInput.step = "0.05";
     lineInput.value = shownLineHeight;
     lineInput.addEventListener("input", () => { markP("lineHeight"); fire(); });
-    pGrp.append((() => { const r = el("div", "cw-se-row"); r.append(field("Alignment", alignSel!), field("Line spacing", lineInput!)); return r; })());
+    pGrp.append((() => { const r = el("div", "cw-se-row"); r.append(field(say("styleEditor.alignment"), alignSel!), field(say("styleEditor.lineSpacing"), lineInput!)); return r; })());
 
     beforeInput = numberPx(pa.spaceBeforePx ?? 0, () => { markP("spaceBeforePx"); fire(); });
     afterInput = numberPx(pa.spaceAfterPx ?? 0, () => { markP("spaceAfterPx"); fire(); });
-    pGrp.append((() => { const r = el("div", "cw-se-row"); r.append(field("Space before (px)", beforeInput!), field("Space after (px)", afterInput!)); return r; })());
+    pGrp.append((() => { const r = el("div", "cw-se-row"); r.append(field(say("styleEditor.spaceBeforePx"), beforeInput!), field(say("styleEditor.spaceAfterPx"), afterInput!)); return r; })());
 
     indLeft = numberPx(pa.indentLeftPx ?? 0, () => { markP("indentLeftPx"); fire(); });
     indRight = numberPx(pa.indentRightPx ?? 0, () => { markP("indentRightPx"); fire(); });
     indFirst = numberPx(pa.indentFirstLinePx ?? 0, () => { markP("indentFirstLinePx"); fire(); });
-    pGrp.append((() => { const r = el("div", "cw-se-row"); r.append(field("Indent left (px)", indLeft!), field("Indent right (px)", indRight!), field("First line (px)", indFirst!)); return r; })());
+    pGrp.append((() => { const r = el("div", "cw-se-row"); r.append(field(say("styleEditor.indentLeftPx"), indLeft!), field(say("styleEditor.indentRightPx"), indRight!), field(say("styleEditor.firstLinePx"), indFirst!)); return r; })());
 
     const checks = el("div", "cw-se-checks");
-    kwn = checkbox(checks, "Keep with next paragraph", pa.keepWithNext ?? false, () => { markP("keepWithNext"); fire(); });
-    klt = checkbox(checks, "Keep lines together", pa.keepLinesTogether ?? false, () => { markP("keepLinesTogether"); fire(); });
-    pbb = checkbox(checks, "Page break before", pa.pageBreakBefore ?? false, () => { markP("pageBreakBefore"); fire(); });
+    kwn = checkbox(checks, say("styleEditor.keepWithNextParagraph"), pa.keepWithNext ?? false, () => { markP("keepWithNext"); fire(); });
+    klt = checkbox(checks, say("styleEditor.keepLinesTogether"), pa.keepLinesTogether ?? false, () => { markP("keepLinesTogether"); fire(); });
+    pbb = checkbox(checks, say("styleEditor.pageBreakBefore"), pa.pageBreakBefore ?? false, () => { markP("pageBreakBefore"); fire(); });
     pGrp.append(checks);
 
     outlineSel = el("select");
-    option(outlineSel, "", "Body text");
-    for (let i = 0; i < 9; i++) option(outlineSel, String(i), `Level ${i + 1}`);
+    option(outlineSel, "", say("styleEditor.bodyText"));
+    for (let i = 0; i < 9; i++) option(outlineSel, String(i), say("styleEditor.level", { level: i + 1 }));
     outlineSel.value = pa.outlineLevel !== undefined ? String(pa.outlineLevel) : "";
     outlineSel.addEventListener("change", () => { markP("outlineLevel"); fire(); });
-    pGrp.append(field("Outline level", outlineSel));
+    pGrp.append(field(say("styleEditor.outlineLevel"), outlineSel));
     root.append(pGrp);
   }
 

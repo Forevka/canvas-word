@@ -221,10 +221,9 @@ The editor speaks English. `language` chooses another one:
 new WordCanvas({ container, language: "uk" });
 ```
 
-Ukrainian comes with the package and is loaded only when it is chosen. **It is being built:** so far everything you see
-while writing is in Ukrainian: the ribbon, the minimal bar, the bar for fingers, right-click menus and the small bars at the text, the side panels, the
-status bar, the keyboard shortcuts, messages, and what a screen reader is told. Still in English are the dialogs, mail merge, comparing, the version
-history and the warnings after a file was opened.
+Ukrainian comes with the package and is loaded only when it is chosen. Everything people see or hear from the editor is in it: the ribbon and
+the other bars, menus, dialogs, panels, messages, and what a screen reader is told. Three things stay in English: what the server answers when it refuses
+something, errors for developers, and names that are in the file itself, such as "Normal" in the field where a style is renamed.
 
 Any other language, or your own words, go in as a table. What is missing in it is as the editor has it, or else in English:
 
@@ -247,7 +246,7 @@ new WordCanvas({ container, language: { locale: "en", texts: { "common.close": "
 - The language is **chosen when an editor is made**. To change it, `destroy()` the editor and make it again.
 - It counts for the page. If there are several editors, give all the same: what opens later in any of them is in the language of the one made last. An
   editor without `language` keeps the language the page has.
-- If a table can't be loaded within 10 seconds, the editor is in English and says so in the console.
+- A table that can't be loaded within 10 seconds is left out, and the console says so. What no other table has is in English then.
 - **It is not the language of the document.** The label of a caption, the heading of the contents and everything else that is written into a document go
   by the document. So does spelling.
 - Ids of tabs, groups and buttons in `customizeRibbon` are the same in every language. Texts that you pass yourself are shown as they are.

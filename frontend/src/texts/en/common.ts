@@ -48,6 +48,21 @@ export const common = {
   "common.accept": "Accept",
   "common.reject": "Reject",
   "common.resolve": "Resolve",
+  "common.windowNotLoaded": "This window could not be loaded. Check the connection and try again, or reload the page.",
+  "common.lineSingle": "single",
+  "common.lineDouble": "double",
+  "common.lineDashed": "dashed",
+  "common.lineDotted": "dotted",
+  "common.lineThick": "thick",
+  "common.inches": "inches",
+  "common.cm": "cm",
+  "common.style.apa": "APA (7th edition)",
+  "common.style.mla": "MLA (9th edition)",
+  "common.style.chicago": "Chicago, author-date (17th edition)",
+  "common.style.harvard": "Harvard (Cite Them Right)",
+  "common.style.ieee": "IEEE",
+  "common.style.vancouver": "Vancouver",
+  "common.style.dstu": "ДСТУ 8302:2015",
 } as const;
 
 export const say = reader(common);

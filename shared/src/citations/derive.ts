@@ -13,6 +13,7 @@ import type { Block, CharStyle, CustomBlock, Document, Paragraph, ParaStyle, Run
 import { BAND_CONTAINERS } from "../model/document";
 import { defaultStylesheet, resolveStyle, type NamedStyle, type Stylesheet } from "../model/stylesheet";
 import { soundDocument } from "../sound";
+import { isUkrainian } from "../ukrainian";
 import { hash, itemsOf, knownStyle, sourcesOf } from "./clean";
 import { bibliographyHeading, formatterOf, type CitationFormatter } from "./format";
 import { plain } from "./text";
@@ -282,9 +283,10 @@ export function newBibliography(doc: Document, all: boolean, id: () => string): 
   };
 }
 
-/** What a list says that has nothing to list. */
-export const EMPTY_LIST = "Sources you cite will be listed here.";
-const REPEATED_LIST = "The first list of sources has the same.";
+/** What a list says that has nothing to list, in the language of the document. */
+const EMPTY_LIST = { en: "Sources you cite will be listed here.", uk: "Тут будуть джерела, на які ви посилаєтеся." };
+const REPEATED_LIST = { en: "The first list of sources has the same.", uk: "Те саме, що в першому списку джерел." };
+export const saysEmptyList = (text: string): boolean => Object.values(EMPTY_LIST).some((says) => text.includes(says));
 
 /** The paragraphs of a list of sources. */
 export function bibliographyParagraphs(doc: Document, block: CustomBlock, derived: DerivedCitations): Paragraph[] {
@@ -293,7 +295,8 @@ export function bibliographyParagraphs(doc: Document, block: CustomBlock, derive
   const make = (i: number, runs: Run[]): Paragraph => ({
     kind: "paragraph", id: `${block.id}#${i}`, revision: revisionWith(block.revision, JSON.stringify([runs, para])), runs, style: para, ...common,
   });
-  const instead = derived.entries.length === 0 ? EMPTY_LIST : derived.isRepeat(block) ? REPEATED_LIST : undefined;
+  const language = isUkrainian(doc) ? "uk" : "en";
+  const instead = derived.entries.length === 0 ? EMPTY_LIST[language] : derived.isRepeat(block) ? REPEATED_LIST[language] : undefined;
   if (instead) return [make(0, [{ text: instead, style: { ...char, color: "#80868b" } }])];
   return derived.entries.map((e, i) => make(i, [...(e.label ? [{ text: `${e.label}\t`, style: char }] : []), ...richRuns(e.text, char)]));
 }

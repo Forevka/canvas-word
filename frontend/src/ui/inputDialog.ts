@@ -7,6 +7,7 @@
 
 import { createDialogShell } from "./dialogShell";
 import type { SurfaceManager } from "./surfaceManager";
+import { say } from "../texts/en/common";
 
 const CSS = `
 .cw-input-backdrop{position:fixed;inset:0;z-index:1100;background:rgba(20,22,26,.32);}
@@ -73,10 +74,10 @@ export function showInputDialog(o: InputDialogOptions): void {
   shell.body.append(label, input, err);
 
   const cancel = document.createElement("button");
-  cancel.textContent = "Cancel";
+  cancel.textContent = say("common.cancel");
   const ok = document.createElement("button");
   ok.className = "primary";
-  ok.textContent = o.okLabel ?? "OK";
+  ok.textContent = o.okLabel ?? say("common.ok");
   shell.foot.append(cancel, ok);
 
   const validateNow = (): string | null => {

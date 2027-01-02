@@ -1,3 +1,6 @@
+import { reader } from "../texts";
+import { common } from "./common";
+
 export const settings = {
   "settings.theme": "Theme",
   "settings.themeHint": "Match system follows your device's light/dark setting.",
@@ -32,4 +35,7 @@ export const settings = {
   "settings.fractionsHint": "1/2, 1/4 and 3/4 become ½, ¼ and ¾.",
   "settings.listsHint": "A line that starts with a hyphen, a star or 1. becomes a list.",
   "settings.headingsHint": "A line that starts with # or ## becomes a heading.",
+  "settings.settings": "Settings",
 } as const;
+
+export const say = reader({ ...common, ...settings });

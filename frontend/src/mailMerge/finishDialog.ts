@@ -4,6 +4,10 @@ import { letterNames, mergeFieldLabel, mergeFieldsOf, mergeKey, suggestedNamePat
 import type { ExportFormat, LettersJob } from "../export/types";
 import type { SurfaceManager } from "../ui/surfaceManager";
 import { button, input, make, openDialog, select } from "./dom";
+import { say } from "../texts/en/mailMerge";
+import { textLocale } from "../texts/texts";
+
+const letter = (n: number): string => say("mailMerge.letterNumber", { n });
 
 export interface FinishDialogDeps {
   surfaces: SurfaceManager;
@@ -18,23 +22,22 @@ export interface FinishDialogDeps {
   onClose(): void;
 }
 
-const list = new Intl.ListFormat("en", { type: "conjunction" });
-
 /** What should be known before: fields that stay as they are. */
 export function remarks(doc: Document, fields: readonly string[]): string[] {
   const { names, composed } = mergeFieldsOf(doc);
+  const list = new Intl.ListFormat(textLocale(), { type: "conjunction" });
   const known = new Set(fields.map(mergeKey));
   const missing = names.filter((n) => !known.has(mergeKey(n)));
   return [
-    ...(names.length === 0 && !composed ? ["There are no fields in the document, so all letters will be the same."] : []),
-    ...(missing.length > 0 ? [`Your list has no ${list.format(missing.map(mergeFieldLabel))}. ${missing.length === 1 ? "It stays" : "They stay"} in the letters as ${missing.length === 1 ? "it is" : "they are"}.`] : []),
-    ...(composed ? ["The address block or greeting line that was made in Word can't be filled in here. Put in the fields one by one instead."] : []),
+    ...(names.length === 0 && !composed ? [say("mailMerge.thereAreNoFieldsInThe")] : []),
+    ...(missing.length > 0 ? [say("mailMerge.listLacks", { n: missing.length, fields: list.format(missing.map(mergeFieldLabel)) })] : []),
+    ...(composed ? [say("mailMerge.theAddressBlockOrGreetingLine")] : []),
   ];
 }
 
 export function openFinishDialog(d: FinishDialogDeps): void {
   const stop = new AbortController();
-  const shell = openDialog(d.surfaces, "Finish letters", () => {
+  const shell = openDialog(d.surfaces, say("mailMerge.finishLetters"), () => {
     stop.abort();
     d.onClose();
   });
@@ -45,11 +48,11 @@ export function openFinishDialog(d: FinishDialogDeps): void {
     r.checked = checked;
     return [r, make("label", "", r, text)];
   };
-  const [together, togetherLabel] = radio("cw-mm-files", "one", "One file with all letters", true);
-  const [, apartLabel] = radio("cw-mm-files", "many", "A file for each letter, in a zip", false);
-  const format = select<ExportFormat>("Kind of file", [["docx", "Word (.docx)"], ["pdf", "PDF"]], "docx");
-  const from = input("number", "First letter", "1");
-  const to = input("number", "Last letter", String(total));
+  const [together, togetherLabel] = radio("cw-mm-files", "one", say("mailMerge.oneFileWithAllLetters"), true);
+  const [, apartLabel] = radio("cw-mm-files", "many", say("mailMerge.fileForEach"), false);
+  const format = select<ExportFormat>(say("mailMerge.kindOfFile"), [["docx", "Word (.docx)"], ["pdf", "PDF"]], "docx");
+  const from = input("number", say("mailMerge.firstLetter"), "1");
+  const to = input("number", say("mailMerge.lastLetter"), String(total));
   for (const i of [from, to]) {
     i.min = "1";
     i.max = String(total);
@@ -57,14 +60,14 @@ export function openFinishDialog(d: FinishDialogDeps): void {
   }
   const pattern = input("text", "", suggestedNamePattern(d.name, d.fields, d.rows));
   const sample = make("p", "cw-mm-note");
-  const add = select("Add a field to the name", [["", "Add a field…"], ...d.fields.map((f) => [f, f] as const)], "");
+  const add = select(say("mailMerge.addAFieldToTheName"), [["", say("mailMerge.addAField")], ...d.fields.map((f) => [f, f] as const)], "");
   add.addEventListener("change", () => {
     pattern.value = `${pattern.value.trimEnd()} {${add.value}}`.trimStart();
     add.value = "";
     update();
     pattern.focus();
   });
-  const naming = make("div", "cw-mm-stack", make("label", "cw-mm-stack", "Name of the files", pattern), make("div", "cw-mm-row", add as HTMLSelectElement), sample);
+  const naming = make("div", "cw-mm-stack", make("label", "cw-mm-stack", say("mailMerge.nameOfTheFiles"), pattern), make("div", "cw-mm-row", add as HTMLSelectElement), sample);
   const range = (): string[][] | undefined => {
     const [a, b] = [Number(from.value), Number(to.value)];
     return Number.isInteger(a) && Number.isInteger(b) && a >= 1 && b <= total && a <= b ? d.rows.slice(a - 1, b) : undefined;
@@ -75,13 +78,13 @@ export function openFinishDialog(d: FinishDialogDeps): void {
     const rows = range();
     naming.hidden = together.checked;
     naming.style.display = together.checked ? "none" : "";
-    sample.textContent = rows ? `The first one is “${letterNames(pattern.value, d.fields, rows.slice(0, 1), format.value)[0]}”.` : "";
-    error.textContent = rows ? "" : `Choose letters from 1 to ${total}.`;
+    sample.textContent = rows ? say("mailMerge.theFirstOneIs", { name: letterNames(pattern.value, d.fields, rows.slice(0, 1), format.value, letter)[0]! }) : "";
+    error.textContent = rows ? "" : say("mailMerge.chooseLettersFrom1To", { all: total });
     go.disabled = !rows;
-    go.textContent = rows ? `Make ${rows.length} ${rows.length === 1 ? "letter" : "letters"}` : "Make letters";
+    go.textContent = rows ? say("mailMerge.makeCount", { n: rows.length }) : say("mailMerge.makeLetters");
   };
   const go = button("", () => void start(), "primary");
-  const kind = make("fieldset", "", make("legend", "", "Files"), togetherLabel, apartLabel);
+  const kind = make("fieldset", "", make("legend", "", say("mailMerge.files")), togetherLabel, apartLabel);
   for (const e of [kind, format as HTMLSelectElement, from, to, pattern]) e.addEventListener("input", update);
   shell.body.replaceChildren(
     ...remarks(d.doc, d.fields).map((text) => {
@@ -90,12 +93,12 @@ export function openFinishDialog(d: FinishDialogDeps): void {
       return p;
     }),
     kind,
-    make("div", "cw-mm-row", make("label", "", "Kind of file", format as HTMLSelectElement)),
+    make("div", "cw-mm-row", make("label", "", say("mailMerge.kindOfFile"), format as HTMLSelectElement)),
     naming,
-    make("div", "cw-mm-row", make("label", "", "Letters from", from), make("label", "", "to", to)),
+    make("div", "cw-mm-row", make("label", "", say("mailMerge.lettersFrom"), from), make("label", "", say("mailMerge.lettersTo"), to)),
     error,
   );
-  shell.foot.replaceChildren(button("Cancel", shell.close), go);
+  shell.foot.replaceChildren(button(say("common.cancel"), shell.close), go);
   update();
   go.focus();
 
@@ -103,31 +106,31 @@ export function openFinishDialog(d: FinishDialogDeps): void {
     const rows = range();
     if (!rows) return;
     const type = format.value;
-    const names = together.checked ? undefined : letterNames(pattern.value, d.fields, rows, type);
+    const names = together.checked ? undefined : letterNames(pattern.value, d.fields, rows, type, letter);
     const status = make("p");
     status.setAttribute("role", "status");
     const done = make("div");
-    const say = (n: number): void => {
+    const reached = (n: number): void => {
       done.style.width = `${(100 * n) / rows.length}%`;
-      status.textContent = n === 0 || n === rows.length ? "Making the letters…" : `Letter ${n} of ${rows.length}`;
+      status.textContent = n === 0 || n === rows.length ? say("mailMerge.makingTheLetters") : say("mailMerge.letterOf", { at: n, all: rows.length });
     };
-    say(0);
+    reached(0);
     shell.body.replaceChildren(status, make("div", "cw-mm-bar", done));
-    const cancel = button("Cancel", shell.close);
+    const cancel = button(say("common.cancel"), shell.close);
     shell.foot.replaceChildren(cancel);
     cancel.focus();
     try {
-      const bytes = await d.run(type, { fields: d.fields, rows, ...(names ? { names } : {}) }, stop.signal, say);
+      const bytes = await d.run(type, { fields: d.fields, rows, ...(names ? { names } : {}) }, stop.signal, reached);
       stop.signal.throwIfAborted();
       const mime = names ? "application/zip" : type === "pdf" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-      d.save(new Blob([bytes as BlobPart], { type: mime }), `${d.name} (letters).${names ? "zip" : type}`);
+      d.save(new Blob([bytes as BlobPart], { type: mime }), say("mailMerge.text", { name: d.name, type: names ? "zip" : type }));
       shell.close();
     } catch (e) {
       if (stop.signal.aborted) return;
-      const text = make("p", "cw-mm-error", `Could not make the letters: ${e instanceof Error ? e.message : String(e)}`);
+      const text = make("p", "cw-mm-error", say("mailMerge.couldNotMakeTheLetters", { why: e instanceof Error ? e.message : String(e) }));
       text.setAttribute("role", "alert");
       shell.body.replaceChildren(text);
-      cancel.textContent = "Close";
+      cancel.textContent = say("common.close");
     }
   }
 }

@@ -10,6 +10,7 @@ import { showInputDialog } from "./inputDialog";
 import { injectCssOnce } from "./styles";
 import type { SurfaceManager } from "./surfaceManager";
 import { timesIn } from "./when";
+import { say } from "../texts/en/history";
 
 const PANEL_CSS = `
 .cw-versions{flex:0 0 auto;max-height:40%;overflow-y:auto;border-bottom:1px solid #f0eeee;padding:8px 12px;}
@@ -88,8 +89,8 @@ export interface VersionHistory {
   el: HTMLElement;
   refresh(): Promise<void>;
   /** Open the document as it was after `version` changes, or when somebody named it (`named`, an id).
-   *  `the` is what it is called in a sentence. With `since`, what was changed since that version is marked. */
-  preview(version: number, title: string, o: { the: string; named?: string; since?: number }): Promise<void>;
+   *  `ask` is the question before it is restored. With `since`, what was changed since that version is marked. */
+  preview(version: number, title: string, o: { ask: string; named?: string; since?: number }): Promise<void>;
   /** The name somebody gave this version. */
   nameOf(version: number): string | undefined;
   /** Close an open preview: its document is no longer the one in the editor. */
@@ -102,15 +103,15 @@ export function createVersionHistory(d: VersionHistoryDeps): VersionHistory {
   el.className = "cw-versions";
   const head = document.createElement("div");
   head.className = "cw-versions-head";
-  head.append("Versions");
+  head.append(say("history.versions"));
   const nameBtn = document.createElement("button");
-  nameBtn.textContent = "Name this version";
+  nameBtn.textContent = say("history.nameThisVersion");
   head.append(nameBtn);
   const list = document.createElement("div");
   el.append(head, list);
 
   const request = async <T>(path: string, init?: RequestInit, docId = d.docId()): Promise<T> => {
-    if (!docId) throw new Error("the document is not on the server");
+    if (!docId) throw new Error(say("history.notOnServer"));
     return (await (await d.backend.request(docId, `/docs/${encodeURIComponent(docId)}${path}`, init, { loads: "document" })).json()) as T;
   };
   const report = (what: string, e: unknown): void => d.onError(`${what}: ${e instanceof Error ? e.message : String(e)}`);
@@ -119,17 +120,17 @@ export function createVersionHistory(d: VersionHistoryDeps): VersionHistory {
   const nameVersion = (version?: number): void =>
     showInputDialog({
       surfaces: d.surfaces,
-      title: "Name this version",
-      label: "Name",
-      placeholder: "e.g. Sent to the client",
-      okLabel: "Save",
-      validate: (v) => (v.trim() === "" ? "Enter a name." : null),
+      title: say("history.nameThisVersion"),
+      label: say("history.name"),
+      placeholder: say("history.nameExample"),
+      okLabel: say("common.save"),
+      validate: (v) => (v.trim() === "" ? say("history.enterAName") : null),
       onSubmit: (name) => {
         void request("/versions", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ name: name.trim(), ...(version === undefined ? {} : { version }) }),
-        }).then(refresh, (e: unknown) => report("Could not name this version", e));
+        }).then(refresh, (e: unknown) => report(say("history.couldNotName"), e));
       },
     });
   nameBtn.addEventListener("click", () => nameVersion());
@@ -157,14 +158,14 @@ export function createVersionHistory(d: VersionHistoryDeps): VersionHistory {
         when.className = "when";
         when.textContent = `${`${v.firstName} ${v.lastName}`.trim()} ${times.short(Math.min(v.createdAt, Date.now()), Date.now())}`.trim();
         row.append(name, when);
-        row.addEventListener("click", () => void preview(v.version, v.name, { the: `\u201c${v.name}\u201d`, named: v.id }));
+        row.addEventListener("click", () => void preview(v.version, v.name, { ask: say("history.goBackToNamed", { name: v.name }), named: v.id }));
         return row;
       }),
     );
     if (versions.length === 0) {
       const none = document.createElement("div");
       none.className = "none";
-      none.textContent = "No named versions yet.";
+      none.textContent = say("history.noNamed");
       list.append(none);
     }
     d.onNames();
@@ -178,9 +179,9 @@ export function createVersionHistory(d: VersionHistoryDeps): VersionHistory {
     const { version, before } = await request<{ version: number; before?: string }>(path, { method: "POST" }, docId);
     void refresh(); // what there was before is one of them now
     d.restored(version, (changed) => {
-      if (changed) return d.onError("Others have edited the document since you restored that version. To go back, open an earlier one in the history.");
+      if (changed) return d.onError(say("history.othersEdited"));
       const which = before ? `?named=${encodeURIComponent(before)}` : "";
-      request(`/versions/${version - 1}/restore${which}`, { method: "POST" }, docId).then(refresh, (e: unknown) => report("Could not undo this", e));
+      request(`/versions/${version - 1}/restore${which}`, { method: "POST" }, docId).then(refresh, (e: unknown) => report(say("history.couldNotUndo"), e));
     });
   };
 
@@ -192,15 +193,15 @@ export function createVersionHistory(d: VersionHistoryDeps): VersionHistory {
     box.type = "checkbox";
     box.checked = true;
     box.disabled = true;
-    label.append(box, "Show changes");
+    label.append(box, say("history.showChanges"));
     says.setAttribute("role", "status");
-    says.textContent = "Looking for what was changed\u2026";
+    says.textContent = say("history.lookingForChanges");
     marks.append(label, says);
     foot.append(marks);
     find().then(
       ({ count, mount }) => {
         if (signal.aborted) return;
-        says.textContent = count === 0 ? "Nothing that can be seen was changed" : `${count === 1 ? "1 change" : `${count} changes`}${accepted ? ". Suggestions are shown as if they were accepted" : ""}`;
+        says.textContent = count === 0 ? say("history.nothingSeen") : say(accepted ? "history.changesAccepted" : "history.changes", { n: count, count: String(count) });
         if (count === 0) return void (box.checked = false);
         box.disabled = false;
         const changed = (): void => {
@@ -215,12 +216,12 @@ export function createVersionHistory(d: VersionHistoryDeps): VersionHistory {
         if (signal.aborted) return;
         console.warn("[wordcanvas] comparing versions failed", e);
         box.checked = false;
-        says.textContent = "What was changed couldn't be shown";
+        says.textContent = say("history.changesNotShown");
       },
     );
   };
 
-  const preview = async (version: number, title: string, { the, named, since }: { the: string; named?: string; since?: number }): Promise<void> => {
+  const preview = async (version: number, title: string, { ask: question, named, since }: { ask: string; named?: string; since?: number }): Promise<void> => {
     // What is previewed is what gets restored, even if the editor moves on.
     const docId = d.docId();
     const current = (): boolean => !d.signal.aborted && d.docId() === docId;
@@ -235,7 +236,7 @@ export function createVersionHistory(d: VersionHistoryDeps): VersionHistory {
     try {
       then = await at(version, which);
     } catch (e) {
-      if (current()) report("Could not open this version", e);
+      if (current()) report(say("history.couldNotOpen"), e);
       return;
     }
     if (!current()) return;
@@ -260,7 +261,7 @@ export function createVersionHistory(d: VersionHistoryDeps): VersionHistory {
     if (!suggestions) {
       const note = document.createElement("div");
       note.className = "cw-ver-note";
-      note.textContent = "This server doesn't tell what was only suggested. If there were suggestions, the text has both the old and the new words, also when you restore it.";
+      note.textContent = say("history.serverDoesntTell");
       shell.foot.append(note);
     } else if (since !== undefined && d.canCompare()) {
       const find = async (): ReturnType<VersionHistoryDeps["changes"]> => {
@@ -283,19 +284,19 @@ export function createVersionHistory(d: VersionHistoryDeps): VersionHistory {
       return b;
     };
     if (d.canCompare()) {
-      shell.foot.append(action("Compare with now", "See what has changed since then", () => {
+      shell.foot.append(action(say("history.compareWithNow"), say("history.compareHint"), () => {
         shell.close();
         d.compareWithNow(bakeReview(doc, review, "accept"), title);
       }));
     }
     if (!d.canWrite()) return;
     if (!named && d.canNameOlder()) {
-      shell.foot.append(action("Name this version", "It is easier to find then", () => {
+      shell.foot.append(action(say("history.nameThisVersion"), say("history.nameHint"), () => {
         shell.close();
         nameVersion(version);
       }));
     }
-    const restore = action("Restore this version", "Go back to it. You are asked first", () => {
+    const restore = action(say("history.restoreThis"), say("history.restoreHint"), () => {
       const ask = document.createElement("div");
       ask.className = "cw-ver-ask";
       ask.setAttribute("role", "alertdialog");
@@ -303,7 +304,7 @@ export function createVersionHistory(d: VersionHistoryDeps): VersionHistory {
       [head.id, text.id] = [`${shell.titleEl.id}-ask`, `${shell.titleEl.id}-says`];
       ask.setAttribute("aria-labelledby", head.id);
       ask.setAttribute("aria-describedby", text.id);
-      head.textContent = `Go back to ${the}?`;
+      head.textContent = question;
       const now = d.hasNow();
       const lines = restoreText({ suggestions: !!suggestions && (now.suggestions || suggestions.length > 0), comments: now.comments, others: d.others() });
       for (const says of lines) {
@@ -312,17 +313,17 @@ export function createVersionHistory(d: VersionHistoryDeps): VersionHistory {
         text.append(p);
       }
       foot.className = "cw-ver-foot";
-      const cancel = action("Cancel", "", () => {
+      const cancel = action(say("common.cancel"), "", () => {
         ask.replaceWith(shell.foot);
         restore.focus();
       });
-      const yes = action("Restore", "", () => {
+      const yes = action(say("history.restore"), "", () => {
         yes.disabled = true;
         restoreVersion(`/versions/${version}/restore${which}`, docId).then(
           () => shell.close(),
           (e: unknown) => {
             yes.disabled = false;
-            report("Could not restore this version", e);
+            report(say("history.couldNotRestore"), e);
           },
         );
       }, "primary");

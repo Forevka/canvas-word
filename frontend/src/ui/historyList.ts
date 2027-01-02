@@ -2,9 +2,11 @@
 // opens the document as it was at its end, and its arrow the single edits. Loaded with the panel.
 
 import { sittingsOf, type EditAmounts, type HistoryEdit, type Sitting } from "@cw/shared";
-import { amountOf, editText, headOf, namesOf, personName, saneTime, shownTimes, spanOf, withFirst, type Page, type Shown } from "./historyText";
+import { amountOf, editText, hasName, headOf, namesOf, personName, saneTime, shownTimes, spanOf, withFirst, type Page, type Shown } from "./historyText";
 import { injectCssOnce } from "./styles";
 import { sameDay, timesIn } from "./when";
+import { say } from "../texts/en/history";
+import { ENGLISH, textLocale } from "../texts/texts";
 
 const CSS = `
 .cw-hist{flex:1 1 auto;overflow-y:auto;overflow-x:hidden;padding:0 0 8px;}
@@ -22,7 +24,7 @@ const CSS = `
 .cw-hist-row .who{color:#323130;}
 .cw-hist-row .what{color:#605e5c;font-size:12px;}
 .cw-hist-row .name{color:#1a3e72;font-size:12px;font-weight:600;}
-.cw-hist-row>.edits{flex:0 0 100%;margin:0 0 4px 20px;border-left:2px solid #e1dfdd;}
+.cw-hist-row>.edits{box-sizing:border-box;flex:0 0 calc(100% - 20px);margin:0 0 4px 20px;border-left:2px solid #e1dfdd;}
 .cw-hist-row>.edits button{display:block;width:100%;padding:3px 8px;font-size:12px;color:#605e5c;}
 .cw-hist .cw-hist-line{padding:10px 12px;color:#605e5c;}
 .cw-hist .cw-hist-earlier{display:block;width:100%;padding:10px 12px;color:#1a3e72;font-weight:600;}
@@ -63,7 +65,7 @@ export interface HistoryListDeps {
   named(version: number): string | undefined;
   /** Show the document as it was at `version`, called `title` and, in a sentence, `the`. With
    *  `since`, what was changed since that version is marked. */
-  open(version: number, title: string, o: { the: string; since?: number }): void;
+  open(version: number, title: string, o: { ask: string; since?: number }): void;
   onError(message: string): void;
 }
 
@@ -108,10 +110,10 @@ export function createHistoryList(d: HistoryListDeps): HistoryList {
     return b;
   };
   const el = make("div", "cw-hist");
-  el.lang = "en";
+  el.lang = textLocale() === ENGLISH ? "en" : textLocale();
   const [id, times] = [++lists, timesIn()];
   const line = make("div", "cw-hist-line");
-  const earlier = button("cw-hist-earlier", "Show earlier", () => void loadEarlier());
+  const earlier = button("cw-hist-earlier", say("history.showEarlier"), () => void loadEarlier());
 
   let docId: string | null = null;
   let about: Activity | undefined;
@@ -136,7 +138,7 @@ export function createHistoryList(d: HistoryListDeps): HistoryList {
       if (el.children[i] !== child) el.insertBefore(child, el.children[i] ?? null);
     });
   };
-  const say = (text: string): void => {
+  const only = (text: string): void => {
     line.textContent = text;
     put([line]);
   };
@@ -155,7 +157,7 @@ export function createHistoryList(d: HistoryListDeps): HistoryList {
       rows.clear();
       el.replaceChildren();
     }
-    if (!open) return say("Share the document (or open one online) to track activity.");
+    if (!open) return only(say("history.shareToTrack"));
     const [newest, today] = [d.version(), new Date().toDateString()];
     if (busy || (about && version === newest && day === today)) return;
     busy = true;
@@ -169,7 +171,7 @@ export function createHistoryList(d: HistoryListDeps): HistoryList {
       shown = withFirst(shown, page);
       redraw();
     } catch {
-      if (!about && d.docId() === open) say("The history couldn't be loaded. It is tried again while this is open.");
+      if (!about && d.docId() === open) only(say("history.notLoaded"));
     } finally {
       busy = false;
     }
@@ -187,7 +189,7 @@ export function createHistoryList(d: HistoryListDeps): HistoryList {
       redraw();
       if (hadFocus && page.sittings[0]) rows.get(page.sittings[0].from)?.open.focus();
     } catch {
-      d.onError("The earlier history couldn't be loaded. Try again in a moment.");
+      d.onError(say("history.earlierNotLoaded"));
     } finally {
       loadingEarlier = false;
     }
@@ -215,9 +217,10 @@ export function createHistoryList(d: HistoryListDeps): HistoryList {
     for (const from of [...rows.keys()]) if (!kept.has(from)) rows.delete(from);
     if (shown.next !== null) children.push(earlier);
     else {
-      const created = about.createdAt === undefined ? "" : `, ${times.date(about.createdAt)}, ${times.time(about.createdAt)}`;
-      line.textContent = about.createdBy ? `Created by ${personName({ firstName: about.creatorFirstName ?? "", lastName: about.creatorLastName ?? "" })}${created}` : `Created${created}`;
-      if (shown.sittings.length === 0) line.textContent = `No edits yet. ${line.textContent}`;
+      const when = about.createdAt === undefined ? "" : `${times.date(about.createdAt)}, ${times.time(about.createdAt)}`;
+      const name = about.createdBy ? personName({ firstName: about.creatorFirstName ?? "", lastName: about.creatorLastName ?? "" }) : "";
+      const created = name ? (when ? say("history.createdByAt", { name, when }) : say("history.createdBy", { name })) : when ? say("history.createdAt", { when }) : say("history.created");
+      line.textContent = shown.sittings.length === 0 ? `${say("history.noEditsYet")} ${created}` : created;
       children.push(line);
     }
     put(children);
@@ -228,9 +231,9 @@ export function createHistoryList(d: HistoryListDeps): HistoryList {
     const open = button("open", "", () => {
       const { sitting: s, shown: t } = row;
       const when = `${times.date(t.end)}, ${times.time(t.end)}`;
-      d.open(s.to + 1, `${headOf(s)} · ${spanOf(t, times, true)}`, { the: `the version of ${when}`, since: s.from });
+      d.open(s.to + 1, `${headOf(s)} · ${spanOf(t, times, true)}`, { ask: say("history.goBackToTime", { when }), since: s.from });
     });
-    open.title = "See the document as it was then, and what was changed";
+    open.title = say("history.seeThen");
     open.append(who, what, name);
     const more = button("more", "", () => {
       const opened = edits.hidden;
@@ -253,7 +256,7 @@ export function createHistoryList(d: HistoryListDeps): HistoryList {
   const update = (row: Row, s: Sitting, at: Shown, perWord: number): void => {
     [row.sitting, row.shown] = [s, at];
     const span = spanOf(at, times);
-    const said = namesOf(s.people.filter((p) => !s.whole || personName(p) !== "Unknown")); // a server sent the file
+    const said = namesOf(s.people.filter((p) => !s.whole || hasName(p))); // a server sent the file
     const texts: [HTMLElement, string][] = [
       [row.who, headOf(s)],
       [row.what, s.whole ? [said, span].filter(Boolean).join(" · ") : `${span} · ${amountOf(s, perWord)}`],
@@ -262,8 +265,8 @@ export function createHistoryList(d: HistoryListDeps): HistoryList {
     for (const [e, text] of texts) if (e.textContent !== text) e.textContent = text;
     row.name.hidden = !row.name.textContent;
     row.more.hidden = s.edits === 1; // which is what the row opens
-    row.more.setAttribute("aria-label", `Single edits: ${headOf(s)}, ${span}`);
-    row.more.title = "Show the single edits";
+    row.more.setAttribute("aria-label", say("history.singleEdits", { who: headOf(s), span }));
+    row.more.title = say("history.showSingle");
     if (!row.edits.hidden && row.listed !== undefined && row.listed < s.to) void list(row);
   };
 
@@ -288,8 +291,8 @@ export function createHistoryList(d: HistoryListDeps): HistoryList {
         const at = saneTime(e.ts, now());
         const when = `${times.date(sameDay(at, row.shown.start) ? row.shown.start : row.shown.end)}, ${times.time(at, true)}`;
         const b = button("", `${times.time(at, true)} · ${personName(e)} · ${editText(e.amounts)}`, () =>
-          d.open(e.seq + 1, `After ${personName(e)}'s edit, ${when}`, { the: `the version of ${when}` }));
-        b.title = "See the document right after this edit";
+          d.open(e.seq + 1, say("history.afterEdit", { name: personName(e), when }), { ask: say("history.goBackToTime", { when }) }));
+        b.title = say("history.seeAfterEdit");
         return b;
       });
       const more = row.edits.querySelector(".cw-hist-earlier");
@@ -299,12 +302,12 @@ export function createHistoryList(d: HistoryListDeps): HistoryList {
       if (on || next !== null || row.listed === undefined) {
         row.next = next;
         row.edits.append(...items);
-        if (next !== null) row.edits.append(button("cw-hist-earlier", "Show earlier edits", () => void list(row, true)));
+        if (next !== null) row.edits.append(button("cw-hist-earlier", say("history.showEarlierEdits"), () => void list(row, true)));
       } else row.edits.prepend(...items);
       if (on) items[0]?.focus();
       else row.listed = to;
     } catch {
-      d.onError("These edits couldn't be loaded. Try again in a moment.");
+      d.onError(say("history.editsNotLoaded"));
       if (row.listed === undefined) {
         row.edits.hidden = true;
         row.more.setAttribute("aria-expanded", "false");

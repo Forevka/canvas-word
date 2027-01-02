@@ -18,8 +18,9 @@ import { spaceMarkXs, strikesOf } from "../layout/geometry";
 import { BADGE_DOT_RADIUS, BADGE_HEIGHT, EMPTY_DECORATIONS, type ResolvedDecorations } from "../decorations";
 import { boxFor, getBlockType } from "../blockRegistry";
 import { oldPicture } from "../media/oldPictures";
-import type { CellBorder, CharStyle, SectionBreakType } from "@cw/shared";
-import { DEFAULT_CHAR_STYLE } from "@cw/shared";
+import type { CarriedObject, CellBorder, CharStyle, SectionBreakType } from "@cw/shared";
+import { CARRIED_OBJECT, DEFAULT_CHAR_STYLE } from "@cw/shared";
+import { objectName } from "../texts/objectName";
 import { charStyleToFont } from "../layout/metrics";
 import { JOINED_SCRIPT } from "../layout/bidi";
 import { paintMathBoxCanvas, paintMathBoxCanvasRaw } from "./paintMath";
@@ -1525,7 +1526,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       } else if (unshown.has(block.image.src)) {
         const { src, width, height } = block.image;
         const { image: _picture, ...place } = block;
-        paintBlock(ctx, { ...place, custom: boxFor(unshown.get(src)!, width, height) }, pageIndex);
+        paintBlock(ctx, { ...place, custom: boxFor(objectName(unshown.get(src)!), width, height) }, pageIndex);
       } else {
         ctx.fillStyle = theme.imagePlaceholder;
         ctx.fillRect(block.x, block.y, block.image.width, block.image.height);
@@ -1563,7 +1564,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       ctx.translate(block.x, block.y);
       if (type) {
         try {
-          type.paint(ctx, { width, height }, data);
+          type.paint(ctx, { width, height }, customType === CARRIED_OBJECT ? { ...(data as CarriedObject), label: objectName((data as CarriedObject).label) } : data);
         } catch (err) {
           console.error(`[canvas-word] custom block "${customType}" paint() threw`, err);
         }

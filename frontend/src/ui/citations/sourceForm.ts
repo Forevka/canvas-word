@@ -2,29 +2,32 @@
 import { formatBibliography, plainText, sentenceCase, SOURCE_TYPES, type CitationStyleId, type Source, type SourceName, type SourceType } from "@cw/shared";
 import { cleanSources, type CitationsOptions } from "./host";
 import { button, el, field, keepCheck, link } from "./parts";
+import { say } from "../../texts/en/sources";
+import { textLocale } from "../../texts/texts";
 
-const TYPES: Record<SourceType, string> = {
-  book: "Book", chapter: "Chapter of a book", article: "Journal or newspaper article", conference: "Conference paper", thesis: "Thesis or dissertation",
-  report: "Report", webpage: "Web page", standard: "Standard", law: "Law or regulation", other: "Something else",
-};
+const TYPES = {
+  book: "sources.book", chapter: "sources.chapterOfABook", article: "sources.journalOrNewspaperArticle", conference: "sources.conferencePaper", thesis: "sources.thesisOrDissertation",
+  report: "sources.report", webpage: "sources.webPage", standard: "sources.standard", law: "sources.lawOrRegulation", other: "sources.somethingElse",
+} as const satisfies Record<SourceType, string>;
 
 type TextKey = "title" | "containerTitle" | "publisher" | "publisherPlace" | "volume" | "issue" | "pages" | "edition" | "DOI" | "ISBN" | "URL" | "number" | "genre" | "language";
 type Key = TextKey | "author" | "editor" | "translator" | "date" | "accessed";
 
-const LABELS: Record<Exclude<Key, "date" | "accessed">, string> = {
-  title: "Title", author: "Authors", editor: "Editors", translator: "Translators", containerTitle: "Part of", publisher: "Publisher", publisherPlace: "Place", volume: "Volume", issue: "Issue",
-  pages: "Pages", edition: "Edition", DOI: "DOI", ISBN: "ISBN", URL: "Web address", number: "Number", genre: "Kind", language: "Language (such as en or uk)",
-};
-const OF_TYPE: Partial<Record<SourceType, Partial<typeof LABELS>>> = {
-  book: { pages: "Number of pages" },
-  chapter: { title: "Chapter title", containerTitle: "Book title", editor: "Editors of the book" },
-  article: { title: "Article title", containerTitle: "Journal or newspaper", number: "Article number" },
-  conference: { title: "Paper title", containerTitle: "Conference or proceedings" },
-  thesis: { publisher: "University", genre: "Kind (such as PhD thesis)" },
-  report: { publisher: "Organisation", genre: "Kind (such as White paper)", number: "Report number" },
-  webpage: { title: "Page title", containerTitle: "Website", publisher: "Published by" },
-  standard: { publisher: "Organisation", genre: "Kind (such as National standard)", number: "Number of the standard" },
-  law: { publisher: "Issued by", genre: "Kind (such as Act or Decree)", number: "Number of the law" },
+const LABELS = {
+  title: "sources.title", author: "sources.authors", editor: "sources.editors", translator: "sources.translators", containerTitle: "sources.partOf", publisher: "sources.publisher", publisherPlace: "sources.place", volume: "sources.volume", issue: "sources.issue",
+  pages: "sources.pages", edition: "sources.edition", DOI: "sources.doi", ISBN: "sources.isbn", URL: "sources.webAddress", number: "sources.number", genre: "sources.kind", language: "sources.language",
+} as const satisfies Record<Exclude<Key, "date" | "accessed">, string>;
+type LabelKey = Parameters<typeof say>[0] & `sources.${string}`;
+const OF_TYPE: Partial<Record<SourceType, Partial<Record<keyof typeof LABELS, LabelKey>>>> = {
+  book: { pages: "sources.numberOfPages" },
+  chapter: { title: "sources.chapterTitle", containerTitle: "sources.bookTitle", editor: "sources.editorsOfTheBook" },
+  article: { title: "sources.articleTitle", containerTitle: "sources.journalOrNewspaper", number: "sources.articleNumber" },
+  conference: { title: "sources.paperTitle", containerTitle: "sources.conferenceOrProceedings" },
+  thesis: { publisher: "sources.university", genre: "sources.kindOfThesis" },
+  report: { publisher: "sources.organisation", genre: "sources.kindOfReport", number: "sources.reportNumber" },
+  webpage: { title: "sources.pageTitle", containerTitle: "sources.website", publisher: "sources.publishedBy" },
+  standard: { publisher: "sources.organisation", genre: "sources.kindOfStandard", number: "sources.numberOfTheStandard" },
+  law: { publisher: "sources.issuedBy", genre: "sources.kindOfLaw", number: "sources.numberOfTheLaw" },
 };
 const SHOWN: Record<SourceType, Key[]> = {
   book: ["title", "author", "date", "edition", "publisher", "publisherPlace", "ISBN"],
@@ -53,7 +56,11 @@ const MORE: Record<SourceType, Key[]> = {
 };
 const WIDE: Key[] = ["title", "author", "editor", "translator", "containerTitle", "URL", "date", "accessed"];
 const SMALL: Key[] = ["volume", "issue", "pages"];
-const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+/** "January" to "December". */
+const months = (): string[] => {
+  const name = new Intl.DateTimeFormat(textLocale(), { month: "long", timeZone: "UTC" });
+  return Array.from({ length: 12 }, (_, m) => name.format(Date.UTC(2000, m)));
+};
 
 export interface SourceFormOptions {
   /** What to start with; a new source without it. */
@@ -69,6 +76,8 @@ export interface SourceFormOptions {
   onBack(): void;
 }
 
+const labelText = say as (key: LabelKey) => string;
+
 /** Fills `body` and `foot`. `signal` ends it. */
 export function showSourceForm(body: HTMLElement, foot: HTMLElement, o: SourceFormOptions, signal: AbortSignal): void {
   let draft: Source = structuredClone(o.source ?? { tag: "", type: "article" });
@@ -79,10 +88,10 @@ export function showSourceForm(body: HTMLElement, foot: HTMLElement, o: SourceFo
   };
 
   const type = el("select");
-  for (const t of SOURCE_TYPES) type.append(new Option(TYPES[t], t));
+  for (const t of SOURCE_TYPES) type.append(new Option(say(TYPES[t]), t));
   const fields = el("div", "cw-cite-grid");
   const more = el("div", "cw-cite-grid");
-  const details = el("details", undefined, el("summary", undefined, "More fields"), more);
+  const details = el("details", undefined, el("summary", undefined, say("sources.moreFields")), more);
   const preview = el("div");
   const error = el("div", "cw-cite-error");
   error.setAttribute("role", "alert");
@@ -96,12 +105,12 @@ export function showSourceForm(body: HTMLElement, foot: HTMLElement, o: SourceFo
     input.addEventListener("input", () => set(key, input.value.trim()));
     const f = field(label, input, WIDE.includes(key) ? "" : SMALL.includes(key) ? "third" : "half");
     if (key === "title") {
-      const lower = link("Use sentence case", () => {
+      const lower = link(say("sources.useSentenceCase"), () => {
         input.value = sentenceCase(input.value);
         set("title", input.value.trim());
         input.focus();
       });
-      lower.title = "Only the first word of the title in capitals, as APA, Harvard, Vancouver and IEEE write it";
+      lower.title = say("sources.onlyTheFirstWordOfThe");
       f.firstElementChild!.append(lower);
       input.setAttribute("aria-label", label);
     }
@@ -110,7 +119,6 @@ export function showSourceForm(body: HTMLElement, foot: HTMLElement, o: SourceFo
 
   const people = (key: "author" | "editor" | "translator", label: string): HTMLElement => {
     const rows = el("div", "cw-cite-people");
-    const one = label.replace(/s( of the book)?$/, "").toLowerCase();
     let list: SourceName[] = draft[key]?.map((n) => ({ ...n })) ?? [];
     const store = (): void => {
       const named = list.filter((n) => n.family || n.given || n.literal);
@@ -122,7 +130,7 @@ export function showSourceForm(body: HTMLElement, foot: HTMLElement, o: SourceFo
         const part = (at: "family" | "given" | "literal", hint: string): HTMLInputElement => {
           const input = el("input");
           input.placeholder = hint;
-          input.setAttribute("aria-label", `${hint}, ${one} ${i + 1}`);
+          input.setAttribute("aria-label", say(`sources.${key}Part`, { part: hint, number: i + 1 }));
           input.value = n[at] ?? "";
           input.addEventListener("input", () => {
             if (input.value.trim()) n[at] = input.value.trim();
@@ -136,16 +144,16 @@ export function showSourceForm(body: HTMLElement, foot: HTMLElement, o: SourceFo
           store();
           draw();
         }, "cw-cite-x");
-        remove.title = `Remove ${one} ${i + 1}`;
+        remove.title = say(`sources.${key}Remove`, { number: i + 1 });
         remove.setAttribute("aria-label", remove.title);
         const whole = n.literal !== undefined;
-        rows.append(el("div", "person", ...(whole ? [part("literal", "Organisation")] : [part("family", "Last name"), part("given", "First name")]), remove));
+        rows.append(el("div", "person", ...(whole ? [part("literal", say("sources.organisation"))] : [part("family", say("sources.lastName")), part("given", say("sources.firstName"))]), remove));
       });
       const add = (n: SourceName): void => {
         list.push(n);
         draw(true);
       };
-      rows.append(el("div", "add", link(`Add ${/^[aeiou]/.test(one) ? "an" : "a"} ${one}`, () => add({})), link("Add an organisation", () => add({ literal: "" }))));
+      rows.append(el("div", "add", link(say(`sources.${key}Add`), () => add({})), link(say("sources.addAnOrganisation"), () => add({ literal: "" }))));
       if (focusLast) rows.querySelectorAll<HTMLElement>(".person")[list.length - 1]?.querySelector("input")?.focus();
     };
     if (list.length === 0 && key === "author") list = [{}];
@@ -156,12 +164,12 @@ export function showSourceForm(body: HTMLElement, foot: HTMLElement, o: SourceFo
     return group;
   };
 
-  const date = (label: string, value: { year?: string; month?: number; day?: number }, store: (d: { year?: string; month?: number; day?: number }) => void, today = false): HTMLElement[] => {
+  const date = (of: "date" | "seen", value: { year?: string; month?: number; day?: number }, store: (d: { year?: string; month?: number; day?: number }) => void, today = false): HTMLElement[] => {
     const now: { year?: string; month?: number; day?: number } = { ...value };
     const year = el("input");
     year.value = now.year ?? "";
     const month = el("select");
-    month.append(new Option("–", ""), ...MONTHS.map((m, i) => new Option(m, String(i + 1))));
+    month.append(new Option("–", ""), ...months().map((m, i) => new Option(m, String(i + 1))));
     month.value = String(now.month ?? "");
     const day = el("input");
     day.inputMode = "numeric";
@@ -174,10 +182,10 @@ export function showSourceForm(body: HTMLElement, foot: HTMLElement, o: SourceFo
       });
     };
     for (const c of [year, month, day]) c.addEventListener("input", read);
-    const out = [field(`${label}year`, year, "third"), field(`${label}month`, month, "third"), field(`${label}day`, day, "third")];
+    const out = [field(say(`sources.${of}Year`), year, "third"), field(say(`sources.${of}Month`), month, "third"), field(say(`sources.${of}Day`), day, "third")];
     if (today) {
-      year.setAttribute("aria-label", `${label}year`);
-      out[0]!.firstElementChild!.append(link("Today", () => {
+      year.setAttribute("aria-label", say("sources.seenYear"));
+      out[0]!.firstElementChild!.append(link(say("sources.today"), () => {
         const t = new Date();
         year.value = String(t.getFullYear());
         month.value = String(t.getMonth() + 1);
@@ -185,7 +193,6 @@ export function showSourceForm(body: HTMLElement, foot: HTMLElement, o: SourceFo
         read();
       }));
     }
-    for (const f of out) f.firstElementChild!.firstChild!.textContent = f.firstElementChild!.firstChild!.textContent!.replace(/^./, (c) => c.toUpperCase());
     return out;
   };
 
@@ -193,12 +200,12 @@ export function showSourceForm(body: HTMLElement, foot: HTMLElement, o: SourceFo
     type.value = draft.type;
     const build = (key: Key): HTMLElement[] => {
       if (key === "date") {
-        return date("", draft, (d) => {
+        return date("date", draft, (d) => {
           for (const k of ["year", "month", "day"] as const) set(k, d[k]);
         });
       }
-      if (key === "accessed") return date("Seen in ", draft.accessed ?? {}, (d) => set("accessed", d.year ? d : undefined), true);
-      const label = OF_TYPE[draft.type]?.[key] ?? LABELS[key];
+      if (key === "accessed") return date("seen", draft.accessed ?? {}, (d) => set("accessed", d.year ? d : undefined), true);
+      const label = labelText(OF_TYPE[draft.type]?.[key] ?? LABELS[key]);
       return [key === "author" || key === "editor" || key === "translator" ? people(key, label) : text(key, label)];
     };
     fields.replaceChildren(...SHOWN[draft.type].flatMap(build));
@@ -209,7 +216,7 @@ export function showSourceForm(body: HTMLElement, foot: HTMLElement, o: SourceFo
   const says = (): void => {
     const [entry] = formatBibliography({ [draft.tag]: draft }, { style: o.style, ...(o.language ? { language: o.language } : {}) });
     const said = entry ? plainText(entry.text).trim() : "";
-    preview.textContent = draft.title || draft.author || draft.URL ? said : "Fill in the title to see it.";
+    preview.textContent = draft.title || draft.author || draft.URL ? said : say("sources.fillInTheTitleToSee");
   };
 
   type.addEventListener("change", () => {
@@ -220,15 +227,15 @@ export function showSourceForm(body: HTMLElement, foot: HTMLElement, o: SourceFo
   const top: HTMLElement[] = [];
   if (o.host.lookup) {
     const find = el("input");
-    find.placeholder = "DOI, ISBN, web address or title";
+    find.placeholder = say("sources.doiIsbnWebAddressOrTitle");
     const status = el("div", "cw-cite-note");
     status.setAttribute("role", "status");
-    const go = button("Fill in", () => void fill());
+    const go = button(say("sources.fillIn"), () => void fill());
     const fill = async (): Promise<void> => {
       const query = find.value.trim();
       if (!query || go.disabled) return;
       go.disabled = true;
-      status.textContent = "Looking it up…";
+      status.textContent = say("sources.lookingItUp");
       try {
         const [found] = cleanSources(await o.host.lookup!(query));
         if (signal.aborted) return;
@@ -236,9 +243,9 @@ export function showSourceForm(body: HTMLElement, foot: HTMLElement, o: SourceFo
           draft = { ...draft, ...found, tag: draft.tag };
           draw();
         }
-        status.textContent = found ? "Filled in. Please check it." : "Nothing was found. You can fill it in yourself.";
+        status.textContent = found ? say("sources.filledInPleaseCheckIt") : say("sources.nothingWasFoundYouCanFill");
       } catch {
-        status.textContent = "It couldn't be looked up right now. You can fill it in yourself.";
+        status.textContent = say("sources.lookUpFailedFillIn");
       } finally {
         go.disabled = false;
       }
@@ -248,16 +255,16 @@ export function showSourceForm(body: HTMLElement, foot: HTMLElement, o: SourceFo
       e.preventDefault();
       void fill();
     });
-    const f = field("Look it up", find);
+    const f = field(say("sources.lookItUp"), find);
     f.append(el("div", "cw-cite-with", find, go));
     top.push(f, status);
   }
-  body.replaceChildren(...top, field("Type of source", type), fields, details, el("div", "cw-cite-says", el("span", "cw-cite-note", "In the list of sources"), preview), keep.row, error);
+  body.replaceChildren(...top, field(say("sources.typeOfSource"), type), fields, details, el("div", "cw-cite-says", el("span", "cw-cite-note", say("sources.inTheListOfSources")), preview), keep.row, error);
   body.scrollTop = 0;
 
   const save = (): void => {
     if (!draft.title && !draft.author && !draft.URL) {
-      error.textContent = "Give at least a title, an author or a web address.";
+      error.textContent = say("sources.giveAtLeastATitleAn");
       return;
     }
     if (draft.URL && !/^[a-z][a-z0-9+.-]*:/i.test(draft.URL)) draft.URL = `https://${draft.URL}`;
@@ -269,7 +276,7 @@ export function showSourceForm(body: HTMLElement, foot: HTMLElement, o: SourceFo
     leave();
     o.onBack();
   };
-  foot.replaceChildren(button("Back", back), el("div", "spacer"), button(o.saveLabel, save, "cw-cite-btn primary"));
+  foot.replaceChildren(button(say("common.back"), back), el("div", "spacer"), button(o.saveLabel, save, "cw-cite-btn primary"));
   body.onkeydown = (e) => {
     if (e.key !== "Enter" || !(e.target instanceof HTMLInputElement) || e.defaultPrevented) return;
     e.preventDefault();

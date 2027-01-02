@@ -9,6 +9,7 @@ import { isHuge } from "../media/imageSize";
 import { mediaUrl, registerMediaBytes } from "../media/store";
 import { createDialogShell, type DialogShell } from "./dialogShell";
 import type { SurfaceManager } from "./surfaceManager";
+import { say } from "../texts/en/watermark";
 
 export interface WatermarkDialogOptions {
   surfaces: SurfaceManager;
@@ -61,7 +62,7 @@ export function showWatermarkDialog(opts: WatermarkDialogOptions): DialogShell {
     prefix: "cw-wm",
     cssId: "cw-watermark",
     css: CSS,
-    title: "Watermark",
+    title: say("watermark.watermark"),
     ...(opts.onClose ? { onClose: opts.onClose } : {}),
   });
 
@@ -107,32 +108,32 @@ export function showWatermarkDialog(opts: WatermarkDialogOptions): DialogShell {
   const asText = input("radio");
   const asPicture = input("radio");
   asText.name = asPicture.name = `cw-wm-kind-${++fields}`;
-  const kinds = div("cw-wm-checks", check("Text", asText, !picture), check("Picture", asPicture, !!picture));
+  const kinds = div("cw-wm-checks", check(say("watermark.text"), asText, !picture), check(say("watermark.picture"), asPicture, !!picture));
   kinds.setAttribute("role", "radiogroup");
-  kinds.setAttribute("aria-label", "Watermark");
+  kinds.setAttribute("aria-label", say("watermark.watermark"));
 
   const words = input("text", text.text);
-  words.placeholder = "For example: Do not copy";
+  words.placeholder = say("watermark.forExampleDoNotCopy");
   words.maxLength = 100;
   const family = firstFamilyToken(text.fontFamily);
   const known = opts.fonts.find((f) => firstFamilyToken(f.value) === family);
   const font = select([...(known ? [] : ([[text.fontFamily, family]] as [string, string][])), ...opts.fonts.map((f): [string, string] => [f.value, f.label])], known?.value ?? text.fontFamily);
   const sizePt = text.fontSizePx ? Math.round(text.fontSizePx * 7.5) / 10 : 0;
   const sizes = [...new Set([...SIZES_PT, ...(sizePt ? [sizePt] : [])])].sort((a, b) => a - b);
-  const size = select([["0", "Auto"], ...sizes.map((s): [string, string] => [String(s), String(s)])], String(sizePt));
+  const size = select([["0", say("watermark.auto")], ...sizes.map((s): [string, string] => [String(s), String(s)])], String(sizePt));
   const color = input("color", text.color);
-  const direction = select([["diagonal", "Diagonal"], ["horizontal", "Horizontal"]], text.diagonal ? "diagonal" : "horizontal");
+  const direction = select([["diagonal", say("watermark.diagonal")], ["horizontal", say("watermark.horizontal")]], text.diagonal ? "diagonal" : "horizontal");
   const [bold, italic, pale] = [input("checkbox"), input("checkbox"), input("checkbox")];
   const textPane = div(
     "cw-wm-pane",
-    labelled("Text", words),
-    div("cw-wm-row", labelled("Font", font), labelled("Size", size)),
-    div("cw-wm-row", labelled("Colour", color), labelled("Direction", direction)),
-    div("cw-wm-checks", check("Semi-transparent", pale, !!text.semitransparent), check("Bold", bold, !!text.bold), check("Italic", italic, !!text.italic)),
+    labelled(say("watermark.text"), words),
+    div("cw-wm-row", labelled(say("common.font"), font), labelled(say("watermark.size"), size)),
+    div("cw-wm-row", labelled(say("watermark.colour"), color), labelled(say("watermark.direction"), direction)),
+    div("cw-wm-checks", check(say("watermark.semiTransparent"), pale, !!text.semitransparent), check(say("common.bold"), bold, !!text.bold), check(say("common.italic"), italic, !!text.italic)),
   );
 
   const preview = div("cw-wm-preview");
-  const choose = button("Choose picture…");
+  const choose = button(say("watermark.choosePicture"));
   const width = input("number", String(picture ? Math.max(1, Math.round((picture.widthPx / textWidth) * 100)) : 100));
   width.min = "5";
   width.max = "200";
@@ -140,13 +141,13 @@ export function showWatermarkDialog(opts: WatermarkDialogOptions): DialogShell {
   const picturePane = div(
     "cw-wm-pane",
     preview,
-    div("cw-wm-row", labelled("Width (% of the text's width)", width), choose),
-    check("Washout (pale, so that the text stays readable)", washout, picture ? !!picture.washout : true),
+    div("cw-wm-row", labelled(say("watermark.width"), width), choose),
+    check(say("watermark.washout"), washout, picture ? !!picture.washout : true),
   );
   shell.body.append(kinds, textPane, picturePane);
 
-  const cancel = button("Cancel");
-  const apply = button("Apply", true);
+  const cancel = button(say("common.cancel"));
+  const apply = button(say("common.apply"), true);
   shell.foot.append(cancel, apply);
 
   const refresh = (): void => {
@@ -154,7 +155,7 @@ export function showWatermarkDialog(opts: WatermarkDialogOptions): DialogShell {
     picturePane.hidden = asText.checked;
     preview.style.backgroundImage = picture ? `url("${picture.src}")` : "";
     preview.style.opacity = picture && washout.checked ? "0.3" : "";
-    preview.textContent = picture ? "" : "No picture yet";
+    preview.textContent = picture ? "" : say("watermark.noPictureYet");
     apply.disabled = asText.checked ? words.value.trim() === "" : !picture;
   };
 
@@ -166,7 +167,7 @@ export function showWatermarkDialog(opts: WatermarkDialogOptions): DialogShell {
     const src = mediaId && mediaUrl(mediaId);
     if (shell.signal.aborted) return;
     if (!bitmap || !src) {
-      preview.textContent = "This file can't be used as a picture";
+      preview.textContent = say("watermark.thisFileCantBeUsedAs");
       return;
     }
     picture = { kind: "picture", src, mediaId, widthPx: bitmap.width, heightPx: bitmap.height };

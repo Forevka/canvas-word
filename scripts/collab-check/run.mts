@@ -786,7 +786,7 @@ try {
     await rows.filter({ hasText: "Restored “Before the rewrite”" }).waitFor();
     assert.equal(await ada.locator(".cw-hist h3").first().innerText(), "Today");
     const row = rows.filter({ hasText: "written" }).first();
-    assert.match(await row.locator(".what").innerText(), /^\d{1,2}:\d\d(\s[AP]M)?( – \d{1,2}:\d\d(\s[AP]M)?)? · about [\d,]+ words? written/);
+    assert.match(await row.locator(".what").innerText(), /^(\w+ \d+, \d{4}, )?\d{1,2}:\d\d(\s[AP]M)?( – (\w+ \d+, \d{4}, )?\d{1,2}:\d\d(\s[AP]M)?)? · about [\d,]+ words? written/);
     const more = row.locator(".more");
     await more.focus();
     await ada.keyboard.press("Enter");

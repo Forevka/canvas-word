@@ -10,8 +10,9 @@
 // AbortController for teardown, Escape-to-close. List + Table kinds are scaffolded
 // here and populated by their own phases.
 
+import { styleTitle } from "../texts/styleTitle";
 import type { Block, CharStyle, Document, ListDefinition, NamedStyle, ParaStyle, Paragraph, Run, Stylesheet, TableStyle } from "@cw/shared";
-import { bulletListDefinition, defaultStylesheet, descendantsOf, mergeDuplicateNamedStyles, resolveCharStyle, resolveStyle, styleById, styleType } from "@cw/shared";
+import { bulletListDefinition, defaultStylesheet, descendantsOf, mergeDuplicateNamedStyles, resolveCharStyle, resolveStyle, styleById, styleType, isUkrainian } from "@cw/shared";
 import type { ChildDocument, ChildContent } from "../child/childDocument";
 import type { Command } from "../editor/state";
 import { deleteListDefinition, deleteNamedStyle, deleteTableStyle, mergeDuplicateStyles, setDefaultStyle, upsertListDefinition, upsertNamedStyle, upsertTableStyle, type NamedStyleSpec } from "../editor/commands";
@@ -21,6 +22,7 @@ import type { SurfaceManager } from "./surfaceManager";
 import { mountTextStyleEditor, type StyleEditorController } from "./styleEditorText";
 import { mountListStyleEditor, type ListStyleController } from "./styleEditorList";
 import { mountTableStyleEditor, type TableStyleController } from "./styleEditorTable";
+import { say } from "../texts/en/styleManager";
 
 export type StyleKind = "paragraph" | "character" | "list" | "table";
 
@@ -48,12 +50,12 @@ export interface StyleManagerHandle {
   refresh(): void;
 }
 
-const KIND_LABELS: Record<StyleKind, string> = {
-  paragraph: "Paragraph styles",
-  character: "Character styles",
-  list: "List styles",
-  table: "Table styles",
-};
+const KIND_LABELS = {
+  paragraph: "styleManager.paragraphStyles",
+  character: "styleManager.characterStyles",
+  list: "styleManager.listStyles",
+  table: "styleManager.tableStyles",
+} as const satisfies Record<StyleKind, string>;
 
 const FALLBACK_CHAR: CharStyle = {
   fontFamily: "Georgia, serif", fontSizePx: 16, bold: false, italic: false,
@@ -116,7 +118,7 @@ export function showStyleManager(opts: StyleManagerOptions): StyleManagerHandle 
     prefix: "cw-sm",
     cssId: "cw-sm-styles",
     css: CSS,
-    title: "Manage Styles",
+    title: say("styleManager.manageStyles"),
     onClose: () => {
       held?.ctl.dispose();
       child.destroy();
@@ -128,15 +130,15 @@ export function showStyleManager(opts: StyleManagerOptions): StyleManagerHandle 
   const editorHost = el("div", "cw-sm-editor");
   const previewCol = el("div", "cw-sm-preview");
   const prevHost = el("div", "cw-sm-prevhost");
-  previewCol.append(el("div", "ttl", "Preview"), prevHost);
+  previewCol.append(el("div", "ttl", say("styleManager.preview")), prevHost);
   body.append(listHost, editorHost, previewCol);
 
-  const newBtn = el("button", "cw-sm-btn", "New ▾");
-  const delBtn = el("button", "cw-sm-btn danger", "Delete");
-  const mergeBtn = el("button", "cw-sm-btn", "Merge duplicates");
-  mergeBtn.title = "Collapse styles that are identical except for their name";
-  const applyBtn = el("button", "cw-sm-btn primary", "Apply");
-  const closeBtn = el("button", "cw-sm-btn", "Close");
+  const newBtn = el("button", "cw-sm-btn", say("styleManager.new"));
+  const delBtn = el("button", "cw-sm-btn danger", say("common.delete"));
+  const mergeBtn = el("button", "cw-sm-btn", say("styleManager.mergeDuplicates"));
+  mergeBtn.title = say("styleManager.collapseStylesThatAreIdentical");
+  const applyBtn = el("button", "cw-sm-btn primary", say("common.apply"));
+  const closeBtn = el("button", "cw-sm-btn", say("common.close"));
   foot.append(newBtn, delBtn, mergeBtn, el("div", "spacer"), applyBtn, closeBtn);
 
   // ---- State ----------------------------------------------------------------
@@ -152,7 +154,7 @@ export function showStyleManager(opts: StyleManagerOptions): StyleManagerHandle 
   const sampleBlocks = (spec: NamedStyleSpec): Block[] => {
     const s = sheet();
     const draftId = spec.id ?? "__cw_draft__";
-    const draft: NamedStyle = { id: draftId, name: spec.name || "Sample", type: spec.type, char: spec.char ?? {}, para: spec.para ?? {} };
+    const draft: NamedStyle = { id: draftId, name: spec.name || say("styleManager.sample"), type: spec.type, char: spec.char ?? {}, para: spec.para ?? {} };
     if (spec.basedOn) draft.basedOn = spec.basedOn;
     const draftSheet: Stylesheet = { ...s, styles: [...s.styles.filter((x) => x.id !== draftId), draft] };
     const def = resolveStyle(draftSheet, draftSheet.defaultStyleId);
@@ -162,15 +164,15 @@ export function showStyleManager(opts: StyleManagerOptions): StyleManagerHandle 
       const baseChar: CharStyle = { ...FALLBACK_CHAR, ...def.char };
       const styled: CharStyle = { ...baseChar, ...resolveCharStyle(draftSheet, draftId) };
       return [mkPara([
-        { text: "Normal text, ", style: baseChar },
-        { text: "styled sample", style: styled },
-        { text: ", normal text.", style: baseChar },
+        { text: say("styleManager.normalText"), style: baseChar },
+        { text: say("styleManager.styledSample"), style: styled },
+        { text: say("styleManager.normalText2"), style: baseChar },
       ])];
     }
     const r = resolveStyle(draftSheet, draftId);
     const char: CharStyle = { ...FALLBACK_CHAR, ...r.char };
     const pPara: ParaStyle = { ...FALLBACK_PARA, ...r.para };
-    return [{ kind: "paragraph", id: "cw-sm-prev", revision: 0, style: pPara, runs: [{ text: "The quick brown fox jumps over the lazy dog. 0123456789", style: char }] }];
+    return [{ kind: "paragraph", id: "cw-sm-prev", revision: 0, style: pPara, runs: [{ text: say("styleManager.theQuickBrownFoxJumpsOver"), style: char }] }];
   };
 
   const refreshPreview = (): void => {
@@ -194,15 +196,18 @@ export function showStyleManager(opts: StyleManagerOptions): StyleManagerHandle 
     const excl = currentId ? descendantsOf(s, currentId) : new Set<string>();
     return s.styles
       .filter((x) => styleType(x) === kind && x.id !== currentId && !excl.has(x.id))
-      .map((x) => ({ id: x.id, name: x.name }));
+      .map((x) => ({ id: x.id, name: styleTitle(x.name) }));
   };
 
   const lists = (): Record<string, ListDefinition> => editor.getDocument().lists ?? {};
   const tableStyles = (): Record<string, TableStyle> => editor.getDocument().tableStyles ?? {};
 
+  /** The names of styles are part of the document, so they are in its language. */
+  const ukrainian = (): boolean => isUkrainian(editor.getDocument());
+
   const defaultTableStyle = (id: string): TableStyle => ({
     id,
-    name: "New Table Style",
+    name: ukrainian() ? "Новий стиль таблиці" : "New Table Style",
     rowBandSize: 1,
     conds: {
       wholeTable: { borders: { top: B, right: B, bottom: B, left: B }, margin: { top: 1, right: 6, bottom: 1, left: 6 } },
@@ -276,8 +281,8 @@ export function showStyleManager(opts: StyleManagerOptions): StyleManagerHandle 
     if (kind === "paragraph" || kind === "character") {
       const base = kind === "paragraph" ? sheet().defaultStyleId : undefined;
       const spec: NamedStyleSpec = seedFrom
-        ? { name: `${seedFrom.name} Copy`, type: kind, char: { ...seedFrom.char }, para: { ...seedFrom.para }, ...(seedFrom.basedOn ? { basedOn: seedFrom.basedOn } : {}) }
-        : { name: kind === "character" ? "New Character Style" : "New Paragraph Style", type: kind, char: {}, para: {}, ...(base ? { basedOn: base } : {}) };
+        ? { name: `${seedFrom.name} ${ukrainian() ? "– копія" : "Copy"}`, type: kind, char: { ...seedFrom.char }, para: { ...seedFrom.para }, ...(seedFrom.basedOn ? { basedOn: seedFrom.basedOn } : {}) }
+        : { name: ukrainian() ? (kind === "character" ? "Новий стиль знаків" : "Новий стиль абзацу") : kind === "character" ? "New Character Style" : "New Paragraph Style", type: kind, char: {}, para: {}, ...(base ? { basedOn: base } : {}) };
       mountTextPane(spec, true);
     } else if (kind === "list") {
       // Seed with a unique id so it doesn't clobber an existing definition.
@@ -297,8 +302,8 @@ export function showStyleManager(opts: StyleManagerOptions): StyleManagerHandle 
     const c = el("button", "cw-sm-card");
     if (selKind === kind && selId === st.id) c.classList.add("sel");
     const nm = el("div", "nm");
-    nm.append(document.createTextNode(st.name));
-    if (isDefault) nm.append(el("span", "def", "default"));
+    nm.append(document.createTextNode(styleTitle(st.name)));
+    if (isDefault) nm.append(el("span", "def", say("styleManager.default")));
     const sw = el("div", "sw");
     c.append(nm, sw);
     child.render(sw, { kind: "styleSample", styleId: st.id, sampleText: "AaBbCcDd" }, { fit: true, widthPx: 180, maxHeightPx: 22 });
@@ -306,22 +311,24 @@ export function showStyleManager(opts: StyleManagerOptions): StyleManagerHandle 
     c.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       const entries: MenuEntry[] = [
-        { kind: "item", label: "Modify", onClick: () => selectStyle(kind, st.id) },
-        { kind: "item", label: "Duplicate", onClick: () => newStyle(kind, st) },
+        { kind: "item", label: say("styleManager.modify"), onClick: () => selectStyle(kind, st.id) },
+        { kind: "item", label: say("styleManager.duplicate"), onClick: () => newStyle(kind, st) },
         { kind: "sep" },
-        { kind: "item", label: "Set as default", disabled: kind !== "paragraph" || isDefault, onClick: () => { editor.dispatch(setDefaultStyle(st.id)); rebuildList(); } },
-        { kind: "item", label: "Delete", danger: true, disabled: isDefault, onClick: () => deleteStyle(kind, st.id) },
+        { kind: "item", label: say("styleManager.setAsDefault"), disabled: kind !== "paragraph" || isDefault, onClick: () => { editor.dispatch(setDefaultStyle(st.id)); rebuildList(); } },
+        { kind: "item", label: say("common.delete"), danger: true, disabled: isDefault, onClick: () => deleteStyle(kind, st.id) },
       ];
       showContextMenu(e.clientX, e.clientY, entries);
     });
     return c;
   };
 
+  /** The lists that the editor makes itself are called by what they are, in the language of the interface. */
+  const listTitle = (id: string): string => (id === "bullets" ? say("styleManager.bullets") : id === "numbers" ? say("styleManager.numbers") : id === "multilevel" ? say("styleManager.multilevel") : id);
   const listCard = (def: ListDefinition): HTMLElement => {
     const c = el("button", "cw-sm-card");
     if (selKind === "list" && selId === def.id) c.classList.add("sel");
     const nm = el("div", "nm");
-    nm.append(document.createTextNode(def.id));
+    nm.append(document.createTextNode(listTitle(def.id)));
     const sw = el("div", "sw");
     c.append(nm, sw);
     child.render(sw, { kind: "listSample", listDef: def, levels: 2 }, { fit: true, widthPx: 180, maxHeightPx: 34 });
@@ -329,8 +336,8 @@ export function showStyleManager(opts: StyleManagerOptions): StyleManagerHandle 
     c.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       showContextMenu(e.clientX, e.clientY, [
-        { kind: "item", label: "Modify", onClick: () => selectStyle("list", def.id) },
-        { kind: "item", label: "Delete", danger: true, onClick: () => deleteStyle("list", def.id) },
+        { kind: "item", label: say("styleManager.modify"), onClick: () => selectStyle("list", def.id) },
+        { kind: "item", label: say("common.delete"), danger: true, onClick: () => deleteStyle("list", def.id) },
       ]);
     });
     return c;
@@ -340,7 +347,7 @@ export function showStyleManager(opts: StyleManagerOptions): StyleManagerHandle 
     const c = el("button", "cw-sm-card");
     if (selKind === "table" && selId === st.id) c.classList.add("sel");
     const nm = el("div", "nm");
-    nm.append(document.createTextNode(st.name));
+    nm.append(document.createTextNode(styleTitle(st.name)));
     const sw = el("div", "sw");
     c.append(nm, sw);
     child.render(sw, { kind: "tableSample", tableStyle: st, rows: 3, cols: 3 }, { fit: true, widthPx: 180, maxHeightPx: 46 });
@@ -348,8 +355,8 @@ export function showStyleManager(opts: StyleManagerOptions): StyleManagerHandle 
     c.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       showContextMenu(e.clientX, e.clientY, [
-        { kind: "item", label: "Modify", onClick: () => selectStyle("table", st.id) },
-        { kind: "item", label: "Delete", danger: true, onClick: () => deleteStyle("table", st.id) },
+        { kind: "item", label: say("styleManager.modify"), onClick: () => selectStyle("table", st.id) },
+        { kind: "item", label: say("common.delete"), danger: true, onClick: () => deleteStyle("table", st.id) },
       ]);
     });
     return c;
@@ -360,18 +367,18 @@ export function showStyleManager(opts: StyleManagerOptions): StyleManagerHandle 
     listHost.replaceChildren();
     for (const kind of ["paragraph", "character", "list", "table"] as StyleKind[]) {
       const sec = el("div", "cw-sm-sec");
-      sec.append(el("h4", undefined, KIND_LABELS[kind]));
+      sec.append(el("h4", undefined, say(KIND_LABELS[kind])));
       if (kind === "paragraph" || kind === "character") {
         const rows = s.styles.filter((x) => styleType(x) === kind);
-        if (rows.length === 0) sec.append(el("div", "cw-sm-empty", "None yet"));
+        if (rows.length === 0) sec.append(el("div", "cw-sm-empty", say("styleManager.noneYet")));
         for (const st of rows) sec.append(card(kind, st, s.defaultStyleId === st.id));
       } else if (kind === "list") {
         const defs = Object.values(lists());
-        if (defs.length === 0) sec.append(el("div", "cw-sm-empty", "None yet"));
+        if (defs.length === 0) sec.append(el("div", "cw-sm-empty", say("styleManager.noneYet")));
         for (const def of defs) sec.append(listCard(def));
       } else {
         const defs = Object.values(tableStyles());
-        if (defs.length === 0) sec.append(el("div", "cw-sm-empty", "None yet"));
+        if (defs.length === 0) sec.append(el("div", "cw-sm-empty", say("styleManager.noneYet")));
         for (const st of defs) sec.append(tableCard(st));
       }
       listHost.append(sec);
@@ -419,17 +426,17 @@ export function showStyleManager(opts: StyleManagerOptions): StyleManagerHandle 
     delBtn.disabled = selId === null || isDefault;
     const dupes = mergeDuplicateNamedStyles(sheet()).remap.size;
     mergeBtn.disabled = dupes === 0;
-    mergeBtn.textContent = dupes > 0 ? `Merge duplicates (${dupes})` : "Merge duplicates";
+    mergeBtn.textContent = dupes > 0 ? say("styleManager.mergeDuplicates2", { count: dupes }) : say("styleManager.mergeDuplicates");
   }
 
   newBtn.addEventListener("click", (e) => {
     e.stopPropagation();
     const r = newBtn.getBoundingClientRect();
     const entries: MenuEntry[] = [
-      { kind: "item", label: "Paragraph style", onClick: () => newStyle("paragraph") },
-      { kind: "item", label: "Character style", onClick: () => newStyle("character") },
-      { kind: "item", label: "List style", onClick: () => newStyle("list") },
-      { kind: "item", label: "Table style", onClick: () => newStyle("table") },
+      { kind: "item", label: say("styleManager.paragraphStyle"), onClick: () => newStyle("paragraph") },
+      { kind: "item", label: say("styleManager.characterStyle"), onClick: () => newStyle("character") },
+      { kind: "item", label: say("styleManager.listStyle"), onClick: () => newStyle("list") },
+      { kind: "item", label: say("styleManager.tableStyle"), onClick: () => newStyle("table") },
     ];
     showContextMenu(r.left, r.bottom, entries);
   });

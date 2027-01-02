@@ -5,15 +5,15 @@ import { createDialogShell } from "../dialogShell";
 import { cleanSources, stylesFor, type CitationEnv } from "./host";
 import { button, CSS, el, field, link, shortName, sourceRow } from "./parts";
 import { showSourceForm } from "./sourceForm";
+import { say } from "../../texts/en/sources";
 
-const times = (n: number): string => (n === 0 ? "not cited" : n === 1 ? "cited once" : `cited ${n} times`);
-const count = (n: number): string => (n === 1 ? "1 source" : `${n} sources`);
+const times = (n: number): string => (n === 0 ? say("sources.notCited") : say("sources.citedTimes", { n }));
 
 /** `tag`: opens this source to edit. */
 export function showSources(env: CitationEnv, tag?: string): void {
   const doc = (): ReturnType<CitationEnv["state"]>["doc"] => env.state().doc;
   const sources = (): Source[] => [...sourcesOf(doc()).values()];
-  const shell = createDialogShell({ surfaces: env.surfaces, prefix: "cw-cite", cssId: "cw-cite-styles", css: CSS, title: "Sources", onClose: env.focus });
+  const shell = createDialogShell({ surfaces: env.surfaces, prefix: "cw-cite", cssId: "cw-cite-styles", css: CSS, title: say("sources.sources"), onClose: env.focus });
   const { body, foot, titleEl, signal, modal } = shell;
   const wasWide = modal.offsetWidth;
   modal.classList.add("wide");
@@ -22,15 +22,15 @@ export function showSources(env: CitationEnv, tag?: string): void {
 
   const search = el("input");
   search.type = "search";
-  search.placeholder = "Search the sources";
-  search.setAttribute("aria-label", "Search the sources");
+  search.placeholder = say("sources.searchTheSources");
+  search.setAttribute("aria-label", say("sources.searchTheSources"));
   const style = el("select");
-  style.setAttribute("aria-label", "Citation style");
-  style.title = "Citation style";
+  style.setAttribute("aria-label", say("sources.citationStyle"));
+  style.title = say("sources.citationStyle");
   const order = el("select");
-  order.setAttribute("aria-label", "Order of the numbers");
-  order.title = "Order of the numbers";
-  order.append(new Option("Numbered as cited", "cited"), new Option("Numbered by the alphabet", "alphabet"));
+  order.setAttribute("aria-label", say("sources.orderOfTheNumbers"));
+  order.title = say("sources.orderOfTheNumbers");
+  order.append(new Option(say("sources.numberedAsCited"), "cited"), new Option(say("sources.numberedByTheAlphabet"), "alphabet"));
   const doubles = el("div", "cw-cite-warn");
   const missing = el("div", "cw-cite-list");
   let drawn: unknown;
@@ -48,16 +48,16 @@ export function showSources(env: CitationEnv, tag?: string): void {
     missing.replaceChildren(...lost.slice(0, 8).map(({ tag, count: n, became }) => {
       const use = (s: string): void => {
         env.dispatch(citeInsteadCmd(tag, s));
-        status.textContent = "The citation has a source again.";
+        status.textContent = say("sources.theCitationHasASourceAgain");
       };
       const other = el("select");
-      other.setAttribute("aria-label", `Source for ${tag}`);
-      other.append(new Option(all.length ? "Choose a source…" : "There are no sources yet", ""), ...all.map((s) => new Option(`${shortName(s)} ${s.title ?? ""}`.slice(0, 90), s.tag)));
+      other.setAttribute("aria-label", say("sources.sourceFor", { tag }));
+      other.append(new Option(all.length ? say("sources.chooseASource") : say("sources.thereAreNoSourcesYet"), ""), ...all.map((s) => new Option(`${shortName(s)} ${s.title ?? ""}`.slice(0, 90), s.tag)));
       other.addEventListener("change", () => other.value && use(other.value));
-      return el("div", "cw-cite-warn", el("span", undefined, `“${tag}” is ${times(n)}, but it isn’t among the sources${became ? ` any more. It was merged into ${shortName(became)}` : ""}.`),
-        ...(became ? [button(`Cite ${shortName(became)}`, () => use(became.tag))] : []), el("div", undefined, other));
+      return el("div", "cw-cite-warn", el("span", undefined, became ? say("sources.missingMerged", { tag, n, name: shortName(became) }) : say("sources.missing", { tag, n })),
+        ...(became ? [button(say("sources.cite", { name: shortName(became) }), () => use(became.tag))] : []), el("div", undefined, other));
     }));
-    if (lost.length > 8) missing.append(el("div", "cw-cite-note", `${lost.length - 8} more cited sources are missing.`));
+    if (lost.length > 8) missing.append(el("div", "cw-cite-note", say("sources.moreMissing", { n: lost.length - 8 })));
   };
   const draw = (): void => {
     const all = sources();
@@ -70,33 +70,33 @@ export function showSources(env: CitationEnv, tag?: string): void {
     const groups = duplicateSources(all);
     doubles.hidden = groups.length === 0;
     doubles.replaceChildren(
-      el("span", undefined, groups.length === 1 ? `“${groups[0]![0]!.title ?? shortName(groups[0]![0]!)}” is here more than once.` : `${groups.length} sources are here more than once.`),
-      button("Merge duplicates", () => {
+      el("span", undefined, groups.length === 1 ? say("sources.isHereMoreThanOnce", { name: groups[0]![0]!.title ?? shortName(groups[0]![0]!) }) : say("sources.severalTwice", { n: groups.length })),
+      button(say("sources.mergeDuplicates"), () => {
         // The one that is cited most is likely the best kept.
         const sorted = groups.map((g) => [...g].sort((a, b) => (counts.get(b.tag) ?? 0) - (counts.get(a.tag) ?? 0)));
         env.dispatch(mergeSourcesCmd(sorted.map((g) => g.map((s) => s.tag)), sorted.map((g) => mergeSources(g))));
-        status.textContent = "Merged. The citations point to the source that was kept.";
+        status.textContent = say("sources.mergedTheCitationsPointToThe");
       }),
     );
     if (doc() !== drawn) drawMissing(all);
     drawn = doc();
-    style.replaceChildren(...stylesFor(env.host, doc()).map((s) => new Option(s.name, s.id)));
+    style.replaceChildren(...stylesFor(env.host, doc()).map((s) => new Option(say(`common.style.${s.id}`), s.id)));
     style.value = current;
     order.hidden = !numbered;
     order.value = now;
     list.replaceChildren(...shown.map((s) => {
       const cited = counts.get(s.tag) ?? 0;
       if (asked === s.tag) {
-        const box = el("div", "cw-cite-warn", el("span", undefined, `Delete “${s.title ?? shortName(s)}”? ${cited ? `It is ${times(cited)}. Its citations keep their text, but no longer follow the style, and are marked until you choose another source for them.` : ""}`));
-        const no = button("Keep", () => {
+        const box = el("div", "cw-cite-warn", el("span", undefined, [say("sources.deleteAsk", { name: s.title ?? shortName(s) }), ...(cited ? [say("sources.deleteCited", { n: cited })] : [])].join(" ")));
+        const no = button(say("sources.keep"), () => {
           asked = null;
           draw();
           list.querySelector<HTMLElement>(`[data-tag="${window.CSS.escape(s.tag)}"] button`)?.focus();
         });
-        box.append(button("Delete", () => {
+        box.append(button(say("common.delete"), () => {
           asked = null;
           env.dispatch(removeSourcesCmd([s.tag]));
-          status.textContent = "Deleted. Undo brings it back.";
+          status.textContent = say("sources.deletedUndoBringsItBack");
           search.focus();
         }, "cw-cite-btn danger"), no);
         return box;
@@ -105,22 +105,22 @@ export function showSources(env: CitationEnv, tag?: string): void {
       row.dataset["tag"] = s.tag;
       const act = (label: string, run: () => void, danger = false): HTMLButtonElement => {
         const b = link(label, run, danger);
-        b.setAttribute("aria-label", `${label} ${shortName(s)}`);
+        b.setAttribute("aria-label", say("sources.actionFor", { action: label, name: shortName(s) }));
         return b;
       };
-      const acts = el("div", "acts", act("Edit", () => edit(s)));
+      const acts = el("div", "acts", act(say("common.edit"), () => edit(s)));
       if (env.host.library) {
-        const save = act("Save to library", () => {
+        const save = act(say("sources.saveToLibrary"), () => {
           save.disabled = true;
           const { withCitation: _, formerTags: __, ...work } = s;
           env.host.library!.add(work).then(
-            () => { status.textContent = `${shortName(s)} is in your library now.`; },
-            () => { status.textContent = "Your library couldn't be opened right now."; save.disabled = false; },
+            () => { status.textContent = say("sources.isInYourLibraryNow", { name: shortName(s) }); },
+            () => { status.textContent = say("sources.yourLibraryCouldntBeOpenedRight"); save.disabled = false; },
           );
         });
         acts.append(save);
       }
-      acts.append(act("Delete", () => {
+      acts.append(act(say("common.delete"), () => {
         asked = s.tag;
         draw();
         list.querySelector<HTMLElement>(".cw-cite-warn button")?.focus();
@@ -129,18 +129,18 @@ export function showSources(env: CitationEnv, tag?: string): void {
       return row;
     }));
     if (shown.length === 0) {
-      list.append(el("div", "cw-cite-note", all.length ? "No source matches." : "There are no sources yet. Add one, or import the list that you keep in Zotero, Mendeley, EndNote or another program."));
+      list.append(el("div", "cw-cite-note", all.length ? say("sources.noSourceMatches") : say("sources.thereAreNoSourcesYetAdd")));
     }
     exportBtn.disabled = all.length === 0;
   };
 
   const main = (note = ""): void => {
-    titleEl.textContent = "Sources";
+    titleEl.textContent = say("sources.sources");
     status.textContent = note;
     body.replaceChildren(el("div", "cw-cite-bar", el("div", "grow", search), style, order), missing, doubles, list, status);
     foot.replaceChildren(
-      button("Add a source", () => edit()), button("Import…", importView), ...(env.host.library ? [button("My library…", libraryView)] : []), exportBtn,
-      el("div", "spacer"), button("Close", shell.close, "cw-cite-btn primary"),
+      button(say("sources.addASource"), () => edit()), button(say("sources.import"), importView), ...(env.host.library ? [button(say("sources.myLibraryOpen"), libraryView)] : []), exportBtn,
+      el("div", "spacer"), button(say("common.close"), shell.close, "cw-cite-btn primary"),
     );
     redraw = draw;
     draw();
@@ -149,24 +149,24 @@ export function showSources(env: CitationEnv, tag?: string): void {
 
   const edit = (s?: Source): void => {
     redraw = null;
-    titleEl.textContent = s ? "Edit source" : "New source";
+    titleEl.textContent = s ? say("sources.editSource") : say("sources.newSource");
     const { style: current, language } = deriveCitations(doc());
     showSourceForm(body, foot, {
-      ...(s ? { source: s } : {}), style: current, ...(language ? { language } : {}), host: env.host, saveLabel: s ? "Save" : "Add", toLibrary: !s && !!env.host.library, onBack: () => main(),
+      ...(s ? { source: s } : {}), style: current, ...(language ? { language } : {}), host: env.host, saveLabel: s ? say("common.save") : say("common.add"), toLibrary: !s && !!env.host.library, onBack: () => main(),
       onSave: (next, toLibrary) => {
         if (toLibrary) env.host.library!.add(next).catch((e: unknown) => console.warn("[wordcanvas] the library didn't take a source:", e));
         const had = !s && findSource(sources(), next);
         env.dispatch(s ? editSourceCmd(s.tag, next, s) : addSourcesCmd([next]));
-        main(had ? `${shortName(had)} is in the document already.` : s ? "Saved. The citations and the list of sources follow." : "Added.");
+        main(had ? say("sources.isInTheDocumentAlready", { name: shortName(had) }) : s ? say("sources.savedTheCitationsAndTheList") : say("sources.added"));
       },
     }, signal);
   };
 
   const importView = (): void => {
     redraw = null;
-    titleEl.textContent = "Import sources";
+    titleEl.textContent = say("sources.importSources");
     const text = el("textarea");
-    text.placeholder = "Paste the text of a list of sources here";
+    text.placeholder = say("sources.pasteTheTextOfAList");
     text.spellcheck = false;
     const file = el("input");
     file.type = "file";
@@ -174,10 +174,10 @@ export function showSources(env: CitationEnv, tag?: string): void {
     file.hidden = true;
     const note = el("div", "cw-cite-note");
     note.setAttribute("role", "status");
-    const go = button("Import", () => {
+    const go = button(say("sources.import2"), () => {
       const { added } = addSourceOps(doc(), read);
       env.dispatch(addSourcesCmd(read));
-      main(`${count(added)} added.`);
+      main(say("sources.addedCount", { n: added }));
     }, "cw-cite-btn primary");
     let read: Source[] = [];
     const parse = (): void => {
@@ -186,9 +186,9 @@ export function showSources(env: CitationEnv, tag?: string): void {
       const { added } = addSourceOps(doc(), read);
       go.disabled = added === 0;
       const same = read.length - added;
-      note.textContent = !text.value.trim() ? "" : read.length === 0 && skipped ? "Nothing in this list has a title, an author or an address, so there is nothing to import."
-        : read.length === 0 ? "No sources were found in this text. It has to be BibTeX, RIS or CSL-JSON, which every reference manager can export."
-        : `${count(read.length)} found${same ? `, ${same} of them listed already` : ""}.${skipped ? ` ${skipped} more ${skipped > 1 ? "have" : "has"} no title, author or address, and can't be used.` : ""}`;
+      note.textContent = !text.value.trim() ? "" : read.length === 0 && skipped ? say("sources.nothingInThisListHasA")
+        : read.length === 0 ? say("sources.noSourcesWereFoundInThis")
+        : [same ? say("sources.foundSome", { n: read.length, same }) : say("sources.foundCount", { n: read.length }), ...(skipped ? [say("sources.skipped", { n: skipped })] : [])].join(" ");
     };
     const load = async (f: File | undefined): Promise<void> => {
       if (!f) return;
@@ -204,21 +204,21 @@ export function showSources(env: CitationEnv, tag?: string): void {
     });
     file.addEventListener("change", () => void load(file.files?.[0]));
     body.replaceChildren(
-      el("div", undefined, "Choose a file from Zotero, Mendeley, EndNote or a library's website (.bib, .ris or .json), or paste its text."),
-      el("div", undefined, button("Choose a file…", () => file.click()), file), field("Or paste it", text), note,
+      el("div", undefined, say("sources.chooseAFileFromZoteroMendeley")),
+      el("div", undefined, button(say("sources.chooseAFile"), () => file.click()), file), field(say("sources.orPasteIt"), text), note,
     );
-    foot.replaceChildren(button("Back", () => main()), el("div", "spacer"), go);
+    foot.replaceChildren(button(say("common.back"), () => main()), el("div", "spacer"), go);
     parse();
     text.focus();
   };
 
   const libraryView = (): void => {
     redraw = null;
-    titleEl.textContent = "My library";
+    titleEl.textContent = say("sources.myLibrary");
     const query = el("input");
     query.type = "search";
-    query.placeholder = "Search my library";
-    query.setAttribute("aria-label", "Search my library");
+    query.placeholder = say("sources.searchMyLibrary");
+    query.setAttribute("aria-label", say("sources.searchMyLibrary"));
     const rows = el("div", "cw-cite-list");
     let round = 0;
     const load = async (): Promise<void> => {
@@ -231,18 +231,18 @@ export function showSources(env: CitationEnv, tag?: string): void {
         rows.replaceChildren(...found.slice(0, 200).map((s) => {
           const row = sourceRow(s);
           const here = !!works.find(s);
-          const add = link(here ? "In the document" : "Add", () => {
+          const add = link(here ? say("sources.inTheDocument") : say("common.add"), () => {
             env.dispatch(addSourcesCmd([s]));
-            add.textContent = "In the document";
+            add.textContent = say("sources.inTheDocument");
             add.disabled = true;
           });
           add.disabled = here;
           row.append(el("div", "acts", add));
           return row;
         }));
-        if (found.length === 0) rows.append(el("div", "cw-cite-note", query.value.trim() ? "No source matches." : "Your library is empty."));
+        if (found.length === 0) rows.append(el("div", "cw-cite-note", query.value.trim() ? say("sources.noSourceMatches") : say("sources.yourLibraryIsEmpty")));
       } catch {
-        if (mine === round) rows.replaceChildren(el("div", "cw-cite-note", "Your library couldn't be opened right now."));
+        if (mine === round) rows.replaceChildren(el("div", "cw-cite-note", say("sources.yourLibraryCouldntBeOpenedRight")));
       }
     };
     let timer = 0;
@@ -251,20 +251,20 @@ export function showSources(env: CitationEnv, tag?: string): void {
       timer = window.setTimeout(() => void load(), 180);
     });
     body.replaceChildren(query, rows);
-    foot.replaceChildren(button("Back", () => main()));
+    foot.replaceChildren(button(say("common.back"), () => main()));
     void load();
     query.focus();
   };
 
-  const exportBtn = button("Export", () => {
+  const exportBtn = button(say("sources.export"), () => {
     const a = el("a");
     a.href = URL.createObjectURL(new Blob([toBibtex(sources())], { type: "application/x-bibtex;charset=utf-8" }));
     a.download = "sources.bib";
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-    status.textContent = `${count(sources().length)} saved as sources.bib.`;
+    status.textContent = say("sources.savedCount", { n: sources().length });
   });
-  exportBtn.title = "Save the sources as a BibTeX file, which other programs can import";
+  exportBtn.title = say("sources.saveTheSourcesAsABibtex");
 
   search.addEventListener("input", draw);
   style.addEventListener("change", () => env.dispatch(setCitationStyleCmd(style.value as CitationStyleId)));

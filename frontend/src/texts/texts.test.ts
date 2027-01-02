@@ -22,7 +22,7 @@ const files = ts.sys.readDirectory(src, [".ts"], ["**/*.test.ts", "**/*.testutil
 const NOT_THE_INTERFACE: readonly RegExp[] = [
   /^(layout|mathml|model|perf|spellcheck)\//,
   /^(export|recalc)\//, // what is written into files goes by the document
-  /^(import|review\/ooxml)\//, // the same; but the warnings about a file are shown, and are only in English so far
+  /^(import|review\/ooxml)\//, // the same; what people are told about a file is in ui/fileNotes.ts
   /^(builder|clearscript|codegen|agent)\//, // for programs
   /^ui\/dev(panel\/|Panel\.ts$)/, // for developers of the editor, in English like the code
   /^(fidelity|fonts)\/|^media\/oldPictures/, // names of fonts and formats
@@ -33,31 +33,32 @@ const NOT_THE_INTERFACE: readonly RegExp[] = [
 const NOT_A_TEXT: Readonly<Record<string, readonly string[]>> = {
   "app/identityPopup.ts": ["Anonymous"], // the id is made from it
   // Glyphs, what goes into the document, and the names under which the inspector remembers its sections.
-  "editorApp.ts": ["Aa", "Ab", "Normal", "Check Box", "Drop-Down List", "Date", "Text", "Paragraph", "Page", "Table", "Shape", "Image", "Custom", "Yes, No, N/A", "Так, Ні, Не стосується", "this document", "the other document"],
+  "editorApp.ts": ["Aa", "Ab", "Normal", "Check Box", "Drop-Down List", "Date", "Text", "Paragraph", "Page", "Table", "Shape", "Image", "Custom", "AB", "Yes, No, N/A", "Так, Ні, Не стосується", "this document", "the other document"],
   "commands.ts": ["Key", "Digit", "Slash", "Period", "Comma", "Semicolon", "Quote", "Backslash", "Minus", "Equal", "Backquote"], // names of keys
   "editor/citations.ts": ["(citation)"],
+  "compare/describe.ts": ["Normal"], // the style of text without one
+  "sync/backend.ts": ["Bearer {}"],
+  "mailMerge/finishDialog.ts": ["Word (.docx)"],
+  "mailMerge/list.ts": ["Column {}", "First name", "Last name", "Address"], // become names of fields in the document
+  "mailMerge/recipientsDialog.ts": ["Unicode (UTF-8)", "Unicode (UTF-16)", "Unicode (UTF-16, big-endian)"],
+  "mailMerge/xlsx.ts": ["General", "Relationship", "Target"],
+  "ui/fieldConstructor.ts": ["Roman", "I, II, III", "i, ii, iii", "Alpha"],
+  "ui/pageLayout.ts": ["Custom"], // the value, not what is shown
+  "ui/styleEditorList.ts": ["I, II, III", "i, ii, iii"],
+  "ui/styleManager.ts": ["Georgia, serif", "New Table Style", "Copy", "New Character Style", "New Paragraph Style"], // part of the document
+  "ui/symbolPicker.ts": ["Symbol", "Wingdings", "Wingdings 2", "Wingdings 3", "Webdings"],
+  "ui/historyText.ts": ["Unknown"], // what some servers call somebody without a name
   "editor/commands.ts": ["Click or tap here to enter text.", "Choose an item.", "Click or tap to enter a date.", "Georgia, serif", "Heading{}", "Heading {}"],
   "editor/commentController.ts": ["Georgia, serif"],
   "editor/referenceCommands.ts": ["Equation"], // the label in a caption
-  "index.ts": ["Anonymous", "Esc", ' TOC \\o "1-3" \\h \\z ', "Arial, sans-serif", "Text", "Item 1", "Item 2", "Normal"],
+  "index.ts": ["image", "equation", "table", "run", "cell", "row", "rect", "field", // what `inspect` calls things, for developers
+    "Anonymous", "Esc", ' TOC \\o "1-3" \\h \\z ', "Arial, sans-serif", "Text", "Item 1", "Item 2", "Normal"],
   "input/keymap.ts": ["Normal", "Ctrl"],
   "ui/shortcutsCheatsheet.ts": ["Ctrl"],
   "ui/touchBar.ts": ["Word", '<span style="font-weight:600;font-size:17px">Aa</span>'],
-  "child/childDocument.ts": ["Georgia, serif", "Head {}", "List item at level {}"], // a sample of a style
+  "child/childDocument.ts": ["Georgia, serif", "Head {}", "List item at level {}", "AaBbCcDd"], // a sample of a style
   "input/pasteHtml.ts": ["Consolas, monospace"],
   "sync/collab.ts": ["/docs/{}/changes?{}"],
-};
-/** These still have so many texts of their own. The numbers only go down: a file leaves the list once its texts are in a table. */
-const NOT_YET: Readonly<Record<string, number>> = {
-  "compare/compareView.ts": 15, "compare/describe.ts": 23, "compare/openComparison.ts": 3, "mailMerge/finishDialog.ts": 27, "mailMerge/list.ts": 1,
-  "mailMerge/mailings.ts": 8, "mailMerge/previewView.ts": 12, "mailMerge/recipientsDialog.ts": 32, "mailMerge/ruleDialog.ts": 14,
-  "mailMerge/xlsx.ts": 6, "sync/SyncClient.ts": 6, "sync/backend.ts": 2, "ui/citations/citationBox.ts": 35, "ui/citations/parts.ts": 4,
-  "ui/citations/sourceForm.ts": 83, "ui/citations/sourcesDialog.ts": 69, "ui/dateDialog.ts": 6, "ui/equationEditor.ts": 26,
-  "ui/fieldConstructor.ts": 50, "ui/fontDialog.ts": 39, "ui/historyList.ts": 12, "ui/historyText.ts": 16, "ui/inputDialog.ts": 2,
-  "ui/languageDialog.ts": 8, "ui/lazyDialog.ts": 1, "ui/organizePages.ts": 12, "ui/pageLayout.ts": 66, "ui/paragraphDialog.ts": 33,
-  "ui/referenceDialogs.ts": 49, "ui/sdtInspector.ts": 37, "ui/settingsDialog.ts": 2, "ui/shapeSizePosition.ts": 13, "ui/styleEditorList.ts": 14,
-  "ui/styleEditorTable.ts": 19, "ui/styleEditorText.ts": 31, "ui/styleManager.ts": 38, "ui/symbolPicker.ts": 12, "ui/tableProperties.ts": 63,
-  "ui/tocProperties.ts": 15, "ui/versionHistory.ts": 28, "ui/watermarkDialog.ts": 23, "ui/when.ts": 2,
 };
 
 const placeholders = (text: string): string[] => [...new Set(text.match(/\{\w+\}/g) ?? [])].sort();
@@ -107,8 +108,7 @@ describe("the code", () => {
       .filter((f) => !NOT_THE_INTERFACE.some((r) => r.test(f.name)))
       .map((f) => [f.name, writtenTexts(f.name, f.read()).filter((text) => !NOT_A_TEXT[f.name]?.includes(text))] as const)
       .filter(([, texts]) => texts.length > 0);
-    expect(Object.fromEntries(found.filter(([name]) => !(name in NOT_YET)))).toEqual({});
-    expect(Object.fromEntries(found.filter(([name]) => name in NOT_YET).map(([name, texts]) => [name, texts.length]))).toEqual(NOT_YET);
+    expect(Object.fromEntries(found)).toEqual({});
   });
 
   it("asks for no text while it is loaded, as the language isn't known then", () => {
@@ -122,9 +122,11 @@ describe("the code", () => {
       el.className = "cw-a cw-b"; el.style.cssText = "color: red; margin: 0"; if (e.key === "Enter") return;
       throw new Error("Nobody reads this"); console.warn("Nor this one"); say("common.close"); el.closest(".Some .thing");`;
     expect(writtenTexts("a.ts", code)).toEqual(["Close", "Insert a row below", "Page {} of {}", "one more…"]);
-    const missed = ["Delete", "Home", "OK", "{} unsent changes", "{} words", "no results", "(optional)", "+ Add row", "<b>Who are you?</b>", "Fit to 100px wide"]
+    const missed = ["Delete", "Home", "OK", "{} unsent changes", "{} words", "no results", "(optional)", "+ Add row", "<b>Who are you?</b>", '<button aria-label="Close"><svg></svg></button>', "Fit to 100px wide"]
       .filter((text) => writtenTexts("a.ts", `f(\`${text.replaceAll("{}", "${n}")}\`)`).length === 0);
     expect(missed).toEqual([]);
+    const small = `el("span", "cw-a", "to"); field.placeholder = at ? "continue" : "x"; b.setAttribute("aria-label", "close"); b.setAttribute("role", "button"); el("div", "box"); a.title = "https://a.b";`;
+    expect(writtenTexts("a.ts", small)).toEqual(["to", "continue", "close"]);
     expect(readTooEarly("a.ts", `const A = say("a.b"); const B = () => say("c.d"); const C = [1].map(() => say("e.f")); const D = (() => say("g.h"))();`)).toEqual([`say("a.b")`, `say("e.f")`, `say("g.h")`]);
   });
 });

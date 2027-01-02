@@ -40,6 +40,16 @@ export const saving = {
   "saving.copyTip": "A .docx copy was downloaded. The live document still isn't connected to storage.",
   "saving.notStored": "Not saved",
   "saving.untitled": "Untitled document",
+  "saving.unreachable": "the server can't be reached",
+  "saving.noAnswer": "the server does not answer",
+  "saving.serverProblem": "the server has a problem",
+  "saving.requestFailed": "request failed",
+  "saving.tooLarge": "it is too large",
+  "saving.refusedConnection": "the server refused the connection",
+  "saving.couldNotStore": "the server could not store it",
+  "saving.couldNotStoreLast": "the server could not store your last change",
+  "saving.serverOlder": "the server has an older version of this document",
+  "saving.restoredMeanwhile": "An earlier version was restored meanwhile.",
 } as const;
 
 export const say = reader({ ...common, ...saving });

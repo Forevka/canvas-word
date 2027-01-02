@@ -4,6 +4,7 @@
 // typesetter the page uses (equationBox + paintMathBoxCanvas), so what you see is
 // what lands. Pattern mirrors ui/fieldConstructor.ts + makeFloatingDialog.
 
+import { markLanguage } from "../texts/texts";
 import type { MathEquation } from "@cw/shared";
 import type { SurfaceManager } from "./surfaceManager";
 import { MATH_FONT_FAMILY } from "../fonts/clones";
@@ -15,6 +16,7 @@ import { latexToMath } from "../mathml/latex";
 import { mathToLatex } from "../mathml/toLatex";
 import { equationBox } from "../layout/math/equationLayout";
 import { paintMathBoxCanvas } from "../paint/paintMath";
+import { say } from "../texts/en/equation";
 
 export interface EquationEditorOptions {
   surfaces: SurfaceManager;
@@ -36,11 +38,13 @@ export interface EquationEditorHandle {
 
 const FAMILY = MATH_FONT_FAMILY;
 const PREVIEW_SIZE = 26;
+/** The braces in these are LaTeX, and nothing is put in. */
+const sayAsIs = say as (key: `equation.${string}`) => string;
 
-const LATEX_PLACEHOLDER = "e.g.  \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}";
+
 const MML_PLACEHOLDER = "<math> … </math>";
-const LATEX_HINT = "Type LaTeX math: \\frac{}{}, ^{}, _{}, \\sqrt{}, \\sum, \\int, \\alpha, \\left( \\right), \\begin{bmatrix}…\\end{bmatrix}. Click a template or symbol to insert.";
-const MML_HINT = "Edit Presentation MathML directly: <mi> variables, <mn> numbers, <mo> operators, <mfrac>, <msup>, <msqrt>…";
+
+
 
 const CSS = `
 .cw-eqe{position:fixed;z-index:1002;width:520px;max-width:94vw;background:#fff;border:1px solid #d0d5dd;border-radius:10px;box-shadow:0 12px 40px rgba(0,0,0,.22);font:13px/1.4 system-ui,sans-serif;color:#1a1a2e;display:flex;flex-direction:column;overflow:hidden;}
@@ -65,15 +69,15 @@ type InputMode = "latex" | "mathml";
 
 /** Palette: label + snippet for each mode (LaTeX / MathML), inserted at the caret. */
 const TEMPLATES: { label: string; title: string; latex: string; mml: string }[] = [
-  { label: "x/y", title: "Fraction", latex: "\\frac{}{}", mml: "<mfrac><mrow></mrow><mrow></mrow></mfrac>" },
-  { label: "x²", title: "Superscript", latex: "^{}", mml: "<msup><mrow></mrow><mrow></mrow></msup>" },
-  { label: "xₙ", title: "Subscript", latex: "_{}", mml: "<msub><mrow></mrow><mrow></mrow></msub>" },
-  { label: "√", title: "Square root", latex: "\\sqrt{}", mml: "<msqrt><mrow></mrow></msqrt>" },
-  { label: "ⁿ√", title: "nth root", latex: "\\sqrt[]{}", mml: "<mroot><mrow></mrow><mrow></mrow></mroot>" },
-  { label: "(◻)", title: "Parentheses", latex: "\\left(\\right)", mml: "<mfenced open=\"(\" close=\")\"><mrow></mrow></mfenced>" },
-  { label: "∑", title: "Summation with limits", latex: "\\sum_{}^{}", mml: "<munderover><mo>∑</mo><mrow></mrow><mrow></mrow></munderover>" },
-  { label: "∫", title: "Integral with limits", latex: "\\int_{}^{}", mml: "<munderover><mo>∫</mo><mrow></mrow><mrow></mrow></munderover>" },
-  { label: "[ ]", title: "2×2 matrix", latex: "\\begin{bmatrix} & \\\\ & \\end{bmatrix}", mml: "<mfenced open=\"[\" close=\"]\"><mtable><mtr><mtd><mrow></mrow></mtd><mtd><mrow></mrow></mtd></mtr><mtr><mtd><mrow></mrow></mtd><mtd><mrow></mrow></mtd></mtr></mtable></mfenced>" },
+  { label: "x/y", get title() { return say("equation.fraction"); }, latex: "\\frac{}{}", mml: "<mfrac><mrow></mrow><mrow></mrow></mfrac>" },
+  { label: "x²", get title() { return say("equation.superscript"); }, latex: "^{}", mml: "<msup><mrow></mrow><mrow></mrow></msup>" },
+  { label: "xₙ", get title() { return say("equation.subscript"); }, latex: "_{}", mml: "<msub><mrow></mrow><mrow></mrow></msub>" },
+  { label: "√", get title() { return say("equation.squareRoot"); }, latex: "\\sqrt{}", mml: "<msqrt><mrow></mrow></msqrt>" },
+  { label: "ⁿ√", get title() { return say("equation.nthRoot"); }, latex: "\\sqrt[]{}", mml: "<mroot><mrow></mrow><mrow></mrow></mroot>" },
+  { label: "(◻)", get title() { return say("equation.parentheses"); }, latex: "\\left(\\right)", mml: "<mfenced open=\"(\" close=\")\"><mrow></mrow></mfenced>" },
+  { label: "∑", get title() { return say("equation.summationWithLimits"); }, latex: "\\sum_{}^{}", mml: "<munderover><mo>∑</mo><mrow></mrow><mrow></mrow></munderover>" },
+  { label: "∫", get title() { return say("equation.integralWithLimits"); }, latex: "\\int_{}^{}", mml: "<munderover><mo>∫</mo><mrow></mrow><mrow></mrow></munderover>" },
+  { label: "[ ]", get title() { return say("equation.matrix"); }, latex: "\\begin{bmatrix} & \\\\ & \\end{bmatrix}", mml: "<mfenced open=\"[\" close=\"]\"><mtable><mtr><mtd><mrow></mrow></mtd><mtd><mrow></mrow></mtd></mtr><mtr><mtd><mrow></mrow></mtd><mtd><mrow></mrow></mtd></mtr></mtable></mfenced>" },
 ];
 
 const SYMBOLS = ["π", "∞", "±", "×", "÷", "≤", "≥", "≠", "≈", "→", "α", "β", "θ", "λ", "μ", "Σ", "Δ", "∂", "∇", "∈"];
@@ -87,18 +91,18 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
   const modal = document.createElement("div");
   modal.className = "cw-eqe";
   modal.setAttribute("role", "dialog");
-  modal.setAttribute("aria-label", opts.editing ? "Edit equation" : "Insert equation");
+  modal.setAttribute("aria-label", opts.editing ? say("equation.editEquation") : say("equation.insertEquation"));
   // Keep canvas selection/focus from being stolen when interacting with the panel.
   modal.addEventListener("mousedown", (e) => e.stopPropagation());
 
   const head = document.createElement("div");
   head.className = "cw-eqe-head";
-  head.innerHTML = `<span class="t">${opts.editing ? "Edit equation" : "Insert equation"}</span>`;
+  head.innerHTML = `<span class="t">${opts.editing ? say("equation.editEquation") : say("equation.insertEquation")}</span>`;
   const x = document.createElement("button");
   x.className = "cw-eqe-x";
   x.textContent = "×";
-  x.title = "Close";
-  x.setAttribute("aria-label", "Close");
+  x.title = say("common.close");
+  x.setAttribute("aria-label", say("common.close"));
   head.appendChild(x);
 
   const body = document.createElement("div");
@@ -146,7 +150,7 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
         }
       }
       inputMode = val;
-      ta.placeholder = inputMode === "latex" ? LATEX_PLACEHOLDER : MML_PLACEHOLDER;
+      ta.placeholder = inputMode === "latex" ? sayAsIs("equation.latexExample") : MML_PLACEHOLDER;
       updateHint();
       update();
     });
@@ -159,11 +163,11 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
   const palette = document.createElement("div");
   palette.className = "cw-eqe-palette";
   const ta = document.createElement("textarea");
-  ta.setAttribute("aria-label", "Equation");
+  ta.setAttribute("aria-label", say("equation.equation"));
   ta.className = "cw-eqe-ta";
   ta.spellcheck = false;
   ta.value = seedText;
-  ta.placeholder = inputMode === "latex" ? LATEX_PLACEHOLDER : MML_PLACEHOLDER;
+  ta.placeholder = inputMode === "latex" ? sayAsIs("equation.latexExample") : MML_PLACEHOLDER;
 
   const insertAtCaret = (text: string): void => {
     const s = ta.selectionStart ?? ta.value.length;
@@ -186,7 +190,7 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
   for (const sym of SYMBOLS) {
     const b = document.createElement("button");
     b.textContent = sym;
-    b.title = `Insert ${sym}`;
+    b.title = say("equation.insert", { symbol: sym });
     b.addEventListener("click", () => insertAtCaret(inputMode === "latex" ? sym : `<mo>${sym}</mo>`));
     palette.appendChild(b);
   }
@@ -208,12 +212,12 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
       l.append(r, document.createTextNode(label));
       return l;
     };
-    modeRow.append(mk("Display (own line)", true), mk("Inline (in text)", false));
+    modeRow.append(mk(say("equation.display"), true), mk(say("equation.inline"), false));
   }
 
   const hint = document.createElement("div");
   hint.className = "cw-eqe-hint";
-  const updateHint = (): void => { hint.textContent = inputMode === "latex" ? LATEX_HINT : MML_HINT; };
+  const updateHint = (): void => { hint.textContent = inputMode === "latex" ? sayAsIs("equation.latexHint") : sayAsIs("equation.mathmlHint"); };
   updateHint();
 
   const prevWrap = document.createElement("div");
@@ -228,14 +232,15 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
   const foot = document.createElement("div");
   foot.className = "cw-eqe-foot";
   const cancel = document.createElement("button");
-  cancel.textContent = "Cancel";
+  cancel.textContent = say("common.cancel");
   const apply = document.createElement("button");
   apply.className = "primary";
-  apply.textContent = opts.editing ? "Apply" : "Insert";
+  apply.textContent = opts.editing ? say("common.apply") : say("common.insert");
   foot.append(cancel, apply);
 
   modal.append(head, body, foot);
   backdrop.appendChild(modal);
+  markLanguage(backdrop);
   document.body.appendChild(backdrop);
   const surface = opts.surfaces.open({ el: backdrop, close: () => close(), kind: "dialog" });
 
@@ -257,7 +262,7 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
     const eq = currentEquation();
     const ctx = canvas.getContext("2d");
     if (!eq || !ctx) {
-      err.textContent = eq || !ta.value.trim() ? "" : "Could not parse — check the syntax.";
+      err.textContent = eq || !ta.value.trim() ? "" : say("equation.couldNotParseCheckTheSyntax");
       // Clear any stale render so a parse failure doesn't show the previous result.
       if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
       return;
@@ -277,7 +282,7 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
       ctx.clearRect(0, 0, w, h);
       paintMathBoxCanvas(ctx, { box, width: box.width, height: box.ascent + box.descent, baseline: box.ascent }, pad, pad + box.ascent, FAMILY, "#1a1a2e");
     } catch (e) {
-      err.textContent = `Render error: ${e instanceof Error ? e.message : String(e)}`;
+      err.textContent = say("equation.renderError", { why: e instanceof Error ? e.message : String(e) });
     }
   }
   ta.addEventListener("input", update);
@@ -294,7 +299,7 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
   apply.addEventListener("click", () => {
     const eq = currentEquation();
     if (!eq) {
-      err.textContent = ta.value.trim() ? "Correct the equation first." : "Enter an equation.";
+      err.textContent = ta.value.trim() ? say("equation.correctTheEquationFirst") : say("equation.enterAnEquation");
       return;
     }
     opts.onApply(eq);

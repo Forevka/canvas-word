@@ -13,6 +13,7 @@
 
 import { createDialogShell } from "./dialogShell";
 import type { SurfaceManager } from "./surfaceManager";
+import { say } from "../texts/en/settings";
 
 const CSS = `
 .cw-set-backdrop{position:fixed;inset:0;z-index:1100;background:rgba(20,22,26,.30);}
@@ -145,7 +146,7 @@ export function showSettingsDialog(o: SettingsDialogOptions): void {
     prefix: "cw-set",
     cssId: "cw-set-styles",
     css: CSS,
-    title: "Settings",
+    title: say("settings.settings"),
     ...(o.onClose ? { onClose: o.onClose } : {}),
   });
 
@@ -159,7 +160,7 @@ export function showSettingsDialog(o: SettingsDialogOptions): void {
 
   const done = el("button");
   done.type = "button";
-  done.textContent = "Done";
+  done.textContent = say("common.done");
   done.addEventListener("click", () => shell.close());
   shell.foot.append(done);
   setTimeout(() => done.focus(), 0);
