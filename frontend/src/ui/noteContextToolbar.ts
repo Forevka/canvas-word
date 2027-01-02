@@ -5,6 +5,7 @@
 
 import { createFloatingBar, injectCtxBarCss, type ContextToolbar } from "./contextToolbar";
 import type { AnchorRect } from "./floatingBarPosition";
+import { say } from "../texts/en/bars";
 
 /** The note under the caret, as reported by the host. */
 export interface NoteCaretInfo {
@@ -32,7 +33,7 @@ export interface NoteContextToolbarDeps {
 /** The note bar as a ContextToolbar (priority 24 — below the review bar, above TOC). */
 export function createNoteContextToolbar(deps: NoteContextToolbarDeps): ContextToolbar {
   injectCtxBarCss();
-  const fb = createFloatingBar({ className: "cw-ctxbar cw-notebar", ariaLabel: "Footnote" });
+  const fb = createFloatingBar({ className: "cw-ctxbar cw-notebar", ariaLabel: say("bars.footnote") });
 
   let current: NoteCaretInfo | null = null;
   const button = (label: string, cls: string, onClick: () => void): HTMLButtonElement => {
@@ -47,8 +48,8 @@ export function createNoteContextToolbar(deps: NoteContextToolbarDeps): ContextT
     return b;
   };
 
-  const goToBtn = button("Go to note", "", () => deps.actions.goTo(current!));
-  const deleteBtn = button("Delete", "danger", () => deps.actions.remove(current!));
+  const goToBtn = button(say("bars.goToNote"), "", () => deps.actions.goTo(current!));
+  const deleteBtn = button(say("common.delete"), "danger", () => deps.actions.remove(current!));
 
   return {
     id: "note",
@@ -59,12 +60,12 @@ export function createNoteContextToolbar(deps: NoteContextToolbarDeps): ContextT
     },
     show: (anchor, viewport) => {
       current = deps.note();
-      const noun = current?.kind === "endnote" ? "endnote" : "footnote";
+      const isEndnote = current?.kind === "endnote";
       // Keep the a11y label + button titles in sync with the marker kind, so a
       // screen reader announces "Endnote" (not "Footnote") on an endnote marker.
-      fb.el.setAttribute("aria-label", noun === "endnote" ? "Endnote" : "Footnote");
-      goToBtn.title = `Go to this ${noun}`;
-      deleteBtn.title = `Delete this ${noun}`;
+      fb.el.setAttribute("aria-label", isEndnote ? say("bars.endnote") : say("bars.footnote"));
+      goToBtn.title = isEndnote ? say("bars.goToEndnote") : say("bars.goToFootnote");
+      deleteBtn.title = isEndnote ? say("bars.deleteEndnote") : say("bars.deleteFootnote");
       fb.place(anchor, viewport);
     },
     hide: () => fb.hide(),

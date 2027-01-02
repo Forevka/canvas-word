@@ -56,10 +56,13 @@ export interface Transaction {
   reviewOps?: ReviewOp[];
 }
 
+/** What a header or footer can't have: a key of its message in texts/en/menus.ts. */
+export type OnlyInText = "typingInBox" | "textBox" | "sources" | "caption" | "captions" | "sectionBreak" | "contents" | "footnote" | "endnote" | "pageBreak" | "columnBreak";
+
 /** Commands are pure (state) -> Transaction | null. Keymap entries and toolbar
  *  buttons share this single code path, so editing is testable headless. */
 export interface Command {
   (state: EditorState): Transaction | null;
-  /** What it puts in, if a header or footer can't have that: "A page break". */
-  textOnly?: string;
+  /** What it puts in, if a header or footer can't have that. */
+  textOnly?: OnlyInText;
 }

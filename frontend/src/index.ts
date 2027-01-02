@@ -16,7 +16,7 @@ import type { Held as TouchHeld, Place, TouchMenuItem, TouchSelection } from "./
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
 import { soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, onlyOnce, shareStyles, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes } from "@cw/shared";
 import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
-import { CITATION_STYLES, deriveCitations, displayDocument, saidByRuns, isBibliography, isContentsEntry, sameShown, struckText, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData, mapSuggestion, mapThread, type MapPosition, withTableLines, applyOps, navigableBandParagraphs, tableById, applyOp, bytesToBase64 } from "@cw/shared";
+import { CITATION_STYLES, deriveCitations, displayDocument, isUkrainian, saidByRuns, isBibliography, isContentsEntry, sameShown, struckText, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData, mapSuggestion, mapThread, type MapPosition, withTableLines, applyOps, navigableBandParagraphs, tableById, applyOp, bytesToBase64 } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { uuid } from "./app/uuid";
 import { createLayoutEngine, rowMargins, type LayoutEngine } from "./layout/engine";
@@ -216,7 +216,7 @@ import { firstStyle, type CitationEnv, type CitationsOptions } from "./ui/citati
 import type { SdtType } from "@cw/shared";
 import { mathToPlainText } from "@cw/shared";
 import { ICONS } from "./ui/icons";
-import { type CellSelection, type Command, type EditMode, type EditorState, type Transaction } from "./editor/state";
+import { type CellSelection, type Command, type EditMode, type EditorState, type OnlyInText, type Transaction } from "./editor/state";
 import { UndoManager, type UndoEntry } from "./editor/undo";
 import { cellsIn, endPast, peersPast, selectionIn, selectionPast, takesPlace, type PeerSelection } from "./sync/caret";
 import { ChangeRecorder, type ChangeSink } from "./sync/changeRecorder";
@@ -243,6 +243,7 @@ import { together } from "./review/together";
 import { fittingReview, undoingReview } from "./review/reply";
 import { resolveDecorations, type DecorationSpec } from "./decorations";
 import { acceptSuggestion, rejectSuggestion, acceptAllSuggestions, rejectAllSuggestions, settledWith, shownSuggestions, type Resolution } from "@cw/shared";
+import { say } from "./texts/en/menus";
 
 /** Editor mode: edit (normal), suggest (edits become tracked-change records), or
  *  view (read-only — every mutation is a no-op; the old `readonly:true`).
@@ -971,12 +972,12 @@ export function createEditor(
   // ---- selection visuals + proxy follow ----------------------------------
 
   const SDT_LABELS: Record<string, string> = {
-    richText: "Rich Text",
-    plainText: "Text",
-    checkbox: "Check Box",
-    dropDown: "Drop-Down List",
-    comboBox: "Combo Box",
-    date: "Date",
+    richText: say("menus.richText"),
+    plainText: say("menus.text"),
+    checkbox: say("menus.checkBox"),
+    dropDown: say("menus.dropDownList"),
+    comboBox: say("menus.comboBox"),
+    date: say("menus.date"),
   };
 
   /** Vertical extent (top, bottom) a placed block occupies on its page —
@@ -1077,7 +1078,7 @@ export function createEditor(
         ...cellImageSdtRects(id),
       ];
     if (rects.length === 0) return null;
-    return { rects, label: props.alias ?? SDT_LABELS[props.type] ?? "Content control" };
+    return { rects, label: props.alias ?? SDT_LABELS[props.type] ?? say("menus.contentControl") };
   };
 
   /** SDT ancestry (outer→inner) of a selected image — the caret-less analogue of
@@ -1313,7 +1314,7 @@ export function createEditor(
           ),
         )
       : blockLevelFieldRects(id);
-    paint.setFieldAdornment({ rects, label: def.spec?.type !== "CITATION" ? def.name : itemsOf(def.spec).every((it) => sourcesOf(doc).has(it.tag)) ? "Citation" : "Citation without a source" });
+    paint.setFieldAdornment({ rects, label: def.spec?.type !== "CITATION" ? def.name : itemsOf(def.spec).every((it) => sourcesOf(doc).has(it.tag)) ? say("menus.citation") : say("menus.citationWithoutASource") });
   };
 
   /** Pixel rects for the active cell selection, normalized to whole merged cells. */
@@ -1600,7 +1601,7 @@ export function createEditor(
       selection = fitSelection(selection);
       refreshSelectionVisuals();
     }
-    options.onNotice?.(`The ${next.band} of this section can't be changed here yet, only in Word.`);
+    options.onNotice?.(say(next.band === "header" ? "menus.headerOnlyInWord" : "menus.footerOnlyInWord"));
     if (shown.length === 0) setStory(null);
   };
 
@@ -2076,7 +2077,7 @@ export function createEditor(
 
   const enterShapeText = (shapeId: string, pos: DocPosition): boolean => {
     if (mode === "view") return false; // editing-only
-    if (!shapeHasEditableText(shapeId) || onlyInText("Typing in a text box")) return false;
+    if (!shapeHasEditableText(shapeId) || onlyInText("typingInBox")) return false;
     selectObject(null); // leave object mode (also clears any prior text-box session)
     activeShapeText = shapeId; // set BEFORE the selection so caret geometry scopes correctly
     setSelection({ anchor: pos, focus: pos });
@@ -2133,7 +2134,7 @@ export function createEditor(
   };
 
   const insertTextBoxAndEdit = (): void => {
-    if (mode === "view" || onlyInText("A text box")) return;
+    if (mode === "view" || onlyInText("textBox")) return;
     leaveObject();
     const shapeId = freshId();
     const paraId = freshId();
@@ -2388,7 +2389,7 @@ export function createEditor(
     const inherited = block ? typingStyleAt(block.runs, selection.focus.offset) : undefined;
     const effective = { ...(inherited ?? {}), ...(pendingStyle ?? {}) } as Partial<CharStyle>;
     pendingStyle = { ...(pendingStyle ?? {}), [key]: !effective[key] };
-    mirror.announce(`${key} ${pendingStyle[key] ? "on" : "off"}`);
+    mirror.announce(say(`menus.${key}${pendingStyle[key] ? "On" : "Off"}`));
     notifyChange(); // pending toggle drives the ribbon's pressed state
   };
 
@@ -2659,16 +2660,21 @@ export function createEditor(
       commitCore(r.core, [...r.reviewOps, ...(trn.reviewOps ?? [])]);
       if (r.untracked && !toldUntracked) {
         toldUntracked = true;
-        options.onNotice?.("This can't be suggested, so the change was made right away. That goes for formatting of tables and objects too.");
+        options.onNotice?.(say("menus.cantBeSuggested"));
       }
       return;
     }
     commitCore(trn, trn.reviewOps ?? []);
   };
 
+  const bandLabel = (band: "header" | "footer", pageIndex: number): string => {
+    const isThere = !!tree.pages[pageIndex]?.[band]?.length;
+    return say(band === "header" ? (isThere ? "menus.editHeader" : "menus.addHeader") : isThere ? "menus.editFooter" : "menus.addFooter");
+  };
+
   /** Tells somebody in a header or footer that this can't be there. */
-  const onlyInText = (what: string): boolean => {
-    if (activeStory && mode !== "view") options.onNotice?.(`${what} isn't possible in a header or footer. Esc goes back to the text.`, "info");
+  const onlyInText = (what: OnlyInText): boolean => {
+    if (activeStory && mode !== "view") options.onNotice?.(say(`menus.${what}OnlyInText`), "info");
     return activeStory !== null;
   };
 
@@ -2705,7 +2711,7 @@ export function createEditor(
   };
   const takesCitations = (tell = false): boolean => {
     const takes = options.takesCitations?.() ?? true;
-    if (!takes && tell) options.onNotice?.("The server has to be updated before sources can be cited in this document.", "info");
+    if (!takes && tell) options.onNotice?.(say("menus.theServerHasToBeUpdated"), "info");
     return takes;
   };
   const withCitations: typeof withCitationDialogs = (use) => {
@@ -2719,7 +2725,7 @@ export function createEditor(
   };
   const openSources = (tag?: string): void => withCitations((ui) => ui.showSources(citationEnv, tag));
   const insertBibliography = (): void => {
-    if (!onlyInText("A list of sources") && takesCitations(true)) citationEnv.insert(insertBibliographyCmd());
+    if (!onlyInText("sources") && takesCitations(true)) citationEnv.insert(insertBibliographyCmd());
   };
   const citedAtCaret = (): CitedAtCaret | null => {
     const list = selectedObject ? doc.blocks.find((b) => b.id === selectedObject) : undefined;
@@ -3005,7 +3011,7 @@ export function createEditor(
         refreshSelectionVisuals();
       }
     }
-    if (!selection || isCollapsed(selection) || cellSelection) return options.onNotice?.("Select the text to comment on first: for a picture, its caption.");
+    if (!selection || isCollapsed(selection) || cellSelection) return options.onNotice?.(say("menus.selectTextToComment"));
     comments.openComposer();
   };
   // The chip refresh is forward-declared (called from refreshSelectionVisuals + setMode).
@@ -3621,7 +3627,7 @@ export function createEditor(
     takeWord();
     if (!selection) return;
     pendingStyle = { ...(pendingStyle ?? {}), ...patch }; // applies to next typed text
-    mirror.announce("formatting set for next text");
+    mirror.announce(say("menus.formattingSetForNextText"));
     notifyChange(); // keep the ribbon's font/size controls in sync
   };
   const align = (align: ParaStyle["align"]): void => {
@@ -3738,7 +3744,7 @@ export function createEditor(
     lateCopy = ownClip ? null : loadOwnClip().then(() => void (all.own = own()));
     remember(all);
     if (cut && copied.hidden && mode === "edit" && !sdtBlocksEdit()) {
-      const tell = (): void => void (all.own || options.onNotice?.("Hidden text was cut as well, but it isn't copied. Undo brings it back."));
+      const tell = (): void => void (all.own || options.onNotice?.(say("menus.hiddenTextWasCutAsWell")));
       if (lateCopy) void lateCopy.then(tell);
       else tell();
     }
@@ -3836,10 +3842,10 @@ export function createEditor(
     const said = cut ? says() : null;
     const before = doc;
     const isCopied = await copySelection(cut, true);
-    if (!isCopied) return options.onNotice?.(`The browser didn't let us copy${cut ? ", so nothing was cut" : ""}. Allow this page to use the clipboard.`);
+    if (!isCopied) return options.onNotice?.(say(cut ? "menus.browserDidntCut" : "menus.browserDidntCopy"));
     if (!cut) return;
     if (says() === said && (said !== null || doc === before)) deleteSelected();
-    else options.onNotice?.("The text was copied, but not cut: it changed at the same time.");
+    else options.onNotice?.(say("menus.copiedButNotCut"));
   };
 
   const deleteSelected = (): void => (selectedObject ? deleteSelectedObjectInternal() : dispatch(keepingFormField(deleteBackward(), mode === "suggest")));
@@ -3863,12 +3869,12 @@ export function createEditor(
     if (mode === "view" || sdtBlocksEdit()) return;
     const read = await Promise.allSettled(files.map(storeImage));
     const blocks = read.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
-    if (blocks.length < files.length) options.onNotice?.("A picture could not be opened. PNG, JPEG, GIF, WebP and SVG work everywhere.");
+    if (blocks.length < files.length) options.onNotice?.(say("menus.pictureNotOpened"));
     if (blocks.length > 0) paste({ blocks, lists: [], inline: false, missingImages: 0 });
   };
 
   const tellMissing = (missing: number): void => {
-    if (missing > 0) options.onNotice?.(missing === 1 ? "A picture was left out. Copy the picture itself to paste it." : `${missing} pictures were left out. Copy a picture itself to paste it.`);
+    if (missing > 0) options.onNotice?.(missing === 1 ? say("menus.pictureLeftOut") : say("menus.picturesLeftOut", { n: missing }));
   };
 
   /** What an editor copied, with all that belongs to it. False if that can't stand at the caret. */
@@ -3883,7 +3889,7 @@ export function createEditor(
       if (!trn) {
         const at = selection && locateParagraph(doc, selection.focus.blockId)?.kind;
         if ((at !== "shape" && at !== "footnote" && at !== "endnote") || !clip.excerpt.doc.blocks.every(isObject)) return false;
-        options.onNotice?.(`This can't stand in a ${at === "shape" ? "text box" : "note"}.`);
+        options.onNotice?.(say(at === "shape" ? "menus.cantStandInTextBox" : "menus.cantStandInNote"));
         return true;
       }
       commit(trn);
@@ -3968,11 +3974,11 @@ export function createEditor(
         clip.text = await navigator.clipboard.readText();
       } catch {
         // clipboard read blocked
-        if (tell) options.onNotice?.("The browser didn't let us paste. Allow this page to use the clipboard, or tap in the text and paste from your keyboard.");
+        if (tell) options.onNotice?.(say("menus.browserDidntPaste"));
         return;
       }
     }
-    if (tell && !clip.html && !clip.text && clip.files.length === 0) return options.onNotice?.("There is nothing to paste.", "info");
+    if (tell && !clip.html && !clip.text && clip.files.length === 0) return options.onNotice?.(say("menus.thereIsNothingToPaste"), "info");
     pasteClip({ ...clip, own: recall(clip.text) }, plain);
   };
 
@@ -3995,7 +4001,7 @@ export function createEditor(
     proxy.focus();
     if (clip.files.length > 0) {
       const pictures = clip.files.filter((f) => f.type.startsWith("image/"));
-      if (pictures.length < clip.files.length) options.onNotice?.("Only pictures can be dropped into the document.");
+      if (pictures.length < clip.files.length) options.onNotice?.(say("menus.onlyPicturesCanBeDroppedInto"));
       if (pictures.length > 0) void insertImageFiles(pictures);
     } else pasteClip(clip);
   };
@@ -4318,11 +4324,11 @@ export function createEditor(
     const inserting = currentUrl === null;
     showInputDialog({
       surfaces,
-      title: inserting ? "Insert Hyperlink" : "Edit Hyperlink",
-      label: "Link URL",
+      title: inserting ? say("menus.insertHyperlink") : say("menus.editHyperlink"),
+      label: say("menus.linkUrl"),
       initial: currentUrl ?? "",
       placeholder: "https://example.com",
-      okLabel: inserting ? "Insert" : "Apply",
+      okLabel: inserting ? say("common.insert") : say("common.apply"),
       // Emptying the field clears the link, matching Remove Hyperlink.
       onSubmit: (v) => {
         const url = v.trim();
@@ -4363,7 +4369,7 @@ export function createEditor(
         widthPx: seed.widthPx,
         style: seed.style,
         shading: topLeft?.shading ?? null,
-        rangeLabel: multiCell ? "Selected cells" : "1 cell",
+        rangeLabel: multiCell ? say("menus.selectedCells") : say("menus.oneCell"),
         multiCell,
         tableWidth: found.table.preferredWidth ?? null,
         tableAlign: found.table.align ?? "left",
@@ -4460,16 +4466,16 @@ export function createEditor(
       void copySelection(cut).then(() => cut && deleteSelected());
     };
     const thread = options.onReply && review.threads.find((t) => t.status === "open" && caretIn(t.anchor));
-    const reply = thread ? [item("Reply to Comment", () => options.onReply!(thread.id))] : [];
+    const reply = thread ? [item(say("menus.replyToComment"), () => options.onReply!(thread.id))] : [];
 
     // View-only (checked dynamically so a runtime switch to view mode applies):
     // only the non-mutating actions (copy text, follow a link).
     if (mode === "view") {
       const url = linkAt(tree, pt.pageIndex, pt.x, pt.y, scope());
       const ro: MenuEntry[] = [
-        item("Copy", () => copy(), { shortcut: "Ctrl+C", disabled: !canCopy }),
+        item(say("common.copy"), () => copy(), { shortcut: "Ctrl+C", disabled: !canCopy }),
       ];
-      if (url) ro.push(sep, item("Open Hyperlink", () => window.open(url, "_blank", "noopener"), { icon: ICONS.link }));
+      if (url) ro.push(sep, item(say("menus.openHyperlink"), () => window.open(url, "_blank", "noopener"), { icon: ICONS.link }));
       if (options.commentOnly) ro.push(...reply);
       return ro;
     }
@@ -4477,9 +4483,9 @@ export function createEditor(
     // The keyboard can't point at a header or footer: it is offered those of the page.
     const bands = (byKey ? [0, Infinity] : [pt.y]).flatMap((y) => bandAtPoint({ pageIndex: pt.pageIndex, y }, true) ?? []);
     const bandItem = (band: "header" | "footer"): MenuEntry =>
-      item(`${tree.pages[pt.pageIndex]?.[band]?.length ? "Edit" : "Add"} ${band === "header" ? "Header" : "Footer"}`, () => editBand(band, pt.pageIndex));
+      item(bandLabel(band, pt.pageIndex), () => editBand(band, pt.pageIndex));
     const bandItems = activeStory
-      ? [sep, item("Close Header/Footer", () => setStory(null), { shortcut: "Esc" })]
+      ? [sep, item(say("menus.closeHeaderFooter"), () => setStory(null), { shortcut: "Esc" })]
       : bands.length > 0 ? [sep, ...bands.map(bandItem)] : [];
 
     // Suggesting: don't expose the full editing menu (paste, table/object edits
@@ -4489,22 +4495,22 @@ export function createEditor(
     if (mode === "suggest") {
       const url = linkAt(tree, pt.pageIndex, pt.x, pt.y, scope());
       const m: MenuEntry[] = [
-        item("Cut", () => copy(true), { shortcut: "Ctrl+X", disabled: !canCopy }),
-        item("Copy", () => copy(), { shortcut: "Ctrl+C", disabled: !canCopy }),
+        item(say("common.cut"), () => copy(true), { shortcut: "Ctrl+X", disabled: !canCopy }),
+        item(say("common.copy"), () => copy(), { shortcut: "Ctrl+C", disabled: !canCopy }),
         sep,
-        item("Comment", () => startComment(), { icon: ICONS.comment, disabled: !hasSel }),
+        item(say("menus.comment"), () => startComment(), { icon: ICONS.comment, disabled: !hasSel }),
         ...reply,
       ];
       const cited = citedAtCaret();
       if (cited?.kind === "citation") {
-        m.push(sep, item("Edit citation…", () => openCitation(cited.fieldId), { feature: "citations" }), item("Remove citation", () => dispatch(removeCitationCmd(cited.fieldId)), { danger: true }));
+        m.push(sep, item(say("menus.editCitation"), () => openCitation(cited.fieldId), { feature: "citations" }), item(say("menus.removeCitation"), () => dispatch(removeCitationCmd(cited.fieldId)), { danger: true }));
       }
-      if (url) m.push(sep, item("Open Hyperlink", () => window.open(url, "_blank", "noopener"), { icon: ICONS.link }));
+      if (url) m.push(sep, item(say("menus.openHyperlink"), () => window.open(url, "_blank", "noopener"), { icon: ICONS.link }));
       return [...m, ...bandItems];
     }
 
     const captionItem = (id: string): MenuEntry[] =>
-      !activeStory && captionSuggestion(state(), id) ? [item("Insert Caption…", () => openCaptionDialog(id), { feature: "captions" })] : [];
+      !activeStory && captionSuggestion(state(), id) ? [item(say("menus.insertCaption"), () => openCaptionDialog(id), { feature: "captions" })] : [];
 
     const hasCellSel = !!cellSelection;
     const focus = selection?.focus ?? null;
@@ -4527,31 +4533,31 @@ export function createEditor(
 
     // Clipboard — always.
     entries.push(
-      item("Cut", () => copy(true), {
+      item(say("common.cut"), () => copy(true), {
         shortcut: "Ctrl+X",
         disabled: !canCopy || sdtBlocksEdit(),
       }),
-      item("Copy", () => copy(), { shortcut: "Ctrl+C", disabled: !canCopy }),
-      item("Paste", () => void pasteFromClipboard(false, byFinger), { shortcut: "Ctrl+V", disabled: sdtBlocksEdit() }),
-      item("Paste without formatting", () => void pasteFromClipboard(true, byFinger), { shortcut: "Ctrl+Shift+V", disabled: sdtBlocksEdit() }),
+      item(say("common.copy"), () => copy(), { shortcut: "Ctrl+C", disabled: !canCopy }),
+      item(say("common.paste"), () => void pasteFromClipboard(false, byFinger), { shortcut: "Ctrl+V", disabled: sdtBlocksEdit() }),
+      item(say("menus.pasteWithoutFormatting"), () => void pasteFromClipboard(true, byFinger), { shortcut: "Ctrl+Shift+V", disabled: sdtBlocksEdit() }),
     );
 
     // Comment on the selection (edit mode has no floating chip — suggest mode does).
-    entries.push(sep, item("Comment", () => startComment(), { icon: ICONS.comment, disabled: !hasSel }), ...reply);
+    entries.push(sep, item(say("menus.comment"), () => startComment(), { icon: ICONS.comment, disabled: !hasSel }), ...reply);
 
     // Styles — open the manager, seeded to the caret paragraph's style.
     {
       const styleId = para?.kind === "paragraph" ? para.style.namedStyle : undefined;
-      entries.push(item("Styles…", () => openStyleManager(styleId ? { kind: "paragraph", id: styleId } : undefined), { icon: ICONS.stylePencil }));
+      entries.push(item(say("menus.styles"), () => openStyleManager(styleId ? { kind: "paragraph", id: styleId } : undefined), { icon: ICONS.stylePencil }));
     }
 
     // Link.
     if (linkUrl) {
       entries.push(
         sep,
-        item("Open Hyperlink", () => window.open(linkUrl, "_blank", "noopener"), { icon: ICONS.link }),
-        item("Edit Hyperlink…", () => editLink(linkUrl)),
-        item("Remove Hyperlink", () => dispatch(setLinkCmd(null)), { danger: true }),
+        item(say("menus.openHyperlink"), () => window.open(linkUrl, "_blank", "noopener"), { icon: ICONS.link }),
+        item(say("menus.editHyperlink2"), () => editLink(linkUrl)),
+        item(say("menus.removeHyperlink"), () => dispatch(setLinkCmd(null)), { danger: true }),
       );
     }
 
@@ -4564,14 +4570,14 @@ export function createEditor(
       const { tocId } = field;
       entries.push(
         sep,
-        item("Update List", () => dispatch(updateCaptionListCmd(tocId))),
-        item("Delete List", () => dispatch(removeCaptionListCmd(tocId)), { danger: true, disabled: options.takesCaptionLists?.() === false }),
+        item(say("menus.updateList"), () => dispatch(updateCaptionListCmd(tocId))),
+        item(say("menus.deleteList"), () => dispatch(removeCaptionListCmd(tocId)), { danger: true, disabled: options.takesCaptionLists?.() === false }),
       );
     } else if (field?.kind === "toc") {
       entries.push(
         sep,
-        item("Update Contents…", openContentsUpdate),
-        item("Table of Contents options…", () =>
+        item(say("menus.updateContents"), openContentsUpdate),
+        item(say("menus.tableOfContentsOptions"), () =>
           withTocProperties(({ showTocProperties }) => {
             if (destroyed) return;
             showTocProperties({
@@ -4588,7 +4594,7 @@ export function createEditor(
       entries.push(
         sep,
         item(
-          `Update Field (${def.name})`,
+          say("menus.updateField", { name: def.name }),
           () => {
             if (!resolve) return;
             void (async () => {
@@ -4626,15 +4632,15 @@ export function createEditor(
     if (cited) {
       entries.push(sep);
       if (cited.kind === "citation") {
-        entries.push(item("Edit citation…", () => openCitation(cited.fieldId), { feature: "citations" }));
-        if (cited.tag) entries.push(item("Open source…", () => openSources(cited.tag), { feature: "citations" }));
-        entries.push(item("Remove citation", () => dispatch(removeCitationCmd(cited.fieldId)), { danger: true }));
+        entries.push(item(say("menus.editCitation"), () => openCitation(cited.fieldId), { feature: "citations" }));
+        if (cited.tag) entries.push(item(say("menus.openSource"), () => openSources(cited.tag), { feature: "citations" }));
+        entries.push(item(say("menus.removeCitation"), () => dispatch(removeCitationCmd(cited.fieldId)), { danger: true }));
       } else {
         entries.push(
-          item(cited.all ? "List only cited sources" : "List all sources", () => dispatch(setBibliographyCmd(cited.blockId, !cited.all)), { feature: "citations" }),
-          ...(cited.order === "cited" ? [item("Number by the alphabet", () => dispatch(setCitationOrderCmd("alphabet")), { feature: "citations" })]
-            : cited.order ? [item("Number as cited", () => dispatch(setCitationOrderCmd("cited")), { feature: "citations" })] : []),
-          item("Sources…", () => openSources(), { feature: "citations" }),
+          item(cited.all ? say("menus.listOnlyCitedSources") : say("menus.listAllSources"), () => dispatch(setBibliographyCmd(cited.blockId, !cited.all)), { feature: "citations" }),
+          ...(cited.order === "cited" ? [item(say("menus.numberByAlphabet"), () => dispatch(setCitationOrderCmd("alphabet")), { feature: "citations" })]
+            : cited.order ? [item(say("menus.numberAsCited"), () => dispatch(setCitationOrderCmd("cited")), { feature: "citations" })] : []),
+          item(say("menus.sources"), () => openSources(), { feature: "citations" }),
         );
       }
     } else if (isMergeField(inlineFieldDef)) {
@@ -4645,20 +4651,20 @@ export function createEditor(
       const f = focus;
       const target = "bookmark" in spec ? spec.bookmark : undefined;
       if (target !== undefined && resolveAnchorTarget(target, null)) {
-        entries.push(sep, item("Go to Reference", () => goToAnchor(target, null), { shortcut: "Ctrl+Click" }));
+        entries.push(sep, item(say("menus.goToReference"), () => goToAnchor(target, null), { shortcut: "Ctrl+Click" }));
       }
       if (spec.type !== "SEQ" && !(spec.type === "STYLEREF" && spec.number) && spec.type !== "NOTEREF" && (target === undefined || !isHiddenBookmark(target))) {
-        entries.push(sep, item(`Edit Field (${def.name})…`, () =>
+        entries.push(sep, item(say("menus.editField", { name: def.name }), () =>
           openFieldConstructor({ initial: spec, baseStyle: caretStyle(f), onApply: (s) => dispatch(editFieldCmd(def.id, s, crossRefResolvers())) }),
         isReference(spec.type) ? { feature: "captions" } : {}));
       }
       if (spec.type !== "PAGE" && spec.type !== "NUMPAGES" && !isDerivedField(spec)) {
-        entries.push(item(`Update Field (${def.name})`, () => dispatch(updateFieldCmd(def.id, crossRefResolvers()))));
+        entries.push(item(say("menus.updateField", { name: def.name }), () => dispatch(updateFieldCmd(def.id, crossRefResolvers()))));
       }
     } else if (focus) {
       entries.push(
         sep,
-        item("Insert Field…", () =>
+        item(say("menus.insertField"), () =>
           openFieldConstructor({
             baseStyle: caretStyle(focus),
             references: features.on("captions"),
@@ -4669,7 +4675,7 @@ export function createEditor(
             },
           }),
         ),
-        item("Insert Cross-reference…", () => openCrossReferenceDialog(), { feature: "captions" }),
+        item(say("menus.insertCrossReference"), () => openCrossReferenceDialog(), { feature: "captions" }),
       );
     }
 
@@ -4680,7 +4686,7 @@ export function createEditor(
       // The block is already object-selected by the right-click handler (via
       // hitTestSelectableObject) before the menu is built — this is just the entry.
       const cid = customHit.blockId;
-      entries.push(sep, item("Delete", () => { selectObject(null); dispatch(removeBlockObject(cid)); }, { danger: true }));
+      entries.push(sep, item(say("common.delete"), () => { selectObject(null); dispatch(removeBlockObject(cid)); }, { danger: true }));
     }
 
     // Display equation under the pointer — edit its MathML in the equation editor.
@@ -4693,7 +4699,7 @@ export function createEditor(
         const blk = eqBlock;
         entries.push(
           sep,
-          item("Edit Equation…", () =>
+          item(say("menus.editEquation"), () =>
             withEquationEditor(({ showEquationEditor }) =>
               showEquationEditor({
                 surfaces,
@@ -4706,16 +4712,16 @@ export function createEditor(
           ),
           {
             kind: "submenu",
-            label: "Align",
+            label: say("menus.align"),
             icon: ICONS.alignCenter,
             items: [
-              { kind: "item", label: "Left", icon: ICONS.alignLeft, onClick: () => dispatch(setEquationAlignCmd(blk.id, "left")) },
-              { kind: "item", label: "Center", icon: ICONS.alignCenter, onClick: () => dispatch(setEquationAlignCmd(blk.id, "center")) },
-              { kind: "item", label: "Right", icon: ICONS.alignRight, onClick: () => dispatch(setEquationAlignCmd(blk.id, "right")) },
+              { kind: "item", label: say("common.left"), icon: ICONS.alignLeft, onClick: () => dispatch(setEquationAlignCmd(blk.id, "left")) },
+              { kind: "item", label: say("common.center"), icon: ICONS.alignCenter, onClick: () => dispatch(setEquationAlignCmd(blk.id, "center")) },
+              { kind: "item", label: say("common.right"), icon: ICONS.alignRight, onClick: () => dispatch(setEquationAlignCmd(blk.id, "right")) },
             ],
           },
-          ...(canNumberEquation(blk.id) ? [item("Number This Equation", () => { selectObject(null); numberEquation(blk.id); }, { feature: "captions" })] : []),
-          item("Delete Equation", () => { selectObject(null); dispatch(removeBlockObject(blk.id)); }, { danger: true }),
+          ...(canNumberEquation(blk.id) ? [item(say("menus.numberThisEquation"), () => { selectObject(null); numberEquation(blk.id); }, { feature: "captions" })] : []),
+          item(say("menus.deleteEquation"), () => { selectObject(null); dispatch(removeBlockObject(blk.id)); }, { danger: true }),
         );
       }
     } else {
@@ -4729,10 +4735,10 @@ export function createEditor(
         const off = eqInline.start;
         const blockId = eqInline.blockId;
         const equation = eqStyle.equation;
-        if (equation.object) entries.push(sep, item(`Delete ${mathToPlainText(equation.root)}`, () => dispatch(removeInlineEquationCmd(blockId, off)), { danger: true }));
+        if (equation.object) entries.push(sep, item(say("menus.delete", { what: mathToPlainText(equation.root) }), () => dispatch(removeInlineEquationCmd(blockId, off)), { danger: true }));
         else entries.push(
           sep,
-          item("Edit Equation…", () =>
+          item(say("menus.editEquation"), () =>
             withEquationEditor(({ showEquationEditor }) =>
               showEquationEditor({
                 surfaces,
@@ -4743,7 +4749,7 @@ export function createEditor(
               }),
             ),
           ),
-          item("Delete Equation", () => dispatch(removeInlineEquationCmd(blockId, off)), { danger: true }),
+          item(say("menus.deleteEquation"), () => dispatch(removeInlineEquationCmd(blockId, off)), { danger: true }),
         );
       }
     }
@@ -4754,34 +4760,34 @@ export function createEditor(
         sep,
         {
           kind: "submenu",
-          label: "Wrap Text",
+          label: say("menus.wrapText"),
           icon: ICONS.wrapSquare,
           items: [
-            { kind: "item", label: "In Line with Text", icon: ICONS.wrapInline, onClick: () => dispatch(setImageProps(imgId, { wrap: "block", align: "center", anchor: null })) },
-            { kind: "item", label: "Square", icon: ICONS.wrapSquare, onClick: () => dispatch(setImageProps(imgId, { wrap: "square", align: "left", anchor: null })) },
+            { kind: "item", label: say("menus.inLineWithText"), icon: ICONS.wrapInline, onClick: () => dispatch(setImageProps(imgId, { wrap: "block", align: "center", anchor: null })) },
+            { kind: "item", label: say("menus.square"), icon: ICONS.wrapSquare, onClick: () => dispatch(setImageProps(imgId, { wrap: "square", align: "left", anchor: null })) },
             { kind: "sep" },
-            { kind: "item", label: "Behind Text", onClick: () => dispatch(setImageLayer(imgId, true)) },
-            { kind: "item", label: "In Front of Text", onClick: () => dispatch(setImageLayer(imgId, false)) },
+            { kind: "item", label: say("menus.behindText"), onClick: () => dispatch(setImageLayer(imgId, true)) },
+            { kind: "item", label: say("menus.inFrontOfText"), onClick: () => dispatch(setImageLayer(imgId, false)) },
           ],
         },
         {
           kind: "submenu",
-          label: "Align",
+          label: say("menus.align"),
           icon: ICONS.alignLeft,
           items: [
-            { kind: "item", label: "Left", icon: ICONS.alignLeft, onClick: () => dispatch(setImageProps(imgId, { align: "left" })) },
-            { kind: "item", label: "Center", icon: ICONS.alignCenter, onClick: () => dispatch(setImageProps(imgId, { align: "center" })) },
-            { kind: "item", label: "Right", icon: ICONS.alignRight, onClick: () => dispatch(setImageProps(imgId, { align: "right" })) },
+            { kind: "item", label: say("common.left"), icon: ICONS.alignLeft, onClick: () => dispatch(setImageProps(imgId, { align: "left" })) },
+            { kind: "item", label: say("common.center"), icon: ICONS.alignCenter, onClick: () => dispatch(setImageProps(imgId, { align: "center" })) },
+            { kind: "item", label: say("common.right"), icon: ICONS.alignRight, onClick: () => dispatch(setImageProps(imgId, { align: "right" })) },
           ],
         },
-        item("Crop", () => enterCropMode(imgId)),
-        ...(locateImage(doc, imgId)?.image.crop ? [item("Reset Crop", () => dispatch(setImageCropCmd(imgId, null)))] : []),
-        item("Alt Text…", () => editAltText(imgId)),
+        item(say("menus.crop"), () => enterCropMode(imgId)),
+        ...(locateImage(doc, imgId)?.image.crop ? [item(say("menus.resetCrop"), () => dispatch(setImageCropCmd(imgId, null)))] : []),
+        item(say("menus.altText"), () => editAltText(imgId)),
         ...captionItem(imgId),
-        item("Bring to Front", () => dispatch(bringImageToFront(imgId))),
-        item("Send to Back", () => dispatch(sendImageToBack(imgId))),
-        item("Wrap in Content Control", () => dispatch(wrapImageInContentControl(imgId, "richText", { alias: "Text" })), { icon: ICONS.sdtText }),
-        item("Delete Image", () => {
+        item(say("menus.bringToFront"), () => dispatch(bringImageToFront(imgId))),
+        item(say("menus.sendToBack"), () => dispatch(sendImageToBack(imgId))),
+        item(say("menus.wrapInContentControl"), () => dispatch(wrapImageInContentControl(imgId, "richText", { alias: "Text" })), { icon: ICONS.sdtText }),
+        item(say("menus.deleteImage"), () => {
           selectObject(null);
           dispatch(deleteImage(imgId));
         }, { icon: ICONS.image, danger: true }),
@@ -4795,30 +4801,30 @@ export function createEditor(
     if (shapeId) {
       entries.push(
         sep,
-        ...(options.onShapeFillMenu ? [item("Fill…", () => options.onShapeFillMenu!(), { icon: ICONS.shapeFill })] : []),
-        ...(options.onShapeOutlineMenu ? [item("Outline…", () => options.onShapeOutlineMenu!(), { icon: ICONS.outline })] : []),
+        ...(options.onShapeFillMenu ? [item(say("menus.fill"), () => options.onShapeFillMenu!(), { icon: ICONS.shapeFill })] : []),
+        ...(options.onShapeOutlineMenu ? [item(say("menus.outline"), () => options.onShapeOutlineMenu!(), { icon: ICONS.outline })] : []),
         {
           kind: "submenu",
-          label: "Wrap Text",
+          label: say("menus.wrapText"),
           icon: ICONS.wrapSquare,
           items: [
-            { kind: "item", label: "In Line with Text", icon: ICONS.wrapInline, onClick: () => dispatch(setShapeProps(shapeId, { wrap: "block", align: "center", anchor: null })) },
-            { kind: "item", label: "Square", icon: ICONS.wrapSquare, onClick: () => dispatch(setShapeProps(shapeId, { wrap: "square", align: "left", anchor: null })) },
+            { kind: "item", label: say("menus.inLineWithText"), icon: ICONS.wrapInline, onClick: () => dispatch(setShapeProps(shapeId, { wrap: "block", align: "center", anchor: null })) },
+            { kind: "item", label: say("menus.square"), icon: ICONS.wrapSquare, onClick: () => dispatch(setShapeProps(shapeId, { wrap: "square", align: "left", anchor: null })) },
             { kind: "sep" },
             // Layer-vs-text — distinct from the "Bring to Front / Send to Back" z-order
             // items below (relabelled "Move …" to disambiguate the two, issue #244 C2).
-            { kind: "item", label: "Move Behind Text", icon: ICONS.behindText, onClick: () => dispatch(setShapeLayer(shapeId, true)) },
-            { kind: "item", label: "Move In Front of Text", icon: ICONS.inFrontText, onClick: () => dispatch(setShapeLayer(shapeId, false)) },
+            { kind: "item", label: say("menus.moveBehindText"), icon: ICONS.behindText, onClick: () => dispatch(setShapeLayer(shapeId, true)) },
+            { kind: "item", label: say("menus.moveInFrontOfText"), icon: ICONS.inFrontText, onClick: () => dispatch(setShapeLayer(shapeId, false)) },
           ],
         },
         {
           kind: "submenu",
-          label: "Align",
+          label: say("menus.align"),
           icon: ICONS.alignLeft,
           items: [
-            { kind: "item", label: "Left", icon: ICONS.alignLeft, onClick: () => dispatch(setShapeProps(shapeId, { align: "left" })) },
-            { kind: "item", label: "Center", icon: ICONS.alignCenter, onClick: () => dispatch(setShapeProps(shapeId, { align: "center" })) },
-            { kind: "item", label: "Right", icon: ICONS.alignRight, onClick: () => dispatch(setShapeProps(shapeId, { align: "right" })) },
+            { kind: "item", label: say("common.left"), icon: ICONS.alignLeft, onClick: () => dispatch(setShapeProps(shapeId, { align: "left" })) },
+            { kind: "item", label: say("common.center"), icon: ICONS.alignCenter, onClick: () => dispatch(setShapeProps(shapeId, { align: "center" })) },
+            { kind: "item", label: say("common.right"), icon: ICONS.alignRight, onClick: () => dispatch(setShapeProps(shapeId, { align: "right" })) },
           ],
         },
         // Add / edit the text box body — top-level shapes only. A cell-nested shape's
@@ -4826,22 +4832,22 @@ export function createEditor(
         // entry (double-click just did nothing, with no explanation — F4), show it
         // DISABLED with the reason so the limitation is discoverable.
         ...(locateShape(doc, shapeId)?.kind === "top"
-          ? [item(shapeHasEditableText(shapeId) ? "Edit Text" : "Add Text", () => startShapeText(shapeId), { icon: ICONS.shapeRect })]
-          : [item("Text editing unavailable inside a table cell", () => {}, { icon: ICONS.shapeRect, disabled: true })]),
+          ? [item(shapeHasEditableText(shapeId) ? say("menus.editText") : say("menus.addText"), () => startShapeText(shapeId), { icon: ICONS.shapeRect })]
+          : [item(say("menus.noTextInCellShape"), () => {}, { icon: ICONS.shapeRect, disabled: true })]),
         // F5 group authoring (issue #244): Group when ≥2 shapes are selected;
         // Ungroup when this shape is a group container.
-        ...(canGroupSelection() ? [item("Group", () => groupSelectedShapes(), { icon: ICONS.group })] : []),
-        ...(locateShape(doc, shapeId)?.block.group ? [item("Ungroup", () => ungroupSelectedShape(), { icon: ICONS.ungroup })] : []),
-        item("Alt Text…", () => editAltText(shapeId)),
+        ...(canGroupSelection() ? [item(say("menus.group"), () => groupSelectedShapes(), { icon: ICONS.group })] : []),
+        ...(locateShape(doc, shapeId)?.block.group ? [item(say("menus.ungroup"), () => ungroupSelectedShape(), { icon: ICONS.ungroup })] : []),
+        item(say("menus.altText"), () => editAltText(shapeId)),
         ...captionItem(shapeId),
-        item("Bring to Front", () => dispatch(bringShapeToFront(shapeId))),
-        item("Send to Back", () => dispatch(sendShapeToBack(shapeId))),
+        item(say("menus.bringToFront"), () => dispatch(bringShapeToFront(shapeId))),
+        item(say("menus.sendToBack"), () => dispatch(sendShapeToBack(shapeId))),
         // Numeric size/position/rotation authoring — only when the host wired the
         // dialog hook (B2). The shape is already object-selected on right-click.
         ...(options.onEditShapeSizePosition
-          ? [item("Size & Position…", () => options.onEditShapeSizePosition?.(), { icon: ICONS.ruler })]
+          ? [item(say("menus.sizePosition"), () => options.onEditShapeSizePosition?.(), { icon: ICONS.ruler })]
           : []),
-        item("Delete Shape", () => {
+        item(say("menus.deleteShape"), () => {
           selectObject(null);
           dispatch(removeBlockObject(shapeId));
         }, { danger: true }),
@@ -4854,21 +4860,21 @@ export function createEditor(
       if (props) {
         entries.push(sep);
         if (props.type === "checkbox") {
-          entries.push(item("Toggle Check Box", () => dispatch(toggleSdtCheckbox(sdtId)), { icon: ICONS.sdtCheckbox }));
+          entries.push(item(say("menus.toggleCheckBox"), () => dispatch(toggleSdtCheckbox(sdtId)), { icon: ICONS.sdtCheckbox }));
         }
         if ((props.type === "dropDown" || props.type === "comboBox") && (props.listItems?.length ?? 0) > 0) {
           entries.push({
             kind: "submenu",
-            label: "Choose Item",
+            label: say("menus.chooseItem"),
             icon: ICONS.sdtDropdown,
             items: props.listItems!.map((li) => ({ kind: "item", label: li.display, onClick: () => dispatch(setSdtContent(sdtId, li.display)) })),
           });
         }
         entries.push(
-          item("Properties & Edit Content…", () => openSdtInspector(sdtId), { icon: ICONS.sdtText }),
+          item(say("menus.propertiesEditContent"), () => openSdtInspector(sdtId), { icon: ICONS.sdtText }),
         );
         if (!props.lockControl) {
-          entries.push(item("Remove Content Control", () => dispatch(removeContentControl(sdtId, false)), { icon: ICONS.sdtRemove, danger: true }));
+          entries.push(item(say("menus.removeContentControl"), () => dispatch(removeContentControl(sdtId, false)), { icon: ICONS.sdtRemove, danger: true }));
         }
       }
     }
@@ -4877,37 +4883,37 @@ export function createEditor(
     if (!imgId && focus) {
       entries.push(
         sep,
-        item("Bold", () => toggleStyle("bold"), { shortcut: "Ctrl+B" }),
-        item("Italic", () => toggleStyle("italic"), { shortcut: "Ctrl+I" }),
-        item("Underline", () => toggleStyle("underline"), { shortcut: "Ctrl+U" }),
+        item(say("common.bold"), () => toggleStyle("bold"), { shortcut: "Ctrl+B" }),
+        item(say("common.italic"), () => toggleStyle("italic"), { shortcut: "Ctrl+I" }),
+        item(say("common.underline"), () => toggleStyle("underline"), { shortcut: "Ctrl+U" }),
         {
           kind: "submenu",
-          label: "Alignment",
+          label: say("menus.alignment"),
           icon: ICONS.alignLeft,
           items: [
-            { kind: "item", label: "Left", icon: ICONS.alignLeft, onClick: () => dispatch(setAlignment("left")) },
-            { kind: "item", label: "Center", icon: ICONS.alignCenter, onClick: () => dispatch(setAlignment("center")) },
-            { kind: "item", label: "Right", icon: ICONS.alignRight, onClick: () => dispatch(setAlignment("right")) },
-            { kind: "item", label: "Justify", icon: ICONS.alignJustify, onClick: () => dispatch(setAlignment("justify")) },
+            { kind: "item", label: say("common.left"), icon: ICONS.alignLeft, onClick: () => dispatch(setAlignment("left")) },
+            { kind: "item", label: say("common.center"), icon: ICONS.alignCenter, onClick: () => dispatch(setAlignment("center")) },
+            { kind: "item", label: say("common.right"), icon: ICONS.alignRight, onClick: () => dispatch(setAlignment("right")) },
+            { kind: "item", label: say("common.justify"), icon: ICONS.alignJustify, onClick: () => dispatch(setAlignment("justify")) },
           ],
         },
-        item("Bullets", () => dispatch(toggleList("bullet")), { icon: ICONS.bullets }),
-        item("Numbering", () => dispatch(toggleList("decimal")), { icon: ICONS.numbering }),
+        item(say("menus.bullets"), () => dispatch(toggleList("bullet")), { icon: ICONS.bullets }),
+        item(say("menus.numbering"), () => dispatch(toggleList("decimal")), { icon: ICONS.numbering }),
         sep,
-        item("Insert Hyperlink…", () => editLink(null), { icon: ICONS.link }),
+        item(say("menus.insertHyperlink2"), () => editLink(null), { icon: ICONS.link }),
         {
           kind: "submenu",
-          label: "Insert Content Control",
+          label: say("menus.insertContentControl"),
           icon: ICONS.sdtText,
           items: (["richText", "checkbox", "dropDown", "date"] as SdtType[]).map((type) => ({
             kind: "item" as const,
             label: (
-              { richText: "Rich Text", checkbox: "Check Box", dropDown: "Drop-Down List", date: "Date Picker" } as Record<string, string>
+              { richText: say("menus.richText"), checkbox: say("menus.checkBox"), dropDown: say("menus.dropDownList"), date: say("menus.datePicker") } as Record<string, string>
             )[type] ?? type,
             onClick: () => {
               const props: Parameters<typeof insertContentControl>[1] =
                 type === "dropDown"
-                  ? { listItems: [{ display: "Item 1", value: "Item 1" }, { display: "Item 2", value: "Item 2" }] }
+                  ? { listItems: (isUkrainian(doc) ? ["Елемент 1", "Елемент 2"] : ["Item 1", "Item 2"]).map((i) => ({ display: i, value: i })) }
                   : type === "date"
                     ? { dateFormat: "M/d/yyyy" }
                     : {};
@@ -4923,9 +4929,9 @@ export function createEditor(
       const kind = listKindOf(para) ?? "bullet";
       entries.push(
         sep,
-        item("Increase List Level", () => dispatch(changeListLevel(1))),
-        item("Decrease List Level", () => dispatch(changeListLevel(-1))),
-        item("Remove List", () => dispatch(toggleList(kind)), { danger: true }),
+        item(say("menus.increaseListLevel"), () => dispatch(changeListLevel(1))),
+        item(say("menus.decreaseListLevel"), () => dispatch(changeListLevel(-1))),
+        item(say("menus.removeList"), () => dispatch(toggleList(kind)), { danger: true }),
       );
     }
 
@@ -4935,27 +4941,27 @@ export function createEditor(
         sep,
         {
           kind: "submenu",
-          label: "Insert",
+          label: say("common.insert"),
           icon: ICONS.rowBelow,
           items: [
-            { kind: "item", label: "Row Above", icon: ICONS.rowAbove, onClick: () => dispatch(insertTableRowCmd("above")) },
-            { kind: "item", label: "Row Below", icon: ICONS.rowBelow, onClick: () => dispatch(insertTableRowCmd("below")) },
-            { kind: "item", label: "Column Left", icon: ICONS.colLeft, onClick: () => dispatch(insertTableColumnCmd("left")) },
-            { kind: "item", label: "Column Right", icon: ICONS.colRight, onClick: () => dispatch(insertTableColumnCmd("right")) },
+            { kind: "item", label: say("menus.rowAbove"), icon: ICONS.rowAbove, onClick: () => dispatch(insertTableRowCmd("above")) },
+            { kind: "item", label: say("menus.rowBelow"), icon: ICONS.rowBelow, onClick: () => dispatch(insertTableRowCmd("below")) },
+            { kind: "item", label: say("menus.columnLeft"), icon: ICONS.colLeft, onClick: () => dispatch(insertTableColumnCmd("left")) },
+            { kind: "item", label: say("menus.columnRight"), icon: ICONS.colRight, onClick: () => dispatch(insertTableColumnCmd("right")) },
           ],
         },
         {
           kind: "submenu",
-          label: "Delete",
+          label: say("common.delete"),
           icon: ICONS.deleteRow,
           items: [
-            { kind: "item", label: "Row", icon: ICONS.deleteRow, danger: true, onClick: () => dispatch(deleteTableRowCmd()) },
-            { kind: "item", label: "Column", icon: ICONS.deleteCol, danger: true, onClick: () => dispatch(deleteTableColumnCmd()) },
-            { kind: "item", label: "Table", icon: ICONS.deleteTable, danger: true, onClick: () => dispatch(deleteTableCmd()) },
+            { kind: "item", label: say("menus.row"), icon: ICONS.deleteRow, danger: true, onClick: () => dispatch(deleteTableRowCmd()) },
+            { kind: "item", label: say("menus.column"), icon: ICONS.deleteCol, danger: true, onClick: () => dispatch(deleteTableColumnCmd()) },
+            { kind: "item", label: say("menus.table"), icon: ICONS.deleteTable, danger: true, onClick: () => dispatch(deleteTableCmd()) },
           ],
         },
-        item("Merge Cells", () => dispatch(mergeCellsCmd()), { icon: ICONS.mergeCells, disabled: !hasSel && !hasCellSel }),
-        item("Unmerge Cell", () => dispatch(unmergeCellCmd()), { icon: ICONS.unmergeCells }),
+        item(say("menus.mergeCells"), () => dispatch(mergeCellsCmd()), { icon: ICONS.mergeCells, disabled: !hasSel && !hasCellSel }),
+        item(say("menus.unmergeCell"), () => dispatch(unmergeCellCmd()), { icon: ICONS.unmergeCells }),
         (() => {
           const captured = cellSelection ?? singleCellAtCaret();
           const tbl = captured ? findTableById(doc, captured.tableId)?.table : undefined;
@@ -4985,26 +4991,26 @@ export function createEditor(
           });
           return {
             kind: "submenu",
-            label: "AutoFit & Size",
+            label: say("menus.autofitSize"),
             icon: ICONS.table,
             items: [
-              fit("AutoFit to Contents", "autofitContents"),
-              fit("AutoFit to Window", "autofitWindow"),
-              fit("Fixed Column Width", "fixed"),
+              fit(say("menus.autofitToContents"), "autofitContents"),
+              fit(say("menus.autofitToWindow"), "autofitWindow"),
+              fit(say("menus.fixedColumnWidth"), "fixed"),
               sep,
-              widthItem("Width: 25%", 25),
-              widthItem("Width: 50%", 50),
-              widthItem("Width: 75%", 75),
-              widthItem("Width: Full page", null),
+              widthItem(say("menus.width25"), 25),
+              widthItem(say("menus.width50"), 50),
+              widthItem(say("menus.width75"), 75),
+              widthItem(say("menus.widthFullPage"), null),
               sep,
-              alignItem("Align Left", "left"),
-              alignItem("Align Center", "center"),
-              alignItem("Align Right", "right"),
+              alignItem(say("menus.alignLeft"), "left"),
+              alignItem(say("menus.alignCenter"), "center"),
+              alignItem(say("menus.alignRight"), "right"),
             ],
           } as MenuEntry;
         })(),
         sep,
-        item("Borders & Shading…", () => openTableProperties(), { icon: ICONS.borders }),
+        item(say("menus.bordersShading"), () => openTableProperties(), { icon: ICONS.borders }),
         ...(loc?.kind === "cell" && loc.where === "body" ? captionItem(doc.blocks[loc.bi]!.id) : []),
         // Quick cell vAlign + row toggles (issue #86); the dialog has the full set.
         (() => {
@@ -5024,9 +5030,9 @@ export function createEditor(
           });
           return {
             kind: "submenu",
-            label: "Cell Alignment",
+            label: say("menus.cellAlignment"),
             icon: ICONS.alignLeft,
-            items: [vItem("Align Top", "top"), vItem("Align Middle", "center"), vItem("Align Bottom", "bottom")],
+            items: [vItem(say("menus.alignTop"), "top"), vItem(say("menus.alignMiddle"), "center"), vItem(say("menus.alignBottom"), "bottom")],
           } as MenuEntry;
         })(),
         (() => {
@@ -5044,13 +5050,13 @@ export function createEditor(
           const check = (label: string, active: boolean): string => (active ? `${label} ✓` : label);
           return {
             kind: "submenu",
-            label: "Row",
+            label: say("menus.row"),
             icon: ICONS.rowBelow,
             items: [
-              { kind: "item", label: check("Keep Row Together", cantSplit), onClick: () => dispatch(setRowPropsCmd({ cantSplit: !cantSplit }, captured)) },
-              { kind: "item", label: check("Repeat as Header Row", repeatHeader), onClick: () => dispatch(setRowPropsCmd({ repeatHeader: !repeatHeader }, captured)) },
+              { kind: "item", label: check(say("menus.keepRowTogether"), cantSplit), onClick: () => dispatch(setRowPropsCmd({ cantSplit: !cantSplit }, captured)) },
+              { kind: "item", label: check(say("menus.repeatAsHeaderRow"), repeatHeader), onClick: () => dispatch(setRowPropsCmd({ repeatHeader: !repeatHeader }, captured)) },
               { kind: "sep" },
-              { kind: "item", label: "Table Properties…", onClick: () => openTableProperties() },
+              { kind: "item", label: say("menus.tableProperties"), onClick: () => openTableProperties() },
             ],
           } as MenuEntry;
         })(),
@@ -5064,12 +5070,12 @@ export function createEditor(
           }));
           return {
             kind: "submenu",
-            label: "Table Style",
+            label: say("menus.tableStyle"),
             icon: ICONS.stylePencil,
             items: [
               ...(styleItems.length > 0 ? [...styleItems, { kind: "sep" } as MenuEntry] : []),
-              { kind: "item", label: "New Table Style…", onClick: () => openStyleManager(curStyleId ? { kind: "table", id: curStyleId } : undefined) },
-              { kind: "item", label: "Manage Styles…", onClick: () => openStyleManager(curStyleId ? { kind: "table", id: curStyleId } : undefined) },
+              { kind: "item", label: say("menus.newTableStyle"), onClick: () => openStyleManager(curStyleId ? { kind: "table", id: curStyleId } : undefined) },
+              { kind: "item", label: say("menus.manageStyles"), onClick: () => openStyleManager(curStyleId ? { kind: "table", id: curStyleId } : undefined) },
             ],
           } as MenuEntry;
         })(),
@@ -5131,8 +5137,8 @@ export function createEditor(
 
   const openContentsUpdate = (): void => {
     if (mode === "view") return;
-    if (!doc.blocks.some((b) => b.kind === "paragraph" && b.style.tocEntry)) return options.onNotice?.("This document has no contents yet.");
-    if (updateContentsCmd()(state()) === null && computeTocEdits(doc, ownPages()).length === 0) return options.onNotice?.("The contents are up to date.");
+    if (!doc.blocks.some((b) => b.kind === "paragraph" && b.style.tocEntry)) return options.onNotice?.(say("menus.thisDocumentHasNoContentsYet"));
+    if (updateContentsCmd()(state()) === null && computeTocEdits(doc, ownPages()).length === 0) return options.onNotice?.(say("menus.theContentsAreUpToDate"));
     withOutdatedDialog(({ openUpdateContentsDialog }) => {
       if (destroyed) return;
       openUpdateContentsDialog({
@@ -5164,7 +5170,7 @@ export function createEditor(
   };
   /** Ask for a caption for this object, or for the selected one, or for what the caret is in. */
   const openCaptionDialog = (objectId: string | null = selectedObject): void => {
-    if (mode === "view" || onlyInText("A caption")) return;
+    if (mode === "view" || onlyInText("caption")) return;
     withReferenceDialogs((d) => d.showCaptionDialog(referenceDialogHost, objectId));
   };
   const openCrossReferenceDialog = (): void => {
@@ -5181,8 +5187,8 @@ export function createEditor(
     if (!img && !shape) return;
     showInputDialog({
       surfaces,
-      title: "Alt text",
-      label: "What it shows, for people who can't see it",
+      title: say("menus.altText2"),
+      label: say("menus.altTextLabel"),
       initial: (img ?? shape)!.alt ?? "",
       onSubmit: (value) => {
         const alt = value.trim() || null;
@@ -5248,13 +5254,13 @@ export function createEditor(
     const wrongWord = (suggestions: MenuEntry[]): MenuEntry[] => [
       ...suggestions,
       { kind: "sep" },
-      { kind: "item", label: "Ignore All", onClick: then(() => spelling.ignore(word)) },
-      ...(spelling.options?.addWord ? [{ kind: "item", label: "Add to Dictionary", onClick: then(() => void spelling.addWord(word)) } as const] : []),
+      { kind: "item", label: say("menus.ignoreAll"), onClick: then(() => spelling.ignore(word)) },
+      ...(spelling.options?.addWord ? [{ kind: "item", label: say("menus.addToDictionary"), onClick: then(() => void spelling.addWord(word)) } as const] : []),
       { kind: "sep" },
     ];
     const note = (label: string): MenuEntry => ({ kind: "item", label, disabled: true, onClick: () => {} });
     if (!spelling.options?.suggest) return show(wrongWord([]).slice(1));
-    show(wrongWord([note("Looking for suggestions…")]));
+    show(wrongWord([note(say("menus.lookingForSuggestions"))]));
     const shown = contextMenu;
     void spelling
       .suggest(word)
@@ -5262,7 +5268,7 @@ export function createEditor(
       .then((found) => {
         if (contextMenu !== shown || !shown?.isOpen()) return;
         const fix = (s: string): MenuEntry => ({ kind: "item", label: s, onClick: then(() => dispatch(correctWord({ ...word, para }, s))) });
-        show(wrongWord(found.length > 0 ? found.slice(0, 6).map(fix) : [note("No suggestions")]));
+        show(wrongWord(found.length > 0 ? found.slice(0, 6).map(fix) : [note(say("menus.noSuggestions"))]));
       });
   };
 
@@ -5284,8 +5290,8 @@ export function createEditor(
       .catch(() => "failed" as const)
       .finally(() => (lookingForMistake = false));
     if (word === undefined || (mode as EditMode) === "view") return;
-    if (word === "failed") return options.onNotice?.("Spelling could not be checked. Try again later.");
-    if (!word) return options.onNotice?.(goingOn ? "No more spelling mistakes." : "No spelling mistakes found.", "info");
+    if (word === "failed") return options.onNotice?.(say("menus.spellingFailed"));
+    if (!word) return options.onNotice?.(goingOn ? say("menus.noMoreSpellingMistakes") : say("menus.noSpellingMistakesFound"), "info");
     const { blockId } = word;
     const para = blockById(doc, blockId)!;
     goTo({ blockId, offset: word.start }, { blockId, offset: word.end }, "center");
@@ -5299,7 +5305,7 @@ export function createEditor(
       para,
       (entries) => {
         contextMenu?.close();
-        contextMenu = showContextMenu(place.left, place.top + place.height + 4, [...entries, { kind: "item", label: "Next Mistake", onClick: goOn }], { focus: true });
+        contextMenu = showContextMenu(place.left, place.top + place.height + 4, [...entries, { kind: "item", label: say("menus.nextMistake"), onClick: goOn }], { focus: true });
       },
       goOn,
     );
@@ -5405,8 +5411,8 @@ export function createEditor(
       // The other part of the page takes a double tap; until then there is only its menu.
       if (mode === "view" || !pt.inside) return null;
       const way: MenuEntry = band
-        ? { kind: "item", label: `${tree.pages[pt.pageIndex]?.[band]?.length ? "Edit" : "Add"} ${band === "header" ? "Header" : "Footer"}`, onClick: () => editBand(band, pt.pageIndex) }
-        : { kind: "item", label: "Close Header/Footer", onClick: () => setStory(null) };
+        ? { kind: "item", label: bandLabel(band, pt.pageIndex), onClick: () => editBand(band, pt.pageIndex) }
+        : { kind: "item", label: say("menus.closeHeaderFooter"), onClick: () => setStory(null) };
       contextMenu = showContextMenu(clientX, clientY, [way], { focus: false, isTouch: true, over: container });
       return null;
     }
@@ -5483,13 +5489,13 @@ export function createEditor(
     const isEditable = mode !== "view" && !sdtBlocksEdit();
     const word = isCaret && selection ? wordRange(selection.focus) : null;
     const all: Record<Exclude<TouchMenuBuiltin, "more">, { label: string; icon?: string; isOffered: boolean; run: () => void }> = {
-      cut: { label: "Cut", isOffered: isEditable && !isCaret, run: () => void copyByFinger(true) },
-      copy: { label: "Copy", isOffered: !isCaret, run: () => void copyByFinger() },
-      paste: { label: "Paste", isOffered: isEditable, run: () => void pasteFromClipboard(false, true) },
-      comment: { label: "Comment", isOffered: held === "text" && !cellSelection && (mode !== "view" || !!options.commentOnly), run: startComment },
-      select: { label: "Select", isOffered: !!word, run: () => word && (setSelection(word), touch?.offer("text")) },
+      cut: { label: say("common.cut"), isOffered: isEditable && !isCaret, run: () => void copyByFinger(true) },
+      copy: { label: say("common.copy"), isOffered: !isCaret, run: () => void copyByFinger() },
+      paste: { label: say("common.paste"), isOffered: isEditable, run: () => void pasteFromClipboard(false, true) },
+      comment: { label: say("menus.comment"), isOffered: held === "text" && !cellSelection && (mode !== "view" || !!options.commentOnly), run: startComment },
+      select: { label: say("menus.select"), isOffered: !!word, run: () => word && (setSelection(word), touch?.offer("text")) },
       selectAll: {
-        label: "Select all",
+        label: say("menus.selectAll"),
         isOffered: isCaret,
         run: () => {
           const edges = documentEdges(tree, scope());
@@ -5497,7 +5503,7 @@ export function createEditor(
           touch?.offer("text");
         },
       },
-      find: { label: "Find", isOffered: !!options.onFind && (!!chosen || mode === "view"), run: () => options.onFind?.(selectedText()) },
+      find: { label: say("common.find"), isOffered: !!options.onFind && (!!chosen || mode === "view"), run: () => options.onFind?.(selectedText()) },
     };
     const more = moreItem();
     const isMoreWanted = !chosen || chosen.includes("more");
@@ -5519,7 +5525,7 @@ export function createEditor(
   const moreItem = (): TouchMenuItem => ({
     id: "more",
     isMore: true,
-    label: "More",
+    label: say("common.more"),
     icon: '<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><circle cx="4" cy="10" r="1.8"/><circle cx="10" cy="10" r="1.8"/><circle cx="16" cy="10" r="1.8"/></svg>',
     run: (rest) => {
       const ends = selectionEnds();
@@ -6274,8 +6280,8 @@ export function createEditor(
       followCaret();
     },
     openCaptionListDialog: (): void => {
-      if (mode === "view" || onlyInText("A list of captions")) return;
-      if (options.takesCaptionLists?.() === false) return options.onNotice?.("This document's server doesn't know lists of figures yet. It has to be updated first.");
+      if (mode === "view" || onlyInText("captions")) return;
+      if (options.takesCaptionLists?.() === false) return options.onNotice?.(say("menus.serverTooOldForLists"));
       withReferenceDialogs((d) => d.showCaptionListDialog(referenceDialogHost));
     },
     openCrossReferenceDialog,

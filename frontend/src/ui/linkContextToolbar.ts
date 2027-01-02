@@ -6,6 +6,7 @@
 import { injectCssOnce } from "./styles";
 import { createFloatingBar, type ContextToolbar } from "./contextToolbar";
 import type { AnchorRect } from "./floatingBarPosition";
+import { say } from "../texts/en/bars";
 
 export interface LinkContextToolbarActions {
   /** Open the URL (typically a new tab). */
@@ -60,7 +61,7 @@ const CSS = `
  *  below the image bar). */
 export function createLinkContextToolbar(deps: LinkContextToolbarDeps): ContextToolbar {
   injectCssOnce("cw-linkbar-styles", CSS);
-  const fb = createFloatingBar({ className: "cw-linkbar", ariaLabel: "Hyperlink" });
+  const fb = createFloatingBar({ className: "cw-linkbar", ariaLabel: say("bars.hyperlink") });
 
   const urlLabel = document.createElement("span");
   urlLabel.className = "url";
@@ -90,13 +91,13 @@ export function createLinkContextToolbar(deps: LinkContextToolbarDeps): ContextT
   };
 
   sep();
-  button("Open", "Open link in a new tab", "", withUrl((u) => deps.actions.open(u)));
-  const edit = button("Edit", "Edit link", "", (b) => {
+  button(say("common.open"), say("bars.openLinkInANewTab"), "", withUrl((u) => deps.actions.open(u)));
+  const edit = button(say("common.edit"), say("bars.editLink"), "", (b) => {
     const url = deps.linkUrl();
     if (url) deps.actions.edit(b, url);
   });
-  button("Copy", "Copy link address", "", withUrl((u) => deps.actions.copy(u)));
-  const changing = [edit, sep(), button("Remove", "Remove link", "danger", () => deps.actions.remove())];
+  button(say("common.copy"), say("bars.copyLinkAddress"), "", withUrl((u) => deps.actions.copy(u)));
+  const changing = [edit, sep(), button(say("common.remove"), say("bars.removeLink"), "danger", () => deps.actions.remove())];
 
   return {
     id: "hyperlink",

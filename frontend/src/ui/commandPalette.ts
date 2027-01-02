@@ -6,6 +6,7 @@
 
 import { injectCssOnce } from "./styles";
 import type { SurfaceHandle, SurfaceManager } from "./surfaceManager";
+import { say } from "../texts/en/touch";
 
 export interface PaletteCommand {
   id: string;
@@ -52,12 +53,12 @@ export function showCommandPalette(commands: PaletteCommand[], surfaces: Surface
   const box = document.createElement("div");
   box.className = "cw-palette";
   box.setAttribute("role", "dialog");
-  box.setAttribute("aria-label", "Command palette");
+  box.setAttribute("aria-label", say("touch.commandPalette"));
   const input = document.createElement("input");
   input.className = "cw-palette-input";
   input.type = "text";
-  input.placeholder = "Type a command…";
-  input.setAttribute("aria-label", "Type a command");
+  input.placeholder = say("touch.typeACommand");
+  input.setAttribute("aria-label", say("touch.typeACommand2"));
   const list = document.createElement("div");
   list.className = "cw-palette-list";
   box.append(input, list);
@@ -98,7 +99,7 @@ export function showCommandPalette(commands: PaletteCommand[], surfaces: Surface
     if (filtered.length === 0) {
       const empty = document.createElement("div");
       empty.className = "cw-palette-empty";
-      empty.textContent = "No matching commands.";
+      empty.textContent = say("touch.noMatchingCommands");
       list.appendChild(empty);
       return;
     }

@@ -34,28 +34,30 @@ const NOT_A_TEXT: Readonly<Record<string, readonly string[]>> = {
   "app/identityPopup.ts": ["Anonymous"], // the id is made from it
   // Glyphs, what goes into the document, and the names under which the inspector remembers its sections.
   "editorApp.ts": ["Aa", "Ab", "Normal", "Check Box", "Drop-Down List", "Date", "Text", "Paragraph", "Page", "Table", "Shape", "Image", "Custom", "Yes, No, N/A", "Так, Ні, Не стосується", "this document", "the other document"],
+  "commands.ts": ["Key", "Digit", "Slash", "Period", "Comma", "Semicolon", "Quote", "Backslash", "Minus", "Equal", "Backquote"], // names of keys
+  "editor/citations.ts": ["(citation)"],
+  "editor/commands.ts": ["Click or tap here to enter text.", "Choose an item.", "Click or tap to enter a date.", "Georgia, serif", "Heading{}", "Heading {}"],
+  "editor/commentController.ts": ["Georgia, serif"],
+  "editor/referenceCommands.ts": ["Equation"], // the label in a caption
+  "index.ts": ["Anonymous", "Esc", ' TOC \\o "1-3" \\h \\z ', "Arial, sans-serif", "Text", "Item 1", "Item 2", "Normal"],
+  "input/keymap.ts": ["Normal", "Ctrl"],
+  "ui/shortcutsCheatsheet.ts": ["Ctrl"],
+  "ui/touchBar.ts": ["Word", '<span style="font-weight:600;font-size:17px">Aa</span>'],
   "child/childDocument.ts": ["Georgia, serif", "Head {}", "List item at level {}"], // a sample of a style
   "input/pasteHtml.ts": ["Consolas, monospace"],
   "sync/collab.ts": ["/docs/{}/changes?{}"],
 };
 /** These still have so many texts of their own. The numbers only go down: a file leaves the list once its texts are in a table. */
 const NOT_YET: Readonly<Record<string, number>> = {
-  "a11y/caret.ts": 3, "a11y/mirror.ts": 7, "a11y/shapeAnnounce.ts": 17, "commands.ts": 11, "compare/compareView.ts": 15, "compare/describe.ts": 23,
-  "compare/openComparison.ts": 3, "editor/citations.ts": 1, "editor/commands.ts": 10, "editor/commentController.ts": 5,
-  "editor/referenceCommands.ts": 3, "index.ts": 213, "input/bandHoverController.ts": 2, "input/imeProxy.ts": 3, "input/keymap.ts": 66,
-  "input/objectController.ts": 1, "input/selectionController.ts": 1, "input/touchSelection.ts": 1, "mailMerge/finishDialog.ts": 27,
-  "mailMerge/list.ts": 1, "mailMerge/mailings.ts": 8, "mailMerge/previewView.ts": 12, "mailMerge/recipientsDialog.ts": 32,
-  "mailMerge/ruleDialog.ts": 14, "mailMerge/xlsx.ts": 6, "paint/renderer.ts": 5, "sync/SyncClient.ts": 6, "sync/backend.ts": 2,
-  "ui/citations/citationBox.ts": 35, "ui/citations/parts.ts": 4, "ui/citations/sourceForm.ts": 83, "ui/citations/sourcesDialog.ts": 69,
-  "ui/colourName.ts": 26, "ui/commandPalette.ts": 4, "ui/dateDialog.ts": 6, "ui/equationContextToolbar.ts": 7, "ui/equationEditor.ts": 26,
-  "ui/fieldConstructor.ts": 50, "ui/floatingFormatBar.ts": 30, "ui/fontDialog.ts": 39, "ui/historyList.ts": 12, "ui/historyText.ts": 16,
-  "ui/imageContextToolbar.ts": 7, "ui/inputDialog.ts": 2, "ui/insertMenuToolbar.ts": 2, "ui/languageDialog.ts": 8, "ui/layoutMenus.ts": 22,
-  "ui/lazyDialog.ts": 1, "ui/linkContextToolbar.ts": 9, "ui/listContextToolbar.ts": 5, "ui/noteContextToolbar.ts": 7, "ui/organizePages.ts": 12,
-  "ui/pageLayout.ts": 66, "ui/paragraphDialog.ts": 33, "ui/referenceDialogs.ts": 49, "ui/reviewContextToolbar.ts": 9, "ui/sdtInspector.ts": 37,
-  "ui/settingsDialog.ts": 2, "ui/shapeContextToolbar.ts": 16, "ui/shapeSizePosition.ts": 13, "ui/shortcutsCheatsheet.ts": 35,
-  "ui/styleEditorList.ts": 14, "ui/styleEditorTable.ts": 19, "ui/styleEditorText.ts": 31, "ui/styleManager.ts": 38, "ui/symbolPicker.ts": 12,
-  "ui/tableContextToolbar.ts": 8, "ui/tableProperties.ts": 63, "ui/tocContextToolbar.ts": 4, "ui/tocProperties.ts": 15, "ui/touchBar.ts": 36,
-  "ui/versionHistory.ts": 28, "ui/watermarkDialog.ts": 23, "ui/when.ts": 2, "ui/wordCount.ts": 19,
+  "compare/compareView.ts": 15, "compare/describe.ts": 23, "compare/openComparison.ts": 3, "mailMerge/finishDialog.ts": 27, "mailMerge/list.ts": 1,
+  "mailMerge/mailings.ts": 8, "mailMerge/previewView.ts": 12, "mailMerge/recipientsDialog.ts": 32, "mailMerge/ruleDialog.ts": 14,
+  "mailMerge/xlsx.ts": 6, "sync/SyncClient.ts": 6, "sync/backend.ts": 2, "ui/citations/citationBox.ts": 35, "ui/citations/parts.ts": 4,
+  "ui/citations/sourceForm.ts": 83, "ui/citations/sourcesDialog.ts": 69, "ui/dateDialog.ts": 6, "ui/equationEditor.ts": 26,
+  "ui/fieldConstructor.ts": 50, "ui/fontDialog.ts": 39, "ui/historyList.ts": 12, "ui/historyText.ts": 16, "ui/inputDialog.ts": 2,
+  "ui/languageDialog.ts": 8, "ui/lazyDialog.ts": 1, "ui/organizePages.ts": 12, "ui/pageLayout.ts": 66, "ui/paragraphDialog.ts": 33,
+  "ui/referenceDialogs.ts": 49, "ui/sdtInspector.ts": 37, "ui/settingsDialog.ts": 2, "ui/shapeSizePosition.ts": 13, "ui/styleEditorList.ts": 14,
+  "ui/styleEditorTable.ts": 19, "ui/styleEditorText.ts": 31, "ui/styleManager.ts": 38, "ui/symbolPicker.ts": 12, "ui/tableProperties.ts": 63,
+  "ui/tocProperties.ts": 15, "ui/versionHistory.ts": 28, "ui/watermarkDialog.ts": 23, "ui/when.ts": 2,
 };
 
 const placeholders = (text: string): string[] => [...new Set(text.match(/\{\w+\}/g) ?? [])].sort();

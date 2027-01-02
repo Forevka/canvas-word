@@ -5,6 +5,8 @@ import { leftOut, type CountOptions, type Document, type Paragraph, type TextCou
 import type { LayoutTree, PlacedBlock } from "../layout/layoutTree";
 import { createDialogShell } from "./dialogShell";
 import type { SurfaceManager } from "./surfaceManager";
+import { say } from "../texts/en/wordCount";
+import { formatNumber } from "../texts/texts";
 
 const CSS = `
 .cw-wc-backdrop{position:fixed;inset:0;z-index:1100;background:rgba(20,22,26,.30);}
@@ -80,24 +82,25 @@ export interface WordCountDialogOptions {
   onClose(): void;
 }
 
-const ROWS: [string, (n: TextCounts & { lines: number; pages: number }) => number][] = [
-  ["Pages", (n) => n.pages],
-  ["Words", (n) => n.words],
-  ["Characters (no spaces)", (n) => n.charsNoSpaces],
-  ["Characters (with spaces)", (n) => n.chars],
-  ["Paragraphs", (n) => n.paragraphs],
-  ["Lines", (n) => n.lines],
-];
-const PARTS: [keyof CountOptions, string, boolean][] = [
-  ["notes", "Text boxes, footnotes and endnotes", false],
-  ["headersFooters", "Headers and footers", false],
-  ["tables", "Tables", true],
-  ["captions", "Captions", true],
-  ["bibliography", "Bibliography", true],
-];
+type Counts = TextCounts & { lines: number; pages: number };
+const ROWS = [
+  ["wordCount.pages", (n) => n.pages],
+  ["wordCount.words", (n) => n.words],
+  ["wordCount.charsNoSpaces", (n) => n.charsNoSpaces],
+  ["wordCount.chars", (n) => n.chars],
+  ["wordCount.paragraphs", (n) => n.paragraphs],
+  ["wordCount.lines", (n) => n.lines],
+] as const satisfies readonly (readonly [string, (n: Counts) => number])[];
+const PARTS = [
+  ["notes", "wordCount.notes", false],
+  ["headersFooters", "wordCount.headersFooters", false],
+  ["tables", "wordCount.tables", true],
+  ["captions", "wordCount.captions", true],
+  ["bibliography", "wordCount.bibliography", true],
+] as const satisfies readonly (readonly [keyof CountOptions, string, boolean])[];
 
 export function showWordCount(o: WordCountDialogOptions): { refresh(): void; close(): void } {
-  const shell = createDialogShell({ surfaces: o.surfaces, prefix: "cw-wc", cssId: "cw-wc-styles", css: CSS, title: "Word count", onClose: o.onClose });
+  const shell = createDialogShell({ surfaces: o.surfaces, prefix: "cw-wc", cssId: "cw-wc-styles", css: CSS, title: say("wordCount.wordCount"), onClose: o.onClose });
   shell.modal.addEventListener("keydown", (e) => e.stopPropagation()); // typing here isn't typing in the document
   const table = document.createElement("table");
   shell.body.append(table);
@@ -112,7 +115,7 @@ export function showWordCount(o: WordCountDialogOptions): { refresh(): void; clo
     };
     const rows = ROWS.map(([label, of]) => {
       const tr = document.createElement("tr");
-      tr.append(cell("th", label, "row"), ...(selection ? [cell("td", of(selection).toLocaleString("en-US"))] : []), cell("td", of(all).toLocaleString("en-US")));
+      tr.append(cell("th", say(label), "row"), ...(selection ? [cell("td", formatNumber(of(selection)))] : []), cell("td", formatNumber(of(all))));
       return tr;
     });
     const body = document.createElement("tbody");
@@ -120,7 +123,7 @@ export function showWordCount(o: WordCountDialogOptions): { refresh(): void; clo
     if (selection) {
       const head = document.createElement("thead");
       const tr = document.createElement("tr");
-      tr.append(document.createElement("td"), cell("th", "Selection", "col"), cell("th", "Document", "col"));
+      tr.append(document.createElement("td"), cell("th", say("wordCount.selection"), "col"), cell("th", say("wordCount.document"), "col"));
       head.append(tr);
       table.replaceChildren(head, body);
     } else table.replaceChildren(body);
@@ -131,7 +134,7 @@ export function showWordCount(o: WordCountDialogOptions): { refresh(): void; clo
   if (offered.length > 0) {
     const set = document.createElement("fieldset");
     const legend = document.createElement("legend");
-    legend.textContent = "Count also";
+    legend.textContent = say("wordCount.countAlso");
     set.append(legend);
     for (const [key, text, byDefault] of offered) {
       const label = document.createElement("label");
@@ -143,7 +146,7 @@ export function showWordCount(o: WordCountDialogOptions): { refresh(): void; clo
         o.onOptions({ ...options });
         refresh();
       });
-      label.append(box, text);
+      label.append(box, say(text));
       set.append(label);
     }
     shell.body.append(set);
@@ -154,13 +157,13 @@ export function showWordCount(o: WordCountDialogOptions): { refresh(): void; clo
     const label = document.createElement("label");
     const text = document.createElement("span");
     text.className = "cw-wc-goal";
-    text.textContent = "Goal";
+    text.textContent = say("wordCount.goal");
     const input = document.createElement("input");
     input.type = "number";
     input.min = "1";
     input.step = "100";
-    input.placeholder = "None";
-    input.setAttribute("aria-label", "Goal, in words");
+    input.placeholder = say("common.none");
+    input.setAttribute("aria-label", say("wordCount.goalInWords"));
     input.value = String(o.goal() ?? "");
     const apply = (): void => {
       const words = Math.round(Number(input.value));
@@ -171,13 +174,13 @@ export function showWordCount(o: WordCountDialogOptions): { refresh(): void; clo
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter") shell.close();
     });
-    label.append(text, input, "words");
+    label.append(text, input, say("wordCount.goalUnit"));
     shell.body.append(label);
   }
 
   const done = document.createElement("button");
   done.type = "button";
-  done.textContent = "Close";
+  done.textContent = say("common.close");
   done.addEventListener("click", () => shell.close());
   shell.foot.append(done);
   refresh();

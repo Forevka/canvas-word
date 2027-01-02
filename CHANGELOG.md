@@ -14,9 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Ukrainian alphabet (ґ after г, і after и), then others in Cyrillic letters, then those in Latin ones. It is kept in the document for everybody and in the
   Word file. As cited stays the default. In the builder: `citationStyle("dstu", { order: "alphabet" })`, in .NET `CitationOrder.Alphabet`.
   Word has no such list, so its fields are locked there (see "Changed"). Update `@forevka/wordcanvas-server` too, or its exports number as cited.
-- **The interface can speak another language.** `language: "uk"` is the first: it comes with the package and is only loaded where it is chosen. So far it
-  covers the ribbon, the minimal bar, the side panels without the version history, the status bar, finding and replacing, the settings and most messages; the
-  rest follows. Any other language, or
+- **The interface can speak another language.** `language: "uk"` is the first: it comes with the package and is only loaded where it is chosen. So far
+  everything you see while writing is in Ukrainian, with a mouse or with fingers, also what a screen reader is told; dialogs, mail merge, comparing and the
+  version history follow. Any other language, or
   your own words for single texts, go in as a table: [docs/EMBEDDING.md](docs/EMBEDDING.md#the-language-of-the-interface). English stays the default and
   looks as before.
 
@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Citations and lists of sources that somebody locked in Word stay locked after they were opened and saved here.
 - In ДСТУ 8302:2015, "с. 12" no longer turns into "p. 12" after Word saved the file and marked its text as English.
+- The list of keyboard shortcuts opened partly outside of the window, so that its button to close couldn't be seen.
 
 ## [0.19.0] — 2027-01-01
 

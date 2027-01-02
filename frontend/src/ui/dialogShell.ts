@@ -14,6 +14,7 @@ import { injectCssOnce } from "./styles";
 import { makeFloatingDialog } from "./floatingDialog";
 import type { SurfaceHandle, SurfaceManager } from "./surfaceManager";
 import { say } from "../texts/en/common";
+import { markLanguage } from "../texts/texts";
 
 /** Dialogs opened on this page so far, for unique ids. */
 let shells = 0;
@@ -69,6 +70,11 @@ export function createDialogShell(o: DialogShellOptions): DialogShell {
   // measurements (8.5", 10.5pt) render and parse with a DOT, not the OS-locale
   // comma that Chromium would otherwise use (critique V4 — a parsing hazard).
   backdrop.lang = "en";
+  // In another language the dialog is marked as what it is, so that it is read out properly, and only these fields stay so.
+  if (markLanguage(backdrop)) {
+    const fields = (): void => backdrop.querySelectorAll<HTMLInputElement>('input[type="number"]:not([lang])').forEach((i) => (i.lang = "en"));
+    new MutationObserver(fields).observe(backdrop, { childList: true, subtree: true });
+  }
   const modal = div(`${o.prefix}-modal`);
   // role="dialog" + a title reference for assistive tech. Deliberately NO
   // aria-modal: these are non-blocking floating panels (the page under them

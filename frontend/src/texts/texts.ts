@@ -37,8 +37,9 @@ let translated: Table = {};
 export const textLocale = (): string => locale;
 
 /** For screen readers, and what else goes by the language of a part of the page. Nothing in English, as it always was. */
-export const markLanguage = (el: HTMLElement): void => {
+export const markLanguage = (el: HTMLElement): boolean => {
   if (locale !== ENGLISH) el.lang = locale;
+  return locale !== ENGLISH;
 };
 
 /** For a time of the day, which is written as the browser does it as long as the interface is in English. */

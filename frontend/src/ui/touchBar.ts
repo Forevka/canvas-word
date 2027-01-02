@@ -4,11 +4,11 @@
 // is the main way to point.
 
 import { ICONS } from "./icons";
-import { say } from "../texts/en/app";
 import { seenOfWindow, shadowsAround, zeroOfFixed } from "../paint/intoView";
 import type { MenuEntry } from "./contextMenu";
 import { SIZES_BESIDE, SIZES_INSIDE } from "./touchSizes";
 import { isFramed as isInFrame, shortName, touchLayoutOf, unseen, type TouchLayout } from "./touchLayout";
+import { say } from "../texts/en/touch";
 
 /** Who uses it: may change the text, only comment, or only read. None where nothing could be opened. */
 export type TouchRole = "write" | "comment" | "read" | "none";
@@ -204,7 +204,7 @@ const press = (tool: HTMLElement): void => {
 };
 
 const REVIEW = "review.comments.review-pane-comments-and-suggestions";
-const DOWNLOADS: [string, string][] = [["file.export.export-to-docx", "Word"], ["file.export.export-to-pdf", "PDF"], ["file.export.export-as-a-web-page", "web page"]];
+const DOWNLOADS: [string, string][] = [["file.export.export-to-docx", "Word"], ["file.export.export-to-pdf", "PDF"], ["file.export.export-as-a-web-page", ""]];
 const FONT = "home.font.";
 const PARA = "home.paragraph.";
 
@@ -265,7 +265,7 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
   const active = (): HTMLElement | null => (root.getRootNode() as Document | ShadowRoot).activeElement as HTMLElement | null;
 
   const [top, low] = [el("div", "cw-tb cw-tb-top"), el("div", "cw-tb cw-tb-low")];
-  for (const [bar, name] of [[top, "Document"], [low, "Formatting"]] as const) {
+  for (const [bar, name] of [[top, say("touch.document")], [low, say("touch.formatting")]] as const) {
     bar.setAttribute("role", "toolbar");
     bar.setAttribute("aria-label", name);
   }
@@ -337,9 +337,9 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
     owesKeyboard = false;
   };
   const headWith = (title: string, back: boolean): void => {
-    const [h, x] = [el("h2", ""), button(CLOSE, "Close", close)];
+    const [h, x] = [el("h2", ""), button(CLOSE, say("common.close"), close)];
     h.textContent = title;
-    head.replaceChildren(...(back ? [button(BACK, "All tools", () => showAll())] : []), h, x);
+    head.replaceChildren(...(back ? [button(BACK, say("touch.allTools"), () => showAll())] : []), h, x);
     sheet.setAttribute("aria-label", title);
   };
   const show = (by: HTMLElement | null, half: boolean): void => {
@@ -426,22 +426,22 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
   const showAll = (by: HTMLElement | null = null): void => {
     const search = el("input", "cw-tb-search");
     search.type = "search";
-    search.placeholder = "Search all tools";
-    search.setAttribute("aria-label", "Search all tools");
+    search.placeholder = say("touch.searchAllTools");
+    search.setAttribute("aria-label", say("touch.searchAllTools"));
     search.setAttribute("enterkeyhint", "search");
-    head.replaceChildren(search, button(CLOSE, "Close", close));
-    sheet.setAttribute("aria-label", "All tools");
+    head.replaceChildren(search, button(CLOSE, say("common.close"), close));
+    sheet.setAttribute("aria-label", say("touch.allTools"));
     nameTools();
     const all = (): HTMLElement[] => {
       const title = el("h3", "");
-      title.textContent = "All tools";
+      title.textContent = say("touch.allTools");
       const tabs = deps.tabs().map((t) => ({ ...t, row: row(t.label, "", () => showTab(t.id), "") }));
       for (const t of tabs) t.row.insertAdjacentHTML("beforeend", GO);
       // What is for the table or the picture at the caret is the nearest.
       return [...tabs.filter((t) => t.isPassing).map((t) => t.row), ...firstRows(), title, ...tabs.filter((t) => !t.isPassing).map((t) => t.row)];
     };
     const none = el("div", "cw-tb-none");
-    none.textContent = "No tool has this name.";
+    none.textContent = say("touch.noToolHasThisName");
     const fill = (): void => {
       const text = search.value.trim();
       const rows = text ? searched(text) : deps.role() === "read" ? readerRows() : all();
@@ -453,7 +453,7 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
       if (e.key === "Enter") list.querySelector<HTMLElement>(".cw-tb-row:not(:disabled)")?.click();
     });
     search.hidden = deps.role() === "read";
-    if (search.hidden) headWith("More", false);
+    if (search.hidden) headWith(say("common.more"), false);
     fill();
     list.hidden = false;
     bodies.hidden = true;
@@ -461,7 +461,7 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
   };
   /** The header has a button for it as well, so a host that takes the one in the ribbon out doesn't close it. */
   const canReview = (): boolean => !!deps.item(REVIEW) || isOffered(deps.review);
-  const reviewRow = (): HTMLElement => row("Comments and suggestions", COMMENTS, () => (leave(), deps.toggleReview()));
+  const reviewRow = (): HTMLElement => row(say("touch.commentsAndSuggestions"), COMMENTS, () => (leave(), deps.toggleReview()));
   /** Closes the sheet for something that opens over the pages, without the keyboard. */
   const leave = (): void => {
     owesKeyboard = false;
@@ -471,14 +471,14 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
     const isWriter = deps.role() === "write";
     const pinned = pinnedTool();
     const offered = deps.items();
-    const formats = DOWNLOADS.filter(([id]) => offered.some((i) => i.id.startsWith(id) && isShown(i.el))).map(([, name]) => name);
+    const formats = DOWNLOADS.filter(([id]) => offered.some((i) => i.id.startsWith(id) && isShown(i.el))).map(([, name]) => name || say("touch.webPage"));
     const modes = el("label", "cw-tb-row");
     const name = el("span", "");
-    name.textContent = "Mode";
+    name.textContent = say("touch.mode");
     modes.append(name, deps.modes);
     const out = [
-      ...(isShown(deps.save) ? [row("Save", ICONS.save, () => (close(), deps.save.click()), deps.identity.querySelector(".cw-save-text")?.textContent ?? "")] : []),
-      ...(formats.length > 0 ? [row("Download", svg('<path d="M12 4v11m-5-4.5 5 4.5 5-4.500M5 20h14"/>'), () => showGroup("file", "file.export"), formats.join(", "))] : []),
+      ...(isShown(deps.save) ? [row(say("common.save"), ICONS.save, () => (close(), deps.save.click()), deps.identity.querySelector(".cw-save-text")?.textContent ?? "")] : []),
+      ...(formats.length > 0 ? [row(say("touch.download"), svg('<path d="M12 4v11m-5-4.5 5 4.5 5-4.500M5 20h14"/>'), () => showGroup("file", "file.export"), formats.join(", "))] : []),
       ...(pinned ? [row(nameOf(pinned), iconOf(pinned), () => (close(), press(pinned)))] : []),
       ...(canReview() ? [reviewRow()] : []),
       ...deps.others.filter((o) => isOffered(o.el)).map((o) => row(o.label, ICONS.pageSetup ?? "", () => (leave(), press(o.el)))),
@@ -490,18 +490,18 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
   const zoomRow = (): HTMLElement => {
     const r = el("div", "cw-tb-row");
     const [name, now] = [el("span", ""), el("small", "")];
-    name.textContent = "Zoom";
+    name.textContent = say("touch.zoom");
     const show = (): void => void (now.textContent = deps.statusbar.querySelector(".sb-zoom")?.textContent ?? "");
     const by = (sign: string, title: string, does: string): HTMLElement => button(sign, title, () => (press(deps.statusbar.querySelector<HTMLElement>(`.${does}`)!), show()));
     now.setAttribute("aria-live", "polite");
     show();
-    r.append(name, by(svg('<path d="M5 12h14"/>'), say("ribbon.zoomOut"), "sb-zoom-out"), now, by(PLUS, say("ribbon.zoomIn"), "sb-zoom-in"));
+    r.append(name, by(svg('<path d="M5 12h14"/>'), say("touch.zoomOut"), "sb-zoom-out"), now, by(PLUS, say("touch.zoomIn"), "sb-zoom-in"));
     return r;
   };
   const readerRows = (): HTMLElement[] => [
-    row("Find", FIND, () => (leave(), deps.find())),
-    row("Headings and pages", ICONS.outline ?? "", () => (leave(), deps.toggleNavigator())),
-    ...(deps.statusbar.style.display === "none" ? [] : [zoomRow(), row("Word count", "", () => (leave(), press(deps.statusbar.querySelector<HTMLElement>(".sb-words")!)))]),
+    row(say("common.find"), FIND, () => (leave(), deps.find())),
+    row(say("touch.headingsAndPages"), ICONS.outline ?? "", () => (leave(), deps.toggleNavigator())),
+    ...(deps.statusbar.style.display === "none" ? [] : [zoomRow(), row(say("touch.wordCount"), "", () => (leave(), press(deps.statusbar.querySelector<HTMLElement>(".sb-words")!)))]),
     ...deps.forReaders.map((b) => row(b.label, b.icon ?? "", () => (leave(), b.run()))),
   ];
   const showGroup = (tab: string, group: string, by: HTMLElement | null = null): void => {
@@ -582,7 +582,7 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
 
   const styleChip = (): HTMLElement[] =>
     deps.item("home.styles.gallery")
-      ? [chip("Style", () => deps.styles().find((s) => s.isCurrent)?.name ?? "Style", (b) => deps.openMenu(b, deps.styles().map((s) => ({ kind: "item", label: s.name, onClick: s.apply, ...(s.isCurrent ? { shortcut: "✓" } : {}) }))))]
+      ? [chip(say("touch.style"), () => deps.styles().find((s) => s.isCurrent)?.name ?? say("touch.style"), (b) => deps.openMenu(b, deps.styles().map((s) => ({ kind: "item", label: s.name, onClick: s.apply, ...(s.isCurrent ? { shortcut: "✓" } : {}) }))))]
       : [];
   const fontChips = (): HTMLElement[] => {
     const [font, size] = [deps.item(`${FONT}font-family`) as HTMLSelectElement | null, deps.item(`${FONT}font-size`)];
@@ -591,8 +591,8 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
       font!.dispatchEvent(new Event("change", { bubbles: true }));
     };
     return [
-      ...(font ? [chip("Font", () => font.selectedOptions[0]?.textContent?.replace(/ \(.*\)$/, "") ?? "Font", (b) => deps.openMenu(b, [...font.options].map((o) => ({ kind: "item", label: o.textContent ?? "", onClick: () => choose(o), ...(o.selected ? { shortcut: "✓" } : {}) }))), "font-family")] : []),
-      ...(size ? [chip("Font size", () => size.querySelector("input")?.value ?? "", (b) => {
+      ...(font ? [chip(say("common.font"), () => font.selectedOptions[0]?.textContent?.replace(/ \(.*\)$/, "") ?? say("common.font"), (b) => deps.openMenu(b, [...font.options].map((o) => ({ kind: "item", label: o.textContent ?? "", onClick: () => choose(o), ...(o.selected ? { shortcut: "✓" } : {}) }))), "font-family")] : []),
+      ...(size ? [chip(say("touch.fontSize"), () => size.querySelector("input")?.value ?? "", (b) => {
         pressed = b;
         const list = size.querySelector("button");
         if (list) press(list);
@@ -600,8 +600,8 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
     ];
   };
   const has = (tab: string): boolean => deps.tabs().some((t) => t.id === tab);
-  const insert = (): HTMLElement[] => (has("insert") ? [opener(PLUS, "Insert", (b) => showTab("insert", b, true, false))] : []);
-  const letters = (): HTMLElement[] => (has("home") ? [opener('<span style="font-weight:600;font-size:17px">Aa</span>', "Font and paragraph", (b) => showGroup("home", "home.font", b), "cw-tb-main")] : []);
+  const insert = (): HTMLElement[] => (has("insert") ? [opener(PLUS, say("touch.insertTab"), (b) => showTab("insert", b, true, false))] : []);
+  const letters = (): HTMLElement[] => (has("home") ? [opener('<span style="font-weight:600;font-size:17px">Aa</span>', say("touch.fontAndParagraph"), (b) => showGroup("home", "home.font", b), "cw-tb-main")] : []);
   const opener = (icon: string, name: string, run: (b: HTMLButtonElement) => void, cls = ""): HTMLButtonElement => {
     const b = button(icon, name, () => (openedBy === b ? close() : run(b)));
     if (cls) b.classList.add(cls);
@@ -610,8 +610,8 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
     return b;
   };
   const more = (): HTMLButtonElement =>
-opener(MORE, "All tools", (b) => showAll(b));
-  const find = (): HTMLButtonElement[] => (deps.role() !== "write" || deps.item("home.editing.find-replace") ? [button(FIND, "Find", () => (leave(), deps.find()))] : []);
+opener(MORE, say("touch.allTools"), (b) => showAll(b));
+  const find = (): HTMLButtonElement[] => (deps.role() !== "write" || deps.item("home.editing.find-replace") ? [button(FIND, say("common.find"), () => (leave(), deps.find()))] : []);
 
   const startWriting = (): void => {
     if (deps.role() !== "write" || deps.isViewing()) return;
@@ -660,16 +660,16 @@ opener(MORE, "All tools", (b) => showAll(b));
     let [above, below]: [HTMLElement[], HTMLElement[]] = [[], []];
     if (role === "none") above = [];
     else if (role !== "write") {
-      const comments = role === "comment" && canReview() ? [button(COMMENTS, "Comments", () => (leave(), deps.toggleReview()))] : [];
-      above = [role_(role === "comment" ? "You can comment" : "You can read"), deps.identity, space(), ...pin(), ...find(), ...comments, more()];
+      const comments = role === "comment" && canReview() ? [button(COMMENTS, say("touch.comments"), () => (leave(), deps.toggleReview()))] : [];
+      above = [role_(role === "comment" ? say("touch.youCanComment") : say("touch.youCanRead")), deps.identity, space(), ...pin(), ...find(), ...comments, more()];
     } else if (layout === "tablet" && isEditing) {
       above = [...undoRedo(), separator(), ...styleChip(), ...fontChips(), separator(), ...["bold", "italic", "underline"].flatMap((id) => tool(FONT + id)), ...colour(), separator(), ...tool(`${PARA}bulleted-list`), ...tool(`${PARA}numbered-list`), separator(), ...insert(), space(), deps.identity, ...pin(), ...find(), more()];
     } else if (!isOpen) {
-      const pencil = isEditing ? [button(PENCIL, "Edit", startWriting)] : [];
+      const pencil = isEditing ? [button(PENCIL, say("common.edit"), startWriting)] : [];
       pencil[0]?.classList.add("cw-tb-main");
       above = [...(isEditing ? undoRedo() : []), deps.identity, ...pin(), ...find(), ...pencil, more()];
     } else {
-      const [done, away] = [button(DONE, "Done", stopWriting), button(KEYS_AWAY, "Hide the keyboard", stopWriting)];
+      const [done, away] = [button(DONE, say("common.done"), stopWriting), button(KEYS_AWAY, say("touch.hideTheKeyboard"), stopWriting)];
       done.classList.add("cw-tb-main");
       if (layout === "phone") {
         above = [done, ...undoRedo(), deps.identity, space(), ...pin(), ...find(), more()];

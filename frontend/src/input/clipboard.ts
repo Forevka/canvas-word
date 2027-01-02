@@ -8,7 +8,7 @@ import type { DocPosition, MathEquation } from "@cw/shared";
 import { BAND_CONTAINERS, bakeSuggestions, bandParagraphIds, blockById, bodyParagraphs, buildTableGrid, bytesToBase64, citationItems, containerBlocks, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, displayDocument, headingLevels, isAddinField, isCollapsed, isHiddenBookmark, isHiddenParagraph, markerPattern, markerText, mathToPlainText, normalizeRect, paragraphsOf, shapeTextParagraphIds, sliceRuns, sourcesOf, toShownOffset, withTableLines, withTokensShown } from "@cw/shared";
 import { textOfRuns } from "@cw/shared";
 import { headingLevelOf } from "../a11y/mirror";
-import { shapeAccessibleName } from "../a11y/shapeAnnounce";
+import { shapeAsText } from "../a11y/shapeAnnounce";
 import { findTableById } from "../editor/commands";
 import { cellCss, read, safeLink, type Marker, type Note, type Reading } from "../export/text/common";
 import { bodyRoom, columnWidths, DEFAULT_CELL_MARGIN, eachTable, textWidth } from "../import/docx/tableWidth";
@@ -71,7 +71,7 @@ export function copyObjects(model: Document, review: ReviewLayer, ids: ReadonlyS
   const named = (text: string): Paragraph => ({ kind: "paragraph", id: "", revision: 0, runs: [{ text, style: DEFAULT_CHAR_STYLE }], style: DEFAULT_PARA_STYLE });
   const shown = (b: Block): Block[] => {
     if (!ids.has(b.id) && !ids.has(entries.get(b.id) ?? "")) return b.kind === "table" ? b.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks.flatMap(shown))) : [];
-    if (b.kind === "shape") return b.text?.blocks.some((x) => textOfRuns(x.runs)) ? b.text.blocks : [named(shapeAccessibleName(b))];
+    if (b.kind === "shape") return b.text?.blocks.some((x) => textOfRuns(x.runs)) ? b.text.blocks : [named(shapeAsText(b))];
     if (b.kind !== "custom") return [b];
     const { label, alt } = (b.data ?? {}) as Partial<CarriedObject>;
     return [named([label, alt].filter((x) => typeof x === "string" && x).join(": ") || b.customType)];

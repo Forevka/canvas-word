@@ -6,8 +6,9 @@
 // Pure: the mirror speaks it, and index.ts supplies the line and the page from the layout.
 
 import type { Document, DocSelection, Paragraph, TableBlock } from "@cw/shared";
-import { blockById, buildTableGrid, containerListOf, gridOriginOfCell, isCollapsed, locateParagraph, sliceRuns, textOfRuns, tokenName, tokensIn, withTokenNames } from "@cw/shared";
+import { blockById, buildTableGrid, containerListOf, gridOriginOfCell, isCollapsed, locateParagraph, own, sliceRuns, textOfRuns, tokenName, tokensIn, withTokenNames } from "@cw/shared";
 import { headingLevelOf } from "./mirror";
+import { say } from "../texts/en/spoken";
 
 export interface CaretPlace {
   doc: Document;
@@ -23,11 +24,14 @@ export interface CaretPlace {
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const wordParts = new Intl.Segmenter(undefined, { granularity: "word" });
 
-const NAMES: Record<string, string> = { " ": "space", "\u00a0": "space", "\t": "tab", "\v": "line break", "\ufffc": "object" };
-const spoken = (text: string): string => NAMES[text] ?? text;
+const NAMES = { " ": "spoken.space", "\u00a0": "spoken.space", "\t": "spoken.tab", "\v": "spoken.lineBreak", "\ufffc": "spoken.object" } as const;
+const spoken = (text: string): string => {
+  const name = own(NAMES, text);
+  return name ? say(name) : text;
+};
 
 const characterAt = (text: string, offset: number): string => {
-  if (offset >= text.length) return "end of paragraph";
+  if (offset >= text.length) return say("spoken.endOfParagraph");
   const first = graphemes.segment(text.slice(offset))[Symbol.iterator]().next();
   return spoken(first.value!.segment);
 };
@@ -38,7 +42,7 @@ const wordAt = (text: string, offset: number): string => {
   const here = words.containing(offset);
   if (here?.isWordLike) return here.segment;
   const passed = words.containing(offset - 1);
-  return passed?.isWordLike ? passed.segment : here ? spoken(here.segment) : "end of paragraph";
+  return passed?.isWordLike ? passed.segment : here ? spoken(here.segment) : say("spoken.endOfParagraph");
 };
 
 const isOneStep = (text: string, a: number, b: number): boolean => {
@@ -64,39 +68,39 @@ function cellOf(doc: Document, blockId: string): Cell | null {
 
 const columnsOf = (table: TableBlock): number => Math.max(0, ...table.rows.map((r) => r.cells.reduce((n, c) => n + (c.colSpan ?? 1), 0)));
 
-const REGIONS: Record<string, string> = { header: "header", headerFirst: "header", headerEven: "header", footer: "footer", footerFirst: "footer", footerEven: "footer" };
+const REGIONS = { header: "spoken.header", headerFirst: "spoken.header", headerEven: "spoken.header", footer: "spoken.footer", footerFirst: "spoken.footer", footerEven: "spoken.footer" } as const;
 function regionOf(doc: Document, blockId: string): string {
   const loc = locateParagraph(doc, blockId);
   if (!loc) return "";
-  if (loc.kind === "band") return REGIONS[loc.band] ?? "";
-  return loc.kind === "footnote" || loc.kind === "endnote" ? loc.kind : loc.kind === "shape" ? "text box" : "";
+  if (loc.kind === "band") return say(REGIONS[loc.band]);
+  return loc.kind === "footnote" ? say("spoken.footnote") : loc.kind === "endnote" ? say("spoken.endnote") : loc.kind === "shape" ? say("spoken.textBox") : "";
 }
 
 /** The line, after what is new about where it is. */
 function arrival(from: CaretPlace | null, to: CaretPlace, para: Paragraph, text: string): string {
   const said: string[] = [];
   const oldId = from?.selection?.focus.blockId;
-  if (from && to.page !== null && from.page !== null && from.page !== to.page) said.push(`page ${to.page}`);
+  if (from && to.page !== null && from.page !== null && from.page !== to.page) said.push(say("spoken.page", { page: to.page }));
   if (oldId !== para.id) {
     const region = regionOf(to.doc, para.id);
     const oldRegion = from && oldId ? regionOf(from.doc, oldId) : "";
-    if (region !== oldRegion) said.push(region || "document");
+    if (region !== oldRegion) said.push(region || say("spoken.document"));
     const cell = cellOf(to.doc, para.id);
     const oldCell = from && oldId ? cellOf(from.doc, oldId) : null;
     if (cell) {
       if (oldCell?.table.id !== cell.table.id) {
         const about = cell.table.description ?? cell.table.caption;
-        said.push(`table with ${cell.table.rows.length} rows and ${columnsOf(cell.table)} columns${about ? `, ${about}` : ""}`);
+        said.push(say("spoken.table", { rows: say("spoken.tableRows", { n: cell.table.rows.length }), columns: say("spoken.tableColumns", { n: columnsOf(cell.table) }) }), ...(about ? [about] : []));
       }
-      if (oldCell?.table.id !== cell.table.id || oldCell.row !== cell.row || oldCell.column !== cell.column) said.push(`row ${cell.row} column ${cell.column}`);
-    } else if (oldCell) said.push("out of table");
+      if (oldCell?.table.id !== cell.table.id || oldCell.row !== cell.row || oldCell.column !== cell.column) said.push(say("spoken.cell", { row: cell.row, column: cell.column }));
+    } else if (oldCell) said.push(say("spoken.outOfTable"));
     const level = headingLevelOf(to.doc, para.style.namedStyle);
-    if (level !== null) said.push(level === 0 ? "title" : `heading ${level}`);
-    if (para.style.list) said.push(to.marker && /[\p{L}\p{N}]/u.test(to.marker) ? to.marker : "bullet");
+    if (level !== null) said.push(level === 0 ? say("spoken.title") : say("spoken.heading", { level }));
+    if (para.style.list) said.push(to.marker && /[\p{L}\p{N}]/u.test(to.marker) ? to.marker : say("spoken.bullet"));
   }
   const line = textOfRuns(withTokenNames(to.doc, para, to.line ? sliceRuns(para.runs, to.line.start, to.line.end) : para.runs));
-  const readable = line.replaceAll("\ufffc", " object ").replace(/\s+/g, " ").trim();
-  said.push(readable || "blank");
+  const readable = line.replaceAll("\ufffc", ` ${say("spoken.object")} `).replace(/\s+/g, " ").trim();
+  said.push(readable || say("spoken.blank"));
   return said.join(", ");
 }
 
@@ -121,7 +125,7 @@ export function describeCaretMove(from: CaretPlace | null, to: CaretPlace): stri
     // Something deleted at the caret: say what went, as for a key that was pressed.
     if (gone > 0 && was.slice(0, offset) + was.slice(offset + gone) === text) {
       const removed = textOfRuns(withTokenNames(from.doc, before, sliceRuns(before.runs, offset, offset + gone)));
-      return removed.length > 60 ? `deleted ${removed.trim().split(/\s+/).length} words` : `deleted ${spoken(removed)}`;
+      return removed.length > 60 ? say("spoken.deletedWords", { n: removed.trim().split(/\s+/).length }) : say("spoken.deleted", { what: spoken(removed) });
     }
     return null;
   }

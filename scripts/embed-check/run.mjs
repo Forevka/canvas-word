@@ -792,7 +792,7 @@ try {
     assert.equal(await said("ArrowRight"), "a");
     assert.equal(await said(["Control+ArrowRight", "Control+ArrowRight"]), "cheese");
     assert.equal(await said("Backspace"), "deleted e");
-    assert.match(await said("ArrowDown"), /^table with 1 rows and 2 columns, row 1 column [12], title, (Left|Right)$/);
+    assert.match(await said("ArrowDown"), /^table with 1 row and 2 columns, row 1 column [12], title, (Left|Right)$/);
     const inEditor = () => page.evaluate(() => document.activeElement?.getAttribute("aria-label") === "Document editor");
     const cell = () => page.evaluate(() => a.getSelection()?.focus.blockId);
     if ((await cell()) === "c2") await said("Shift+Tab");
@@ -1186,6 +1186,7 @@ try {
       }
       await check("palette", () => press("P", { ctrlKey: true, shiftKey: true, code: "KeyP" }));
       await check("shortcuts", () => press("/", { ctrlKey: true, code: "Slash" }));
+      for (let i = 0; i < 5 && open().length; i++) { press("Escape"); await wait(20); } // the last way may not have closed it
       return { lost, closed, complaints: [...complaints] };
     });
     assert.deepEqual(lost.lost, []);
