@@ -16,4 +16,5 @@ export const tocDialog = {
   "tocDialog.labelPageNumberSeparator": "Роздільник між текстом і номером сторінки",
   "tocDialog.labelPageNumberSeparator2": "Роздільник між текстом і номером сторінки (\\p)",
   "tocDialog.fieldInstruction": "Інструкція поля",
+  "tocDialog.to": "–",
 } satisfies Translation<typeof english>;

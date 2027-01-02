@@ -12,6 +12,7 @@
 
 import type { EditorState } from "../editor/state";
 import type { Block, Document, ImageBlock } from "@cw/shared";
+import { objectName } from "../texts/objectName";
 import { bibliographyParagraphs, blockById, CARRIED_OBJECT, type CarriedObject, deriveCitations, isBibliography, isCollapsed, resolveReferences, sliceRuns, struckText, styleById, textOfRuns, withTokenNames } from "@cw/shared";
 import { say } from "../texts/en/spoken";
 
@@ -112,7 +113,8 @@ export function describe(doc: Document, blocks: Block[], out: Node[]): void {
       out.push({ blockId: b.id, role: "object", text: say("spoken.equation") });
     }
     else if (b.kind === "custom" && b.customType === CARRIED_OBJECT) {
-      const { label, alt } = b.data as CarriedObject;
+      const { label: kind, alt } = b.data as CarriedObject;
+      const label = objectName(kind);
       out.push({ blockId: b.id, role: "object", text: alt ? `${label}: ${alt}` : label });
     }
     else if (isBibliography(b)) {

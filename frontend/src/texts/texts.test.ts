@@ -33,7 +33,7 @@ const NOT_THE_INTERFACE: readonly RegExp[] = [
 const NOT_A_TEXT: Readonly<Record<string, readonly string[]>> = {
   "app/identityPopup.ts": ["Anonymous"], // the id is made from it
   // Glyphs, what goes into the document, and the names under which the inspector remembers its sections.
-  "editorApp.ts": ["Aa", "Ab", "Normal", "Check Box", "Drop-Down List", "Date", "Text", "Paragraph", "Page", "Table", "Shape", "Image", "Custom", "Yes, No, N/A", "Так, Ні, Не стосується", "this document", "the other document"],
+  "editorApp.ts": ["Aa", "Ab", "Normal", "Check Box", "Drop-Down List", "Date", "Text", "Paragraph", "Page", "Table", "Shape", "Image", "Custom", "AB", "Yes, No, N/A", "Так, Ні, Не стосується", "this document", "the other document"],
   "commands.ts": ["Key", "Digit", "Slash", "Period", "Comma", "Semicolon", "Quote", "Backslash", "Minus", "Equal", "Backquote"], // names of keys
   "editor/citations.ts": ["(citation)"],
   "compare/describe.ts": ["Normal"], // the style of text without one
@@ -41,20 +41,21 @@ const NOT_A_TEXT: Readonly<Record<string, readonly string[]>> = {
   "mailMerge/finishDialog.ts": ["Word (.docx)"],
   "mailMerge/recipientsDialog.ts": ["Unicode (UTF-8)", "Unicode (UTF-16)", "Unicode (UTF-16, big-endian)"],
   "mailMerge/xlsx.ts": ["General", "Relationship", "Target"],
-  "ui/fieldConstructor.ts": ["Roman", "I, II, III", "Alpha"],
+  "ui/fieldConstructor.ts": ["Roman", "I, II, III", "i, ii, iii", "Alpha"],
   "ui/pageLayout.ts": ["Custom"], // the value, not what is shown
-  "ui/styleEditorList.ts": ["I, II, III"],
+  "ui/styleEditorList.ts": ["I, II, III", "i, ii, iii"],
   "ui/styleManager.ts": ["Georgia, serif", "New Table Style", "Copy", "New Character Style", "New Paragraph Style"], // part of the document
   "ui/symbolPicker.ts": ["Symbol", "Wingdings", "Wingdings 2", "Wingdings 3", "Webdings"],
   "ui/historyText.ts": ["Unknown"], // what some servers call somebody without a name
   "editor/commands.ts": ["Click or tap here to enter text.", "Choose an item.", "Click or tap to enter a date.", "Georgia, serif", "Heading{}", "Heading {}"],
   "editor/commentController.ts": ["Georgia, serif"],
   "editor/referenceCommands.ts": ["Equation"], // the label in a caption
-  "index.ts": ["Anonymous", "Esc", ' TOC \\o "1-3" \\h \\z ', "Arial, sans-serif", "Text", "Item 1", "Item 2", "Normal"],
+  "index.ts": ["image", "equation", "table", "run", "cell", "row", "rect", "field", // what `inspect` calls things, for developers
+    "Anonymous", "Esc", ' TOC \\o "1-3" \\h \\z ', "Arial, sans-serif", "Text", "Item 1", "Item 2", "Normal"],
   "input/keymap.ts": ["Normal", "Ctrl"],
   "ui/shortcutsCheatsheet.ts": ["Ctrl"],
   "ui/touchBar.ts": ["Word", '<span style="font-weight:600;font-size:17px">Aa</span>'],
-  "child/childDocument.ts": ["Georgia, serif", "Head {}", "List item at level {}"], // a sample of a style
+  "child/childDocument.ts": ["Georgia, serif", "Head {}", "List item at level {}", "AaBbCcDd"], // a sample of a style
   "input/pasteHtml.ts": ["Consolas, monospace"],
   "sync/collab.ts": ["/docs/{}/changes?{}"],
 };
@@ -127,6 +128,8 @@ describe("the code", () => {
     const missed = ["Delete", "Home", "OK", "{} unsent changes", "{} words", "no results", "(optional)", "+ Add row", "<b>Who are you?</b>", "Fit to 100px wide"]
       .filter((text) => writtenTexts("a.ts", `f(\`${text.replaceAll("{}", "${n}")}\`)`).length === 0);
     expect(missed).toEqual([]);
+    const small = `el("span", "cw-a", "to"); field.placeholder = at ? "continue" : "x"; b.setAttribute("aria-label", "close"); b.setAttribute("role", "button"); el("div", "box"); a.title = "https://a.b";`;
+    expect(writtenTexts("a.ts", small)).toEqual(["to", "continue", "close"]);
     expect(readTooEarly("a.ts", `const A = say("a.b"); const B = () => say("c.d"); const C = [1].map(() => say("e.f")); const D = (() => say("g.h"))();`)).toEqual([`say("a.b")`, `say("e.f")`, `say("g.h")`]);
   });
 });

@@ -82,7 +82,7 @@ export function showTocProperties(opts: TocPropertiesOptions): TocPropertiesHand
   const toIn = el("input"); toIn.type = "number"; toIn.min = "1"; toIn.max = "9"; toIn.value = String(init.outlineRange?.to ?? 3);
   fromIn.setAttribute("aria-label", say("tocDialog.fromLevel"));
   toIn.setAttribute("aria-label", say("tocDialog.toLevel"));
-  oRange.append(el("span", undefined, say("tocDialog.levels")), fromIn, el("span", undefined, "to"), toIn);
+  oRange.append(el("span", undefined, say("tocDialog.levels")), fromIn, el("span", undefined, say("tocDialog.to")), toIn);
   oField.append(el("label", undefined, say("tocDialog.headingLevels")), oToggle.row, oRange);
   body.append(oField);
 

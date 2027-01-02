@@ -58,4 +58,5 @@ export const pageLayout = {
   "pageLayout.fromHereOn": "Звідси й далі",
   "pageLayout.wholeDocument": "Увесь документ",
   "pageLayout.applyTo": "Застосувати до",
+  "pageLayout.continue": "далі",
 } satisfies Translation<typeof english>;

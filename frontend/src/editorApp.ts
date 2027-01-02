@@ -175,6 +175,7 @@ import { setHeadingNumberingCmd, updateCaptionListCmd } from "./editor/reference
 import { outdatedIn, updateOutdatedCmd } from "./editor/outdated";
 import { headingNumberingOf, isHiddenBookmark, listMarkers, shownSuggestions, suggestionCards, struckText } from "@cw/shared";
 import { defaultStylesheet, styleById, styleType, WORD_COMPAT } from "@cw/shared";
+import { styleTitle } from "./texts/styleTitle";
 import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
 import { blockById, containerListOf, containerOf, locateParagraph, withTableLines } from "@cw/shared";
 import { isUkrainian } from "@cw/shared";
@@ -586,7 +587,7 @@ let refreshSaveState: () => void = () => {};
 // check would be unearned chrome and would train the eye to ignore this region);
 // it appears only when there are warnings to show. Set in openDocxFile; read via
 // refreshFidelity.
-let importWarnings: ImportResult["warnings"] | null = null;
+let importWarnings: string[] | null = null;
 let refreshFidelity: () => void = () => {};
 let syncQat: () => void = () => {}; // enable/disable the quick-access undo/redo
 let resetSaveBaseline: () => void = () => {};
@@ -1271,6 +1272,10 @@ const setDocumentFromApi = (next: Document): void => {
   });
 };
 
+/** What is said about a file. Without a connection it is said in English. */
+const fileNotes = () => import("./ui/fileNotes").catch(() => undefined);
+const whyNot = async (e: unknown): Promise<string> => (await fileNotes())?.whyNotOpened(e) ?? (e instanceof Error ? e.message : String(e));
+
 /** `chosen` by the user, on their computer: a host may write its own back by itself. */
 const openDocxFile = async (file: File | ArrayBuffer, chosen = false): Promise<void> => {
   const i0 = performance.now();
@@ -1281,19 +1286,21 @@ const openDocxFile = async (file: File | ArrayBuffer, chosen = false): Promise<v
       onProgress: (phase, pct) => busy.update(`${IMPORT_PHASE_LABEL[phase]}…`, pct),
     });
     reportImport(result, performance.now() - i0);
+    const notes = result.warnings.length > 0 ? await fileNotes() : undefined;
+    const told = (w: ImportResult["warnings"][number]): string => notes?.warningText(w) ?? w.message;
     detachCollabSession();
     replaceDocument(result.doc);
     if (result.review) editor.seedReview(result.review);
-    importWarnings = result.warnings; // drive the fidelity badge (Move 3)
+    importWarnings = result.warnings.map(told); // drive the fidelity badge (Move 3)
     refreshFidelity();
     setDocTitleFromFile(file instanceof File ? file.name : null); // reflect the opened file's name
     const accepted = result.warnings.find((w) => w.code === "changes-accepted");
-    acceptedNotice = accepted ? showNotice(accepted.message + (chosen ? ` ${say("messages.fileUnchanged")}` : ""), "warning", 0) : () => {}; // until closed: saving over the file would lose them
+    acceptedNotice = accepted ? showNotice(told(accepted) + (chosen ? ` ${say("messages.fileUnchanged")}` : ""), "warning", 0) : () => {}; // until closed: saving over the file would lose them
     runtime.onEvent?.({ type: "imported", warnings: result.warnings });
   } catch (e) {
     console.error("[docx-import]", e);
     const name = file instanceof File ? file.name : "document";
-    showNotice(say("messages.couldNotOpenFile", { name, why: e instanceof Error ? e.message : String(e) }), "warning");
+    showNotice(say("messages.couldNotOpenFile", { name, why: await whyNot(e) }), "warning");
   } finally {
     busy.done();
   }
@@ -1460,8 +1467,9 @@ const compareWith = async (other: Document | ArrayBuffer | File): Promise<Compar
   if (other instanceof Blob) return showComparison(documentNow(), { doc: (await importDocx(other)).doc, name: other.name });
   return showComparison(documentNow(), { doc: other, name: say("messages.theOtherDocument"), author: "the other document" });
 };
-const reportCompare = (e: unknown): void => {
-  if (!teardown.signal.aborted) showNotice(say("messages.couldNotCompare", { why: e instanceof Error ? e.message : String(e) }), "warning");
+const reportCompare = async (e: unknown): Promise<void> => {
+  const why = await whyNot(e);
+  if (!teardown.signal.aborted) showNotice(say("messages.couldNotCompare", { why }), "warning");
 };
 
 // ---- demo toolbar (app chrome, not editor core) ----------------------------
@@ -3108,7 +3116,7 @@ if (toolbar) {
     const used = hideUnusedStyles ? usedStyleIds() : null;
     const curId = editor.currentFormat().styleId;
     const keep = (id: string): boolean => !used || used.has(id) || id === sheet.defaultStyleId || id === curId;
-    for (const s of sheet.styles) if (keep(s.id)) addStyleCard(s.id, s.name);
+    for (const s of sheet.styles) if (keep(s.id)) addStyleCard(s.id, styleTitle(s.name));
   };
   rebuildStyleGallery();
   controls.appendChild(styleGallery);
@@ -3994,7 +4002,7 @@ if (toolbar) {
     const ul = el("ul", "cw-fidelity-list");
     for (const w of warnings) {
       const li = el("li");
-      li.textContent = w.message;
+      li.textContent = w;
       ul.append(li);
     }
     panel.append(ul);
@@ -4575,11 +4583,11 @@ if (toolbar) {
         if (st.id === currentId) card.classList.add("current");
         const swatch = el("span", "cw-style-swatch");
         const name = el("span", "cw-style-name");
-        name.textContent = st.name + (isChar ? " ⓐ" : "");
+        name.textContent = styleTitle(st.name) + (isChar ? " ⓐ" : "");
         const cnt = el("span", "cw-style-count");
         cnt.textContent = count > 0 ? String(count) : "";
         card.append(swatch, name, cnt);
-        card.title = count ? say("panels.applyStyleUsed", { name: st.name, n: count }) : say("panels.applyStyle", { name: st.name });
+        card.title = count ? say("panels.applyStyleUsed", { name: styleTitle(st.name), n: count }) : say("panels.applyStyle", { name: styleTitle(st.name) });
         child.render(swatch, { kind: "styleSample", styleId: st.id, sampleText: "AaBbCc" }, { fit: true, widthPx: 88, maxHeightPx: 24 });
         card.addEventListener("mousedown", (e) => e.preventDefault());
         card.addEventListener("mouseenter", () => {
@@ -6157,7 +6165,7 @@ if (toolbar) {
       for (const s of stylesheet().styles) {
         const o = document.createElement("option");
         o.value = s.id;
-        o.textContent = s.name;
+        o.textContent = styleTitle(s.name);
         styleSel.appendChild(o);
       }
       if (cur) styleSel.value = cur;
@@ -6329,7 +6337,7 @@ if (toolbar) {
         styles: () => {
           const now = editor.currentFormat().styleId;
           return stylesheet().styles.map((s) => ({
-            name: s.name,
+            name: styleTitle(s.name),
             isCurrent: s.id === now,
             apply: () => {
               editor.dispatch(styleType(s) === "character" ? applyCharStyle(s.id) : applyNamedStyle(s.id));

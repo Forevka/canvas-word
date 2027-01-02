@@ -36,12 +36,35 @@ const isForTheProgram = (node: ts.Node): boolean => {
   return false;
 };
 
+/** Not a key of a table, an address, a colour or a style sheet. */
+const isWord = (text: string): boolean => /[a-z]{2}/i.test(text.replace(/\{\}/g, " ")) && !/^\w+\.\w+$|^https?:|^#|[{};]/.test(text.trim());
+/** What is put on the screen as it is, so that even "default" or "to" is a text. */
+const isShown = (node: ts.Node): boolean => {
+  for (let [child, at] = [node, node.parent]; at; [child, at] = [at, at.parent]) {
+    if (ts.isConditionalExpression(at) && at.condition !== child) continue;
+    if (ts.isParenthesizedExpression(at) || ts.isTemplateSpan(at) || ts.isTemplateExpression(at)) continue;
+    if (ts.isBinaryExpression(at)) {
+      if ([ts.SyntaxKind.PlusToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(at.operatorToken.kind)) continue;
+      return at.right === child && at.operatorToken.kind === ts.SyntaxKind.EqualsToken && /\.(textContent|innerText|title|placeholder|ariaLabel|alt)$/.test(at.left.getText());
+    }
+    if (ts.isPropertyAssignment(at)) return at.initializer === child && /^(label|title|tooltip|placeholder|hint|text|ariaLabel)$/.test(at.name.getText());
+    if (ts.isNewExpression(at)) return nameOf(at.expression) === "Option" && at.arguments?.[0] === child;
+    if (ts.isCallExpression(at)) {
+      const [called, index, first] = [nameOf(at.expression), at.arguments.indexOf(child as ts.Expression), at.arguments[0]];
+      if (/(^|\.)setAttribute$/.test(called)) return index === 1 && ts.isStringLiteral(first!) && /^(aria-label|aria-description|aria-roledescription|aria-valuetext|title|placeholder|alt)$/.test(first.text);
+      return /(^|\.)createTextNode$/.test(called) || (/^(el|make)$/.test(called) && index > 1);
+    }
+    return false;
+  }
+  return false;
+};
+
 export function writtenTexts(file: string, source: string): string[] {
   const found: string[] = [];
   const visit = (node: ts.Node): void => {
     const text = ts.isStringLiteralLike(node) ? node.text
       : ts.isTemplateExpression(node) ? [node.head, ...node.templateSpans.map((s) => s.literal)].map((s) => s.text).join("{}") : undefined;
-    if (text !== undefined && isProse(text) && !isForTheProgram(node)) found.push(text);
+    if (text !== undefined && (isProse(text) ? !isForTheProgram(node) : isWord(text) && isShown(node))) found.push(text);
     ts.forEachChild(node, visit);
   };
   visit(ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true));

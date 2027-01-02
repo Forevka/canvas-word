@@ -1,5 +1,6 @@
 // What the list of changes says about each of them.
 
+import { styleTitle } from "../texts/styleTitle";
 import { everyBlock, type CharStyle, type CompareChange, type CompareSide, type Comparison, type Document, type ParaStyle } from "@cw/shared";
 import { say } from "../texts/en/compare";
 
@@ -92,7 +93,7 @@ function paraChanges(change: Pair<ParaStyle>, doc: Document): string[] {
   if (!change) return [];
   const { before, after } = change;
   const out = new Set<string>();
-  const style = (id: string | undefined): string => (id && doc.stylesheet?.styles.find((s) => s.id === id)?.name) || "Normal";
+  const style = (id: string | undefined): string => styleTitle((id && doc.stylesheet?.styles.find((s) => s.id === id)?.name) || "Normal");
   for (const key of new Set([...Object.keys(before), ...Object.keys(after)]) as Set<keyof ParaStyle>) {
     switch (key) {
       case "align": out.add(say("compare.aligned", { before: side(before.align), after: side(after.align) })); break;

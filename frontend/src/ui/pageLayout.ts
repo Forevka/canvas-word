@@ -361,7 +361,7 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   const startInput = el("input");
   startInput.type = "number";
   startInput.min = "0";
-  startInput.placeholder = "continue";
+  startInput.placeholder = say("pageLayout.continue");
   startInput.value = draft.pageNumberStart === null ? "" : String(draft.pageNumberStart);
   startInput.addEventListener("input", () => {
     const t = startInput.value.trim();

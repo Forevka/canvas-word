@@ -2,6 +2,7 @@
 // One-way data flow: input -> command -> transaction -> applyOp* -> new state
 // -> incremental layout -> paint + caret + proxy reposition (same frame).
 
+import { styleTitle } from "./texts/styleTitle";
 import { ownLocale } from "./ui/dateForms";
 import { namesEastAsianFont } from "./fonts/naturalHeights";
 import { describeCaretMove, type CaretPlace } from "./a11y/caret";
@@ -5065,7 +5066,7 @@ export function createEditor(
           const curStyleId = captured ? findTableById(doc, captured.tableId)?.table.styleId : undefined;
           const styleItems: MenuEntry[] = Object.values(doc.tableStyles ?? {}).map((ts) => ({
             kind: "item",
-            label: ts.id === curStyleId ? `${ts.name} ✓` : ts.name,
+            label: ts.id === curStyleId ? `${styleTitle(ts.name)} ✓` : styleTitle(ts.name),
             onClick: () => dispatch(applyTableStyle(ts.id)),
           }));
           return {

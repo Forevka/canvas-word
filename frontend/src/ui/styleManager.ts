@@ -10,6 +10,7 @@
 // AbortController for teardown, Escape-to-close. List + Table kinds are scaffolded
 // here and populated by their own phases.
 
+import { styleTitle } from "../texts/styleTitle";
 import type { Block, CharStyle, Document, ListDefinition, NamedStyle, ParaStyle, Paragraph, Run, Stylesheet, TableStyle } from "@cw/shared";
 import { bulletListDefinition, defaultStylesheet, descendantsOf, mergeDuplicateNamedStyles, resolveCharStyle, resolveStyle, styleById, styleType, isUkrainian } from "@cw/shared";
 import type { ChildDocument, ChildContent } from "../child/childDocument";
@@ -195,7 +196,7 @@ export function showStyleManager(opts: StyleManagerOptions): StyleManagerHandle 
     const excl = currentId ? descendantsOf(s, currentId) : new Set<string>();
     return s.styles
       .filter((x) => styleType(x) === kind && x.id !== currentId && !excl.has(x.id))
-      .map((x) => ({ id: x.id, name: x.name }));
+      .map((x) => ({ id: x.id, name: styleTitle(x.name) }));
   };
 
   const lists = (): Record<string, ListDefinition> => editor.getDocument().lists ?? {};
@@ -301,8 +302,8 @@ export function showStyleManager(opts: StyleManagerOptions): StyleManagerHandle 
     const c = el("button", "cw-sm-card");
     if (selKind === kind && selId === st.id) c.classList.add("sel");
     const nm = el("div", "nm");
-    nm.append(document.createTextNode(st.name));
-    if (isDefault) nm.append(el("span", "def", "default"));
+    nm.append(document.createTextNode(styleTitle(st.name)));
+    if (isDefault) nm.append(el("span", "def", say("styleManager.default")));
     const sw = el("div", "sw");
     c.append(nm, sw);
     child.render(sw, { kind: "styleSample", styleId: st.id, sampleText: "AaBbCcDd" }, { fit: true, widthPx: 180, maxHeightPx: 22 });
@@ -344,7 +345,7 @@ export function showStyleManager(opts: StyleManagerOptions): StyleManagerHandle 
     const c = el("button", "cw-sm-card");
     if (selKind === "table" && selId === st.id) c.classList.add("sel");
     const nm = el("div", "nm");
-    nm.append(document.createTextNode(st.name));
+    nm.append(document.createTextNode(styleTitle(st.name)));
     const sw = el("div", "sw");
     c.append(nm, sw);
     child.render(sw, { kind: "tableSample", tableStyle: st, rows: 3, cols: 3 }, { fit: true, widthPx: 180, maxHeightPx: 46 });

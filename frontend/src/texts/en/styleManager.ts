@@ -25,6 +25,7 @@ export const styleManager = {
   "styleManager.listStyle": "List style",
   "styleManager.tableStyle": "Table style",
   "styleManager.modify": "Modify",
+  "styleManager.default": "default",
 } as const;
 
 export const say = reader({ ...common, ...styleManager });

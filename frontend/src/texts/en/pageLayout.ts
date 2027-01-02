@@ -58,6 +58,7 @@ export const pageLayout = {
   "pageLayout.fromHereOn": "From here on",
   "pageLayout.wholeDocument": "Whole document",
   "pageLayout.applyTo": "Apply to",
+  "pageLayout.continue": "continue",
 } as const;
 
 export const say = reader({ ...common, ...pageLayout });

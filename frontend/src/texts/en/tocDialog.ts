@@ -16,6 +16,7 @@ export const tocDialog = {
   "tocDialog.labelPageNumberSeparator": "Label / page-number separator",
   "tocDialog.labelPageNumberSeparator2": "Label / page-number separator (\\p)",
   "tocDialog.fieldInstruction": "Field instruction",
+  "tocDialog.to": "to",
 } as const;
 
 export const say = reader({ ...common, ...tocDialog });

@@ -10,6 +10,7 @@ import { controls } from "./controls";
 import { dateDialog } from "./dateDialog";
 import { equation } from "./equation";
 import { fields } from "./fields";
+import { fileNotes } from "./fileNotes";
 import { find } from "./find";
 import { font } from "./font";
 import { history } from "./history";
@@ -36,6 +37,7 @@ import { spoken } from "./spoken";
 import { status } from "./status";
 import { styleEditor } from "./styleEditor";
 import { styleManager } from "./styleManager";
+import { styleNames } from "./styleNames";
 import { symbols } from "./symbols";
 import { tableDialog } from "./tableDialog";
 import { tocDialog } from "./tocDialog";
@@ -55,6 +57,7 @@ export const english = {
   ...dateDialog,
   ...equation,
   ...fields,
+  ...fileNotes,
   ...find,
   ...font,
   ...history,
@@ -81,6 +84,7 @@ export const english = {
   ...status,
   ...styleEditor,
   ...styleManager,
+  ...styleNames,
   ...symbols,
   ...tableDialog,
   ...tocDialog,

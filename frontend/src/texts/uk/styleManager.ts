@@ -25,4 +25,5 @@ export const styleManager = {
   "styleManager.listStyle": "Стиль списку",
   "styleManager.tableStyle": "Стиль таблиці",
   "styleManager.modify": "Змінити",
+  "styleManager.default": "типовий",
 } satisfies Translation<typeof english>;
