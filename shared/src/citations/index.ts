@@ -1,5 +1,6 @@
 export * from "./types";
 export * from "./format";
+export { byAlphabet } from "./alphabet";
 export { bareDoi, plain as plainText, sentenceCase, titleCase } from "./text";
 export { parseBibtex, toBibtex } from "./bibtex";
 export { parseRis } from "./ris";

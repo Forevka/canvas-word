@@ -9,10 +9,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A numbered list of sources can go by the alphabet.** For IEEE, Vancouver and ДСТУ 8302:2015, "Sources" and the bar of a
+  selected list offer it: the list is sorted and numbered from 1, and the numbers in the text follow. Ukrainian sources come first, by the
+  Ukrainian alphabet (ґ after г, і after и), then others in Cyrillic letters, then those in Latin ones. It is kept in the document for everybody and in the
+  Word file. As cited stays the default. In the builder: `citationStyle("dstu", { order: "alphabet" })`, in .NET `CitationOrder.Alphabet`.
+  Word has no such list, so its fields are locked there (see "Changed"). Update `@forevka/wordcanvas-server` too, or its exports number as cited.
 - **The interface can speak another language.** `language: "uk"` is the first: it comes with the package and is only loaded where it is chosen. So far it
-  covers the save indicator, the question about outdated contents, the bar at a citation and the question for a name; the rest follows. Any other language, or
+  covers the ribbon, the minimal bar, the side panels without the version history, the status bar, finding and replacing, the settings and most messages; the
+  rest follows. Any other language, or
   your own words for single texts, go in as a table: [docs/EMBEDDING.md](docs/EMBEDDING.md#the-language-of-the-interface). English stays the default and
   looks as before.
+
+### Changed
+
+- **A saved Word file leaves the look of text to its styles.** Every paragraph and every word used to say its font, size and spacing once more, so a
+  style that was changed in Word changed nothing. Now they say only what differs from the style, as in a file of Word itself. Nothing looks different after
+  saving, and files are smaller. Where it isn't certain that it looks the same everywhere, as under some table styles, it is still said.
+- **A changed style reaches the styles based on it.** "Normal" in another font takes headings, captions and table text along, as far as they don't
+  say otherwise. What was formatted by hand stays: a bold word, a grey placeholder. Changing one property of a style no longer resets the others in its text.
+- **Word leaves citations and the list of sources alone where it can't make the same.** Word has no ДСТУ 8302:2015 and no numbered list by the
+  alphabet: on updating its fields it put (Smith, 2018) in the place of [6] and took the numbers off the list. In these files the fields are locked now, and
+  stay as they were saved. A source that is added in Word shows as Word writes it, such as (Зима, 2019), until the file is opened here. Ctrl+Shift+F11
+  unlocks a field in Word. In all other styles the fields stay open.
+
+### Fixed
+
+- **A picture in the middle stays there in Word**, where the text has a first line indent. It stood half of that indent too far right.
+- Citations and lists of sources that somebody locked in Word stay locked after they were opened and saved here.
+- In ДСТУ 8302:2015, "с. 12" no longer turns into "p. 12" after Word saved the file and marked its text as English.
+- **A numbered heading in the middle is there with its number**, as in Word: "CHAPTER 1. BRIDGES" as a whole, also over several lines, on the right, in a
+  table, and while it is still empty. The number used to stay at the left.
+- **A number that is longer than its place no longer lies on the title**, as with "CHAPTER 1." or "РОЗДІЛ 1." in a level without a hanging indent: the title goes
+  to the next tab stop, as in Word. And such a number starts at the margin and not a little in front of it, where the level says so. A number that fits its
+  place stays where it was.
+- **The title comes right behind its number where the document says so** (a space or nothing in place of a tab), however long the number gets. It used to
+  start at a fixed place, so a long number ran into it or a short one left a gap. Close tabs with an older editor after updating: one that saves
+  a document as Word which this version imported can write an indent for such a list that Word doesn't allow.
+- **"Page break before" of a style** is read from Word files, written into them, and goes again when a paragraph gets another style. A paragraph that is
+  told not to begin a page although its style does stays where it is.
+- **Deleting an empty line no longer changes the look of the next one.** What comes after it keeps its style, its number and its new page. The same goes
+  for paragraphs that are selected from their start and deleted, but not while suggesting: there, what is left takes the
+  look of the first one once the deletion is accepted.
+- **A table at the end of a chapter leaves a line below it** to go on writing. The table used to take the last empty line, and only the next heading
+  was left.
+- "Update style to match selection" and a new style from the selection no longer make every paragraph of that style begin a page because this one did.
 
 ## [0.19.0] — 2027-01-01
 

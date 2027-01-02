@@ -173,7 +173,7 @@ function withOwnFields(pasted: Pasted, { doc, shared }: EditorState, citations =
     if (!spec || (spec.type === "CITATION" && !citations)) continue;
     ids.set(old, id);
     const def = spec.type === "CITATION"
-      ? citationDef(id, itemsOf(spec).map((it) => ({ ...it, tag: tags.get(it.tag) ?? it.tag })), spec.lcid)
+      ? citationDef(id, itemsOf(spec).map((it) => ({ ...it, tag: tags.get(it.tag) ?? it.tag })), spec.lcid, doc.fields?.[old]?.instruction === instruction && doc.fields[old].locked)
       : { id, instruction, name: spec.type, kind: "builtin" as const, spec };
     if (spec.type === "PAGE" || spec.type === "NUMPAGES") tokens.set(id, pageToken(spec));
     ops.push({ type: "setField", id, def });

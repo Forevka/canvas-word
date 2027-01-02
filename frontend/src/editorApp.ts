@@ -9,9 +9,9 @@ import { createVersionHistory } from "./ui/versionHistory";
 import { createFeatures, type Feature } from "./features";
 import { lazyDialog, loadDialogsAhead } from "./ui/lazyDialog";
 import { offersCopy, onlineBadge } from "./sync/onlineBadge";
-import { say } from "./texts/en/app";
+import { inEnglish, say, type Label } from "./texts/en/app";
 import { say as saySaving } from "./texts/en/saving";
-import { chosenLocale } from "./texts/texts";
+import { chosenLocale, formatNumber } from "./texts/texts";
 import { SyncClient } from "./sync/SyncClient";
 import { createEditor, type CurrentFormat, type Editor, type EditMode, type InspectorProbe, type SearchState } from "./index";
 import type { Command } from "./editor/state";
@@ -61,7 +61,7 @@ import { createEquationContextToolbar } from "./ui/equationContextToolbar";
 import { createReviewContextToolbar } from "./ui/reviewContextToolbar";
 import { createCitationContextToolbar } from "./ui/citationContextToolbar";
 import { styleOf, stylesFor } from "./ui/citations/host";
-import { removeCitationCmd, setBibliographyCmd, setCitationStyleCmd } from "./editor/citations";
+import { removeCitationCmd, setBibliographyCmd, setCitationOrderCmd, setCitationStyleCmd } from "./editor/citations";
 import type { CitationStyleId } from "@cw/shared";
 import { createNoteContextToolbar } from "./ui/noteContextToolbar";
 import { createTocContextToolbar } from "./ui/tocContextToolbar";
@@ -178,6 +178,7 @@ import { headingNumberingOf, isHiddenBookmark, listMarkers, shownSuggestions, su
 import { defaultStylesheet, styleById, styleType, WORD_COMPAT } from "@cw/shared";
 import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
 import { blockById, containerListOf, containerOf, locateParagraph, withTableLines } from "@cw/shared";
+import { documentLanguage } from "@cw/shared";
 import type { RowProps, TableBlock, TableCell } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import { readRecent, pushRecent } from "./ui/recentList";
@@ -395,8 +396,8 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
       withShortcutsCheatsheet(({ showShortcutsCheatsheet }) => {
         if (teardown.signal.aborted) return;
         showShortcutsCheatsheet(surfaces, [
-          { title: "Review", items: fromHost.spellcheck ? KEYMAP_ENTRIES.filter((e) => e.group === "Review") : [] },
-          { title: "Commands", items: cmds },
+          { title: say("ribbon.tabReview"), items: fromHost.spellcheck ? KEYMAP_ENTRIES.filter((e) => e.group === "Review") : [] },
+          { title: say("ribbon.commands"), items: cmds },
         ], (e) => e.when === "citations" && !features.on("citations"));
       });
     },
@@ -443,17 +444,17 @@ const reportImport = (r: ImportResult, ms: number): void => {
 
 // Human labels for the import worker's progress phases (shown in the busy overlay).
 const IMPORT_PHASE_LABEL: Record<ImportPhase, string> = {
-  unzip: "Unzipping",
-  styles: "Reading styles",
-  parse: "Parsing content",
-  map: "Building document",
+  unzip: say("messages.unzipping"),
+  styles: say("messages.readingStyles"),
+  parse: say("messages.parsingContent"),
+  map: say("messages.buildingDocument"),
 };
 
 /** Tell the host the server turned the user away, so it can sign them in again. */
 const reportAuthError = (docId: string | null, status: number, message: string): void =>
   runtime.onEvent?.({ type: "authError", docId, status: status === 401 || status === WS_CLOSE.Unauthorized ? 401 : 403, message });
 
-const NOT_SENT = "Your comment was not sent, because you can't comment here now or what it is about is gone.";
+const NOT_SENT = say("messages.commentNotSent");
 type ReplyDraft = Omit<CommentDraft, "range">;
 
 let collabVersion = 0;
@@ -474,7 +475,7 @@ const blankDoc = (): Document => {
 };
 let sampleDoc: (() => Document) | undefined;
 if (collabId !== null && backend) {
-  const busy = (loading = showBusy("Loading shared document…"));
+  const busy = (loading = showBusy(say("messages.loadingSharedDocument")));
   try {
     const loaded = await loadCollabDocument(backend, collabId);
     collabVersion = loaded.version;
@@ -493,7 +494,8 @@ if (collabId !== null && backend) {
     console.error("[collab] load failed", e);
     const status = e instanceof AuthError || e instanceof BackendError ? e.status : undefined;
     const later = status === undefined || status >= 500; // it may well open then
-    showNotice(`Could not open the shared document: ${e instanceof Error ? e.message : String(e)}.${later ? " Reload the page to try again." : ""}`, "warning", 0);
+    const why = e instanceof Error ? e.message : String(e);
+    showNotice([say("messages.couldNotOpenShared", { why }), ...(later ? [say("messages.reloadToTryAgain")] : [])].join(" "), "warning", 0);
     runtime.onEvent?.({ type: "loadError", docId: collabId, message: e instanceof Error ? e.message : String(e), ...(status ? { status } : {}) });
     if (e instanceof AuthError) reportAuthError(collabId, e.status, e.message);
     collabId = null;
@@ -511,7 +513,7 @@ if (collabId !== null && backend) {
     doc = sampleDoc();
   } catch (e) {
     console.warn("[wordcanvas] failed to load the example document:", e);
-    showNotice("The example document could not be loaded. Reload the page to try again.");
+    showNotice(say("messages.exampleNotLoaded"));
     doc = blankDoc();
   }
 }
@@ -711,7 +713,7 @@ const editorOpts = {
   autoformat: isAutoformatOn,
   isHostShortcut: (ev: KeyboardEvent) => hostShortcuts.bindings.some((b) => chordMatches(b.chord, ev, isMac)),
   ...(!readonly && (runtime.view?.toolbar ?? true) ? { onFocusToolbar: () => focusToolbar() } : {}),
-  onUnplaced: (text: string) => showNotice("The part of the document where you were typing is gone. What you typed after that isn't in the document:", "warning", 0, text),
+  onUnplaced: (text: string) => showNotice(say("messages.partGone"), "warning", 0, text),
   // Right-click "Size & Position…" on a selected shape routes here (B2).
   onEditShapeSizePosition: () => openShapeSizePosition(),
   ...(runtime.mode ? { mode: runtime.mode } : {}),
@@ -986,7 +988,7 @@ const takeBack = (docId: string, op: ReviewOp, status: number, message: string):
   const [text, ownText] = [textOf(written), textOf(own)];
   let onSettled: (() => void) | undefined;
   const settled = ownText ? new Promise<void>((resolve) => (onSettled = resolve)) : undefined;
-  const draft = { text, mentions: written.flatMap((c) => c.mentions ?? []), why: `Not saved: ${message}`, onSettled };
+  const draft = { text, mentions: written.flatMap((c) => c.mentions ?? []), why: say("messages.notSavedBecause", { why: message }), onSettled };
   editor.dropReviewOp(op);
   const back =
     text !== "" && own.length === written.length && mayComment() &&
@@ -1061,11 +1063,12 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
       for (const l of [...remoteChangeListeners]) l(change);
     },
     onLost: (text, { ops, userId }, by) => {
-      const who = userId !== undefined && userId === runtime.user?.id ? "You" : `${by?.firstName ?? ""} ${by?.lastName ?? ""}`.trim() || "Somebody";
+      const name = `${by?.firstName ?? ""} ${by?.lastName ?? ""}`.trim();
+      const isMe = userId !== undefined && userId === runtime.user?.id;
       showNotice(
         ops.some((op) => op.type === "setDocument")
-          ? `${who} restored an earlier version. This text of yours has no place in it any more:`
-          : `${who} deleted the part of the document where you were typing. This text of yours went with it:`,
+          ? isMe ? say("messages.youRestored") : name ? say("messages.nameRestored", { name }) : say("messages.somebodyRestored")
+          : isMe ? say("messages.youDeleted") : name ? say("messages.nameDeleted", { name }) : say("messages.somebodyDeleted"),
         "warning", 0, text,
       );
     },
@@ -1073,7 +1076,7 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
       runtime.onEvent?.({ type: "connectionChanged", state: status.state, pending: status.pending });
       refreshSaveState();
       if (status.unsaved !== "long") closeUnsavedNotice();
-      else unsavedNotice ??= showNotice("Your changes can't be saved at the moment. The editor keeps trying, so keep this tab open. To be safe, download a copy with the Save button.", "warning", 0);
+      else unsavedNotice ??= showNotice(say("messages.cantSaveNow"), "warning", 0);
     },
     onReviewLoaded: (loaded) => {
       reviewMissing = !loaded;
@@ -1089,22 +1092,22 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
         const mode = editor.getMode();
         editor.setMode("view");
         if (s.refusedEdit && code !== 403 && code !== 404) {
-          unsavedNotice = showNotice(`One of your changes can't be saved: ${message}. Nothing after it is saved either. Download a copy to keep it all, or undo that change to go on with the rest.`, "warning", 0, {
-            "Download a copy": () => void exportBlob("docx", "keep").then((copy) => downloadBlob(copy, `${currentDocBaseName()}.docx`), () => showNotice("This document couldn't be exported.", "warning")),
-            "Undo that change": () => {
+          unsavedNotice = showNotice(say("messages.changeRefused", { why: message }), "warning", 0, {
+            [say("messages.downloadACopy")]: () => void exportBlob("docx", "keep").then((copy) => downloadBlob(copy, `${currentDocBaseName()}.docx`), () => showNotice(say("messages.notExported"), "warning")),
+            [say("messages.undoThatChange")]: () => {
               s.leaveOutRefused();
               editor.setMode(mode);
             },
           });
         } else {
-          const why = code === 401 || code === WS_CLOSE.Unauthorized ? "you may have to sign in again, or can't open it any more"
-            : code === 403 || code === WS_CLOSE.Forbidden ? "you can't open it any more" : message;
-          showNotice(`This document is no longer connected: ${why}.${s.status().pending > 0 ? " Download a copy to keep unsaved changes." : ""}`, "warning", 0);
+          const why = code === 401 || code === WS_CLOSE.Unauthorized ? say("messages.signInAgain")
+            : code === 403 || code === WS_CLOSE.Forbidden ? say("messages.noLongerAllowed") : message;
+          showNotice([say("messages.disconnected", { why }), ...(s.status().pending > 0 ? [say("messages.downloadToKeep")] : [])].join(" "), "warning", 0);
         }
       } else if (op) {
         takeBack(docId, op, code, message);
       } else {
-        showNotice(`Not saved: ${message}`, "warning");
+        showNotice(say("messages.notSavedBecause", { why: message }), "warning");
       }
       if (code === 401 || code === 403 || code === WS_CLOSE.Unauthorized || code === WS_CLOSE.Forbidden) reportAuthError(docId, code, message);
     },
@@ -1163,7 +1166,7 @@ const goOnlineWithCurrentDoc = async (): Promise<string> => {
     surfaceShareLink(shareLink, collabId);
     return shareLink;
   }
-  const busy = showBusy("Creating share link…");
+  const busy = showBusy(say("messages.creatingShareLink"));
   const shared = editor.getDocument();
   const during: Op[] = (unshared = []);
   let docId: string;
@@ -1272,7 +1275,7 @@ const setDocumentFromApi = (next: Document): void => {
 /** `chosen` by the user, on their computer: a host may write its own back by itself. */
 const openDocxFile = async (file: File | ArrayBuffer, chosen = false): Promise<void> => {
   const i0 = performance.now();
-  const busy = showBusy("Opening document…");
+  const busy = showBusy(say("messages.openingDocument"));
   try {
     const result = await importDocx(file, {
       tracked: true,
@@ -1286,12 +1289,12 @@ const openDocxFile = async (file: File | ArrayBuffer, chosen = false): Promise<v
     refreshFidelity();
     setDocTitleFromFile(file instanceof File ? file.name : null); // reflect the opened file's name
     const accepted = result.warnings.find((w) => w.code === "changes-accepted");
-    acceptedNotice = accepted ? showNotice(accepted.message + (chosen ? " The file itself is unchanged until it is saved over." : ""), "warning", 0) : () => {}; // until closed: saving over the file would lose them
+    acceptedNotice = accepted ? showNotice(accepted.message + (chosen ? ` ${say("messages.fileUnchanged")}` : ""), "warning", 0) : () => {}; // until closed: saving over the file would lose them
     runtime.onEvent?.({ type: "imported", warnings: result.warnings });
   } catch (e) {
     console.error("[docx-import]", e);
     const name = file instanceof File ? file.name : "document";
-    showNotice(`Could not open "${name}": ${e instanceof Error ? e.message : String(e)}`, "warning");
+    showNotice(say("messages.couldNotOpenFile", { name, why: e instanceof Error ? e.message : String(e) }), "warning");
   } finally {
     busy.done();
   }
@@ -1318,26 +1321,25 @@ const sayWhatIsMissing = (warnings: ExportWarning[], format: ExportFormat = "pdf
   if (extImg) {
     const n = extImg.count;
     showNotice(
-      `${n} linked image${n === 1 ? "" : "s"} couldn't be embedded in the ${format.toUpperCase()} — the image host didn't ` +
-        `allow this site to read them (a CORS restriction), so they appear as gray boxes. They still show in the editor.`,
+      say("messages.linkedImages", { n, format: format.toUpperCase() }),
       "warning",
     );
   }
   if (format === "pdf" && warnings.some((w) => w.code === "image-format-unsupported" || (w.code === "image-unresolved" && !extImg))) {
-    showNotice("One or more pictures couldn't be drawn in the PDF, which has a box in their place. Insert them again as PNG or JPEG.", "warning");
+    showNotice(say("messages.picturesNotInPdf"), "warning");
   }
   if (format === "docx") {
     const among = (...codes: string[]): boolean => warnings.some((w) => codes.includes(w.code));
     const where = [
-      ...(among("review-in-controls") ? ["in paragraphs with fields to fill in"] : []),
-      ...(among("review-in-fields") ? ["within a page number or another field"] : []),
-      ...(among("review-structure", "review-links") ? ["to tables, breaks or links"] : []),
+      ...(among("review-in-controls") ? [say("messages.whereFormFields")] : []),
+      ...(among("review-in-fields") ? [say("messages.whereFields")] : []),
+      ...(among("review-structure", "review-links") ? [say("messages.whereStructure")] : []),
     ];
-    if (where.length > 0) showNotice(`Not every suggestion could be marked in the Word file. Those ${where.join(" and ")} look accepted there. Accept or reject them here first.`, "warning");
-    if (among("comments-outside-body")) showNotice("Comments in headers, footers and notes aren't in the Word file, which can't have any there.", "warning");
+    if (where.length > 0) showNotice(say("messages.suggestionsUnmarked", { where: where.join(say("messages.and")) }), "warning");
+    if (among("comments-outside-body")) showNotice(say("messages.commentsNotInWord"), "warning");
   }
   const missing = warnings.find((w) => w.code === "character-missing")?.detail?.split(" ");
-  if (missing) showNotice(`No font here has these characters, so the PDF shows \u25a1 instead: ${missing.slice(0, 20).join(" ")}${missing.length > 20 ? " \u2026" : ""}`, "warning");
+  if (missing) showNotice(say("messages.charactersMissing", { characters: `${missing.slice(0, 20).join(" ")}${missing.length > 20 ? " \u2026" : ""}` }), "warning");
 };
 /** Export to a Blob — backs the public handle's exportDocx()/exportPdf(). */
 const exportBlob = async (format: ExportFormat, tracked?: TrackedExport): Promise<Blob> => {
@@ -1352,14 +1354,14 @@ const exportText = async (format: TextFormat): Promise<Blob> => {
 
 /** The print dialog, on the PDF. Rejects if the document can't be exported. */
 const print = async (): Promise<void> => {
-  const busy = showBusy("Preparing to print…");
+  const busy = showBusy(say("common.preparingToPrint"));
   try {
     const toPrint = async (): Promise<Blob> => {
       const { bytes, warnings } = await exportReviewed("pdf");
       sayWhatIsMissing(warnings);
       return blobFor("pdf", bytes);
     };
-    if (!(await printPdf(toPrint))) showNotice("Your browser blocked the tab for printing. Allow pop-ups for this page and try again.", "warning");
+    if (!(await printPdf(toPrint))) showNotice(say("messages.popupBlocked"), "warning");
   } finally {
     busy.done();
   }
@@ -1407,7 +1409,7 @@ const withCurrentLists = (go: () => void): void => {
 const showPrint = runtime.view?.print ?? true;
 const printFromUi = (): void => withCurrentLists(() => void print().catch((e) => {
   console.error("[print] failed", e);
-  showNotice("This document couldn't be prepared for printing.", "warning");
+  showNotice(say("messages.notPrinted"), "warning");
 }));
 teardown.signal.addEventListener("abort", forgetPrinted);
 if (showPrint) {
@@ -1437,7 +1439,7 @@ const showComparison = async (before: Version, after: Version): Promise<CompareR
       mount: mountReadonly,
       toDocx: async (both, compared) => blobFor("docx", (await exportDocument(both, "docx", config.fonts, config.cjk, undefined, compared)).bytes),
       // Not to the host's onSave: that is for the document itself.
-      save: (file) => downloadBlob(file, `${currentDocBaseName()} (compared).docx`),
+      save: (file) => downloadBlob(file, say("messages.docx", { name: currentDocBaseName() })),
       onError: (message) => showNotice(message, "warning"),
       onClosed: () => {
         if (!teardown.signal.aborted) editor.focus();
@@ -1453,14 +1455,14 @@ const showComparison = async (before: Version, after: Version): Promise<CompareR
 const changesBetween = async (before: Document, after: Document, signal: AbortSignal): Promise<{ count: number; mount(host: HTMLElement): () => void }> =>
   (await import("./compare/inPreview")).changesBetween(before, after, signal, mountReadonly);
 /** The document as it would be with every suggestion accepted, which is also how a file is read. */
-const documentNow = (): Version => ({ doc: bakeReview(editor.getDocument(), editor.getReview(), "accept"), name: "this document" });
+const documentNow = (): Version => ({ doc: bakeReview(editor.getDocument(), editor.getReview(), "accept"), name: say("messages.thisDocument"), author: "this document" });
 const compareWith = async (other: Document | ArrayBuffer | File): Promise<CompareResult> => {
-  if (other instanceof ArrayBuffer) return showComparison(documentNow(), { doc: (await importDocx(other.slice(0))).doc, name: "the other document" });
+  if (other instanceof ArrayBuffer) return showComparison(documentNow(), { doc: (await importDocx(other.slice(0))).doc, name: say("messages.theOtherDocument"), author: "the other document" });
   if (other instanceof Blob) return showComparison(documentNow(), { doc: (await importDocx(other)).doc, name: other.name });
-  return showComparison(documentNow(), { doc: other, name: "the other document" });
+  return showComparison(documentNow(), { doc: other, name: say("messages.theOtherDocument"), author: "the other document" });
 };
 const reportCompare = (e: unknown): void => {
-  if (!teardown.signal.aborted) showNotice(`Could not compare: ${e instanceof Error ? e.message : String(e)}`, "warning");
+  if (!teardown.signal.aborted) showNotice(say("messages.couldNotCompare", { why: e instanceof Error ? e.message : String(e) }), "warning");
 };
 
 // ---- demo toolbar (app chrome, not editor core) ----------------------------
@@ -1561,8 +1563,8 @@ if (toolbar) {
   };
   focusToolbar = () => (touchBar ? touchBar.focus() : entrance()?.focus());
   toolbar.setAttribute("role", "toolbar");
-  toolbar.setAttribute("aria-label", "Editing tools");
-  toolbar.setAttribute("aria-description", "The arrow keys go along the tools. Escape goes to the document.");
+  toolbar.setAttribute("aria-label", say("ribbon.editingTools"));
+  toolbar.setAttribute("aria-description", say("ribbon.howToUseTheKeys"));
   // One Tab stop. Set when it matters, as the tools come, go and are switched off all the time.
   window.addEventListener("keydown", (e) => {
     if (e.key !== "Tab") return;
@@ -1572,7 +1574,7 @@ if (toolbar) {
   }, { capture: true, signal: teardown.signal });
   if (showToolbar) {
     const skip = el("button", "cw-btn cw-btn-primary cw-skip");
-    skip.textContent = "Skip to the document";
+    skip.textContent = say("ribbon.skipToTheDocument");
     skip.addEventListener("click", () => editor.focus());
     toolbar.before(skip);
   }
@@ -1712,30 +1714,30 @@ if (toolbar) {
   // Begin a group: derive its namespaced id, register it, and make it current so
   // subsequent item helpers register under it. `container` is where custom-added
   // buttons land (the group's controls, or the last row for two-row groups).
-  const beginGroup = (panel: HTMLElement, label: string, container: HTMLElement, groupEl: HTMLElement, feature?: Feature): void => {
+  const beginGroup = (panel: HTMLElement, label: Label, container: HTMLElement, groupEl: HTMLElement, feature?: Feature): void => {
     curFeature = feature;
     const tabId = (panel as HTMLElement).dataset["ribbonPanel"] ?? curTabId;
-    curGroupId = ribUniqueId(`${tabId}.${ribSlug(label)}`, ribGroupsById);
+    curGroupId = ribUniqueId(`${tabId}.${ribSlug(inEnglish(label))}`, ribGroupsById);
     groupEl.dataset["ribbonGroup"] = curGroupId;
     ribGroupsById.set(curGroupId, { tabId, groupEl, container });
   };
   /** All that is put into it belongs to `feature`. */
-  const group = (panel: HTMLElement, label: string, feature?: Feature): void => {
+  const group = (panel: HTMLElement, label: Label, feature?: Feature): void => {
     const g = el("div", "rib-group");
     controls = el("div", "rib-controls");
     const l = el("div", "rib-label");
-    l.textContent = label;
+    l.textContent = say(label);
     g.append(controls, l);
     panel.appendChild(g);
     beginGroup(panel, label, controls, g, feature);
   };
   /** A group whose controls stack in two rows (Font, Paragraph). Returns a
    *  `row()` that opens a fresh row and points the helpers at it. */
-  const groupRows = (panel: HTMLElement, label: string): (() => void) => {
+  const groupRows = (panel: HTMLElement, label: Label): (() => void) => {
     const g = el("div", "rib-group");
     const rows = el("div", "rib-rows");
     const l = el("div", "rib-label");
-    l.textContent = label;
+    l.textContent = say(label);
     g.append(rows, l);
     panel.appendChild(g);
     beginGroup(panel, label, rows, g);
@@ -1754,7 +1756,8 @@ if (toolbar) {
     ribRegister(d, "sep");
   };
 
-  const btn = (icon: string, title: string, onClick: () => void, caret = false): HTMLButtonElement => {
+  const btn = (icon: string, label: Label, onClick: () => void, caret = false): HTMLButtonElement => {
+    const title = say(label);
     const b = el("button", "rib-btn");
     b.innerHTML = icon + (caret ? CARET : "");
     b.title = title;
@@ -1762,11 +1765,12 @@ if (toolbar) {
     b.addEventListener("mousedown", (e) => e.preventDefault()); // keep IME-proxy focus
     b.addEventListener("click", onClick);
     controls.appendChild(b);
-    ribRegister(b, title);
+    ribRegister(b, inEnglish(label));
     return b;
   };
   /** Letter buttons (B, I, U, x²…) — Word renders these as styled text. */
-  const txtBtn = (label: string, title: string, onClick: () => void, style = "", caret = false): HTMLButtonElement => {
+  const txtBtn = (shown: string, label: Label, onClick: () => void, style = "", caret = false): HTMLButtonElement => {
+    const title = say(label);
     const b = el("button", "rib-btn");
     b.title = title;
     // The visible glyph ("A", "AB", "LTR"…) is decorative — the accessible name
@@ -1774,33 +1778,36 @@ if (toolbar) {
     b.setAttribute("aria-label", title);
     const s = el("span");
     s.setAttribute("aria-hidden", "true");
-    s.textContent = label;
+    s.textContent = shown;
     if (style) s.style.cssText = style;
     b.appendChild(s);
     if (caret) b.insertAdjacentHTML("beforeend", CARET);
     b.addEventListener("mousedown", (e) => e.preventDefault());
     b.addEventListener("click", onClick);
     controls.appendChild(b);
-    ribRegister(b, title);
+    ribRegister(b, inEnglish(label));
     return b;
   };
   /** Large Paste-style button: icon over a caption (with optional caret). */
-  const bigBtn = (icon: string, caption: string, title: string, onClick: () => void, caret = false): HTMLButtonElement => {
+  const bigBtn = (icon: string, caption: Label, label: Label, onClick: () => void, caret = false): HTMLButtonElement => {
+    const title = say(label);
     const b = el("button", "rib-btn rib-big");
     b.title = title;
     b.setAttribute("aria-label", title); // unique accessible name (C6/A2)
-    b.innerHTML = icon + `<span class="big-cap">${caption}${caret ? CARET : ""}</span>`;
+    b.innerHTML = icon + `<span class="big-cap"></span>`;
+    b.lastElementChild!.append(...say(caption).split("\n").flatMap((line, i) => (i > 0 ? [el("br"), line] : [line])));
+    if (caret) b.lastElementChild!.insertAdjacentHTML("beforeend", CARET);
     b.addEventListener("mousedown", (e) => e.preventDefault());
     b.addEventListener("click", onClick);
     controls.appendChild(b);
-    ribRegister(b, title);
+    ribRegister(b, inEnglish(label));
     return b;
   };
   // Formatting-marks toggle — surfaced in both Home (Paragraph) and View, so the
   // buttons share one state and reflect it in lockstep (like Word's ¶ button).
   const marksBtns: HTMLButtonElement[] = [];
   const marksToggleBtn = (): HTMLButtonElement => {
-    const b = btn(ICONS.marks, "Show/hide formatting marks (spaces, tabs, paragraph ends, line breaks)", () => {
+    const b = btn(ICONS.marks, "ribbon.formattingMarks", () => {
       showFormattingMarks = !showFormattingMarks;
       editor.setShowFormattingMarks(showFormattingMarks);
       for (const m of marksBtns) m.classList.toggle("active", showFormattingMarks);
@@ -1809,13 +1816,13 @@ if (toolbar) {
     marksBtns.push(b);
     return b;
   };
-  const select = (title: string, width: number): HTMLSelectElement => {
+  const select = (label: Label, width: number): HTMLSelectElement => {
     const s = el("select");
-    s.title = title;
+    s.title = say(label);
     s.style.width = `${width}px`;
     s.addEventListener("mousedown", (e) => e.stopPropagation());
     controls.appendChild(s);
-    ribRegister(s, title);
+    ribRegister(s, inEnglish(label));
     return s;
   };
   const opt = (s: HTMLSelectElement, value: string, label: string): void => {
@@ -2066,9 +2073,9 @@ if (toolbar) {
     const pick = (c: string): void => { recordColor(c); onPick(c); };
     const wrap = el("div");
     wrap.appendChild(swatchGrid(PALETTE, pick));
-    swatchSection(wrap, "Theme colours", THEME_COLORS, pick);
+    swatchSection(wrap, say("ribbon.themeColours"), THEME_COLORS, pick);
     const recent = readRecent(COLOR_RECENT_KEY, 10);
-    if (recent.length) swatchSection(wrap, "Recent colours", recent, pick);
+    if (recent.length) swatchSection(wrap, say("ribbon.recentColours"), recent, pick);
     if (clearLabel && onClear) {
       const clear = el("button", "pop-action");
       clear.textContent = clearLabel;
@@ -2079,7 +2086,7 @@ if (toolbar) {
       wrap.appendChild(clear);
     }
     const more = el("button", "pop-action");
-    more.textContent = "More colours…";
+    more.textContent = say("ribbon.moreColours");
     more.addEventListener("click", () => {
       closePop();
       pickColor(last, pick);
@@ -2091,11 +2098,11 @@ if (toolbar) {
   // --- drawing-shape fill / outline pickers (both surfaces share these) --------
   const SHAPE_STROKE_WIDTHS = [0.5, 1, 1.5, 2, 3, 4.5, 6];
   const SHAPE_DASHES: { dash: ShapeDash; name: string }[] = [
-    { dash: "solid", name: "Solid" },
-    { dash: "dash", name: "Dash" },
-    { dash: "dot", name: "Dot" },
-    { dash: "dashDot", name: "Dash-dot" },
-    { dash: "lgDash", name: "Long dash" },
+    { dash: "solid", name: say("ribbon.solid") },
+    { dash: "dash", name: say("ribbon.dash") },
+    { dash: "dot", name: say("ribbon.dot") },
+    { dash: "dashDot", name: say("ribbon.dashDot") },
+    { dash: "lgDash", name: say("ribbon.longDash") },
   ];
   const dispatchShape = (id: string, patch: Parameters<typeof setShapeProps>[1]): void => {
     editor.dispatch(setShapeProps(id, patch));
@@ -2111,7 +2118,7 @@ if (toolbar) {
     colorPopover(
       anchor,
       last,
-      "No fill",
+      say("ribbon.noFill"),
       (c) => dispatchShape(id, { fill: { color: c } }),
       () => dispatchShape(id, { fill: { none: true } }),
     );
@@ -2132,9 +2139,9 @@ if (toolbar) {
     const wrap = el("div");
     const pickStroke = (c: string): void => { recordColor(c); dispatchShape(id, { stroke: { ...base(), color: c } }); };
     wrap.appendChild(swatchGrid(PALETTE, pickStroke));
-    swatchSection(wrap, "Theme colours", THEME_COLORS, pickStroke);
+    swatchSection(wrap, say("ribbon.themeColours"), THEME_COLORS, pickStroke);
     const recentOutline = readRecent(COLOR_RECENT_KEY, 10);
-    if (recentOutline.length) swatchSection(wrap, "Recent colours", recentOutline, pickStroke);
+    if (recentOutline.length) swatchSection(wrap, say("ribbon.recentColours"), recentOutline, pickStroke);
     // Width + dash rows: a labelled <select> each, applied on change. Styled via the
     // popover's own class system (.cw-pop .pop-row) so they match the swatch grid (D2).
     const mkRow = (labelText: string, sel: HTMLSelectElement): void => {
@@ -2148,14 +2155,14 @@ if (toolbar) {
     for (const w of SHAPE_STROKE_WIDTHS) {
       const o = el("option");
       o.value = String(w);
-      o.textContent = `${w} pt`;
+      o.textContent = say("ribbon.pt", { n: w });
       if (Math.abs(w - (cur?.widthPt ?? 1)) < 1e-6) o.selected = true;
       widthSel.appendChild(o);
     }
     widthSel.addEventListener("change", () => {
       dispatchShape(id, { stroke: { ...base(), widthPt: Number(widthSel.value) } });
     });
-    mkRow("Width", widthSel);
+    mkRow(say("ribbon.width"), widthSel);
     const dashSel = el("select");
     for (const d of SHAPE_DASHES) {
       const o = el("option");
@@ -2169,16 +2176,16 @@ if (toolbar) {
       const dash = dashSel.value as ShapeDash;
       dispatchShape(id, { stroke: dash === "solid" ? { color: b.color, widthPt: b.widthPt } : { color: b.color, widthPt: b.widthPt, dash } });
     });
-    mkRow("Dash", dashSel);
+    mkRow(say("ribbon.dashes"), dashSel);
     const none = el("button", "pop-action");
-    none.textContent = "No outline";
+    none.textContent = say("ribbon.noOutline");
     none.addEventListener("click", () => {
       closePop();
       dispatchShape(id, { stroke: { none: true } });
     });
     wrap.appendChild(none);
     const more = el("button", "pop-action");
-    more.textContent = "More colours…";
+    more.textContent = say("ribbon.moreColours");
     more.addEventListener("click", () => {
       closePop();
       pickColor(base().color, pickStroke);
@@ -2192,18 +2199,19 @@ if (toolbar) {
   const swatch = (cfg: {
     face: string;
     initial: string;
-    title: string;
+    label: Label;
     apply: (color: string) => void;
     clearLabel?: string;
     onClear?: () => void;
     active?: (f: CurrentFormat) => boolean;
   }): void => {
+    const title = say(cfg.label);
     let last = cfg.initial;
     const wrap = el("div");
     wrap.style.cssText = "display:flex;align-items:stretch;";
     const main = el("button", "rib-btn rib-swatch");
-    main.title = cfg.title;
-    main.setAttribute("aria-label", cfg.title); // not the bare "A"/highlight glyph (C6)
+    main.title = title;
+    main.setAttribute("aria-label", title); // not the bare "A"/highlight glyph (C6)
     main.innerHTML = `<span class="row" aria-hidden="true">${cfg.face}</span><span class="bar" style="background:${last}"></span>`;
     const bar = main.querySelector(".bar") as HTMLElement;
     main.addEventListener("mousedown", (e) => e.preventDefault());
@@ -2212,7 +2220,7 @@ if (toolbar) {
       editor.focus();
     });
     const more = el("button", "rib-btn");
-    more.title = `${cfg.title} — choose colour`;
+    more.title = say("ribbon.chooseColour", { what: title });
     more.setAttribute("aria-label", more.title);
     more.style.cssText = "min-width:14px;padding:0;";
     more.innerHTML = CARET;
@@ -2231,7 +2239,7 @@ if (toolbar) {
     );
     wrap.append(main, more);
     controls.appendChild(wrap);
-    ribRegister(wrap, cfg.title);
+    ribRegister(wrap, inEnglish(cfg.label));
     if (cfg.active) toggleButtons.push({ el: main, active: cfg.active });
   };
 
@@ -2240,11 +2248,12 @@ if (toolbar) {
    *  rows carry a marker preview in their label. */
   const listSplit = (
     icon: string,
-    title: string,
+    label: Label,
     faceCmd: () => Command,
     active: (f: CurrentFormat) => boolean,
     styles: { label: string; cmd: () => Command }[],
   ): void => {
+    const title = say(label);
     const wrap = el("div");
     wrap.style.cssText = "display:flex;align-items:stretch;";
     const main = el("button", "rib-btn");
@@ -2258,7 +2267,7 @@ if (toolbar) {
     });
     toggleButtons.push({ el: main, active });
     const more = el("button", "rib-btn");
-    more.title = `${title} — choose style`;
+    more.title = say("ribbon.chooseStyle", { what: title });
     more.setAttribute("aria-label", more.title);
     more.style.cssText = "min-width:14px;padding:0;";
     more.innerHTML = CARET;
@@ -2279,7 +2288,7 @@ if (toolbar) {
     );
     wrap.append(main, more);
     controls.appendChild(wrap);
-    ribRegister(wrap, title);
+    ribRegister(wrap, inEnglish(label));
   };
 
   /** Word's table-size grid: hover to size, click to insert. */
@@ -2291,7 +2300,7 @@ if (toolbar) {
     const grid = el("div", touchBar ? "cw-grid cw-grid-large" : "cw-grid");
     grid.style.gridTemplateColumns = `repeat(${COLS}, ${touchBar ? 44 : 15}px)`;
     const label = el("div", "cw-grid-label");
-    label.textContent = "Insert table";
+    label.textContent = say("ribbon.insertTable");
     const cells: HTMLElement[][] = [];
     const highlight = (R: number, C: number): void => {
       for (let r = 0; r < ROWS; r++)
@@ -2301,7 +2310,7 @@ if (toolbar) {
       const row: HTMLElement[] = [];
       for (let c = 0; c < COLS; c++) {
         const cell = el("div", "cell");
-        const size = `${c + 1} × ${r + 1} table`;
+        const size = say("ribbon.tableOf", { columns: c + 1, rows: r + 1 });
         cell.setAttribute("role", "button");
         cell.setAttribute("aria-label", size);
         const show = (): void => {
@@ -2331,34 +2340,34 @@ if (toolbar) {
     const wrap = el("div");
     const COLS = 4;
     const label = el("div", "cw-grid-label");
-    label.textContent = "Insert shape";
+    label.textContent = say("ribbon.insertShape");
     // Every gallery item keyed by a stable id (preset name, or "textbox" for the
     // special text-box entry). Categories reference these ids, and the "recently
     // used" row rebuilds cells from them (issue #244, A3). The Text Box entry seeds
     // an editable body + enters editing (issue #235); presets select+reveal (A1).
     const items: Record<string, { icon: string; name: string; insert: () => void }> = {
-      line: { icon: ICONS.shapeLine, name: "Line", insert: () => editor.insertShape("line") },
-      rect: { icon: ICONS.shapeRect, name: "Rectangle", insert: () => editor.insertShape("rect") },
-      roundRect: { icon: ICONS.shapeRoundRect, name: "Rounded rectangle", insert: () => editor.insertShape("roundRect") },
-      ellipse: { icon: ICONS.shapeEllipse, name: "Ellipse", insert: () => editor.insertShape("ellipse") },
-      triangle: { icon: ICONS.shapeTriangle, name: "Triangle", insert: () => editor.insertShape("triangle") },
-      diamond: { icon: ICONS.shapeDiamond, name: "Diamond", insert: () => editor.insertShape("diamond") },
-      pentagon: { icon: ICONS.shapePentagon, name: "Pentagon", insert: () => editor.insertShape("pentagon") },
-      hexagon: { icon: ICONS.shapeHexagon, name: "Hexagon", insert: () => editor.insertShape("hexagon") },
-      star5: { icon: ICONS.shapeStar5, name: "5-point star", insert: () => editor.insertShape("star5") },
-      parallelogram: { icon: ICONS.shapeParallelogram, name: "Parallelogram", insert: () => editor.insertShape("parallelogram") },
-      trapezoid: { icon: ICONS.shapeTrapezoid, name: "Trapezoid", insert: () => editor.insertShape("trapezoid") },
-      textbox: { icon: ICONS.shapeTextBox, name: "Text Box", insert: () => editor.insertTextBox() },
-      rightArrow: { icon: ICONS.shapeRightArrow, name: "Right arrow", insert: () => editor.insertShape("rightArrow") },
-      leftArrow: { icon: ICONS.shapeLeftArrow, name: "Left arrow", insert: () => editor.insertShape("leftArrow") },
-      upArrow: { icon: ICONS.shapeUpArrow, name: "Up arrow", insert: () => editor.insertShape("upArrow") },
-      downArrow: { icon: ICONS.shapeDownArrow, name: "Down arrow", insert: () => editor.insertShape("downArrow") },
+      line: { icon: ICONS.shapeLine, name: say("shapes.line"), insert: () => editor.insertShape("line") },
+      rect: { icon: ICONS.shapeRect, name: say("shapes.rectangle"), insert: () => editor.insertShape("rect") },
+      roundRect: { icon: ICONS.shapeRoundRect, name: say("shapes.roundedRectangle"), insert: () => editor.insertShape("roundRect") },
+      ellipse: { icon: ICONS.shapeEllipse, name: say("shapes.ellipse"), insert: () => editor.insertShape("ellipse") },
+      triangle: { icon: ICONS.shapeTriangle, name: say("shapes.triangle"), insert: () => editor.insertShape("triangle") },
+      diamond: { icon: ICONS.shapeDiamond, name: say("shapes.diamond"), insert: () => editor.insertShape("diamond") },
+      pentagon: { icon: ICONS.shapePentagon, name: say("shapes.pentagon"), insert: () => editor.insertShape("pentagon") },
+      hexagon: { icon: ICONS.shapeHexagon, name: say("shapes.hexagon"), insert: () => editor.insertShape("hexagon") },
+      star5: { icon: ICONS.shapeStar5, name: say("ribbon.star"), insert: () => editor.insertShape("star5") },
+      parallelogram: { icon: ICONS.shapeParallelogram, name: say("shapes.parallelogram"), insert: () => editor.insertShape("parallelogram") },
+      trapezoid: { icon: ICONS.shapeTrapezoid, name: say("shapes.trapezoid"), insert: () => editor.insertShape("trapezoid") },
+      textbox: { icon: ICONS.shapeTextBox, name: say("shapes.textBox"), insert: () => editor.insertTextBox() },
+      rightArrow: { icon: ICONS.shapeRightArrow, name: say("shapes.rightArrow"), insert: () => editor.insertShape("rightArrow") },
+      leftArrow: { icon: ICONS.shapeLeftArrow, name: say("shapes.leftArrow"), insert: () => editor.insertShape("leftArrow") },
+      upArrow: { icon: ICONS.shapeUpArrow, name: say("shapes.upArrow"), insert: () => editor.insertShape("upArrow") },
+      downArrow: { icon: ICONS.shapeDownArrow, name: say("shapes.downArrow"), insert: () => editor.insertShape("downArrow") },
     };
     // Word/PowerPoint-style category grouping so the widened set stays scannable.
     const categories: { title: string; ids: string[] }[] = [
-      { title: "Lines", ids: ["line"] },
-      { title: "Basic Shapes", ids: ["rect", "roundRect", "ellipse", "triangle", "diamond", "pentagon", "hexagon", "star5", "parallelogram", "trapezoid", "textbox"] },
-      { title: "Block Arrows", ids: ["rightArrow", "leftArrow", "upArrow", "downArrow"] },
+      { title: say("ribbon.lines"), ids: ["line"] },
+      { title: say("ribbon.basicShapes"), ids: ["rect", "roundRect", "ellipse", "triangle", "diamond", "pentagon", "hexagon", "star5", "parallelogram", "trapezoid", "textbox"] },
+      { title: say("ribbon.blockArrows"), ids: ["rightArrow", "leftArrow", "upArrow", "downArrow"] },
     ];
     const RECENT_KEY = "cw-shape-recent";
     // Keyboard-operable gallery (E1): every cell across every section is a
@@ -2392,7 +2401,7 @@ if (toolbar) {
     };
     // "Recently used" first (Word parity) — only the ids we still know how to build.
     const recent = readRecent(RECENT_KEY, 8).filter((id) => id in items);
-    if (recent.length) section("Recently used", recent);
+    if (recent.length) section(say("ribbon.recentlyUsed"), recent);
     for (const c of categories) section(c.title, c.ids);
     arrowKeys(cellEls, COLS);
     wrap.append(label);
@@ -2424,13 +2433,13 @@ if (toolbar) {
       b.addEventListener("mousedown", (e) => e.preventDefault());
       return b;
     };
-    const webTab = mkTab("Web address");
-    const docTab = mkTab("This document");
+    const webTab = mkTab(say("ribbon.webAddress"));
+    const docTab = mkTab(say("ribbon.thisDocument"));
     tabs.append(webTab, docTab);
 
     // Web address field.
     const lab = el("label");
-    lab.textContent = "Address";
+    lab.textContent = say("ribbon.address");
     const input = el("input");
     input.type = "text";
     input.placeholder = "https://example.com";
@@ -2440,7 +2449,7 @@ if (toolbar) {
 
     // Bookmark picker (in-document anchor).
     const bmLab = el("label");
-    bmLab.textContent = "Bookmark";
+    bmLab.textContent = say("ribbon.bookmark");
     const bmSel = el("select");
     bmSel.style.cssText = "width:100%;height:28px;border:1px solid #d0d4d9;border-radius:6px;padding:0 6px;";
     for (const b of bookmarks) {
@@ -2455,7 +2464,7 @@ if (toolbar) {
     bmLab.appendChild(bmSel);
     const bmNote = el("div");
     bmNote.style.cssText = "font-size:11px;color:#9aa0a6;margin-top:4px;";
-    bmNote.textContent = "No bookmarks yet — add one from Navigator ▸ Marks.";
+    bmNote.textContent = say("ribbon.noBookmarksYet");
 
     let mode: "web" | "doc" = startInternal && bookmarks.length > 0 ? "doc" : "web";
     const applyMode = (): void => {
@@ -2472,14 +2481,14 @@ if (toolbar) {
 
     const row = el("div", "row");
     const remove = el("button", "danger");
-    remove.textContent = "Remove";
+    remove.textContent = say("common.remove");
     remove.addEventListener("click", () => {
       closePop();
       editor.dispatch(setLinkCmd(null));
       editor.focus();
     });
     const apply = el("button", "primary");
-    apply.textContent = "Apply";
+    apply.textContent = say("common.apply");
     const doApply = (): void => {
       const target = mode === "doc"
         ? (bmSel.value ? `#${bmSel.value}` : null)
@@ -2546,7 +2555,7 @@ if (toolbar) {
       (blob) => downloadBlob(blob, `${currentDocBaseName()}.${format}`),
       (e) => {
         console.error(`[export-${format}] failed`, e);
-        showNotice("This document couldn't be exported.", "warning");
+        showNotice(say("messages.notExported"), "warning");
       },
     );
   /** Runs the export pipeline. Resolves true when the bytes reached their
@@ -2557,7 +2566,7 @@ if (toolbar) {
     // Rendering (especially PDF) can take a few seconds; show the busy overlay so
     // the app doesn't look hung. Dropped before any onSave dialog / download so it
     // doesn't sit behind a native Save sheet.
-    const busy = showBusy(`Exporting ${format.toUpperCase()}…`);
+    const busy = showBusy(say("messages.exporting", { format: format.toUpperCase() }));
     try {
       const { bytes, warnings } = await exportReviewed(format, format === "docx" ? toolbarExport : "reject");
       busy.done();
@@ -2583,9 +2592,9 @@ if (toolbar) {
     editor.getDocument().stylesheet ?? defaultStylesheet();
 
   // ===== File tab (simplified backstage: open / export / undo) =============
-  const fileTab = tab("file", "File", "file");
-  group(fileTab, "Open");
-  bigBtn(ICONS.open, "Open<br>.docx", "Open a Word document", () => {
+  const fileTab = tab("file", say("ribbon.file"), "file");
+  group(fileTab, "ribbon.open");
+  bigBtn(ICONS.open, "ribbon.openDocx", "ribbon.openAWordDocument", () => {
     const input = el("input");
     input.type = "file";
     input.accept = `.docx,${DOCX_MIME}`;
@@ -2605,7 +2614,7 @@ if (toolbar) {
     const wrap = el("div", "cw-dialog");
     wrap.style.cssText = "background:#fff;border:1px solid #c8c6c4;border-radius:8px;box-shadow:0 8px 30px rgba(0,0,0,0.25);";
     const lab = el("label");
-    lab.textContent = "Share this document — anyone with the link can join and edit live";
+    lab.textContent = say("ribbon.shareWithLink");
     const input = el("input");
     input.type = "text";
     input.value = link;
@@ -2613,18 +2622,18 @@ if (toolbar) {
     lab.appendChild(input);
     const row = el("div", "row");
     const closeBtn = el("button");
-    closeBtn.textContent = "Close";
+    closeBtn.textContent = say("common.close");
     const close = (): void => {
       surface.release();
       back.remove();
     };
     closeBtn.addEventListener("click", close);
     const copyBtn = el("button", "primary");
-    copyBtn.textContent = "Copy link";
+    copyBtn.textContent = say("ribbon.copyLink");
     copyBtn.addEventListener("click", () => {
       void navigator.clipboard?.writeText(link);
-      copyBtn.textContent = "Copied!";
-      setTimeout(() => (copyBtn.textContent = "Copy link"), 1500);
+      copyBtn.textContent = say("ribbon.copied");
+      setTimeout(() => (copyBtn.textContent = say("ribbon.copyLink")), 1500);
     });
     back.addEventListener("mousedown", (e) => {
       if (e.target !== back) return;
@@ -2640,9 +2649,9 @@ if (toolbar) {
   };
 
   if (online) {
-    group(fileTab, "Share");
-    bigBtn(ICONS.share, "Share<br>Link", "Publish & get a shareable link", () => {
-      void goOnlineWithCurrentDoc().catch((e) => showNotice(`Share failed: ${e instanceof Error ? e.message : String(e)}`, "warning"));
+    group(fileTab, "ribbon.share");
+    bigBtn(ICONS.share, "ribbon.shareLink", "ribbon.publishGetAShareableLink", () => {
+      void goOnlineWithCurrentDoc().catch((e) => showNotice(say("ribbon.shareFailed", { why: e instanceof Error ? e.message : String(e) }), "warning"));
     });
   }
 
@@ -2653,20 +2662,20 @@ if (toolbar) {
   const showExportDocx = runtime.view?.exportDocx ?? true;
   const showExportText = runtime.view?.exportText ?? (showExportPdf || showExportDocx);
   if (showExportPdf || showExportDocx || showExportText) {
-    group(fileTab, "Export");
-    if (showExportPdf) txtBtn("PDF", "Export to PDF", () => withCurrentLists(() => void exportAs("pdf")), "font-size:11px;font-weight:600;");
-    if (showExportDocx) txtBtn("DOCX", toolbarExport === "keep" ? "Export to .docx, with suggestions and comments" : "Export to .docx", () => void exportAs("docx"), "font-size:11px;font-weight:600;");
+    group(fileTab, "ribbon.export");
+    if (showExportPdf) txtBtn("PDF", "ribbon.exportToPdf", () => withCurrentLists(() => void exportAs("pdf")), "font-size:11px;font-weight:600;");
+    if (showExportDocx) txtBtn("DOCX", toolbarExport === "keep" ? "ribbon.exportToDocxWithSuggestionsAnd" : "ribbon.exportToDocx", () => void exportAs("docx"), "font-size:11px;font-weight:600;");
     if (showExportText) {
       const more = txtBtn(
-        "More",
-        "Export as a web page, Markdown or plain text",
+        say("ribbon.moreFormats"),
+        "ribbon.exportAsAWebPageMarkdown",
         () =>
           menuUnder(
             more,
             menu([
-              { label: "Web page (.html)", onClick: () => downloadText("html") },
-              { label: "Markdown (.md)", onClick: () => downloadText("md") },
-              { label: "Plain text (.txt)", onClick: () => downloadText("txt") },
+              { label: say("ribbon.webPage"), onClick: () => downloadText("html") },
+              { label: say("ribbon.markdown"), onClick: () => downloadText("md") },
+              { label: say("ribbon.plainText"), onClick: () => downloadText("txt") },
             ]),
           ),
         "font-size:11px;font-weight:600;",
@@ -2675,16 +2684,16 @@ if (toolbar) {
     }
   }
   if (showPrint) {
-    group(fileTab, "Print");
-    btn(ICONS.print, "Print (Ctrl+P)", printFromUi);
+    group(fileTab, "common.print");
+    btn(ICONS.print, "ribbon.printKey", printFromUi);
   }
   if (online) {
-    group(fileTab, "History");
-    btn(ICONS.activity, "Version history", () => showHistory()).classList.add("cw-history-btn");
+    group(fileTab, "ribbon.history");
+    btn(ICONS.activity, "ribbon.versionHistory", () => showHistory()).classList.add("cw-history-btn");
   }
-  group(fileTab, "Undo");
-  btn(ICONS.undo, "Undo (Ctrl+Z)", () => editor.undo());
-  btn(ICONS.redo, "Redo (Ctrl+Y)", () => editor.redo());
+  group(fileTab, "common.undo");
+  btn(ICONS.undo, "ribbon.undoKey", () => editor.undo());
+  btn(ICONS.redo, "ribbon.redoKey", () => editor.redo());
 
   // ---- Settings surface (File ▸ Settings + the "Settings" palette entry, FIX 2) --
   // The home for application PREFERENCES — things that are NOT document-authoring
@@ -2699,12 +2708,12 @@ if (toolbar) {
     if (themeUiOffered) { // hidden until the dark theme is polished (THEME_UI_READY)
       appearance.push({
         id: "appearance.theme",
-        label: "Theme",
-        hint: "Match system follows your device's light/dark setting.",
+        label: say("settings.theme"),
+        hint: say("settings.themeHint"),
         options: [
-          { value: "light", label: "Light" },
-          { value: "dark", label: "Dark" },
-          { value: "system", label: "Match system" },
+          { value: "light", label: say("settings.light") },
+          { value: "dark", label: say("settings.dark") },
+          { value: "system", label: say("settings.matchSystem") },
         ],
         get: () => getThemePref(),
         set: (v) => setThemePref(v as ThemePref),
@@ -2713,11 +2722,11 @@ if (toolbar) {
     if (config.settings.chrome) {
       appearance.push({
         id: "appearance.chrome",
-        label: "Toolbar",
-        hint: "Ribbon is the full tabbed toolbar; Minimal is a quiet command bar.",
+        label: say("settings.toolbar"),
+        hint: say("settings.toolbarHint"),
         options: [
-          { value: "ribbon", label: "Ribbon" },
-          { value: "minimal", label: "Minimal" },
+          { value: "ribbon", label: say("settings.ribbon") },
+          { value: "minimal", label: say("settings.minimal") },
         ],
         get: () => getChromePref(),
         set: (v) => setChromePref(v as ChromePreset),
@@ -2725,16 +2734,16 @@ if (toolbar) {
     }
     appearance.push({
       id: "appearance.units",
-      label: "Lengths in",
-      hint: "For the ruler and the sizes of pages, margins and objects.",
+      label: say("settings.lengthsIn"),
+      hint: say("settings.unitsHint"),
       options: [
-        { value: "cm", label: "Centimetres" },
-        { value: "in", label: "Inches" },
+        { value: "cm", label: say("settings.centimetres") },
+        { value: "in", label: say("settings.inches") },
       ],
       get: () => lengthUnit(),
       set: (v) => { setLengthUnit(v as LengthUnit); refreshRuler(); },
     });
-    groups.push({ title: "Appearance", rows: appearance });
+    groups.push({ title: say("settings.appearance"), rows: appearance });
     if (!readonly) {
       const row = (rule: AutoformatRule, label: string, hint: string): SettingsGroup["rows"][number] => ({
         id: `autoformat.${rule}`,
@@ -2742,24 +2751,24 @@ if (toolbar) {
         hint,
         beside: true,
         options: [
-          { value: "on", label: "On" },
-          { value: "off", label: "Off" },
+          { value: "on", label: say("settings.on") },
+          { value: "off", label: say("settings.off") },
         ],
         get: () => (isAutoformatOn(rule) ? "on" : "off"),
         set: (v) => writePref(autoformatPref(rule), v),
       });
       groups.push({
-        title: "While you type",
+        title: say("settings.whileYouType"),
         rows: [
-          row("quotes", "Curly quotes", "\"Straight\" quotes become “curly” ones."),
-          row("dashes", "Dashes", "Two hyphens become a dash (—)."),
-          row("symbols", "Symbols", "(c), (r), (tm) and -> become ©, ®, ™ and →."),
-          row("fractions", "Fractions", "1/2, 1/4 and 3/4 become ½, ¼ and ¾."),
-          row("ordinals", "Ordinals", "The letters of 1st, 2nd and 3rd are raised."),
-          row("links", "Links", "Web and e-mail addresses become links."),
-          row("lists", "Lists", "A line that starts with a hyphen, a star or 1. becomes a list."),
-          row("headings", "Headings", "A line that starts with # or ## becomes a heading."),
-          row("lines", "Lines", "Three hyphens and Enter draw a line across the page."),
+          row("quotes", say("settings.curlyQuotes"), say("settings.quotesHint")),
+          row("dashes", say("settings.dashes"), say("settings.dashesHint")),
+          row("symbols", say("ribbon.symbols"), say("settings.symbolsHint")),
+          row("fractions", say("settings.fractions"), say("settings.fractionsHint")),
+          row("ordinals", say("settings.ordinals"), say("settings.ordinalsHint")),
+          row("links", say("settings.links"), say("settings.linksHint")),
+          row("lists", say("settings.lists"), say("settings.listsHint")),
+          row("headings", say("settings.headings"), say("settings.headingsHint")),
+          row("lines", say("ribbon.lines"), say("settings.linesHint")),
         ],
       });
     }
@@ -2771,35 +2780,35 @@ if (toolbar) {
   // show — with the Theme row held back by THEME_UI_READY, `settings.chrome: false`
   // empties the dialog. Don't offer a button that opens a blank surface.
   if (config.settings.enabled && (themeUiOffered || config.settings.chrome || !readonly)) {
-    group(fileTab, "Settings");
+    group(fileTab, "ribbon.settings");
     // Title is plain "Settings" so the command palette (which harvests the ribbon by
     // button title) lists it as exactly "Settings" — the required reach under the
     // minimal chrome, which has no File tab.
-    bigBtn(ICONS.settings, "Settings", "Settings", () => openSettings());
+    bigBtn(ICONS.settings, "ribbon.settings", "ribbon.settings", () => openSettings());
   }
 
   // ===== Home tab ==========================================================
-  const home = tab("home", "Home");
+  const home = tab("home", say("ribbon.tabHome"));
 
   // ---- Clipboard ----
-  group(home, "Clipboard");
-  bigBtn(ICONS.paste, "Paste", "Paste (Ctrl+V)", () => editor.paste(), true);
+  group(home, "ribbon.clipboard");
+  bigBtn(ICONS.paste, "ribbon.paste", "ribbon.pasteKey", () => editor.paste(), true);
   {
     const stack = el("div");
     stack.style.cssText = "display:flex;flex-direction:column;gap:1px;";
     const prev = controls;
     controls = stack;
-    btn(ICONS.cut, "Cut (Ctrl+X)", () => editor.cut());
-    btn(ICONS.copy, "Copy (Ctrl+C)", () => editor.copy());
-    btn(ICONS.painter, "Format painter (double-click = sticky)", () => editor.armFormatPainter(false));
+    btn(ICONS.cut, "ribbon.cutKey", () => editor.cut());
+    btn(ICONS.copy, "ribbon.copyKey", () => editor.copy());
+    btn(ICONS.painter, "ribbon.formatPainter", () => editor.armFormatPainter(false));
     controls = prev;
     controls.appendChild(stack);
   }
 
   // ---- Font ----
-  const fontRow = groupRows(home, "Font");
+  const fontRow = groupRows(home, "ribbon.font");
   fontRow();
-  const fontSelect = select("Font family", 150);
+  const fontSelect = select("ribbon.fontFamily", 150);
   // Labels show the bundled clone we actually render — e.g. "Calibri (Carlito)".
   // Per-instance: built-ins minus disableBuiltin, plus this mount's custom fonts.
   for (const f of toolbarFonts(config.fonts)) opt(fontSelect, f.value, f.label);
@@ -2817,7 +2826,7 @@ if (toolbar) {
   sizeInput.min = "1";
   sizeInput.max = "72";
   sizeInput.step = "0.5";
-  sizeInput.title = "Font size (pt)";
+  sizeInput.title = say("ribbon.fontSize");
   sizeInput.style.cssText = "width:46px;padding:0 4px;";
   sizeInput.addEventListener("mousedown", (e) => e.stopPropagation());
   /** Apply a size given in POINTS (clamped to the model's 6–96px range). */
@@ -2835,8 +2844,8 @@ if (toolbar) {
   const sizeWrap = el("div");
   sizeWrap.style.cssText = "display:inline-flex;align-items:stretch;";
   const sizeCaret = el("button", "rib-btn");
-  sizeCaret.title = "Font size presets";
-  sizeCaret.setAttribute("aria-label", "Font size presets");
+  sizeCaret.title = say("ribbon.fontSizePresets");
+  sizeCaret.setAttribute("aria-label", say("ribbon.fontSizePresets"));
   sizeCaret.innerHTML = CARET;
   sizeCaret.style.cssText = "padding:0 1px;min-width:14px;";
   sizeCaret.addEventListener("mousedown", (e) => e.preventDefault());
@@ -2854,16 +2863,16 @@ if (toolbar) {
   sizeWrap.append(sizeInput, sizeCaret);
   controls.appendChild(sizeWrap);
   ribRegister(sizeWrap, "font-size");
-  txtBtn("A", "Grow font (Ctrl+Shift+>)", () => editor.stepFontSize(1, "preset"), "font-size:15px;font-weight:600;");
-  txtBtn("A", "Shrink font (Ctrl+Shift+<)", () => editor.stepFontSize(-1, "preset"), "font-size:10px;font-weight:600;");
+  txtBtn("A", "ribbon.growFont", () => editor.stepFontSize(1, "preset"), "font-size:15px;font-weight:600;");
+  txtBtn("A", "ribbon.shrinkFont", () => editor.stepFontSize(-1, "preset"), "font-size:10px;font-weight:600;");
   const CASES: { label: string; mode: CaseMode }[] = [
-    { label: "Sentence case", mode: "sentence" },
-    { label: "lowercase", mode: "lower" },
-    { label: "UPPERCASE", mode: "upper" },
-    { label: "Capitalize Each Word", mode: "title" },
-    { label: "tOGGLE cASE", mode: "toggle" },
+    { label: say("ribbon.sentenceCase"), mode: "sentence" },
+    { label: say("ribbon.caseLower"), mode: "lower" },
+    { label: say("ribbon.caseUpper"), mode: "upper" },
+    { label: say("ribbon.capitalizeEachWord"), mode: "title" },
+    { label: say("ribbon.caseToggle"), mode: "toggle" },
   ];
-  const caseBtn = txtBtn("Aa", "Change case (Shift+F3)", () => {}, "font-weight:600;", true);
+  const caseBtn = txtBtn("Aa", "ribbon.changeCase", () => {}, "font-weight:600;", true);
   caseBtn.addEventListener("click", () =>
     menuUnder(
       caseBtn,
@@ -2878,34 +2887,34 @@ if (toolbar) {
       ),
     ),
   );
-  btn(ICONS.clearFormat, "Clear all formatting", () => {
+  btn(ICONS.clearFormat, "ribbon.clearAllFormatting", () => {
     editor.dispatch(clearCharFormatting());
     editor.dispatch(applyNamedStyle("Normal"));
     editor.focus();
   });
 
   fontRow();
-  toggle(txtBtn("B", "Bold (Ctrl+B)", () => editor.toggleStyle("bold"), "font-weight:700;"), (f) => f.bold);
-  toggle(txtBtn("I", "Italic (Ctrl+I)", () => editor.toggleStyle("italic"), "font-style:italic;font-family:Georgia,serif;"), (f) => f.italic);
-  toggle(txtBtn("U", "Underline (Ctrl+U)", () => editor.toggleStyle("underline"), "text-decoration:underline;"), (f) => f.underline);
-  toggle(txtBtn("ab", "Strikethrough (Ctrl+Shift+X)", () => editor.toggleStyle("strikethrough"), "text-decoration:line-through;"), (f) => f.strikethrough);
-  toggle(txtBtn("x²", "Superscript (Ctrl+Shift+=)", () => editor.dispatch(toggleVerticalAlign("super"))), (f) => f.superscript);
-  toggle(txtBtn("x₂", "Subscript (Ctrl+=)", () => editor.dispatch(toggleVerticalAlign("sub"))), (f) => f.subscript);
-  toggle(txtBtn("AB", "All caps", () => editor.toggleStyle("caps"), "font-size:11px;font-weight:600;letter-spacing:.5px;"), (f) => f.caps);
-  toggle(txtBtn("Ab", "Small caps", () => editor.toggleStyle("smallCaps"), "font-variant:small-caps;font-size:12px;font-weight:600;"), (f) => f.smallCaps);
-  toggle(txtBtn("ab", "Double strikethrough", () => editor.toggleStyle("doubleStrikethrough"), "text-decoration:line-through double;"), (f) => f.doubleStrikethrough);
+  toggle(txtBtn("B", "ribbon.boldKey", () => editor.toggleStyle("bold"), "font-weight:700;"), (f) => f.bold);
+  toggle(txtBtn("I", "ribbon.italicKey", () => editor.toggleStyle("italic"), "font-style:italic;font-family:Georgia,serif;"), (f) => f.italic);
+  toggle(txtBtn("U", "ribbon.underlineKey", () => editor.toggleStyle("underline"), "text-decoration:underline;"), (f) => f.underline);
+  toggle(txtBtn("ab", "ribbon.strikethroughKey", () => editor.toggleStyle("strikethrough"), "text-decoration:line-through;"), (f) => f.strikethrough);
+  toggle(txtBtn("x²", "ribbon.superscriptKey", () => editor.dispatch(toggleVerticalAlign("super"))), (f) => f.superscript);
+  toggle(txtBtn("x₂", "ribbon.subscriptKey", () => editor.dispatch(toggleVerticalAlign("sub"))), (f) => f.subscript);
+  toggle(txtBtn("AB", "ribbon.allCaps", () => editor.toggleStyle("caps"), "font-size:11px;font-weight:600;letter-spacing:.5px;"), (f) => f.caps);
+  toggle(txtBtn("Ab", "ribbon.smallCaps", () => editor.toggleStyle("smallCaps"), "font-variant:small-caps;font-size:12px;font-weight:600;"), (f) => f.smallCaps);
+  toggle(txtBtn("ab", "ribbon.doubleStrikethrough", () => editor.toggleStyle("doubleStrikethrough"), "text-decoration:line-through double;"), (f) => f.doubleStrikethrough);
   sep();
   // Home-tab dialog-launcher for the full Font dialog (caps, underline style +
   // colour, raise/lower, scaling, spacing, kerning, emphasis, text effects).
-  btn(`<span style="color:#2b579a;font-weight:700;">A</span>`, "Font — effects, caps, underline style, spacing", () => openFontDialog());
+  btn(`<span style="color:#2b579a;font-weight:700;">A</span>`, "ribbon.fontDialog", () => openFontDialog());
   // Highlight: face toggles the last colour (re-click clears); caret opens the
   // palette, where "No Color" strips the highlight.
   swatch({
     face: ICONS.highlight,
     initial: "#ffeb3b",
-    title: "Text highlight colour",
+    label: "ribbon.textHighlightColour",
     apply: (c) => editor.dispatch(toggleHighlight(c)),
-    clearLabel: "No Color",
+    clearLabel: say("ribbon.noColor"),
     onClear: () => editor.setCharStyle({ highlightColor: undefined }),
     active: (f) => f.highlight,
   });
@@ -2913,47 +2922,47 @@ if (toolbar) {
   swatch({
     face: `<span style="font-weight:700;">A</span>`,
     initial: "#e00000",
-    title: "Font colour",
+    label: "ribbon.fontColour",
     apply: (c) => editor.setCharStyle({ color: c }),
-    clearLabel: "Automatic",
+    clearLabel: say("ribbon.automatic"),
     onClear: () => editor.setCharStyle({ color: "#202124" }),
   });
   // Hyperlink lives on Insert ▸ Links (the canonical spot, like Word) — not
   // duplicated here in the Font group.
 
   // ---- Paragraph ----
-  const paraRow = groupRows(home, "Paragraph");
+  const paraRow = groupRows(home, "ribbon.paragraph");
   paraRow();
-  listSplit(ICONS.bullets, "Bulleted list", () => toggleList("bullet"), (f) => f.listKind === "bullet", [
-    { label: "•   Filled circle", cmd: () => applyListStyleCmd(defaultListDefinition("bullet")) },
-    { label: "◦   Hollow circle", cmd: () => applyListStyleCmd(bulletListDefinition("bullets-circle", "◦")) },
-    { label: "▪   Filled square", cmd: () => applyListStyleCmd(bulletListDefinition("bullets-square", "▪")) },
-    { label: "–   Dash", cmd: () => applyListStyleCmd(bulletListDefinition("bullets-dash", "–")) },
-    { label: "➤   Arrow", cmd: () => applyListStyleCmd(bulletListDefinition("bullets-arrow", "➤")) },
+  listSplit(ICONS.bullets, "ribbon.bulletedList", () => toggleList("bullet"), (f) => f.listKind === "bullet", [
+    { label: say("ribbon.bulletDisc"), cmd: () => applyListStyleCmd(defaultListDefinition("bullet")) },
+    { label: say("ribbon.bulletCircle"), cmd: () => applyListStyleCmd(bulletListDefinition("bullets-circle", "◦")) },
+    { label: say("ribbon.bulletSquare"), cmd: () => applyListStyleCmd(bulletListDefinition("bullets-square", "▪")) },
+    { label: say("ribbon.bulletDash"), cmd: () => applyListStyleCmd(bulletListDefinition("bullets-dash", "–")) },
+    { label: say("ribbon.bulletArrow"), cmd: () => applyListStyleCmd(bulletListDefinition("bullets-arrow", "➤")) },
   ]);
-  listSplit(ICONS.numbering, "Numbered list (Tab/Shift+Tab change level)", () => toggleList("decimal"), (f) => f.listKind === "number", [
-    { label: "1.   Decimal", cmd: () => applyListStyleCmd(defaultListDefinition("decimal")) },
-    { label: "1)   Decimal, parenthesis", cmd: () => applyListStyleCmd(numberListDefinition("numbers-paren", "decimal", ")")) },
-    { label: "a.   Lower letter", cmd: () => applyListStyleCmd(numberListDefinition("numbers-lalpha", "lowerLetter", ".")) },
-    { label: "A.   Upper letter", cmd: () => applyListStyleCmd(numberListDefinition("numbers-ualpha", "upperLetter", ".")) },
-    { label: "i.   Lower roman", cmd: () => applyListStyleCmd(numberListDefinition("numbers-lroman", "lowerRoman", ".")) },
-    { label: "I.   Upper roman", cmd: () => applyListStyleCmd(numberListDefinition("numbers-uroman", "upperRoman", ".")) },
+  listSplit(ICONS.numbering, "ribbon.numberedListKey", () => toggleList("decimal"), (f) => f.listKind === "number", [
+    { label: say("ribbon.numbersDecimal"), cmd: () => applyListStyleCmd(defaultListDefinition("decimal")) },
+    { label: say("ribbon.numbersParenthesis"), cmd: () => applyListStyleCmd(numberListDefinition("numbers-paren", "decimal", ")")) },
+    { label: say("ribbon.numbersLowerLetter"), cmd: () => applyListStyleCmd(numberListDefinition("numbers-lalpha", "lowerLetter", ".")) },
+    { label: say("ribbon.numbersUpperLetter"), cmd: () => applyListStyleCmd(numberListDefinition("numbers-ualpha", "upperLetter", ".")) },
+    { label: say("ribbon.numbersLowerRoman"), cmd: () => applyListStyleCmd(numberListDefinition("numbers-lroman", "lowerRoman", ".")) },
+    { label: say("ribbon.numbersUpperRoman"), cmd: () => applyListStyleCmd(numberListDefinition("numbers-uroman", "upperRoman", ".")) },
   ]);
-  btn(ICONS.multilevel, "Multilevel list (1, 1.1, 1.1.1 — Tab / Shift+Tab change level)", () => editor.dispatch(toggleMultilevelList()));
+  btn(ICONS.multilevel, "ribbon.multilevelList", () => editor.dispatch(toggleMultilevelList()));
   sep();
-  btn(ICONS.indentDecrease, "Decrease indent (Ctrl+Shift+M)", () => editor.dispatch(adjustIndentCmd(-config.behavior.indentStepPx)));
-  btn(ICONS.indentIncrease, "Increase indent (Ctrl+M)", () => editor.dispatch(adjustIndentCmd(config.behavior.indentStepPx)));
+  btn(ICONS.indentDecrease, "ribbon.decreaseIndent", () => editor.dispatch(adjustIndentCmd(-config.behavior.indentStepPx)));
+  btn(ICONS.indentIncrease, "ribbon.increaseIndent", () => editor.dispatch(adjustIndentCmd(config.behavior.indentStepPx)));
   marksToggleBtn();
 
   paraRow();
-  toggle(btn(ICONS.alignLeft, "Align left (Ctrl+L)", () => editor.align("left")), (f) => f.align === "left");
-  toggle(btn(ICONS.alignCenter, "Center (Ctrl+E)", () => editor.align("center")), (f) => f.align === "center");
-  toggle(btn(ICONS.alignRight, "Align right (Ctrl+R)", () => editor.align("right")), (f) => f.align === "right");
-  toggle(btn(ICONS.alignJustify, "Justify (Ctrl+J)", () => editor.align("justify")), (f) => f.align === "justify");
+  toggle(btn(ICONS.alignLeft, "ribbon.alignLeftKey", () => editor.align("left")), (f) => f.align === "left");
+  toggle(btn(ICONS.alignCenter, "ribbon.centerKey", () => editor.align("center")), (f) => f.align === "center");
+  toggle(btn(ICONS.alignRight, "ribbon.alignRightKey", () => editor.align("right")), (f) => f.align === "right");
+  toggle(btn(ICONS.alignJustify, "ribbon.justifyKey", () => editor.align("justify")), (f) => f.align === "justify");
   sep();
   // Paragraph writing direction (OOXML w:bidi). RTL right-aligns + reorders.
-  toggle(txtBtn("LTR", "Left-to-right paragraph", () => editor.dispatch(setDirection("ltr"))), (f) => f.direction !== "rtl");
-  toggle(txtBtn("RTL", "Right-to-left paragraph", () => editor.dispatch(setDirection("rtl"))), (f) => f.direction === "rtl");
+  toggle(txtBtn("LTR", "ribbon.leftToRightParagraph", () => editor.dispatch(setDirection("ltr"))), (f) => f.direction !== "rtl");
+  toggle(txtBtn("RTL", "ribbon.rightToLeftParagraph", () => editor.dispatch(setDirection("rtl"))), (f) => f.direction === "rtl");
   sep();
   const SPACINGS = [
     { v: 1, l: "1.0" },
@@ -2999,7 +3008,7 @@ if (toolbar) {
     // Let replaceDocument() tear this dialog down if the editor is rebuilt while it's open.
     closeParaDialog = () => { paraDlg?.close(); paraDlg = null; closeParaDialog = () => {}; };
   });
-  const spacingBtn = btn(ICONS.lineSpacing, "Line spacing", () => {}, true);
+  const spacingBtn = btn(ICONS.lineSpacing, "ribbon.lineSpacing", () => {}, true);
   spacingBtn.addEventListener("click", () =>
     menuUnder(
       spacingBtn,
@@ -3017,16 +3026,16 @@ if (toolbar) {
             editor.focus();
           },
         })),
-        { label: "Line Spacing Options…", onClick: openParagraphDialog },
+        { label: say("ribbon.lineSpacingOptions"), onClick: openParagraphDialog },
       ]),
     ),
   );
   // One entry point to the Paragraph dialog, which covers both borders and
   // shading (was two separate buttons opening the identical dialog).
-  btn(ICONS.borders, "Borders & shading", openParagraphDialog, true);
+  btn(ICONS.borders, "ribbon.bordersShading", openParagraphDialog, true);
 
   // ---- Styles (visual gallery) ----
-  group(home, "Styles");
+  group(home, "ribbon.styles");
   const styleGallery = el("div", "rib-gallery");
   const styleCards = new Map<string, HTMLButtonElement>();
   // One child document renders every card's swatch — a real, document-styled
@@ -3074,7 +3083,7 @@ if (toolbar) {
   const addStyleCard = (id: string, name: string): HTMLButtonElement => {
     const c = el("button", "style-card");
     const isChar = (() => { const st = styleById(stylesheet(), id); return !!st && styleType(st) === "character"; })();
-    c.title = isChar ? `${name} (character style)` : name;
+    c.title = isChar ? say("ribbon.characterStyle", { name }) : name;
     c.innerHTML = `<span class="preview"></span><span class="name"></span>`;
     (c.querySelector(".name") as HTMLElement).textContent = isChar ? `${name} ⓐ` : name; // ⓐ marks a character style
     const prev = c.querySelector(".preview") as HTMLElement;
@@ -3105,7 +3114,7 @@ if (toolbar) {
   rebuildStyleGallery();
   controls.appendChild(styleGallery);
   ribRegister(styleGallery, "gallery");
-  btn(ICONS.stylePencil, "Update current style to match selection", () => {
+  btn(ICONS.stylePencil, "ribbon.updateCurrentStyleToMatchSelection", () => {
     const id = editor.currentFormat().styleId;
     if (id) editor.dispatch(updateStyleToSelection(id));
   });
@@ -3121,38 +3130,39 @@ if (toolbar) {
       });
     });
   };
-  btn(ICONS.styleNew, "Manage styles…", () => {
+  btn(ICONS.styleNew, "ribbon.manageStyles", () => {
     const id = editor.currentFormat().styleId;
     openStyleManager(id ? { kind: "paragraph", id } : undefined);
   });
-  const filterBtn = btn(ICONS.filter, "Show only styles in use", () => {
+  const filterBtn = btn(ICONS.filter, "ribbon.showOnlyStylesInUse", () => {
     hideUnusedStyles = !hideUnusedStyles;
     filterBtn.classList.toggle("active", hideUnusedStyles);
-    filterBtn.title = hideUnusedStyles ? "Show all styles" : "Show only styles in use";
+    filterBtn.title = hideUnusedStyles ? say("ribbon.showAllStyles") : say("ribbon.showOnlyStylesInUse");
     rebuildStyleGallery();
   });
 
   // ---- Editing ----
-  group(home, "Editing");
+  group(home, "ribbon.groupEditing");
   {
     const col = el("div");
     col.style.cssText = "display:flex;flex-direction:column;gap:1px;";
     const prev = controls;
     controls = col;
     const wide = "width:100%;justify-content:flex-start;gap:4px;";
-    const ed = (icon: string, label: string, title: string, onClick: () => void): void => {
-      const b = btn(icon + `<span>${label}</span>`, title, onClick);
+    const ed = (icon: string, caption: Label, label: Label, onClick: () => void): void => {
+      const b = btn(icon + "<span></span>", label, onClick);
+      b.lastElementChild!.textContent = say(caption);
       b.style.cssText = wide;
     };
-    ed(ICONS.find, "Find", "Find & replace (Ctrl+F)", () => openFind());
-    ed(ICONS.replace, "Replace", "Replace (Ctrl+F)", () => openFind());
-    ed(ICONS.select, "Select All", "Select all (Ctrl+A)", () => editor.selectAll());
+    ed(ICONS.find, "ribbon.find", "ribbon.findKey", () => openFind());
+    ed(ICONS.replace, "common.replace", "ribbon.replaceKey", () => openFind());
+    ed(ICONS.select, "ribbon.selectAll", "ribbon.selectAllKey", () => editor.selectAll());
     controls = prev;
     controls.appendChild(col);
   }
 
   // ===== Insert tab ========================================================
-  const insert = tab("insert", "Insert");
+  const insert = tab("insert", say("ribbon.tabInsert"));
   // With an object selected there is no caret, and what is inserted goes behind the object.
   const behindObject = (): void => {
     const id = editor.getSelectedObject();
@@ -3165,7 +3175,7 @@ if (toolbar) {
       const id = editor.getSelectedObject();
       if (!id || !block || containerOf(editor.getDocument(), id)) return behindObject();
       e.stopImmediatePropagation();
-      showNotice("That can't go into a table cell. Click in the text where it should go.", "info");
+      showNotice(say("ribbon.notInACell"), "info");
     }, { capture: true });
     return button;
   };
@@ -3192,23 +3202,23 @@ if (toolbar) {
     },
     { signal: teardown.signal },
   );
-  group(insert, "Pages");
-  inserts(btn(ICONS.pageBreak, "Page break (Ctrl+Enter)", () => {
+  group(insert, "ribbon.groupPages");
+  inserts(btn(ICONS.pageBreak, "ribbon.pageBreakKey", () => {
     editor.dispatch(insertPageBreak());
     editor.focus();
   }), true);
-  const breakBtn = inserts(btn(ICONS.sectionBreak, "Section break", () => menuUnder(breakBtn, sectionBreakMenu(editor)), true), true);
-  group(insert, "Header & Footer");
-  btn(ICONS.header, "Header", () => editor.openHeaderFooter("header"));
-  btn(ICONS.footer, "Footer", () => editor.openHeaderFooter("footer"));
-  const pageNumberBtn = btn(ICONS.pageNumber, "Page number", () => menuUnder(pageNumberBtn, pageNumberMenu(editor)), true);
-  group(insert, "Text");
-  const dateBtn = inserts(bigBtn(ICONS.sdtDate, "Date", "Today's date (Alt+Shift+D)", () => openDateDialog()));
-  enable(dateBtn, () => editor.getMode() !== "view", "the document can't be changed now");
-  group(insert, "Tables");
-  const insTableBtn = btn(ICONS.table, "Insert table", () => {}, true);
+  const breakBtn = inserts(btn(ICONS.sectionBreak, "ribbon.sectionBreak", () => menuUnder(breakBtn, sectionBreakMenu(editor)), true), true);
+  group(insert, "ribbon.headerFooter");
+  btn(ICONS.header, "ribbon.header", () => editor.openHeaderFooter("header"));
+  btn(ICONS.footer, "ribbon.footer", () => editor.openHeaderFooter("footer"));
+  const pageNumberBtn = btn(ICONS.pageNumber, "ribbon.pageNumber", () => menuUnder(pageNumberBtn, pageNumberMenu(editor)), true);
+  group(insert, "ribbon.text");
+  const dateBtn = inserts(bigBtn(ICONS.sdtDate, "ribbon.date", "ribbon.dateKey", () => openDateDialog()));
+  enable(dateBtn, () => editor.getMode() !== "view", say("ribbon.cantChangeNow"));
+  group(insert, "ribbon.tables");
+  const insTableBtn = btn(ICONS.table, "ribbon.insertTable", () => {}, true);
   inserts(insTableBtn, true).addEventListener("click", () => tableGridPopover(insTableBtn));
-  group(insert, "Illustrations");
+  group(insert, "ribbon.illustrations");
   // Pick an image from the device, register its bytes in the shared media store
   // (content-addressed, so it persists + exports), then insert it at the caret at
   // its natural size (capped to a sensible width). Both dispatches run — only the
@@ -3222,7 +3232,7 @@ if (toolbar) {
       if (!file) return;
       void (async () => {
         const bytes = new Uint8Array(await file.arrayBuffer());
-        if (isHuge(bytes)) return showNotice(`"${file.name}" has too many pixels. Make it smaller, and insert it again.`, "warning");
+        if (isHuge(bytes)) return showNotice(say("ribbon.tooManyPixels", { name: file.name }), "warning");
         const mime = file.type || "image/png";
         const mediaId = await registerMediaBytes(bytes, mime);
         const src = mediaUrl(mediaId);
@@ -3256,126 +3266,126 @@ if (toolbar) {
     });
     input.click();
   };
-  btn(ICONS.image, "Insert image from your device", () => pickAndInsertImage());
-  const insShapeBtn = btn(ICONS.shapes, "Insert a shape", () => {}, true);
+  btn(ICONS.image, "ribbon.insertImageFromYourDevice", () => pickAndInsertImage());
+  const insShapeBtn = btn(ICONS.shapes, "ribbon.insertAShape", () => {}, true);
   inserts(insShapeBtn, true).addEventListener("click", () => shapesPopover(insShapeBtn));
   // Picture Tools + Shape Tools are contextual tabs — they appear only when an
   // image / shape is selected, replacing the always-disabled image & shape
   // buttons that used to sit greyed on the Insert tab (critique C5). "Insert a
   // shape" stays on Insert (above); acting on a shape moves to Shape Tools.
-  const pictureTab = tab("picture", "Picture Tools", undefined, (f) => f.imageSelected);
-  const shapeTab = tab("shape", "Shape Tools", undefined, (f) => f.shapeSelected || f.multipleShapesSelected || f.groupSelected);
-  group(pictureTab, "Picture"); // acts on the selected image
+  const pictureTab = tab("picture", say("ribbon.pictureTools"), undefined, (f) => f.imageSelected);
+  const shapeTab = tab("shape", say("ribbon.shapeTools"), undefined, (f) => f.shapeSelected || f.multipleShapesSelected || f.groupSelected);
+  group(pictureTab, "ribbon.groupPicture"); // acts on the selected image
   enable(
-    btn(ICONS.wrapSquare, "Wrap text around image (square)", () => {
+    btn(ICONS.wrapSquare, "ribbon.wrapAroundImage", () => {
       const id = editor.getSelectedObject();
       if (id) editor.dispatch(setImageProps(id, { wrap: "square", align: "left" }));
     }),
     (f) => f.imageSelected,
-    "select an image first",
+    say("ribbon.selectAnImageFirst"),
   );
   enable(
-    btn(ICONS.wrapInline, "Image in line with text (block)", () => {
+    btn(ICONS.wrapInline, "ribbon.imageInLine", () => {
       const id = editor.getSelectedObject();
       if (id) editor.dispatch(setImageProps(id, { wrap: "block", align: "center" }));
     }),
     (f) => f.imageSelected,
-    "select an image first",
+    say("ribbon.selectAnImageFirst"),
   );
-  group(shapeTab, "Shape"); // acts on the selected shape
-  const shapeFillBtn = btn(ICONS.shapeFill, "Shape fill", () => shapeFillPopover(shapeFillBtn), true);
-  enable(shapeFillBtn, (f) => f.shapeSelected, "select a shape first");
-  const shapeOutlineBtn = btn(ICONS.outline, "Shape outline (colour, width, dash)", () => shapeOutlinePopover(shapeOutlineBtn), true);
-  enable(shapeOutlineBtn, (f) => f.shapeSelected, "select a shape first");
+  group(shapeTab, "ribbon.groupShape"); // acts on the selected shape
+  const shapeFillBtn = btn(ICONS.shapeFill, "ribbon.shapeFill", () => shapeFillPopover(shapeFillBtn), true);
+  enable(shapeFillBtn, (f) => f.shapeSelected, say("ribbon.selectAShapeFirst"));
+  const shapeOutlineBtn = btn(ICONS.outline, "ribbon.shapeOutline", () => shapeOutlinePopover(shapeOutlineBtn), true);
+  enable(shapeOutlineBtn, (f) => f.shapeSelected, say("ribbon.selectAShapeFirst"));
   // Add / edit the shape's text box body — on the ribbon too, not just the floating
   // toolbar and right-click menu (issue #244 C3). No-ops for a cell-nested shape.
   enable(
-    btn(ICONS.shapeTextBox, "Add or edit text in shape", () => {
+    btn(ICONS.shapeTextBox, "ribbon.addOrEditTextInShape", () => {
       editor.addTextToSelectedShape();
     }),
     (f) => f.shapeSelected,
-    "select a shape first",
+    say("ribbon.selectAShapeFirst"),
   );
   enable(
-    btn(ICONS.wrapSquare, "Wrap text around shape (square)", () => {
+    btn(ICONS.wrapSquare, "ribbon.wrapAroundShape", () => {
       const id = editor.getSelectedObject();
       if (id) { editor.dispatch(setShapeProps(id, { wrap: "square", align: "left", anchor: null })); editor.focus(); }
     }),
     (f) => f.shapeSelected,
-    "select a shape first",
+    say("ribbon.selectAShapeFirst"),
   );
   enable(
-    btn(ICONS.wrapInline, "Shape in line with text (block)", () => {
+    btn(ICONS.wrapInline, "ribbon.shapeInLine", () => {
       const id = editor.getSelectedObject();
       if (id) { editor.dispatch(setShapeProps(id, { wrap: "block", align: "center", anchor: null })); editor.focus(); }
     }),
     (f) => f.shapeSelected,
-    "select a shape first",
+    say("ribbon.selectAShapeFirst"),
   );
   // Layer-vs-text (behind / in front of the body text) — distinct from the z-order
   // buttons below; exposed on the ribbon so it's reachable from every surface, and
   // labelled to disambiguate the two "depth" concepts (issue #244 C2).
   enable(
-    btn(ICONS.behindText, "Move shape behind text", () => {
+    btn(ICONS.behindText, "ribbon.moveShapeBehindText", () => {
       const id = editor.getSelectedObject();
       if (id) { editor.dispatch(setShapeLayer(id, true)); editor.focus(); }
     }),
     (f) => f.shapeSelected,
-    "select a shape first",
+    say("ribbon.selectAShapeFirst"),
   );
   enable(
-    btn(ICONS.inFrontText, "Move shape in front of text", () => {
+    btn(ICONS.inFrontText, "ribbon.moveShapeInFrontOfText", () => {
       const id = editor.getSelectedObject();
       if (id) { editor.dispatch(setShapeLayer(id, false)); editor.focus(); }
     }),
     (f) => f.shapeSelected,
-    "select a shape first",
+    say("ribbon.selectAShapeFirst"),
   );
   enable(
-    btn(ICONS.bringFront, "Bring shape to front (among shapes)", () => {
+    btn(ICONS.bringFront, "ribbon.shapeToFront", () => {
       const id = editor.getSelectedObject();
       if (id) { editor.dispatch(bringShapeToFront(id)); editor.focus(); }
     }),
     (f) => f.shapeSelected,
-    "select a shape first",
+    say("ribbon.selectAShapeFirst"),
   );
   enable(
-    btn(ICONS.sendBack, "Send shape to back (among shapes)", () => {
+    btn(ICONS.sendBack, "ribbon.shapeToBack", () => {
       const id = editor.getSelectedObject();
       if (id) { editor.dispatch(sendShapeToBack(id)); editor.focus(); }
     }),
     (f) => f.shapeSelected,
-    "select a shape first",
+    say("ribbon.selectAShapeFirst"),
   );
   enable(
-    btn(ICONS.ruler, "Size & position (exact width, height, rotation, offset)", () => openShapeSizePosition()),
+    btn(ICONS.ruler, "ribbon.sizeAndPosition", () => openShapeSizePosition()),
     (f) => f.shapeSelected,
-    "select a shape first",
+    say("ribbon.selectAShapeFirst"),
   );
   enable(
-    btn(ICONS.trash, "Delete shape", () => {
+    btn(ICONS.trash, "ribbon.deleteShape", () => {
       if (editor.getSelectedObject()) {
         editor.deleteSelectedObject();
         editor.focus();
       }
     }),
     (f) => f.shapeSelected,
-    "select a shape first",
+    say("ribbon.selectAShapeFirst"),
   );
   // F5 group authoring (issue #244) — Group ≥2 selected shapes / Ungroup a group.
   enable(
-    btn(ICONS.group, "Group shapes", () => { editor.groupShapes(); editor.focus(); }),
+    btn(ICONS.group, "ribbon.groupShapes", () => { editor.groupShapes(); editor.focus(); }),
     (f) => f.multipleShapesSelected,
-    "Shift-click a second shape first",
+    say("ribbon.selectTwoShapes"),
   );
   enable(
-    btn(ICONS.ungroup, "Ungroup shape", () => { editor.ungroupShape(); editor.focus(); }),
+    btn(ICONS.ungroup, "ribbon.ungroupShape", () => { editor.ungroupShape(); editor.focus(); }),
     (f) => f.groupSelected,
-    "select a group first",
+    say("ribbon.selectAGroupFirst"),
   );
-  group(insert, "Equation");
+  group(insert, "ribbon.equation");
   let equationEditorLoading = false; // debounce double-clicks while the chunk loads
-  inserts(txtBtn("√x", "Insert equation (MathML)", () => {
+  inserts(txtBtn("√x", "ribbon.insertEquation", () => {
     if (equationEditorLoading) return;
     equationEditorLoading = true;
     import("./ui/equationEditor")
@@ -3393,11 +3403,11 @@ if (toolbar) {
       .finally(() => { equationEditorLoading = false; });
   }, "font-family:Georgia,serif;font-style:italic;"));
 
-  group(insert, "Symbols");
+  group(insert, "ribbon.symbols");
   // Single floating picker (toggle on re-click); closed on teardown so its
   // backdrop + document-level Escape listener never leak. Mirrors pageLayoutDlg.
   let symbolPickerLoading = false; // debounce double-clicks while the chunk loads
-  inserts(btn(ICONS.symbol, "Insert symbol or special character", () => {
+  inserts(btn(ICONS.symbol, "ribbon.insertSymbolOrSpecialCharacter", () => {
     if (symbolPicker) { symbolPicker.close(); return; }
     if (symbolPickerLoading) return;
     symbolPickerLoading = true;
@@ -3418,11 +3428,11 @@ if (toolbar) {
   }));
   teardown.signal.addEventListener("abort", () => symbolPicker?.close(), { once: true });
 
-  group(insert, "Links");
-  const insLinkBtn = inserts(btn(ICONS.link, "Insert/remove hyperlink", () => {}));
+  group(insert, "ribbon.links");
+  const insLinkBtn = inserts(btn(ICONS.link, "ribbon.insertRemoveHyperlink", () => {}));
   insLinkBtn.addEventListener("click", () => linkDialog(insLinkBtn));
-  group(insert, "Controls");
-  btn(ICONS.sdtText, "Rich text content control (wraps the selection or selected image)", () => {
+  group(insert, "ribbon.groupControls");
+  btn(ICONS.sdtText, "ribbon.richTextControl", () => {
     // A selected image is an object selection (no text caret), so route it to the
     // image-wrapping command; otherwise wrap the text selection/caret as before.
     const imgId = editor.getSelectedObjectProps()?.kind === "image" ? editor.getSelectedObject() : null;
@@ -3436,18 +3446,19 @@ if (toolbar) {
       editor.focus();
     }
   });
-  inserts(btn(ICONS.sdtCheckbox, "Check box content control", () => {
+  inserts(btn(ICONS.sdtCheckbox, "ribbon.checkBoxControl", () => {
     editor.dispatch(insertContentControl("checkbox", { alias: "Check Box" }));
     editor.focus();
   }));
-  inserts(btn(ICONS.sdtDropdown, "Drop-down list content control", () => {
+  inserts(btn(ICONS.sdtDropdown, "ribbon.dropDownListContentControl", () => {
     showInputDialog({
       surfaces,
-      title: "Drop-down list",
-      label: "List items (comma-separated)",
-      initial: "Yes, No, N/A",
-      okLabel: "Insert",
-      validate: (v) => (v.split(",").some((s) => s.trim().length > 0) ? null : "Enter at least one item."),
+      title: say("ribbon.dropDownList"),
+      label: say("ribbon.listItems"),
+      // They go into the document, so they are in its language.
+      initial: documentLanguage(editor.getDocument()) === "uk" ? "Так, Ні, Не стосується" : "Yes, No, N/A",
+      okLabel: say("common.insert"),
+      validate: (v) => (v.split(",").some((s) => s.trim().length > 0) ? null : say("ribbon.enterAtLeastOneItem")),
       onSubmit: (raw) => {
         const listItems = raw
           .split(",")
@@ -3459,30 +3470,30 @@ if (toolbar) {
       },
     });
   }));
-  inserts(btn(ICONS.sdtDate, "Date picker content control", () => {
+  inserts(btn(ICONS.sdtDate, "ribbon.datePickerContentControl", () => {
     editor.dispatch(insertContentControl("date", { alias: "Date", dateFormat: "M/d/yyyy" }));
     editor.focus();
   }));
   enable(
-    btn(ICONS.sdtProps, "Content control properties & content (inspect the control at the caret)", () => {
-      if (!editor.inspectContentControl()) showNotice("Place the caret inside a content control first.", "info");
+    btn(ICONS.sdtProps, "ribbon.controlProperties", () => {
+      if (!editor.inspectContentControl()) showNotice(say("ribbon.placeTheCaretInsideAContent"), "info");
     }),
     (f) => f.inContentControl,
-    "place the caret in a content control",
+    say("ribbon.placeTheCaretInAContent"),
   );
   enable(
-    btn(ICONS.sdtRemove, "Remove the content control at the caret or around the selected image (keeps its content)", () => {
+    btn(ICONS.sdtRemove, "ribbon.removeControl", () => {
       const id = editor.activeContentControlId();
       if (id) editor.dispatch(removeContentControl(id, false));
       // Don't force focus to the doc — that would drop an active image selection.
     }),
     (f) => f.inContentControl,
-    "place the caret in a content control",
+    say("ribbon.placeTheCaretInAContent"),
   );
 
   // ===== Layout tab ========================================================
-  const layout = tab("layout", "Layout");
-  group(layout, "Page Setup");
+  const layout = tab("layout", say("ribbon.tabLayout"));
+  group(layout, "ribbon.pageSetup");
   // It knows neither watermarks nor the format of page numbers, and would lose them.
   const isOldServer = (): boolean => sync !== null && sync.serverProtocol < 2;
   const openPageLayout = (columns: boolean): void => {
@@ -3491,8 +3502,8 @@ if (toolbar) {
       if (!teardown.signal.aborted) pageLayoutDlg = showPageLayout({ surfaces, editor, columns, oldServer: isOldServer(), onClose: () => { pageLayoutDlg = null; editor.focus(); } });
     });
   };
-  btn(ICONS.pageSetup, "Page layout (size, orientation, margins, columns, header/footer distance, page color & borders)", () => openPageLayout(false));
-  const columnsBtn = btn(ICONS.columns, "Columns", () => menuUnder(columnsBtn, columnsMenu(editor, () => openPageLayout(true))), true);
+  btn(ICONS.pageSetup, "ribbon.pageLayout", () => openPageLayout(false));
+  const columnsBtn = btn(ICONS.columns, "ribbon.columns", () => menuUnder(columnsBtn, columnsMenu(editor, () => openPageLayout(true))), true);
   // Putting one in counts as using it, taking one out doesn't.
   const useWatermark = (cmd: Command): void => features.using("watermark", () => editor.getDocument(), () => editor.dispatch(cmd));
   let watermarkDialogOpen = false;
@@ -3509,19 +3520,19 @@ if (toolbar) {
       });
     });
   };
-  const watermarkBtn = featured("watermark", btn(ICONS.watermark, "Watermark (text or a picture behind the text of every page)", () => menuUnder(watermarkBtn, features.menu(watermarkMenu(editor, useWatermark, openWatermarkDialog, !isOldServer()))), true), () => !!editor.getDocument().watermark);
+  const watermarkBtn = featured("watermark", btn(ICONS.watermark, "ribbon.watermark", () => menuUnder(watermarkBtn, features.menu(watermarkMenu(editor, useWatermark, openWatermarkDialog, !isOldServer()))), true), () => !!editor.getDocument().watermark);
   if (config.organizePages) {
-    group(layout, "Pages");
-    btn(ICONS.organizePages, "Organize pages — drag page thumbnails to reorder whole sections (never splits content)", () => openOrganize());
+    group(layout, "ribbon.groupPages");
+    btn(ICONS.organizePages, "ribbon.organizePages", () => openOrganize());
   }
 
   // ===== References tab ====================================================
   // What a paper needs: contents, notes, sources, and captions.
-  const references = tab("references", "References");
-  group(references, "Contents");
-  inserts(btn(ICONS.toc, "Insert contents (Ctrl+click a line jumps to its heading)", insertContents), true);
-  btn(ICONS.tocRefresh, "Update contents", () => editor.openContentsUpdate());
-  const numberHeadingsBtn = featured("captions", btn(ICONS.numberHeadings, "Number headings", () => {
+  const references = tab("references", say("ribbon.tabReferences"));
+  group(references, "ribbon.contents");
+  inserts(btn(ICONS.toc, "ribbon.insertContents", insertContents), true);
+  btn(ICONS.tocRefresh, "ribbon.updateContents", () => editor.openContentsUpdate());
+  const numberHeadingsBtn = featured("captions", btn(ICONS.numberHeadings, "ribbon.numberHeadings", () => {
     const now = headingNumberingOf(editor.getDocument());
     const way = (label: string, kind: Parameters<typeof setHeadingNumberingCmd>[0]) => ({
       label, current: now === kind,
@@ -3533,30 +3544,30 @@ if (toolbar) {
       },
     });
     menuUnder(numberHeadingsBtn, menu([
-      way("No numbers", "none"),
+      way(say("ribbon.noNumbers"), "none"),
       way("1,  1.1,  1.1.1", "decimal"),
       way("I.,  A.,  1.", "outline"),
-      way("Chapter 1,  1.1,  1.1.1", "chapter"),
+      way(say("ribbon.numberedChapters"), "chapter"),
     ]));
   }, true));
-  group(references, "Captions", "captions");
-  btn(ICONS.caption, "Insert caption — number a picture, table or equation", () => editor.openCaptionDialog());
-  inserts(btn(ICONS.captionList, "List of figures, tables or equations…", () => editor.openCaptionListDialog()), true);
-  inserts(btn(ICONS.crossReference, "Cross-reference to a heading, figure, table, note or bookmark…", () => editor.openCrossReferenceDialog()));
-  group(references, "Notes");
-  inserts(txtBtn("ab¹", "Insert footnote (Ctrl+Alt+F)", () => {
+  group(references, "ribbon.captions", "captions");
+  btn(ICONS.caption, "ribbon.insertCaption", () => editor.openCaptionDialog());
+  inserts(btn(ICONS.captionList, "ribbon.listOfFiguresTablesOrEquations", () => editor.openCaptionListDialog()), true);
+  inserts(btn(ICONS.crossReference, "ribbon.crossReference", () => editor.openCrossReferenceDialog()));
+  group(references, "ribbon.groupNotes");
+  inserts(txtBtn("ab¹", "ribbon.footnoteKey", () => {
     editor.dispatch(insertFootnoteCmd());
     editor.focus();
   }, "font-size:11px;"));
-  inserts(txtBtn("abⁱ", "Insert endnote (Ctrl+Alt+D)", () => {
+  inserts(txtBtn("abⁱ", "ribbon.endnoteKey", () => {
     editor.dispatch(insertEndnoteCmd());
     editor.focus();
   }, "font-size:11px;"));
 
-  group(references, "Citations & bibliography", "citations");
+  group(references, "ribbon.groupCitations", "citations");
   const mayCite = (): boolean => editor.getMode() !== "view" && takesCitations();
-  const noCiting = "not while viewing, or before the server is updated";
-  enable(inserts(bigBtn(ICONS.cite, "Citation", "Insert citation (Ctrl+Alt+C)", () => editor.openCitation())), mayCite, noCiting);
+  const noCiting = say("ribbon.cantCiteNow");
+  enable(inserts(bigBtn(ICONS.cite, "ribbon.citation", "ribbon.citationKey", () => editor.openCitation())), mayCite, noCiting);
   const citeRows = el("div", "rib-rows");
   controls.appendChild(citeRows);
   const citeRow = (): void => {
@@ -3564,8 +3575,8 @@ if (toolbar) {
     citeRows.appendChild(controls);
   };
   citeRow();
-  const citeStyle = select("Citation style", 190);
-  citeStyle.setAttribute("aria-label", "Citation style");
+  const citeStyle = select("ribbon.citationStyle", 190);
+  citeStyle.setAttribute("aria-label", say("ribbon.citationStyle"));
   citeStyle.addEventListener("change", () => {
     editor.dispatch(setCitationStyleCmd(citeStyle.value as CitationStyleId));
     editor.focus();
@@ -3582,20 +3593,21 @@ if (toolbar) {
     citeStyle.value = id;
   };
   citeRow();
-  const wideBtn = (icon: string, label: string, title: string, run: () => void): HTMLButtonElement => {
-    const b = enable(btn(`${icon}<span>${label}</span>`, title, run), mayCite, noCiting);
+  const wideBtn = (icon: string, caption: Label, label: Label, run: () => void): HTMLButtonElement => {
+    const b = enable(btn(`${icon}<span></span>`, label, run), mayCite, noCiting);
+    b.lastElementChild!.textContent = say(caption);
     b.style.cssText = "width:auto;gap:4px;padding:0 6px;";
     return b;
   };
-  wideBtn(ICONS.sources, "Sources", "Sources — add, correct, import and export what you cite", () => editor.openSources());
-  const bibliographyBtn = wideBtn(ICONS.bibliography, "Bibliography", "Bibliography — insert the list of the sources that are cited, which keeps itself up to date", () => {
+  wideBtn(ICONS.sources, "ribbon.sources", "ribbon.sourcesTip", () => editor.openSources());
+  const bibliographyBtn = wideBtn(ICONS.bibliography, "ribbon.bibliography", "ribbon.bibliographyTip", () => {
     editor.insertBibliography();
     editor.focus();
   });
   inserts(bibliographyBtn, true);
   // ===== Mailings tab ======================================================
   // One letter to many people. All of it is loaded with the first click.
-  const mailingsTab = tab("mailings", "Mailings");
+  const mailingsTab = tab("mailings", say("ribbon.tabMailings"));
   let loadingMailings: Promise<Mailings> | undefined;
   const withMailings = (use: (m: Mailings) => void) => (): void => {
     loadingMailings ??= import("./mailMerge/mailings").then(({ createMailings }) => createMailings({
@@ -3611,40 +3623,40 @@ if (toolbar) {
       if (teardown.signal.aborted) return;
       mailMergeChanged = m.changed;
       use(m);
-    }).catch((e: unknown) => showNotice(`Could not open this: ${e instanceof Error ? e.message : String(e)}`, "warning"));
+    }).catch((e: unknown) => showNotice(say("ribbon.couldNotOpenThis", { why: e instanceof Error ? e.message : String(e) }), "warning"));
   };
   const canType = (): boolean => editor.getMode() !== "view";
-  group(mailingsTab, "Letters to", "mailMerge");
-  bigBtn(ICONS.recipients, "Recipients", "Recipients — the list of people who get a letter", withMailings((m) => m.recipients()));
-  group(mailingsTab, "Write", "mailMerge");
-  const mergeFieldBtn = enable(bigBtn(ICONS.mergeField, "Insert field", "Insert field — a name, an address or anything else from your list", withMailings((m) => m.insertField()), true), canType, "the document can't be changed now");
-  enable(bigBtn(ICONS.mergeRule, "Rule", "Rule — words that depend on the recipient", withMailings((m) => m.rule())), canType, "the document can't be changed now");
-  group(mailingsTab, "Finish", "mailMerge");
-  bigBtn(ICONS.mergePreview, "Preview", "Preview — see the letter of each recipient", withMailings((m) => m.preview()));
-  bigBtn(ICONS.mergeFinish, "Finish", "Finish — make the letters as Word or PDF files", withMailings((m) => m.finish()));
+  group(mailingsTab, "ribbon.lettersTo", "mailMerge");
+  bigBtn(ICONS.recipients, "ribbon.recipients", "ribbon.recipientsTip", withMailings((m) => m.recipients()));
+  group(mailingsTab, "ribbon.groupWrite", "mailMerge");
+  const mergeFieldBtn = enable(bigBtn(ICONS.mergeField, "ribbon.insertField", "ribbon.insertFieldTip", withMailings((m) => m.insertField()), true), canType, say("ribbon.cantChangeNow"));
+  enable(bigBtn(ICONS.mergeRule, "ribbon.rule", "ribbon.ruleTip", withMailings((m) => m.rule())), canType, say("ribbon.cantChangeNow"));
+  group(mailingsTab, "ribbon.finish", "mailMerge");
+  bigBtn(ICONS.mergePreview, "ribbon.preview", "ribbon.previewTip", withMailings((m) => m.preview()));
+  bigBtn(ICONS.mergeFinish, "ribbon.finishButton", "ribbon.finishTip", withMailings((m) => m.finish()));
 
   // ===== Review tab ========================================================
-  const reviewTab = tab("review", "Review");
-  group(reviewTab, "Comments");
-  const newCommentBtn = txtBtn("New comment", "New comment (Ctrl+Alt+M)", () => editor.startComment());
+  const reviewTab = tab("review", say("ribbon.tabReview"));
+  group(reviewTab, "ribbon.comments");
+  const newCommentBtn = txtBtn(say("ribbon.newComment"), "ribbon.newCommentKey", () => editor.startComment());
   const goToComment = (direction: 1 | -1) => (): void => {
     showReview("comments"); // where what it says can be read
     editor.goToReview("comment", direction);
     editor.focus();
   };
-  const commentBtns = [btn(ICONS.commentPrev, "Previous comment", goToComment(-1)), btn(ICONS.commentNext, "Next comment", goToComment(1))];
-  btn(ICONS.reviewPane, "Review pane — comments and suggestions", () => toggleReview());
-  group(reviewTab, "Suggestions");
+  const commentBtns = [btn(ICONS.commentPrev, "ribbon.previousComment", goToComment(-1)), btn(ICONS.commentNext, "ribbon.nextComment", goToComment(1))];
+  btn(ICONS.reviewPane, "ribbon.reviewPane", () => toggleReview());
+  group(reviewTab, "ribbon.suggestions");
   const settle = (accept: boolean) => (): void => {
     editor.settleSuggestion(accept);
     editor.focus();
   };
-  const settleBtns = [btn(ICONS.suggestionAccept, "Accept and go to the next suggestion", settle(true)), btn(ICONS.suggestionReject, "Reject and go to the next suggestion", settle(false))];
+  const settleBtns = [btn(ICONS.suggestionAccept, "ribbon.acceptAndGoToTheNext", settle(true)), btn(ICONS.suggestionReject, "ribbon.rejectAndGoToTheNext", settle(false))];
   const goToSuggestion = (direction: 1 | -1) => (): void => {
     editor.goToReview("suggestion", direction);
     editor.focus();
   };
-  const suggestionBtns = [btn(ICONS.suggestionPrev, "Previous suggestion", goToSuggestion(-1)), btn(ICONS.suggestionNext, "Next suggestion", goToSuggestion(1))];
+  const suggestionBtns = [btn(ICONS.suggestionPrev, "ribbon.previousSuggestion", goToSuggestion(-1)), btn(ICONS.suggestionNext, "ribbon.nextSuggestion", goToSuggestion(1))];
   refreshReviewButtons = (): void => {
     const { suggestions, threads } = editor.getReview();
     const viewing = editor.getMode() === "view";
@@ -3658,7 +3670,7 @@ if (toolbar) {
     for (const b of suggestionBtns) b.disabled = suggestions.length === 0;
     for (const b of settleBtns) b.disabled = viewing || suggestions.length === 0;
   };
-  group(reviewTab, "Proofing");
+  group(reviewTab, "ribbon.proofing");
   /** What is selected, or else the caret's paragraph. */
   const proofingRanges = (): Ranges => {
     const ranges = editor.getSelectedRanges().filter((r) => r.end > r.start);
@@ -3669,7 +3681,7 @@ if (toolbar) {
   };
   const openLanguage = (): void => {
     const current = proofingOf(proofingRanges());
-    if (!current) return void showNotice("Select the text to set the language of first.");
+    if (!current) return void showNotice(say("ribbon.selectTheTextToSetThe"));
     void import("./ui/languageDialog").then(({ showLanguageDialog }) => {
       if (teardown.signal.aborted) return;
       showLanguageDialog({
@@ -3683,11 +3695,11 @@ if (toolbar) {
       });
     });
   };
-  const spellingBtn = btn(ICONS.spelling, "Spelling — go to the next mistake (F7)", () => editor.nextMistake());
-  const languageBtn = btn(ICONS.language, "Language of the text", () => openLanguage());
-  btn(ICONS.wordCount, "Word count", () => openWordCount());
+  const spellingBtn = btn(ICONS.spelling, "ribbon.spellingKey", () => editor.nextMistake());
+  const languageBtn = btn(ICONS.language, "ribbon.languageOfTheText", () => openLanguage());
+  btn(ICONS.wordCount, "ribbon.wordCount", () => openWordCount());
   refreshReviewButtons();
-  group(reviewTab, "Compare", "compare");
+  group(reviewTab, "ribbon.compare", "compare");
   const compareFile = (): void => {
     const input = el("input");
     input.type = "file";
@@ -3698,29 +3710,29 @@ if (toolbar) {
     });
     input.click();
   };
-  const compareBtn = bigBtn(ICONS.compare, "Compare", "Compare — see what is different in another version of this document", () => {
+  const compareBtn = bigBtn(ICONS.compare, "ribbon.compare", "ribbon.compareTip", () => {
     if (!collabId || !rights.history) return compareFile();
     menuUnder(compareBtn, menu([
-      { label: "With a Word file…", onClick: compareFile },
-      { label: "With an earlier version…", onClick: () => showVersions() },
+      { label: say("ribbon.withAWordFile"), onClick: compareFile },
+      { label: say("ribbon.withAnEarlierVersion"), onClick: () => showVersions() },
     ]));
   });
 
   // ===== Table Tools — contextual tab (only while the caret is in a table) ==
-  const tableTab = tab("table", "Table Tools", undefined, (f) => f.inTable);
-  group(tableTab, "Rows & Columns");
-  btn(ICONS.rowAbove, "Insert row above", () => editor.dispatch(insertTableRowCmd("above")));
-  btn(ICONS.rowBelow, "Insert row below", () => editor.dispatch(insertTableRowCmd("below")));
-  btn(ICONS.colLeft, "Insert column left", () => editor.dispatch(insertTableColumnCmd("left")));
-  btn(ICONS.colRight, "Insert column right", () => editor.dispatch(insertTableColumnCmd("right")));
-  btn(ICONS.deleteRow, "Delete row", () => editor.dispatch(deleteTableRowCmd()));
-  btn(ICONS.deleteCol, "Delete column", () => editor.dispatch(deleteTableColumnCmd()));
-  btn(ICONS.deleteTable, "Delete table", () => editor.dispatch(deleteTableCmd()));
-  group(tableTab, "Merge");
-  btn(ICONS.mergeCells, "Merge cells (select across cells in one row)", () => editor.dispatch(mergeCellsCmd()));
-  btn(ICONS.unmergeCells, "Unmerge cell", () => editor.dispatch(unmergeCellCmd()));
-  group(tableTab, "Size");
-  const autofitBtn = txtBtn("AutoFit", "AutoFit columns to contents or window, or use fixed widths", () => {}, "", true);
+  const tableTab = tab("table", say("ribbon.tableTools"), undefined, (f) => f.inTable);
+  group(tableTab, "ribbon.rowsColumns");
+  btn(ICONS.rowAbove, "ribbon.insertRowAbove", () => editor.dispatch(insertTableRowCmd("above")));
+  btn(ICONS.rowBelow, "ribbon.insertRowBelow", () => editor.dispatch(insertTableRowCmd("below")));
+  btn(ICONS.colLeft, "ribbon.insertColumnLeft", () => editor.dispatch(insertTableColumnCmd("left")));
+  btn(ICONS.colRight, "ribbon.insertColumnRight", () => editor.dispatch(insertTableColumnCmd("right")));
+  btn(ICONS.deleteRow, "ribbon.deleteRow", () => editor.dispatch(deleteTableRowCmd()));
+  btn(ICONS.deleteCol, "ribbon.deleteColumn", () => editor.dispatch(deleteTableColumnCmd()));
+  btn(ICONS.deleteTable, "ribbon.deleteTable", () => editor.dispatch(deleteTableCmd()));
+  group(tableTab, "ribbon.groupMerge");
+  btn(ICONS.mergeCells, "ribbon.mergeCells", () => editor.dispatch(mergeCellsCmd()));
+  btn(ICONS.unmergeCells, "ribbon.unmergeCell", () => editor.dispatch(unmergeCellCmd()));
+  group(tableTab, "ribbon.size");
+  const autofitBtn = txtBtn(say("ribbon.autofit"), "ribbon.autofitTip", () => {}, "", true);
   autofitBtn.addEventListener("click", () => {
     // Tick the active mode (resolved against the table the caret is in right now).
     const tbl = tableAtSelection({ doc: editor.getDocument(), selection: editor.getSelection() });
@@ -3745,49 +3757,49 @@ if (toolbar) {
     menuUnder(
       autofitBtn,
       menu([
-        fit("AutoFit to Contents", "autofitContents"),
-        fit("AutoFit to Window", "autofitWindow"),
-        fit("Fixed Column Width", "fixed"),
-        widthItem("Width: 25%", 25),
-        widthItem("Width: 50%", 50),
-        widthItem("Width: 75%", 75),
-        widthItem("Width: Full page", null),
-        alignItem("Align Left", "left"),
-        alignItem("Align Center", "center"),
-        alignItem("Align Right", "right"),
+        fit(say("ribbon.autofitToContents"), "autofitContents"),
+        fit(say("ribbon.autofitToWindow"), "autofitWindow"),
+        fit(say("ribbon.fixedColumnWidth"), "fixed"),
+        widthItem(say("ribbon.width25"), 25),
+        widthItem(say("ribbon.width50"), 50),
+        widthItem(say("ribbon.width75"), 75),
+        widthItem(say("ribbon.widthFull"), null),
+        alignItem(say("ribbon.tableLeft"), "left"),
+        alignItem(say("ribbon.tableCenter"), "center"),
+        alignItem(say("ribbon.tableRight"), "right"),
       ]),
     );
   });
 
   // ===== View tab ==========================================================
-  const view = tab("view", "View");
-  group(view, "Navigator");
+  const view = tab("view", say("ribbon.tabView"));
+  group(view, "ribbon.navigator");
   let outlineToggle = (): void => {};
   // One Navigator (row 17): the rail switches Headings/Pages/Objects/Marks. These
   // two are just shortcuts to open it (on Headings, or on the Marks/bookmarks tab).
-  const outlineBtn = btn(ICONS.outline, "Navigator — headings, pages, objects & marks", () => outlineToggle());
-  btn(ICONS.bookmark, "Bookmarks (Navigator ▸ Marks)", () => toggleBookmarks());
-  const rulerBtn = btn(ICONS.ruler, "Horizontal ruler", () => rulerBtn.classList.toggle("active", toggleRuler()));
+  const outlineBtn = btn(ICONS.outline, "ribbon.navigatorTip", () => outlineToggle());
+  btn(ICONS.bookmark, "ribbon.bookmarksTip", () => toggleBookmarks());
+  const rulerBtn = btn(ICONS.ruler, "ribbon.horizontalRuler", () => rulerBtn.classList.toggle("active", toggleRuler()));
   rulerBtn.classList.toggle("active", showHRuler);
-  const vrulerBtn = btn(ICONS.rulerV, "Vertical ruler", () => vrulerBtn.classList.toggle("active", toggleVRuler()));
+  const vrulerBtn = btn(ICONS.rulerV, "ribbon.verticalRuler", () => vrulerBtn.classList.toggle("active", toggleVRuler()));
   vrulerBtn.classList.toggle("active", showVRuler);
-  const gridBtn = btn(ICONS.grid, "Show grid — a light mesh for aligning objects", () => {
+  const gridBtn = btn(ICONS.grid, "ribbon.showGrid", () => {
     gridView.show = !gridView.show;
     editor.setShowGrid(gridView.show);
     gridBtn.classList.toggle("active", gridView.show);
   });
   gridBtn.classList.toggle("active", gridView.show);
-  const snapBtn = btn(ICONS.snap, "Snap to grid — anchored objects snap to grid lines while dragging", () => {
+  const snapBtn = btn(ICONS.snap, "ribbon.snapToGrid", () => {
     gridView.snap = !gridView.snap;
     editor.setSnapToGrid(gridView.snap);
     snapBtn.classList.toggle("active", gridView.snap);
   });
   snapBtn.classList.toggle("active", gridView.snap);
-  const gridSpacingSel = select("Grid spacing", 92);
+  const gridSpacingSel = select("ribbon.gridSpacing", 92);
   for (const [px, label] of [
-    [12, 'Grid: 1/8"'],
-    [24, 'Grid: 1/4"'],
-    [48, 'Grid: 1/2"'],
+    [12, say("ribbon.grid8")],
+    [24, say("ribbon.grid4")],
+    [48, say("ribbon.grid2")],
   ] as [number, string][]) {
     opt(gridSpacingSel, String(px), label);
   }
@@ -3797,15 +3809,15 @@ if (toolbar) {
     editor.setGridSpacing(gridView.spacingPx);
   });
   marksToggleBtn();
-  if (online) btn(ICONS.activity, "Activity — who created/edited this document and when", () => toggleActivity()).classList.add("cw-history-btn");
+  if (online) btn(ICONS.activity, "ribbon.activityTip", () => toggleActivity()).classList.add("cw-history-btn");
 
   // ===== Developer tab (develop mode only) =================================
   // Gated on the `develop` config flag: the tab only EXISTS when the embedder
   // opts in, and even then nothing dev-related runs until the developer clicks
   // "Inspect document tree" to open the floating Document-tree inspector.
   if (config.develop) {
-    const dev = tab("developer", "Developer");
-    group(dev, "Inspect");
+    const dev = tab("developer", say("ribbon.tabDeveloper"));
+    group(dev, "ribbon.groupInspect");
     const toggleDevPanel = (): void => {
       if (devPanel) { devPanel.close(); return; } // toggle: a second click closes it
       withDevPanel(openDevPanel);
@@ -3832,18 +3844,19 @@ if (toolbar) {
       devBtn.classList.add("active");
     };
     const devBtn = btn(
-      ICONS.devtools + "<span>Inspect document tree</span>",
-      "Open the Document-tree inspector — browse the parsed model, highlight nodes on the page, and read each node's JSON",
+      ICONS.devtools + "<span></span>",
+      "ribbon.inspectTreeTip",
       toggleDevPanel,
     );
+    devBtn.lastElementChild!.textContent = say("ribbon.inspectTree");
     devBtn.style.cssText = "width:100%;justify-content:flex-start;gap:4px;";
 
     // Reverse builder: emit DocumentBuilder TypeScript that reconstructs the
     // current document, so a visually-authored doc becomes an editable code
     // template. Develop-mode only — a developer-facing tool.
     const codeBtn = btn(
-      ICONS.devtools + "<span>Export builder code</span>",
-      "Generate DocumentBuilder TypeScript that reconstructs this document and download it as a .ts template",
+      ICONS.devtools + "<span></span>",
+      "ribbon.exportCodeTip",
       () => {
         try {
           const { code, uncovered } = emitBuilderCode(editor.getDocument());
@@ -3855,26 +3868,27 @@ if (toolbar) {
           setTimeout(() => URL.revokeObjectURL(url), 1000);
           if (uncovered.length > 0) {
             console.warn("[export-builder-code] fields not expressible via the fluent API:", uncovered);
-            showNotice(`Builder code exported. ${uncovered.length} field(s) couldn't be reproduced through the builder API — see the console for the list.`, "warning");
+            showNotice(say("ribbon.codeExportedPartly", { count: uncovered.length }), "warning");
           } else {
-            showNotice("Builder code exported to template.ts.", "info");
+            showNotice(say("ribbon.codeExported"), "info");
           }
         } catch (err) {
           console.error("[export-builder-code] failed", err);
-          showNotice("Couldn't export builder code — see the console.", "warning");
+          showNotice(say("ribbon.codeNotExported"), "warning");
         }
       },
     );
+    codeBtn.lastElementChild!.textContent = say("ribbon.exportCode");
     codeBtn.style.cssText = "width:100%;justify-content:flex-start;gap:4px;";
   }
 
   // ---- Review controls live in the ribbon HEADER (right of the tab strip,
   //      by the collapse button) so the mode switch + pane toggle are reachable
   //      from any tab — not buried inside the View tab.
-  const MODE_LABELS: Array<[EditMode, string]> = [["edit", "Editing"], ["suggest", "Suggesting"], ["view", "Viewing"]];
+  const MODE_LABELS: Array<[EditMode, string]> = [["edit", say("ribbon.groupEditing")], ["suggest", say("ribbon.suggesting")], ["view", say("ribbon.viewing")]];
   const headerReview = el("div", "cw-header-review");
   const modeSel = el("select", "cw-mode-select");
-  modeSel.title = "Editing mode";
+  modeSel.title = say("ribbon.editingMode");
   const buildModes = (): void => {
     const allowed: EditMode[] | undefined = accessOpts().allowedModes ?? runtime.allowedModes;
     modeSel.replaceChildren(
@@ -3896,13 +3910,13 @@ if (toolbar) {
   };
   refreshModes = buildModes;
   const inspectorBtn = el("button", "cw-header-btn cw-header-inspect");
-  inspectorBtn.textContent = "Inspector";
-  inspectorBtn.title = "Inspector — edit the selection's font & paragraph properties live";
+  inspectorBtn.textContent = say("ribbon.inspector");
+  inspectorBtn.title = say("ribbon.inspectorTip");
   inspectorBtn.addEventListener("mousedown", (e) => e.preventDefault());
   inspectorBtn.addEventListener("click", () => toggleInspector());
   const reviewBtn = el("button", "cw-header-btn");
-  reviewBtn.textContent = "Review";
-  reviewBtn.title = "Suggestions & comments — review, accept, reject";
+  reviewBtn.textContent = say("ribbon.tabReview");
+  reviewBtn.title = say("ribbon.reviewButtonTip");
   reviewBtn.addEventListener("mousedown", (e) => e.preventDefault());
   reviewBtn.addEventListener("click", () => toggleReview());
   headerReview.append(modeSel, inspectorBtn, reviewBtn);
@@ -3910,7 +3924,7 @@ if (toolbar) {
   // and opens a menu of them, so Table/View/Developer never silently vanish.
   const tabOverflowBtn = el("button", "rib-tab-overflow");
   tabOverflowBtn.textContent = "⋯";
-  tabOverflowBtn.title = "More tabs";
+  tabOverflowBtn.title = say("ribbon.moreTabs");
   tabOverflowBtn.style.display = "none";
   tabOverflowBtn.addEventListener("mousedown", (e) => e.preventDefault());
   tabOverflowBtn.addEventListener("click", () => {
@@ -3973,10 +3987,10 @@ if (toolbar) {
     if (n === 0) return;
     const panel = el("div", "cw-fidelity-panel");
     const head = el("div", "cw-fidelity-head");
-    head.textContent = `⚠ ${n} feature${n === 1 ? "" : "s"} preserved but adapted`;
+    head.textContent = say("panels.adapted", { n });
     const sub = el("div", "cw-fidelity-sub");
     sub.textContent =
-      "These were kept when the document opened, but adapted or simplified for editing here. Everything else round-trips faithfully.";
+      say("panels.adaptedNote");
     panel.append(head, sub);
     const ul = el("ul", "cw-fidelity-list");
     for (const w of warnings) {
@@ -4019,8 +4033,8 @@ if (toolbar) {
     }
     if (!fidelityBtn.isConnected) docIdent.append(fidelityBtn);
     fidelityBtn.className = "cw-fidelity notes";
-    fidelityBtn.textContent = `⚠ ${n} note${n === 1 ? "" : "s"}`;
-    fidelityBtn.title = `${n} feature${n === 1 ? " was" : "s were"} preserved but adapted on import. Click for details.`;
+    fidelityBtn.textContent = say("panels.notes", { n });
+    fidelityBtn.title = say("panels.notesTip", { n });
     if (fidelityPanelEl) { closeFidelityPanel(); } // stale content — reopen on demand
   };
   refreshFidelity(); // initial state: no import yet → nothing rendered
@@ -4144,9 +4158,9 @@ if (toolbar) {
     qat.appendChild(b);
     return b;
   };
-  const undoQat = qatBtn(ICONS.undo, "Undo (Ctrl+Z)", () => editor.undo());
-  const redoQat = qatBtn(ICONS.redo, "Redo (Ctrl+Y)", () => editor.redo());
-  const saveQat = qatBtn(ICONS.save, "Save (Ctrl+S)", () => void triggerSave());
+  const undoQat = qatBtn(ICONS.undo, say("ribbon.undoKey"), () => editor.undo());
+  const redoQat = qatBtn(ICONS.redo, say("ribbon.redoKey"), () => editor.redo());
+  const saveQat = qatBtn(ICONS.save, say("ribbon.saveKey"), () => void triggerSave());
   refreshSaveState();
   identRow.insertBefore(qat, headerReview); // identity row: right after the title/save cluster
   // Grey undo/redo when the stack is empty (kept live via syncQat, below).
@@ -4155,13 +4169,13 @@ if (toolbar) {
     redoQat.disabled = !editor.canRedo();
   };
 
-  group(view, "Zoom");
-  txtBtn("−", "Zoom out", () => editor.setZoom(editor.getZoom() / config.behavior.zoomStep), "font-size:15px;");
-  const zoomSel = select("Zoom level", 66);
+  group(view, "ribbon.zoom");
+  txtBtn("−", "ribbon.zoomOut", () => editor.setZoom(editor.getZoom() / config.behavior.zoomStep), "font-size:15px;");
+  const zoomSel = select("ribbon.zoomLevel", 66);
   for (const z of [0.5, 0.75, 1, 1.25, 1.5, 2, 3]) opt(zoomSel, String(z), `${Math.round(z * 100)}%`);
   zoomSel.value = "1";
   zoomSel.addEventListener("change", () => editor.setZoom(parseFloat(zoomSel.value)));
-  txtBtn("+", "Zoom in", () => editor.setZoom(editor.getZoom() * config.behavior.zoomStep), "font-size:15px;");
+  txtBtn("+", "ribbon.zoomIn", () => editor.setZoom(editor.getZoom() * config.behavior.zoomStep), "font-size:15px;");
 
   // ---- Activity panel (who created/edited, when) — online only ------------
   if (online) {
@@ -4172,10 +4186,10 @@ if (toolbar) {
     ahead.style.cssText =
       "flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-bottom:1px solid #e1dfdd;font-weight:600;color:#323130;";
     const atitle = el("span");
-    atitle.textContent = "Version history";
+    atitle.textContent = say("ribbon.versionHistory");
     const aclose = el("button");
     aclose.textContent = "×";
-    aclose.setAttribute("aria-label", "Close");
+    aclose.setAttribute("aria-label", say("common.close"));
     aclose.style.cssText = "border:none;background:transparent;font-size:18px;cursor:pointer;color:#605e5c;";
     ahead.append(atitle, aclose);
     const versions = createVersionHistory({
@@ -4189,7 +4203,7 @@ if (toolbar) {
       changes: changesBetween,
       hasNow: () => ({ suggestions: editor.getReview().suggestions.length > 0, comments: editor.getReview().threads.length > 0 }),
       others: () => {
-        const people = new Map(othersHere.map(({ siteId, user }) => [user?.id ?? siteId, user ? userDisplayName(user) : "Somebody"]));
+        const people = new Map(othersHere.map(({ siteId, user }) => [user?.id ?? siteId, user ? userDisplayName(user) : say("panels.somebody")]));
         if (runtime.user) people.delete(runtime.user.id); // in another tab
         return [...people.values()];
       },
@@ -4293,7 +4307,7 @@ if (toolbar) {
     showVersions = (): void => {
       showHistory();
       hideHint?.();
-      hideHint = showNotice("Pick a version or an edit in the list, then “Compare with now”.", "info");
+      hideHint = showNotice(say("panels.pickAVersion"), "info");
     };
     panel.addEventListener("click", () => hideHint?.()); // they did, or closed the list
     closeHistory = (): void => {
@@ -4320,8 +4334,8 @@ if (toolbar) {
     const title = el("span");
     const closeBtn = el("button");
     closeBtn.innerHTML = "×";
-    closeBtn.title = "Close navigator";
-    closeBtn.setAttribute("aria-label", "Close navigator");
+    closeBtn.title = say("panels.closeNavigator");
+    closeBtn.setAttribute("aria-label", say("panels.closeNavigator"));
     head.append(title, closeBtn);
     const panels = el("div", "cw-nav-panels");
     content.append(head, panels);
@@ -4348,15 +4362,15 @@ if (toolbar) {
     const filterWrap = el("div", "cw-outline-filter");
     const filterInput = el("input");
     filterInput.type = "text";
-    filterInput.placeholder = "Filter headings…";
-    filterInput.setAttribute("aria-label", "Filter headings");
+    filterInput.placeholder = say("panels.filterHeadings");
+    filterInput.setAttribute("aria-label", say("panels.filterHeadings2"));
     filterWrap.appendChild(filterInput);
     const list = el("div", "cw-outline-list");
     list.setAttribute("role", "tree");
-    list.setAttribute("aria-label", "Headings");
+    list.setAttribute("aria-label", say("settings.headings"));
     headingsPanel.append(filterWrap, list);
     // Rail tabs.
-    const NAV_LABELS: Record<string, string> = { headings: "Headings", pages: "Pages", objects: "Objects", styles: "Styles", marks: "Marks" };
+    const NAV_LABELS: Record<string, string> = { headings: say("settings.headings"), pages: say("ribbon.groupPages"), objects: say("panels.objects"), styles: say("ribbon.styles"), marks: say("panels.marks") };
     const railBtns = new Map<string, HTMLButtonElement>();
     const setNav = (id: string): void => {
       if (id !== "styles") endStylesPreview(); // leaving the Styles tab drops any live preview
@@ -4386,11 +4400,11 @@ if (toolbar) {
       rail.appendChild(b);
       railBtns.set(id, b);
     };
-    railBtn("headings", ICONS.outline, "Headings");
-    railBtn("pages", ICONS.organizePages, "Pages");
-    railBtn("objects", ICONS.shapes, "Objects");
-    railBtn("styles", ICONS.styleNew, "Styles");
-    railBtn("marks", ICONS.bookmark, "Marks");
+    railBtn("headings", ICONS.outline, say("settings.headings"));
+    railBtn("pages", ICONS.organizePages, say("ribbon.groupPages"));
+    railBtn("objects", ICONS.shapes, say("panels.objects"));
+    railBtn("styles", ICONS.styleNew, say("ribbon.styles"));
+    railBtn("marks", ICONS.bookmark, say("panels.marks"));
     const stylesTab = railBtns.get("styles")!;
     stylesTab.classList.add("cw-changes");
     leaveStyles = (): void => {
@@ -4404,7 +4418,7 @@ if (toolbar) {
       objectsPanel.textContent = "";
       const blocks = editor.getDocument().blocks;
       const label = (b: (typeof blocks)[number]): string | null =>
-        b.kind === "image" ? "Image" : b.kind === "shape" ? "Shape" : b.kind === "table" ? "Table" : b.kind === "equation" ? "Equation" : null;
+        b.kind === "image" ? say("panels.image") : b.kind === "shape" ? say("ribbon.groupShape") : b.kind === "table" ? say("ribbon.table") : b.kind === "equation" ? say("ribbon.equation") : null;
       let n = 0;
       const counts: Record<string, number> = {};
       for (const b of blocks) {
@@ -4422,7 +4436,7 @@ if (toolbar) {
       }
       if (n === 0) {
         const empty = el("div", "outline-empty");
-        empty.textContent = "No images, shapes, tables or equations yet.";
+        empty.textContent = say("panels.noObjectsYet");
         objectsPanel.appendChild(empty);
       }
     };
@@ -4432,7 +4446,7 @@ if (toolbar) {
       pagesPanel.textContent = "";
       if (config.organizePages) {
         const act = el("button", "cw-nav-action cw-changes");
-        act.textContent = "Reorder pages…";
+        act.textContent = say("panels.reorderPages");
         act.addEventListener("mousedown", (e) => e.preventDefault());
         act.addEventListener("click", () => openOrganize());
         pagesPanel.appendChild(act);
@@ -4451,7 +4465,7 @@ if (toolbar) {
       for (let p = 1; p <= lastPage; p++) {
         const row = el("button", "outline-item");
         const lbl = el("span", "outline-label");
-        lbl.textContent = `Page ${p}`;
+        lbl.textContent = say("panels.pageN", { n: p });
         row.appendChild(lbl);
         const target = firstBlockOnPage.get(p);
         row.addEventListener("mousedown", (e) => e.preventDefault());
@@ -4481,10 +4495,10 @@ if (toolbar) {
       if (caret && hasDirectFormattingAt(doc, caret)) {
         const chip = el("div", "cw-styles-chip");
         const txt = el("span");
-        txt.textContent = "Direct formatting on this text";
+        txt.textContent = say("panels.directFormatting");
         const clearBtn = el("button", "cw-styles-chip-clear");
-        clearBtn.textContent = "Clear";
-        clearBtn.title = "Reset this text to its paragraph style";
+        clearBtn.textContent = say("panels.clear");
+        clearBtn.title = say("panels.resetThisTextToItsParagraph");
         clearBtn.addEventListener("mousedown", (e) => e.preventDefault());
         clearBtn.addEventListener("click", () => {
           const s = editor.getSelection();
@@ -4549,8 +4563,8 @@ if (toolbar) {
       const renameStyle = (styleId: string, currentName: string): void => {
         showInputDialog({
           surfaces,
-          title: "Rename style", label: "Style name", initial: currentName, okLabel: "Rename",
-          validate: (v) => (v.trim() === "" ? "Enter a name." : null),
+          title: say("panels.renameStyle"), label: say("panels.styleName"), initial: currentName, okLabel: say("panels.rename"),
+          validate: (v) => (v.trim() === "" ? say("panels.enterAName") : null),
           onSubmit: (next) => { if (next.trim() !== currentName) editor.dispatch(renameNamedStyle(styleId, next.trim())); editor.focus(); buildStyles(); },
         });
       };
@@ -4566,7 +4580,7 @@ if (toolbar) {
         const cnt = el("span", "cw-style-count");
         cnt.textContent = count > 0 ? String(count) : "";
         card.append(swatch, name, cnt);
-        card.title = `Apply "${st.name}"${count ? ` · ${count} in use` : ""}`;
+        card.title = count ? say("panels.applyStyleUsed", { name: st.name, n: count }) : say("panels.applyStyle", { name: st.name });
         child.render(swatch, { kind: "styleSample", styleId: st.id, sampleText: "AaBbCc" }, { fit: true, widthPx: 88, maxHeightPx: 24 });
         card.addEventListener("mousedown", (e) => e.preventDefault());
         card.addEventListener("mouseenter", () => {
@@ -4587,9 +4601,9 @@ if (toolbar) {
           e.preventDefault();
           endStylesPreview();
           const entries: MenuEntry[] = [
-            { kind: "item", label: "Select all instances", disabled: count === 0, onClick: () => selectAllInstances(st.id) },
-            { kind: "item", label: "Update to match selection", onClick: () => { editor.dispatch(updateStyleToSelection(st.id)); editor.focus(); buildStyles(); } },
-            { kind: "item", label: "Rename everywhere…", onClick: () => renameStyle(st.id, st.name) },
+            { kind: "item", label: say("panels.selectAllInstances"), disabled: count === 0, onClick: () => selectAllInstances(st.id) },
+            { kind: "item", label: say("panels.updateToMatchSelection"), onClick: () => { editor.dispatch(updateStyleToSelection(st.id)); editor.focus(); buildStyles(); } },
+            { kind: "item", label: say("panels.renameEverywhere"), onClick: () => renameStyle(st.id, st.name) },
           ];
           showContextMenu(e.clientX, e.clientY, entries, { onClose: surfaces.focusText });
         });
@@ -4597,14 +4611,14 @@ if (toolbar) {
       }
       if (sheet.styles.length === 0) {
         const empty = el("div", "outline-empty");
-        empty.textContent = "No styles defined.";
+        empty.textContent = say("panels.noStylesDefined");
         stylesPanel.appendChild(empty);
       }
     };
     setNav("headings"); // default tab
     // Drag-to-resize handle on the pane's right edge (O5).
     const resizer = el("div", "cw-outline-resize");
-    resizer.title = "Drag to resize";
+    resizer.title = say("panels.dragToResize");
     outlineEl.appendChild(resizer);
     resizer.addEventListener("mousedown", (e) => {
       e.preventDefault();
@@ -4725,7 +4739,7 @@ if (toolbar) {
       pageSpans.clear();
       if (entries.length === 0) {
         const empty = el("div", "outline-empty");
-        empty.textContent = "No headings yet. Apply a Heading style (Heading 1–9) to build an outline.";
+        empty.textContent = say("panels.noHeadingsYet");
         list.appendChild(empty);
         return;
       }
@@ -4749,7 +4763,7 @@ if (toolbar) {
         if (hasChildren(i) && !q) {
           const isCol = collapsed.has(e.id);
           chev.textContent = isCol ? "▸" : "▾";
-          chev.title = isCol ? "Expand section" : "Collapse section";
+          chev.title = isCol ? say("panels.expandSection") : say("panels.collapseSection");
           chev.addEventListener("mousedown", (ev) => ev.preventDefault());
           chev.addEventListener("click", (ev) => {
             ev.stopPropagation();
@@ -4873,8 +4887,8 @@ if (toolbar) {
   {
     // Bookmarks render into the Navigator's Marks tab (row 17), not a drawer.
     const addBtn = el("button", "cw-nav-action cw-changes");
-    addBtn.textContent = "＋ Add bookmark";
-    addBtn.title = "Add a bookmark for the current selection";
+    addBtn.textContent = say("panels.addBookmark");
+    addBtn.title = say("panels.addABookmarkForTheCurrent");
     const list = el("div", "cw-outline-list");
     if (navMarksPanel) navMarksPanel.append(addBtn, list);
 
@@ -4882,11 +4896,11 @@ if (toolbar) {
     // explain these (critique B5). Returns an error message, or null when valid.
     const bookmarkNameError = (raw: string, self?: string): string | null => {
       const n = raw.trim();
-      if (n === "") return "Enter a name.";
-      if (n.length > 40) return "Use 40 characters or fewer.";
-      if (/\s/.test(n)) return "No spaces — use letters, digits, or underscores.";
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(n)) return "Start with a letter or _, then letters, digits, or _.";
-      if (n !== self && Object.prototype.hasOwnProperty.call(editor.getDocument().bookmarks ?? {}, n)) return `"${n}" already exists.`;
+      if (n === "") return say("panels.enterAName");
+      if (n.length > 40) return say("panels.nameTooLong");
+      if (/\s/.test(n)) return say("panels.nameHasSpaces");
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(n)) return say("panels.nameStartsWrong");
+      if (n !== self && Object.prototype.hasOwnProperty.call(editor.getDocument().bookmarks ?? {}, n)) return say("panels.alreadyExists", { name: n });
       return null;
     };
 
@@ -4895,7 +4909,7 @@ if (toolbar) {
       list.textContent = "";
       if (names.length === 0) {
         const empty = el("div", "outline-empty");
-        empty.textContent = editor.getMode() === "view" ? "No bookmarks." : "No bookmarks. Select text (or place the caret) and press + to add one.";
+        empty.textContent = editor.getMode() === "view" ? say("panels.noBookmarks") : say("panels.noBookmarksAdd");
         list.appendChild(empty);
         return;
       }
@@ -4905,7 +4919,7 @@ if (toolbar) {
         const go = el("button", "outline-item");
         go.style.cssText = "flex:1 1 auto;";
         go.textContent = name;
-        go.title = `Go to "${name}"`;
+        go.title = say("panels.goTo", { name });
         go.addEventListener("mousedown", (e) => e.preventDefault());
         go.addEventListener("click", () => {
           editor.revealBookmark(name);
@@ -4920,13 +4934,13 @@ if (toolbar) {
           b.addEventListener("click", onClick);
           return b;
         };
-        const renameB = iconBtn("✎", "Rename bookmark", () => {
+        const renameB = iconBtn("✎", say("panels.renameBookmark"), () => {
           showInputDialog({
             surfaces,
-            title: "Rename bookmark",
-            label: "Bookmark name",
+            title: say("panels.renameBookmark"),
+            label: say("panels.bookmarkName"),
             initial: name,
-            okLabel: "Rename",
+            okLabel: say("panels.rename"),
             validate: (v) => bookmarkNameError(v, name),
             onSubmit: (next) => {
               if (next.trim() !== name) editor.dispatch(renameBookmarkCmd(name, next.trim()));
@@ -4934,7 +4948,7 @@ if (toolbar) {
             },
           });
         });
-        const delB = iconBtn("🗑", "Delete bookmark", () => {
+        const delB = iconBtn("🗑", say("panels.deleteBookmark"), () => {
           editor.dispatch(removeBookmarkCmd(name));
           editor.focus();
         });
@@ -4946,10 +4960,10 @@ if (toolbar) {
     addBtn.addEventListener("click", () => {
       showInputDialog({
         surfaces,
-        title: "Add bookmark",
-        label: "Bookmark name",
-        placeholder: "e.g. Introduction",
-        okLabel: "Add",
+        title: say("panels.addBookmark2"),
+        label: say("panels.bookmarkName"),
+        placeholder: say("panels.eGIntroduction"),
+        okLabel: say("common.add"),
         validate: (v) => bookmarkNameError(v),
         onSubmit: (name) => {
           editor.dispatch(addBookmarkCmd(name.trim()));
@@ -4969,25 +4983,25 @@ if (toolbar) {
   const commentFragment = (text: string): Fragment => [{ text, style: COMMENT_STYLE }];
   {
     const reviewEl = shell.review;
-    const authorName = (a: { firstName: string; lastName: string }): string => `${a.firstName} ${a.lastName}`.trim() || "Anonymous";
+    const authorName = (a: { firstName: string; lastName: string }): string => `${a.firstName} ${a.lastName}`.trim() || say("panels.anonymous");
     /** Anybody can write any name into a file, so nobody should take it for that of somebody who signed in. */
     const fromFile = (a: { id: string }): HTMLElement[] => {
       if (!isFileAuthor(a)) return [];
       const mark = el("span", "cw-from-file");
-      mark.textContent = "from the file";
-      mark.title = "This name was in a Word file. Nobody has checked that it is right.";
+      mark.textContent = say("panels.fromTheFile");
+      mark.title = say("panels.fromTheFileTip");
       mark.setAttribute("role", "img"); // or a screen reader says only what is in it
-      mark.setAttribute("aria-label", `from the file. ${mark.title}`);
+      mark.setAttribute("aria-label", say("panels.fromTheFileLabel", { tip: mark.title }));
       return [mark];
     };
     const timeAgo = (ms: number): string => {
       const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
-      if (s < 60) return "just now";
+      if (s < 60) return say("panels.justNow");
       const m = Math.round(s / 60);
-      if (m < 60) return `${m}m ago`;
+      if (m < 60) return say("panels.mAgo", { m });
       const h = Math.round(m / 60);
-      if (h < 24) return `${h}h ago`;
-      return `${Math.round(h / 24)}d ago`;
+      if (h < 24) return say("panels.hAgo", { h });
+      return say("panels.dAgo", { d: Math.round(h / 24) });
     };
     const mkBtn = (cls: string, label: string, onClick: () => void): HTMLButtonElement => {
       const b = el("button") as HTMLButtonElement;
@@ -5001,10 +5015,10 @@ if (toolbar) {
     // header
     const head = el("div", "cw-review-head");
     const title = el("span", "cw-review-title");
-    title.textContent = "Review";
+    title.textContent = say("ribbon.tabReview");
     const closeBtn = mkBtn("cw-review-close", "×", () => setOpen(false));
-    closeBtn.title = "Close";
-    closeBtn.setAttribute("aria-label", "Close");
+    closeBtn.title = say("common.close");
+    closeBtn.setAttribute("aria-label", say("common.close"));
     head.append(title, closeBtn);
 
     // tabs
@@ -5013,8 +5027,8 @@ if (toolbar) {
     const tabCom = el("button", "cw-review-tab cw-review-tab-comments") as HTMLButtonElement;
     const sugPill = el("span", "cw-pill");
     const comPill = el("span", "cw-pill");
-    tabSug.append(document.createTextNode("Suggestions "), sugPill);
-    tabCom.append(document.createTextNode("Comments "), comPill);
+    tabSug.append(document.createTextNode(`${say("ribbon.suggestions")} `), sugPill);
+    tabCom.append(document.createTextNode(`${say("ribbon.comments")} `), comPill);
     tabs.append(tabSug, tabCom);
 
     const body = el("div", "cw-review-body");
@@ -5042,16 +5056,16 @@ if (toolbar) {
       const shown = suggestionCards(editor.getDocument(), review);
       if (shown.length === 0) {
         if (!reviewMissing) body.append(emptyState("✦", (accessOpts().allowedModes ?? runtime.allowedModes)?.includes("suggest") ?? true
-          ? "No suggestions yet. Switch the mode to Suggesting and edit — your changes become tracked proposals here."
-          : "No suggestions yet. When somebody suggests a change to the text, you see it here."));
+          ? say("panels.noSuggestionsYet")
+          : say("panels.noSuggestionsToSee")));
         return;
       }
       // Nobody settles them who can't change the text.
       const maySettle = editor.getMode() !== "view";
       const bar = el("div", "cw-review-actions");
       if (maySettle) bar.append(
-        mkBtn("cw-btn cw-btn-accept cw-btn-sm", "✓ Accept all", () => { editor.acceptAllSuggestions(); editor.focus(); }),
-        mkBtn("cw-btn cw-btn-reject cw-btn-sm", "✗ Reject all", () => { editor.rejectAllSuggestions(); editor.focus(); }),
+        mkBtn("cw-btn cw-btn-accept cw-btn-sm", say("panels.acceptAll"), () => { editor.acceptAllSuggestions(); editor.focus(); }),
+        mkBtn("cw-btn cw-btn-reject cw-btn-sm", say("panels.rejectAll"), () => { editor.rejectAllSuggestions(); editor.focus(); }),
       );
       if (maySettle) body.append(bar);
       for (const { suggestion: s, title: name, deleted, inserted } of shown) {
@@ -5066,11 +5080,11 @@ if (toolbar) {
         top.append(kind, meta);
         const actions = el("div", "cw-sug-actions");
         const settle = [
-          mkBtn("cw-btn cw-btn-accept cw-btn-sm", "✓ Accept", () => { editor.acceptSuggestion(s.id); editor.focus(); }),
-          mkBtn("cw-btn cw-btn-reject cw-btn-sm", "✗ Reject", () => { editor.rejectSuggestion(s.id); editor.focus(); }),
+          mkBtn("cw-btn cw-btn-accept cw-btn-sm", say("panels.acceptMark"), () => { editor.acceptSuggestion(s.id); editor.focus(); }),
+          mkBtn("cw-btn cw-btn-reject cw-btn-sm", say("panels.rejectMark"), () => { editor.rejectSuggestion(s.id); editor.focus(); }),
         ];
         const what = [name, (deleted || inserted || "").replace(/\s+/g, " ").trim().slice(0, 80)].filter(Boolean).join(", ");
-        settle.forEach((b, i) => b.setAttribute("aria-label", `${i === 0 ? "Accept" : "Reject"}: ${what}`));
+        settle.forEach((b, i) => b.setAttribute("aria-label", `${i === 0 ? say("panels.accept") : say("panels.reject")}: ${what}`));
         if (maySettle) actions.append(...settle);
         card.append(top);
         for (const [tag, words] of [["del", deleted], ["ins", inserted]] as const) if (words) {
@@ -5114,8 +5128,8 @@ if (toolbar) {
     const renderComments = (review: ReturnType<typeof editor.getReview>): void => {
       if (review.threads.length === 0) {
         if (!reviewMissing) body.append(emptyState("💬", mayComment()
-          ? "No comments yet. Select text in the document and choose Review ▸ New comment to start a discussion."
-          : "No comments yet."));
+          ? say("panels.noCommentsHowTo")
+          : say("panels.noCommentsYet")));
         return;
       }
       for (const t of review.threads) {
@@ -5138,7 +5152,7 @@ if (toolbar) {
         // inline reply editor (Google-Docs-style, no prompt)
         const replyBox = el("div", "cw-reply-box");
         const replyTa = el("textarea") as HTMLTextAreaElement;
-        replyTa.placeholder = "Reply…";
+        replyTa.placeholder = say("panels.replyHere");
         replyTa.style.cssText = "flex:1 1 auto;resize:none;min-height:34px;border:1px solid #dadce0;border-radius:6px;padding:6px 8px;font:13px/1.4 inherit;outline:none;";
         const draft = replies.get(t.id);
         replyTa.dataset["thread"] = t.id;
@@ -5157,7 +5171,7 @@ if (toolbar) {
             replySend.click();
           }
         });
-        const replySend = mkBtn("cw-btn cw-btn-primary cw-btn-sm", "Reply", () => {
+        const replySend = mkBtn("cw-btn cw-btn-primary cw-btn-sm", say("panels.reply"), () => {
           const v = replyTa.value.trim();
           if (!v) return;
           replies.delete(t.id);
@@ -5175,13 +5189,13 @@ if (toolbar) {
         const actions = el("div", "cw-thread-actions");
         if (t.status === "resolved") {
           const tag = el("span", "cw-resolved-tag");
-          tag.textContent = "✓ Resolved";
+          tag.textContent = say("panels.resolved");
           actions.append(tag);
-          if (mayComment()) actions.append(mkBtn("cw-btn cw-btn-ghost cw-btn-sm", "Reopen", () => { editor.resolveThread(t.id, false); editor.focus(); }));
+          if (mayComment()) actions.append(mkBtn("cw-btn cw-btn-ghost cw-btn-sm", say("panels.reopen"), () => { editor.resolveThread(t.id, false); editor.focus(); }));
         } else if (mayComment()) {
           actions.append(
-            mkBtn("cw-btn cw-btn-ghost cw-btn-sm", "Reply", () => replyTo(t.id)),
-            mkBtn("cw-btn cw-btn-ghost cw-btn-sm", "Resolve", () => { editor.resolveThread(t.id, true); editor.focus(); }),
+            mkBtn("cw-btn cw-btn-ghost cw-btn-sm", say("panels.reply"), () => replyTo(t.id)),
+            mkBtn("cw-btn cw-btn-ghost cw-btn-sm", say("panels.resolve"), () => { editor.resolveThread(t.id, true); editor.focus(); }),
           );
         }
         if (mayComment()) card.append(replyBox);
@@ -5213,7 +5227,7 @@ if (toolbar) {
       if (reviewMissing) {
         const missing = el("div", "cw-review-missing");
         missing.setAttribute("role", "status");
-        missing.textContent = `${rights.comments ? "Comments and suggestions" : "Suggestions"} can't be loaded right now, so some may be missing here. The editor keeps trying.`;
+        missing.textContent = rights.comments ? say("panels.missingReview") : say("panels.missingSuggestions");
         body.append(missing);
       }
       if (activeTab === "suggestions") renderSuggestions(review);
@@ -5312,11 +5326,11 @@ if (toolbar) {
     const inspectorEl = shell.inspector;
     const head = el("div", "cw-insp-head");
     const title = el("span", "cw-insp-title");
-    title.textContent = "Inspector";
+    title.textContent = say("ribbon.inspector");
     const closeBtn = el("button", "cw-insp-close");
     closeBtn.innerHTML = "×";
-    closeBtn.title = "Close inspector";
-    closeBtn.setAttribute("aria-label", "Close inspector");
+    closeBtn.title = say("panels.closeInspector");
+    closeBtn.setAttribute("aria-label", say("panels.closeInspector"));
     closeBtn.addEventListener("click", () => toggleInspector());
     head.append(title, closeBtn);
     const bodyEl = el("div", "cw-insp-body");
@@ -5361,6 +5375,10 @@ if (toolbar) {
     // returned element is the body the caller appends rows into. Callers early-out
     // (skip building rows) when `expanded` is false — the summary already carries
     // the information.
+    /** The names in English are what is remembered about them. */
+    const sectionLabel = (name: string): string =>
+      name === "Page" ? say("panels.page") : name === "Table" ? say("ribbon.table") : name === "Paragraph" ? say("ribbon.paragraph") : name === "Text" ? say("ribbon.text")
+        : name === "Shape" ? say("ribbon.groupShape") : say("panels.image");
     const insSection = (name: string, summary: string, expanded: boolean): HTMLElement => {
       const s = el("div", "cw-insp-section" + (expanded ? "" : " collapsed"));
       const h = el("button", "cw-insp-sec-head");
@@ -5369,7 +5387,7 @@ if (toolbar) {
       const chev = el("span", "cw-insp-chevron");
       chev.innerHTML = chevron(false);
       const t = el("span", "cw-insp-sec-title");
-      t.textContent = name;
+      t.textContent = sectionLabel(name);
       const sum = el("span", "cw-insp-sec-summary");
       sum.textContent = summary;
       h.append(chev, t, sum);
@@ -5379,7 +5397,6 @@ if (toolbar) {
       bodyEl.append(s);
       return body;
     };
-    const cap = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
     const insRow = (parent: HTMLElement, label: string | null, ...controls: HTMLElement[]): void => {
       const r = el("div", "cw-insp-row");
       if (label !== null) { const l = el("span", "cw-insp-label"); l.textContent = label; r.append(l); }
@@ -5429,13 +5446,13 @@ if (toolbar) {
     };
 
     const textSummary = (f: ReturnType<typeof editor.currentFormat>): string => {
-      const fam = (f.fontFamily ?? "").split(",")[0]!.trim() || "Default";
+      const fam = (f.fontFamily ?? "").split(",")[0]!.trim() || say("panels.default");
       const flags: string[] = [];
-      if (f.bold) flags.push("Bold");
-      if (f.italic) flags.push("Italic");
-      if (f.underline) flags.push("Underline");
-      if (f.strikethrough) flags.push("Strike");
-      return `${fam} · ${toPt(f.fontSizePx ?? 16)} · ${flags.length ? flags.join(" ") : "Regular"}`;
+      if (f.bold) flags.push(say("panels.bold"));
+      if (f.italic) flags.push(say("panels.italic"));
+      if (f.underline) flags.push(say("panels.underline"));
+      if (f.strikethrough) flags.push(say("panels.struck"));
+      return `${fam} · ${toPt(f.fontSizePx ?? 16)} · ${flags.length ? flags.join(" ") : say("panels.regular")}`;
     };
     const buildTextSection = (f: ReturnType<typeof editor.currentFormat>): void => {
       const expanded = isExpanded("Text");
@@ -5446,25 +5463,31 @@ if (toolbar) {
       // A font of the document that the list lacks is shown by its name.
       if (famVal === undefined && f.fontFamily) fams.push({ value: (famVal = f.fontFamily), label: firstFamilyToken(f.fontFamily) });
       famVal ??= fams[0]?.value ?? "";
-      insRow(sec, "Font", insSelect(fams, famVal, (v) => editor.setCharStyle({ fontFamily: v })));
-      insRow(sec, "Size (pt)", insNumber(toPt(f.fontSizePx ?? 16), 6, 72, (pt) => editor.setCharStyle({ fontSizePx: Math.min(96, Math.max(6, fromPt(pt))) })));
-      insRow(sec, "Style", insToggles([
-        { label: "B", title: "Bold", on: f.bold, onClick: () => editor.toggleStyle("bold") },
-        { label: "I", title: "Italic", on: f.italic, onClick: () => editor.toggleStyle("italic") },
-        { label: "U", title: "Underline", on: f.underline, onClick: () => editor.toggleStyle("underline") },
-        { label: "S", title: "Strikethrough", on: f.strikethrough, onClick: () => editor.toggleStyle("strikethrough") },
+      insRow(sec, say("ribbon.font"), insSelect(fams, famVal, (v) => editor.setCharStyle({ fontFamily: v })));
+      insRow(sec, say("panels.sizePt"), insNumber(toPt(f.fontSizePx ?? 16), 6, 72, (pt) => editor.setCharStyle({ fontSizePx: Math.min(96, Math.max(6, fromPt(pt))) })));
+      insRow(sec, say("ribbon.style"), insToggles([
+        { label: "B", title: say("panels.bold"), on: f.bold, onClick: () => editor.toggleStyle("bold") },
+        { label: "I", title: say("panels.italic"), on: f.italic, onClick: () => editor.toggleStyle("italic") },
+        { label: "U", title: say("panels.underline"), on: f.underline, onClick: () => editor.toggleStyle("underline") },
+        { label: "S", title: say("ribbon.strikethrough"), on: f.strikethrough, onClick: () => editor.toggleStyle("strikethrough") },
       ]));
-      insRow(sec, "Caps", insToggles([
-        { label: "AB", title: "All caps", on: f.caps, onClick: () => editor.setCharStyle({ caps: !f.caps }) },
-        { label: "Ab", title: "Small caps", on: f.smallCaps, onClick: () => editor.setCharStyle({ smallCaps: !f.smallCaps }) },
+      insRow(sec, say("panels.capitals"), insToggles([
+        { label: "AB", title: say("ribbon.allCaps"), on: f.caps, onClick: () => editor.setCharStyle({ caps: !f.caps }) },
+        { label: "Ab", title: say("ribbon.smallCaps"), on: f.smallCaps, onClick: () => editor.setCharStyle({ smallCaps: !f.smallCaps }) },
       ]));
     };
 
+    const ALIGNED = {
+      left: () => ({ letter: say("panels.letterLeft"), name: say("common.left"), table: say("panels.tableLeft"), object: say("panels.objectLeft") }),
+      center: () => ({ letter: say("panels.letterCenter"), name: say("common.center"), table: say("panels.tableCenter"), object: say("panels.objectCenter") }),
+      right: () => ({ letter: say("panels.letterRight"), name: say("common.right"), table: say("panels.tableRight"), object: say("panels.objectRight") }),
+      justify: () => ({ letter: say("panels.letterJustify"), name: say("panels.justify") }),
+    };
     const lineLabel = (lh: number): string =>
-      lh === 1 ? "Single" : lh === 1.15 ? "1.15" : lh === 1.5 ? "1.5" : lh === 2 ? "Double" : String(lh);
+      lh === 1 ? say("panels.lineSingle") : lh === 1.15 ? "1.15" : lh === 1.5 ? "1.5" : lh === 2 ? say("panels.lineDouble") : String(lh);
     const paragraphSummary = (f: ReturnType<typeof editor.currentFormat>, ps: ParaStyle | null): string => {
       const lh = ps?.lineHeight ?? 1;
-      return `${cap(f.align ?? "left")} · ${lineLabel(lh)} · ${toPt(ps?.spaceBeforePx ?? 0)}/${toPt(ps?.spaceAfterPx ?? 0)} pt`;
+      return say("panels.paragraphSummary", { align: ALIGNED[f.align ?? "left"]().name, line: lineLabel(lh), before: toPt(ps?.spaceBeforePx ?? 0), after: toPt(ps?.spaceAfterPx ?? 0) });
     };
     const buildParagraphSection = (f: ReturnType<typeof editor.currentFormat>): void => {
       const ps = editor.currentParaStyle();
@@ -5472,12 +5495,12 @@ if (toolbar) {
       const sec = insSection("Paragraph", paragraphSummary(f, ps), expanded);
       if (!expanded) return;
       const aligns = (["left", "center", "right", "justify"] as const);
-      insRow(sec, "Align", insToggles(aligns.map((a) => ({
-        label: a.charAt(0).toUpperCase(), title: a.charAt(0).toUpperCase() + a.slice(1), on: f.align === a, onClick: () => editor.align(a),
+      insRow(sec, say("panels.align"), insToggles(aligns.map((a) => ({
+        label: ALIGNED[a]().letter, title: ALIGNED[a]().name, on: f.align === a, onClick: () => editor.align(a),
       }))));
       const lh = ps?.lineHeight ?? 1;
-      insRow(sec, "Line", insSelect(
-        [{ value: "1", label: "Single" }, { value: "1.15", label: "1.15" }, { value: "1.5", label: "1.5" }, { value: "2", label: "Double" }],
+      insRow(sec, say("panels.lineSpacing"), insSelect(
+        [{ value: "1", label: say("panels.lineSingle") }, { value: "1.15", label: "1.15" }, { value: "1.5", label: "1.5" }, { value: "2", label: say("panels.lineDouble") }],
         String(lh),
         (v) => {
           // Clearing lineRule/lineHeightPx via Object.assign (exactOptionalPropertyTypes).
@@ -5486,8 +5509,8 @@ if (toolbar) {
           editor.dispatch(setParaProps(patch));
         },
       ));
-      insRow(sec, "Before (pt)", insNumber(toPt(ps?.spaceBeforePx ?? 0), 0, 200, (pt) => editor.dispatch(setParaProps({ spaceBeforePx: fromPt(Math.max(0, pt)) }))));
-      insRow(sec, "After (pt)", insNumber(toPt(ps?.spaceAfterPx ?? 0), 0, 200, (pt) => editor.dispatch(setParaProps({ spaceAfterPx: fromPt(Math.max(0, pt)) }))));
+      insRow(sec, say("panels.beforePt"), insNumber(toPt(ps?.spaceBeforePx ?? 0), 0, 200, (pt) => editor.dispatch(setParaProps({ spaceBeforePx: fromPt(Math.max(0, pt)) }))));
+      insRow(sec, say("panels.afterPt"), insNumber(toPt(ps?.spaceAfterPx ?? 0), 0, 200, (pt) => editor.dispatch(setParaProps({ spaceAfterPx: fromPt(Math.max(0, pt)) }))));
     };
 
     // ---- Page / Section (live page-setup levers) ----------------------------
@@ -5511,9 +5534,9 @@ if (toolbar) {
         return (s.w === geo.pageWidthPx && s.h === geo.pageHeightPx) || (s.h === geo.pageWidthPx && s.w === geo.pageHeightPx);
       }) ?? "Custom";
     const pageSummary = (geo: ReturnType<typeof pageSetupAt>): string => {
-      const orient = geo.pageWidthPx > geo.pageHeightPx ? "Landscape" : "Portrait";
+      const orient = geo.pageWidthPx > geo.pageHeightPx ? say("panels.landscape") : say("panels.portrait");
       const cm = Math.round((geo.marginPx.top / PX_PER_INCH) * 2.54 * 10) / 10;
-      return `${pageSizeName(geo)} · ${orient} · ${cm} cm`;
+      return say("panels.cm", { size: pageSizeName(geo) === "Custom" ? say("panels.customSize") : pageSizeName(geo), orientation: orient, cm });
     };
     const buildPageSection = (): void => {
       const geo = pageSetupAt({ doc: editor.getDocument(), selection: editor.getSelection() });
@@ -5522,8 +5545,8 @@ if (toolbar) {
       if (!expanded) return;
       const landscape = geo.pageWidthPx > geo.pageHeightPx;
       const sizeName = pageSizeName(geo);
-      insRow(sec, "Size", insSelect(
-        [...Object.keys(PL_SIZES).map((k) => ({ value: k, label: k })), { value: "Custom", label: "Custom" }],
+      insRow(sec, say("ribbon.size"), insSelect(
+        [...Object.keys(PL_SIZES).map((k) => ({ value: k, label: k })), { value: "Custom", label: say("panels.customSize") }],
         sizeName,
         (v) => {
           const s = PL_SIZES[v];
@@ -5531,27 +5554,28 @@ if (toolbar) {
           applyPage((g) => { g.pageWidthPx = landscape ? s.h : s.w; g.pageHeightPx = landscape ? s.w : s.h; });
         },
       ));
-      insRow(sec, "Orient", insToggles([
-        { label: "Portrait", title: "Portrait", on: !landscape, onClick: () => { if (landscape) applyPage((g) => { [g.pageWidthPx, g.pageHeightPx] = [g.pageHeightPx, g.pageWidthPx]; }); } },
-        { label: "Landscape", title: "Landscape", on: landscape, onClick: () => { if (!landscape) applyPage((g) => { [g.pageWidthPx, g.pageHeightPx] = [g.pageHeightPx, g.pageWidthPx]; }); } },
+      insRow(sec, say("panels.orientation"), insToggles([
+        { label: say("panels.portrait"), title: say("panels.portrait"), on: !landscape, onClick: () => { if (landscape) applyPage((g) => { [g.pageWidthPx, g.pageHeightPx] = [g.pageHeightPx, g.pageWidthPx]; }); } },
+        { label: say("panels.landscape"), title: say("panels.landscape"), on: landscape, onClick: () => { if (!landscape) applyPage((g) => { [g.pageWidthPx, g.pageHeightPx] = [g.pageHeightPx, g.pageWidthPx]; }); } },
       ]));
-      insRow(sec, "Margins", insToggles(Object.keys(PL_MARGINS).map((k) => ({
-        label: k, title: `${k} margins`, on: false,
+      insRow(sec, say("panels.margins"), insToggles(Object.keys(PL_MARGINS).map((k) => ({
+        label: k === "Narrow" ? say("panels.marginsNarrow") : k === "Wide" ? say("panels.marginsWide") : say("panels.marginsNormal"),
+        title: k === "Narrow" ? say("panels.marginsNarrowTip") : k === "Wide" ? say("panels.marginsWideTip") : say("panels.marginsNormalTip"), on: false,
         onClick: () => { const m = PL_MARGINS[k]!; applyPage((g) => { g.marginPx = { top: m, right: m, bottom: m, left: m }; }); },
       }))));
       const unit = lengthUnit();
       const shown = (px: number): number => Number(formatUnit(px, unit));
       const most = unit === "cm" ? 15 : 6;
-      insRow(sec, "Top / Btm", insPair(
+      insRow(sec, say("panels.topBottom"), insPair(
         insDecimal(shown(geo.marginPx.top), 0, most, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, top: Math.round(unitToPx(v, unit)) }; })),
         insDecimal(shown(geo.marginPx.bottom), 0, most, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, bottom: Math.round(unitToPx(v, unit)) }; })),
       ));
-      insRow(sec, "Left / Rt", insPair(
+      insRow(sec, say("panels.leftRight"), insPair(
         insDecimal(shown(geo.marginPx.left), 0, most, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, left: Math.round(unitToPx(v, unit)) }; })),
         insDecimal(shown(geo.marginPx.right), 0, most, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, right: Math.round(unitToPx(v, unit)) }; })),
       ));
       const colCount = geo.columns?.count ?? 1;
-      insRow(sec, "Columns", insSelect(
+      insRow(sec, say("ribbon.columns"), insSelect(
         [1, 2, 3].map((n) => ({ value: String(n), label: String(n) })),
         String(Math.min(3, colCount)),
         (v) => {
@@ -5581,50 +5605,51 @@ if (toolbar) {
       const hasBorders = !!lined.defaultBorders?.top ||
         lined.rows.some((r) => r.cells.some((c) => { const b = c.borders; return !!b && !!(b.top || b.bottom || b.left || b.right); }));
       const expanded = isExpanded("Table");
-      const sec = insSection("Table", `${rowCount}×${colCount} · ${hasBorders ? "Grid" : "No borders"}`, expanded);
+      const sec = insSection("Table", `${rowCount}×${colCount} · ${hasBorders ? say("panels.grid") : say("panels.noBorders")}`, expanded);
       if (!expanded) return;
 
       // Cell vertical alignment (top = clear, since it's the default).
       const vAlign = cell?.vAlign ?? "top";
-      insRow(sec, "Cell", insToggles((["top", "center", "bottom"] as const).map((a) => ({
-        label: a.charAt(0).toUpperCase() + a.slice(1), title: `Vertical align ${a}`, on: vAlign === a,
+      insRow(sec, say("panels.cell"), insToggles((["top", "center", "bottom"] as const).map((a) => ({
+        label: a === "top" ? say("common.top") : a === "center" ? say("panels.cellMiddle") : say("common.bottom"),
+        title: a === "top" ? say("panels.cellTop") : a === "center" ? say("panels.cellCenter") : say("panels.cellBottom"), on: vAlign === a,
         onClick: () => editor.dispatch(setCellVAlignCmd(a === "top" ? null : a)),
       }))));
 
       // Cell text direction (horizontal = clear).
       const dirRaw = cell?.textDirection;
       const dir = dirRaw === "tbRl" || dirRaw === "btLr" ? dirRaw : "lrTb";
-      insRow(sec, "Direction", insSelect(
-        [{ value: "lrTb", label: "Horizontal" }, { value: "tbRl", label: "Rotate 90°" }, { value: "btLr", label: "Rotate 270°" }],
+      insRow(sec, say("panels.textDirection"), insSelect(
+        [{ value: "lrTb", label: say("panels.horizontal") }, { value: "tbRl", label: say("panels.rotate90") }, { value: "btLr", label: say("panels.rotate270") }],
         dir,
         (v) => editor.dispatch(setCellTextDirectionCmd(v === "lrTb" ? null : (v as "tbRl" | "btLr"))),
       ));
 
       // Row height rule + value.
       const h = row?.props?.height ?? null;
-      insRow(sec, "Row height", insSelect(
-        [{ value: "none", label: "Auto" }, { value: "atLeast", label: "At least" }, { value: "exact", label: "Exactly" }],
+      insRow(sec, say("panels.rowHeight"), insSelect(
+        [{ value: "none", label: say("panels.heightAuto") }, { value: "atLeast", label: say("panels.atLeast") }, { value: "exact", label: say("panels.exactly") }],
         h ? h.rule : "none",
         (v) => {
           if (v === "none") editor.dispatch(setRowHeightAtSelectionCmd(null));
           else editor.dispatch(setRowHeightAtSelectionCmd({ value: h && h.value > 0 ? h.value : 40, rule: v as "atLeast" | "exact" }));
         },
       ));
-      if (h) insRow(sec, "Height (px)", insNumber(Math.round(h.value), 1, 2000, (n) => {
+      if (h) insRow(sec, say("panels.heightPx"), insNumber(Math.round(h.value), 1, 2000, (n) => {
         if (n > 0) editor.dispatch(setRowHeightAtSelectionCmd({ value: n, rule: h.rule }));
       }));
 
       // Row flags.
-      insRow(sec, "Row", insToggles([
-        { label: "Keep", title: "Keep row together (don't split across pages)", on: !!row?.props?.cantSplit, onClick: () => editor.dispatch(setRowPropsCmd({ cantSplit: !row?.props?.cantSplit })) },
-        { label: "Header", title: "Repeat as header row on every page", on: !!row?.props?.repeatHeader, onClick: () => editor.dispatch(setRowPropsCmd({ repeatHeader: !row?.props?.repeatHeader })) },
+      insRow(sec, say("panels.tableRow"), insToggles([
+        { label: say("panels.keepRow"), title: say("panels.keepRowTip"), on: !!row?.props?.cantSplit, onClick: () => editor.dispatch(setRowPropsCmd({ cantSplit: !row?.props?.cantSplit })) },
+        { label: say("panels.headerRow"), title: say("panels.headerRowTip"), on: !!row?.props?.repeatHeader, onClick: () => editor.dispatch(setRowPropsCmd({ repeatHeader: !row?.props?.repeatHeader })) },
       ]));
 
       // Table preferred width.
       const pw = table.preferredWidth ?? null;
       const wUnit = pw ? (pw.type === "pct" ? "pct" : "in") : "full";
-      insRow(sec, "Width", insSelect(
-        [{ value: "full", label: "Full width" }, { value: "pct", label: "% of page" }, { value: "in", label: "Inches" }],
+      insRow(sec, say("panels.width"), insSelect(
+        [{ value: "full", label: say("panels.fullWidth") }, { value: "pct", label: say("panels.ofPage") }, { value: "in", label: say("panels.inches") }],
         wUnit,
         (v) => {
           if (v === "full") editor.dispatch(setTablePreferredWidthAtSelectionCmd(null));
@@ -5632,21 +5657,21 @@ if (toolbar) {
           else editor.dispatch(setTablePreferredWidthAtSelectionCmd({ type: "px", value: pw?.type === "px" ? pw.value : PX_PER_INCH * 4 }));
         },
       ));
-      if (pw?.type === "pct") insRow(sec, "Width %", insNumber(Math.round(pw.value), 5, 100, (n) => editor.dispatch(setTablePreferredWidthAtSelectionCmd({ type: "pct", value: Math.min(100, Math.max(5, n)) }))));
+      if (pw?.type === "pct") insRow(sec, say("panels.width2"), insNumber(Math.round(pw.value), 5, 100, (n) => editor.dispatch(setTablePreferredWidthAtSelectionCmd({ type: "pct", value: Math.min(100, Math.max(5, n)) }))));
       else if (pw?.type === "px") {
         const unit = lengthUnit(); // the one that the row is labelled with, when the value comes
-        insRow(sec, `Width (${unit})`, insDecimal(Number(formatUnit(pw.value, unit)), 0.5, 60, 0.1, (n) => editor.dispatch(setTablePreferredWidthAtSelectionCmd({ type: "px", value: Math.round(unitToPx(n, unit)) }))));
+        insRow(sec, say("panels.width3", { unit }), insDecimal(Number(formatUnit(pw.value, unit)), 0.5, 60, 0.1, (n) => editor.dispatch(setTablePreferredWidthAtSelectionCmd({ type: "px", value: Math.round(unitToPx(n, unit)) }))));
       }
 
       // Table alignment.
       const tAlign = table.align ?? "left";
-      insRow(sec, "Align", insToggles((["left", "center", "right"] as const).map((a) => ({
-        label: a.charAt(0).toUpperCase(), title: `Table ${a}`, on: tAlign === a,
+      insRow(sec, say("panels.align"), insToggles((["left", "center", "right"] as const).map((a) => ({
+        label: ALIGNED[a]().letter, title: ALIGNED[a]().table, on: tAlign === a,
         onClick: () => editor.dispatch(setTableAlignAtSelectionCmd(a)),
       }))));
 
       // Table indent from the leading edge.
-      insRow(sec, "Indent (px)", insNumber(Math.round(table.indentPx ?? 0), 0, 400, (n) => editor.dispatch(setTablePropsAtSelectionCmd({ indentPx: n > 0 ? n : null }))));
+      insRow(sec, say("panels.indentPx"), insNumber(Math.round(table.indentPx ?? 0), 0, 400, (n) => editor.dispatch(setTablePropsAtSelectionCmd({ indentPx: n > 0 ? n : null }))));
     };
 
     // ---- Object (selected image / shape: size, wrap, align, rotation) --------
@@ -5663,26 +5688,26 @@ if (toolbar) {
     const buildObjectSection = (kind: "image" | "shape"): void => {
       const p = editor.getSelectedObjectProps();
       if (!p) {
-        insEmpty("Use the object's floating toolbar or right-click menu to work with this selection.");
+        insEmpty(say("panels.useTheToolbar"));
         return;
       }
       const name = kind === "shape" ? "Shape" : "Image";
-      const summary = `${Math.round(p.widthPx)}×${Math.round(p.heightPx)} · ${p.wrap === "square" ? "Square" : "Inline"} wrap`;
+      const summary = say(p.wrap === "square" ? "panels.wrapSquare" : "panels.wrapInline", { width: Math.round(p.widthPx), height: Math.round(p.heightPx) });
       const expanded = isExpanded(name);
       const sec = insSection(name, summary, expanded);
       if (!expanded) return;
-      insRow(sec, "Size (px)", insPair(
+      insRow(sec, say("panels.sizePx"), insPair(
         insNumber(Math.round(p.widthPx), 8, 4000, (n) => applyObject({ widthPx: Math.max(8, n) })),
         insNumber(Math.round(p.heightPx), 8, 4000, (n) => applyObject({ heightPx: Math.max(8, n) })),
       ));
-      insRow(sec, "Wrap", insToggles([
-        { label: "Inline", title: "In line with text", on: p.wrap === "block", onClick: () => applyObject({ wrap: "block" }) },
-        { label: "Float", title: "Float — text wraps around (square)", on: p.wrap === "square", onClick: () => applyObject({ wrap: "square" }) },
+      insRow(sec, say("panels.wrap"), insToggles([
+        { label: say("panels.inline"), title: say("panels.inLineWithText"), on: p.wrap === "block", onClick: () => applyObject({ wrap: "block" }) },
+        { label: say("panels.float"), title: say("panels.floatTip"), on: p.wrap === "square", onClick: () => applyObject({ wrap: "square" }) },
       ]));
-      insRow(sec, "Align", insToggles((["left", "center", "right"] as const).map((a) => ({
-        label: a.charAt(0).toUpperCase(), title: `Align ${a}`, on: p.align === a, onClick: () => applyObject({ align: a }),
+      insRow(sec, say("panels.align"), insToggles((["left", "center", "right"] as const).map((a) => ({
+        label: ALIGNED[a]().letter, title: ALIGNED[a]().object, on: p.align === a, onClick: () => applyObject({ align: a }),
       }))));
-      insRow(sec, "Rotation°", insNumber(Math.round(p.rotation), 0, 359, (n) => applyObject({ rotation: ((Math.round(n) % 360) + 360) % 360 })));
+      insRow(sec, say("panels.rotation"), insNumber(Math.round(p.rotation), 0, 359, (n) => applyObject({ rotation: ((Math.round(n) % 360) + 360) % 360 })));
     };
 
     const insEmpty = (text: string): void => {
@@ -5725,18 +5750,18 @@ if (toolbar) {
       const paraBlock = focus ? (paragraphsOf(doc).find((p) => p.id === focus.blockId) ?? null) : null;
       const crumbs: { label: string; action: (() => void) | null }[] = [];
       if (scope === "object") {
-        crumbs.push({ label: f.shapeSelected ? "Shape" : "Image", action: null });
+        crumbs.push({ label: f.shapeSelected ? say("ribbon.groupShape") : say("panels.image"), action: null });
       } else {
-        crumbs.push({ label: "Page", action: () => editor.setSelection(null) });
+        crumbs.push({ label: say("panels.page"), action: () => editor.setSelection(null) });
         if (scope === "table" && loc?.kind === "cell") {
           const table = containerListOf(doc, loc.where)[loc.bi] as TableBlock | undefined;
-          crumbs.push({ label: "Table", action: () => selectTable(table) });
-          crumbs.push({ label: "Cell", action: () => selectCell(table?.rows[loc.ri]?.cells[loc.ci]) });
+          crumbs.push({ label: say("ribbon.table"), action: () => selectTable(table) });
+          crumbs.push({ label: say("panels.cell"), action: () => selectCell(table?.rows[loc.ri]?.cells[loc.ci]) });
         }
         if (paraBlock) {
-          crumbs.push({ label: "Paragraph", action: () => editor.setSelection({ anchor: { blockId: paraBlock.id, offset: 0 }, focus: { blockId: paraBlock.id, offset: runsLen(paraBlock) } }) });
+          crumbs.push({ label: say("ribbon.paragraph"), action: () => editor.setSelection({ anchor: { blockId: paraBlock.id, offset: 0 }, focus: { blockId: paraBlock.id, offset: runsLen(paraBlock) } }) });
         }
-        if (focus) crumbs.push({ label: "Text", action: () => editor.setSelection({ anchor: { ...focus }, focus: { ...focus } }) });
+        if (focus) crumbs.push({ label: say("ribbon.text"), action: () => editor.setSelection({ anchor: { ...focus }, focus: { ...focus } }) });
       }
       const rowEl = el("div", "cw-insp-crumbs");
       crumbs.forEach((c, i) => {
@@ -5766,7 +5791,7 @@ if (toolbar) {
         f.imageSelected || f.shapeSelected ? "object" : f.inTable ? "table" : sel ? "text" : "page";
       tightestSection = scope === "object" ? (f.shapeSelected ? "Shape" : "Image")
         : scope === "table" ? "Table" : scope === "text" ? "Text" : "Page";
-      title.textContent = scope === "object" ? (f.shapeSelected ? "Shape" : "Image") : "Inspector";
+      title.textContent = scope === "object" ? sectionLabel(tightestSection) : say("ribbon.inspector");
       buildBreadcrumb(scope, f, doc, loc);
       if (scope === "object") { buildObjectSection(f.shapeSelected ? "shape" : "image"); return; }
       // Sections outer → inner: Page, Table, Paragraph, Text (only applicable ones).
@@ -5803,7 +5828,7 @@ if (toolbar) {
   const setCollapsed = (v: boolean): void => {
     toolbar.classList.toggle("collapsed", v);
     collapseBtn.innerHTML = chevron(!v);
-    collapseBtn.title = v ? "Pin the ribbon" : "Collapse the ribbon (Ctrl+F1)";
+    collapseBtn.title = v ? say("ribbon.pinTheRibbon") : say("ribbon.collapseRibbon");
     foldGroups(); // now with a width
   };
   collapseBtn.addEventListener("click", () => setCollapsed(!toolbar.classList.contains("collapsed")));
@@ -6092,7 +6117,7 @@ if (toolbar) {
       const hint = (tabId ? ribTabsById.get(tabId)?.btn.textContent : "") ?? "";
       out.push({ id, label, hint, run: () => el.click() });
     }
-    for (const [id, cmd] of commandRegistry) out.push({ id, label: cmd.label ?? id, hint: "Command", run: () => runRegisteredCommand(id) });
+    for (const [id, cmd] of commandRegistry) out.push({ id, label: cmd.label ?? id, hint: say("ribbon.command"), run: () => runRegisteredCommand(id) });
     out.sort((a, b) => a.label.localeCompare(b.label));
     return out;
   };
@@ -6125,8 +6150,8 @@ if (toolbar) {
 
     const styleSel = document.createElement("select");
     styleSel.className = "cw-minibar-style";
-    styleSel.title = "Paragraph / character style";
-    styleSel.setAttribute("aria-label", "Style");
+    styleSel.title = say("ribbon.styleSelect");
+    styleSel.setAttribute("aria-label", say("ribbon.style"));
     const fillStyleOptions = (): void => {
       const cur = styleSel.value;
       styleSel.textContent = "";
@@ -6159,34 +6184,34 @@ if (toolbar) {
       bar.appendChild(b);
       return b;
     };
-    const bBold = glyphBtn(`<span style="font-weight:800">B</span>`, "Bold (Ctrl+B)", () => editor.toggleStyle("bold"));
-    const bItalic = glyphBtn(`<span style="font-style:italic;font-weight:600">I</span>`, "Italic (Ctrl+I)", () => editor.toggleStyle("italic"));
-    const bUnder = glyphBtn(`<span style="text-decoration:underline;font-weight:600">U</span>`, "Underline (Ctrl+U)", () => editor.toggleStyle("underline"));
-    const bStrike = glyphBtn(`<span style="text-decoration:line-through;font-weight:600">S</span>`, "Strikethrough", () => editor.toggleStyle("strikethrough"));
-    const bBullet = glyphBtn(ICONS.bullets, "Bulleted list", () => editor.dispatch(toggleList("bullet")));
-    const bNumber = glyphBtn(ICONS.numbering, "Numbered list", () => editor.dispatch(toggleList("decimal")));
+    const bBold = glyphBtn(`<span style="font-weight:800">B</span>`, say("ribbon.boldKey"), () => editor.toggleStyle("bold"));
+    const bItalic = glyphBtn(`<span style="font-style:italic;font-weight:600">I</span>`, say("ribbon.italicKey"), () => editor.toggleStyle("italic"));
+    const bUnder = glyphBtn(`<span style="text-decoration:underline;font-weight:600">U</span>`, say("ribbon.underlineKey"), () => editor.toggleStyle("underline"));
+    const bStrike = glyphBtn(`<span style="text-decoration:line-through;font-weight:600">S</span>`, say("ribbon.strikethrough"), () => editor.toggleStyle("strikethrough"));
+    const bBullet = glyphBtn(ICONS.bullets, say("ribbon.bulletedList"), () => editor.dispatch(toggleList("bullet")));
+    const bNumber = glyphBtn(ICONS.numbering, say("ribbon.numberedList"), () => editor.dispatch(toggleList("decimal")));
     bar.appendChild(el("span", "cw-minibar-sep"));
 
     const insertBtn = el("button", "cw-minibar-btn cw-minibar-insert");
     insertBtn.innerHTML = `<span style="font-size:17px;line-height:1">＋</span>`;
-    insertBtn.title = "Insert";
-    insertBtn.setAttribute("aria-label", "Insert");
+    insertBtn.title = say("common.insert");
+    insertBtn.setAttribute("aria-label", say("common.insert"));
     insertBtn.addEventListener("mousedown", (ev) => ev.preventDefault());
     insertBtn.addEventListener("click", () => {
       const entries: MenuEntry[] = [
-        { kind: "item", label: "Table", onClick: () => editor.dispatch(insertTable(3, 3)) },
-        { kind: "item", label: "Picture…", onClick: () => pickAndInsertImage() },
-        { kind: "item", label: "Page break", onClick: () => editor.dispatch(insertPageBreak()) },
-        { kind: "item", label: "Header", onClick: () => editor.openHeaderFooter("header") },
-        { kind: "item", label: "Footer", onClick: () => editor.openHeaderFooter("footer") },
-        { kind: "submenu", label: "Page number", items: pageNumberMenu(editor) },
-        { kind: "item", label: "Table of contents", onClick: insertContents },
-        { kind: "item", label: "Footnote", onClick: () => editor.dispatch(insertFootnoteCmd()) },
-        { kind: "item", label: "Citation…", feature: "citations", onClick: () => editor.openCitation() },
-        { kind: "item", label: "Caption…", feature: "captions", onClick: () => editor.openCaptionDialog() },
-        { kind: "item", label: "Cross-reference…", feature: "captions", onClick: () => editor.openCrossReferenceDialog() },
+        { kind: "item", label: say("ribbon.table"), onClick: () => editor.dispatch(insertTable(3, 3)) },
+        { kind: "item", label: say("ribbon.picture"), onClick: () => pickAndInsertImage() },
+        { kind: "item", label: say("ribbon.pageBreak"), onClick: () => editor.dispatch(insertPageBreak()) },
+        { kind: "item", label: say("ribbon.header"), onClick: () => editor.openHeaderFooter("header") },
+        { kind: "item", label: say("ribbon.footer"), onClick: () => editor.openHeaderFooter("footer") },
+        { kind: "submenu", label: say("ribbon.pageNumber"), items: pageNumberMenu(editor) },
+        { kind: "item", label: say("ribbon.tableOfContents"), onClick: insertContents },
+        { kind: "item", label: say("ribbon.footnote"), onClick: () => editor.dispatch(insertFootnoteCmd()) },
+        { kind: "item", label: say("ribbon.citation2"), feature: "citations", onClick: () => editor.openCitation() },
+        { kind: "item", label: say("ribbon.caption"), feature: "captions", onClick: () => editor.openCaptionDialog() },
+        { kind: "item", label: say("ribbon.crossReference2"), feature: "captions", onClick: () => editor.openCrossReferenceDialog() },
         { kind: "sep" },
-        { kind: "item", label: "More commands…", onClick: () => openPalette() },
+        { kind: "item", label: say("ribbon.moreCommands"), onClick: () => openPalette() },
       ];
       menuUnder(insertBtn, features.menu(entries));
     });
@@ -6194,8 +6219,8 @@ if (toolbar) {
 
     const moreBtn = el("button", "cw-minibar-btn");
     moreBtn.innerHTML = `<span style="font-size:18px;line-height:1">⋯</span>`;
-    moreBtn.title = "More commands (Ctrl+Shift+P)";
-    moreBtn.setAttribute("aria-label", "More commands");
+    moreBtn.title = say("ribbon.moreCommandsKey");
+    moreBtn.setAttribute("aria-label", say("ribbon.moreCommands2"));
     moreBtn.addEventListener("mousedown", (ev) => ev.preventDefault());
     moreBtn.addEventListener("click", () => openPalette());
     bar.appendChild(moreBtn);
@@ -6313,7 +6338,7 @@ if (toolbar) {
             },
           }));
         },
-        others: [{ label: "Inspector", el: inspectorBtn }],
+        others: [{ label: say("ribbon.inspector"), el: inspectorBtn }],
         pinned: touchBarOptions.pinned,
         forReaders: (touchBarOptions.forReaders ?? []).map((b) => ({ label: b.label ?? b.tooltip ?? b.id, icon: b.icon, run: () => runCustomButton(b) })),
         find: () => openFind(),
@@ -6439,28 +6464,28 @@ if (toolbar) {
     const wordItem = document.createElement("button");
     wordItem.type = "button";
     wordItem.className = "sb-item sb-words";
-    wordItem.title = "Word count";
+    wordItem.title = say("ribbon.wordCount");
     wordItem.addEventListener("click", () => openWordCount());
     left.append(wordItem);
 
-    const zBtn = (label: string, title: string, onClick: () => void): void => {
+    const zBtn = (label: string, title: string, does: string, onClick: () => void): void => {
       const b = document.createElement("button");
-      b.className = "sb-btn";
+      b.className = `sb-btn ${does}`;
       b.textContent = label;
       b.title = title;
       b.addEventListener("click", onClick);
       right.appendChild(b);
     };
-    zBtn("−", "Zoom out", () => editor.setZoom(editor.getZoom() / config.behavior.zoomStep));
+    zBtn("−", say("ribbon.zoomOut"), "sb-zoom-out", () => editor.setZoom(editor.getZoom() / config.behavior.zoomStep));
     const slider = document.createElement("input");
     slider.type = "range";
     slider.min = "50";
     slider.max = "300";
     slider.step = "10";
-    slider.title = "Zoom";
+    slider.title = say("ribbon.zoom");
     slider.addEventListener("input", () => editor.setZoom(Number(slider.value) / 100));
     right.appendChild(slider);
-    zBtn("+", "Zoom in", () => editor.setZoom(editor.getZoom() * config.behavior.zoomStep));
+    zBtn("+", say("ribbon.zoomIn"), "sb-zoom-in", () => editor.setZoom(editor.getZoom() * config.behavior.zoomStep));
     const zLabel = document.createElement("span");
     zLabel.className = "sb-item sb-zoom";
     right.appendChild(zLabel);
@@ -6483,7 +6508,7 @@ if (toolbar) {
         }
         current = Number(phs[above]!.dataset["page"]) + 1;
       }
-      pageItem.textContent = `Page ${Math.min(current, pageCount)} of ${pageCount}`;
+      pageItem.textContent = say("status.pageOf", { page: Math.min(current, pageCount), pages: pageCount });
     };
 
     // What to count is this person's choice, for every document.
@@ -6515,10 +6540,11 @@ if (toolbar) {
       return sum;
     };
     const showWords = (): void => {
-      const n = (words: number): string => words.toLocaleString("en-US");
-      const goal = editor.getDocument().wordGoal;
+            const goal = editor.getDocument().wordGoal;
       const selected = selectedCounts();
-      wordItem.textContent = `${selected ? `${n(selected.words)} of ` : ""}${n(total)}${goal && !selected ? ` of ${n(goal)}` : ""} word${total === 1 && !goal ? "" : "s"}`;
+      wordItem.textContent = selected ? say("status.wordsSelected", { n: total, selected: formatNumber(selected.words), count: formatNumber(total) })
+        : goal ? say("status.wordsOfGoal", { count: formatNumber(total), goal: formatNumber(goal) })
+        : say("status.words", { n: total, count: formatNumber(total) });
       if (goal) {
         const line = document.createElement("span");
         line.className = "sb-goal";
@@ -6527,7 +6553,7 @@ if (toolbar) {
         line.append(done);
         wordItem.append(line);
       }
-      wordItem.title = goal ? `Word count: ${Math.floor((total / goal) * 100)}% of the goal of ${n(goal)} words` : "Word count";
+      wordItem.title = goal ? say("status.goalTip", { percent: Math.floor((total / goal) * 100), goal: formatNumber(goal) }) : say("ribbon.wordCount");
       // Lines and pages take a layout: not at every key.
       clearTimeout(countTimer);
       if (countDialog) countTimer = setTimeout(() => countDialog?.refresh(), 300);
@@ -6614,10 +6640,10 @@ if (toolbar) {
     const canvas = document.createElement("canvas");
     const leftMarker = document.createElement("div");
     leftMarker.className = "ruler-marker ruler-left";
-    leftMarker.title = "Left indent — drag to set";
+    leftMarker.title = say("status.leftIndentDragToSet");
     const firstMarker = document.createElement("div");
     firstMarker.className = "ruler-marker ruler-first";
-    firstMarker.title = "First-line indent — drag to set";
+    firstMarker.title = say("status.firstLineIndentDragToSet");
     ruler.append(canvas, leftMarker, firstMarker);
 
     // Geometry captured each refresh, read by the drag handlers.
@@ -6759,10 +6785,10 @@ if (toolbar) {
     const vcanvas = document.createElement("canvas");
     const topMarker = document.createElement("div");
     topMarker.className = "vruler-marker vruler-top";
-    topMarker.title = "Top margin — drag to set";
+    topMarker.title = say("status.topMarginDragToSet");
     const bottomMarker = document.createElement("div");
     bottomMarker.className = "vruler-marker vruler-bottom";
-    bottomMarker.title = "Bottom margin — drag to set";
+    bottomMarker.title = say("status.bottomMarginDragToSet");
     vruler.append(vcanvas, topMarker, bottomMarker);
 
     // Geometry captured each refresh, read by the margin drag handlers.
@@ -7129,6 +7155,7 @@ if (!readonly) {
         remove: (id) => dispatchFocus(removeCitationCmd(id)),
         openSource: (tag) => editor.openSources(tag),
         listAll: (id, all) => dispatchFocus(setBibliographyCmd(id, all)),
+        numberBy: (order) => dispatchFocus(setCitationOrderCmd(order)),
         removeList: () => {
           editor.deleteSelectedObject();
           editor.focus();
@@ -7189,43 +7216,43 @@ if (!readonly) {
     {
         const insert = (cmd: Command): (() => void) => () => dispatchFocus(cmd);
         const entries: MenuEntry[] = [
-          { kind: "item", label: "Heading 1", onClick: insert(applyNamedStyle("Heading1")) },
-          { kind: "item", label: "Heading 2", onClick: insert(applyNamedStyle("Heading2")) },
-          { kind: "item", label: "Heading 3", onClick: insert(applyNamedStyle("Heading3")) },
+          { kind: "item", label: say("ribbon.headingLevel", { level: 1 }), onClick: insert(applyNamedStyle("Heading1")) },
+          { kind: "item", label: say("ribbon.headingLevel", { level: 2 }), onClick: insert(applyNamedStyle("Heading2")) },
+          { kind: "item", label: say("ribbon.headingLevel", { level: 3 }), onClick: insert(applyNamedStyle("Heading3")) },
           { kind: "sep" },
-          { kind: "item", label: "Bulleted list", onClick: insert(toggleList("bullet")) },
-          { kind: "item", label: "Numbered list", onClick: insert(toggleList("decimal")) },
+          { kind: "item", label: say("ribbon.bulletedList"), onClick: insert(toggleList("bullet")) },
+          { kind: "item", label: say("ribbon.numberedList"), onClick: insert(toggleList("decimal")) },
           { kind: "sep" },
-          { kind: "item", label: "Table", onClick: insert(insertTable(3, 3)) },
-          { kind: "item", label: "Page break", onClick: insert(insertPageBreak()) },
-          { kind: "item", label: "Header", onClick: () => editor.openHeaderFooter("header") },
-          { kind: "item", label: "Footer", onClick: () => editor.openHeaderFooter("footer") },
-          { kind: "submenu", label: "Page number", items: pageNumberMenu(editor) },
-          { kind: "item", label: "Table of contents", onClick: insertContents },
-          { kind: "item", label: "Footnote", onClick: insert(insertFootnoteCmd()) },
-          { kind: "item", label: "Citation…", feature: "citations", onClick: () => editor.openCitation() },
-          { kind: "item", label: "Bibliography", feature: "citations", onClick: () => { editor.insertBibliography(); editor.focus(); } },
-          { kind: "item", label: "Caption…", feature: "captions", onClick: () => editor.openCaptionDialog() },
-          { kind: "item", label: "List of figures…", feature: "captions", onClick: () => editor.openCaptionListDialog() },
-          { kind: "item", label: "Cross-reference…", feature: "captions", onClick: () => editor.openCrossReferenceDialog() },
+          { kind: "item", label: say("ribbon.table"), onClick: insert(insertTable(3, 3)) },
+          { kind: "item", label: say("ribbon.pageBreak"), onClick: insert(insertPageBreak()) },
+          { kind: "item", label: say("ribbon.header"), onClick: () => editor.openHeaderFooter("header") },
+          { kind: "item", label: say("ribbon.footer"), onClick: () => editor.openHeaderFooter("footer") },
+          { kind: "submenu", label: say("ribbon.pageNumber"), items: pageNumberMenu(editor) },
+          { kind: "item", label: say("ribbon.tableOfContents"), onClick: insertContents },
+          { kind: "item", label: say("ribbon.footnote"), onClick: insert(insertFootnoteCmd()) },
+          { kind: "item", label: say("ribbon.citation2"), feature: "citations", onClick: () => editor.openCitation() },
+          { kind: "item", label: say("ribbon.bibliography"), feature: "citations", onClick: () => { editor.insertBibliography(); editor.focus(); } },
+          { kind: "item", label: say("ribbon.caption"), feature: "captions", onClick: () => editor.openCaptionDialog() },
+          { kind: "item", label: say("ribbon.listOfFigures"), feature: "captions", onClick: () => editor.openCaptionListDialog() },
+          { kind: "item", label: say("ribbon.crossReference2"), feature: "captions", onClick: () => editor.openCrossReferenceDialog() },
           { kind: "sep" },
           // Shapes were reachable only from the ribbon Insert → shapes popover; surface
           // them in the inline ＋ menu too so inline-menu users can discover them (A4).
           {
             kind: "submenu",
-            label: "Shape",
+            label: say("ribbon.groupShape"),
             icon: ICONS.shapeRect,
             items: [
-              { kind: "item", label: "Rectangle", icon: ICONS.shapeRect, onClick: () => editor.insertShape("rect") },
-              { kind: "item", label: "Rounded rectangle", icon: ICONS.shapeRoundRect, onClick: () => editor.insertShape("roundRect") },
-              { kind: "item", label: "Ellipse", icon: ICONS.shapeEllipse, onClick: () => editor.insertShape("ellipse") },
-              { kind: "item", label: "Triangle", icon: ICONS.shapeTriangle, onClick: () => editor.insertShape("triangle") },
-              { kind: "item", label: "Diamond", icon: ICONS.shapeDiamond, onClick: () => editor.insertShape("diamond") },
-              { kind: "item", label: "Right arrow", icon: ICONS.shapeRightArrow, onClick: () => editor.insertShape("rightArrow") },
-              { kind: "item", label: "Left arrow", icon: ICONS.shapeLeftArrow, onClick: () => editor.insertShape("leftArrow") },
-              { kind: "item", label: "Line", icon: ICONS.shapeLine, onClick: () => editor.insertShape("line") },
+              { kind: "item", label: say("shapes.rectangle"), icon: ICONS.shapeRect, onClick: () => editor.insertShape("rect") },
+              { kind: "item", label: say("shapes.roundedRectangle"), icon: ICONS.shapeRoundRect, onClick: () => editor.insertShape("roundRect") },
+              { kind: "item", label: say("shapes.ellipse"), icon: ICONS.shapeEllipse, onClick: () => editor.insertShape("ellipse") },
+              { kind: "item", label: say("shapes.triangle"), icon: ICONS.shapeTriangle, onClick: () => editor.insertShape("triangle") },
+              { kind: "item", label: say("shapes.diamond"), icon: ICONS.shapeDiamond, onClick: () => editor.insertShape("diamond") },
+              { kind: "item", label: say("shapes.rightArrow"), icon: ICONS.shapeRightArrow, onClick: () => editor.insertShape("rightArrow") },
+              { kind: "item", label: say("shapes.leftArrow"), icon: ICONS.shapeLeftArrow, onClick: () => editor.insertShape("leftArrow") },
+              { kind: "item", label: say("shapes.line"), icon: ICONS.shapeLine, onClick: () => editor.insertShape("line") },
               { kind: "sep" },
-              { kind: "item", label: "Text Box", icon: ICONS.shapeTextBox, onClick: () => editor.insertTextBox() },
+              { kind: "item", label: say("shapes.textBox"), icon: ICONS.shapeTextBox, onClick: () => editor.insertTextBox() },
             ],
           },
         ];
@@ -7295,15 +7322,15 @@ if (!readonly) {
     bar.appendChild(b);
     return b;
   };
-  const findInput = mkInput("Find", 140);
+  const findInput = mkInput(say("ribbon.find"), 140);
   const counter = document.createElement("span");
   counter.style.cssText = "color:#80868b;min-width:40px;text-align:center;";
   counter.textContent = "";
   counter.setAttribute("aria-live", "polite"); // announce the match count to AT (L6)
-  counter.setAttribute("aria-label", "Match count");
+  counter.setAttribute("aria-label", say("find.matchCount"));
   bar.appendChild(counter);
   const update = showMatches = (s: SearchState): void => {
-    counter.textContent = s.total > 0 ? `${s.index}/${s.total}` : findInput.value ? "No matches" : "";
+    counter.textContent = s.total > 0 ? `${s.index}/${s.total}` : findInput.value ? say("find.noMatches") : "";
   };
   // Match-case / whole-word toggles (editor.search already accepts these).
   let matchCase = false;
@@ -7333,22 +7360,22 @@ if (!readonly) {
     paint();
     bar.appendChild(b);
   };
-  optBtn("Aa", "Match case", () => matchCase, (v) => (matchCase = v));
-  optBtn("W", "Match whole word only", () => wholeWord, (v) => (wholeWord = v));
-  mkBtn("‹", "Previous (Shift+Enter)", () => update(editor.searchNav(-1)));
-  mkBtn("›", "Next (Enter)", () => update(editor.searchNav(1)));
+  optBtn("Aa", say("find.matchCase"), () => matchCase, (v) => (matchCase = v));
+  optBtn("W", say("find.matchWholeWordOnly"), () => wholeWord, (v) => (wholeWord = v));
+  mkBtn("‹", say("find.previousKey"), () => update(editor.searchNav(-1)));
+  mkBtn("›", say("find.nextKey"), () => update(editor.searchNav(1)));
   // Replace is an edit — only in editable mode. Find/navigate stay for the viewer.
   let replaceInput: HTMLInputElement | null = null;
   const replaceParts: HTMLElement[] = [];
   if (!readonly) {
-    const replaceWith = (replaceInput = mkInput("Replace", 120));
+    const replaceWith = (replaceInput = mkInput(say("common.replace"), 120));
     replaceParts.push(
       replaceWith,
-      mkBtn("Replace", "Replace current", () => update(editor.searchReplaceCurrent(replaceWith.value))),
-      mkBtn("All", "Replace all", () => {
+      mkBtn(say("common.replace"), say("find.replaceCurrent"), () => update(editor.searchReplaceCurrent(replaceWith.value))),
+      mkBtn(say("find.all"), say("find.replaceAll"), () => {
         const n = editor.searchReplaceAll(replaceWith.value);
         update(editor.search(findInput.value, { matchCase, wholeWord }));
-        counter.textContent += ` (${n} replaced)`;
+        counter.textContent += ` ${say("find.replaced", { n })}`;
       }),
     );
   }
@@ -7363,7 +7390,7 @@ if (!readonly) {
     findSurface = null;
     editor.focus();
   };
-  mkBtn("×", "Close (Esc)", close);
+  mkBtn("×", say("find.closeKey"), close);
   document.body.appendChild(bar);
   detachables.push(bar);
 

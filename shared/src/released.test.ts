@@ -94,7 +94,7 @@ const HOLDS_MORE: {
   field: { SEQ: "shows the stored text", STYLEREF: "shows the stored text", NOTEREF: "shows the stored text", MERGEFIELD: "shows the stored text", CITATION: "shows the stored text; what is typed at its end goes into it there, and is taken out again here" },
   pages: { ofSection: "shows the pages of the document" },
   reference: { show: "shows the stored text" },
-  definition: { data: "kept, and a .docx saved there lacks it", startsBefore: "a .docx saved there has the field around whole paragraphs, as before", endsAfter: "as startsBefore" },
+  definition: { data: "kept, and a .docx saved there lacks it", startsBefore: "a .docx saved there has the field around whole paragraphs, as before", endsAfter: "as startsBefore", locked: "kept, and a .docx saved there has the field open" },
   matrix: { equations: "shows the parts of the equations in columns, and a .docx saved there has a matrix of them" },
   sum: { around: "shows the limits of a sum around it and those of an integral beside it, and a .docx saved there says nothing" },
 };

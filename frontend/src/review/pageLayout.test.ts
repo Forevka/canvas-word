@@ -86,6 +86,17 @@ describe("suggested changes of sections and breaks", () => {
     }
   });
 
+  it.each([["Delete in it", deleteForward(), "a"], ["Backspace after it", deleteBackward(), "b"]] as const)("an empty line goes, and the next one keeps its look: %s", (_, command, at) => {
+    const doc: Document = { section: PAGE, blocks: [p("a", "", { align: "center", shading: "#eeeeee" }), p("b", "Chapter", { namedStyle: "Heading1", pageBreakBefore: true })] };
+    const editor = suggested(doc, command, sel(at, 0));
+    expect(plain(bakeReview(editor.doc, editor.review, "reject"))).toEqual(plain(doc));
+    expect(shape(bakeReview(editor.doc, editor.review, "accept"))).toEqual(shape(directly(doc, command, sel(at, 0))));
+    const shown = shownSuggestions(editor.doc, editor.review);
+    expect(shown).toHaveLength(1);
+    editor.settle(shown[0]!.id, rejectSuggestion);
+    expect([plain(editor.doc), editor.review.suggestions]).toEqual([plain(doc), []]);
+  });
+
   it("can be undone by further suggestions", () => {
     const editor = suggested(report(), splitParagraph(), sel("b", 4));
     editor.run(deleteBackward());

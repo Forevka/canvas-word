@@ -1,9 +1,9 @@
 // List definitions — a direct mirror of OOXML numbering.xml abstractNum levels,
 // so the docx importer can feed Document.lists losslessly (id space = numId).
-// Markers are PAINT-ONLY: they live in the hanging indent and never affect line
-// breaking (matching Word's overlap behavior for very long markers).
+// A marker lives in the hanging indent and doesn't affect line breaking, unless it
+// has no room there: then the first line goes on behind it.
 
-import type { CharStyle, PageNumFmt, ParaStyle } from "./document";
+import type { CharStyle, PageNumFmt, ParaStyle, TabStop } from "./document";
 
 export type ListNumberFormat =
   | "bullet"
@@ -21,12 +21,26 @@ export interface ListLevel {
   bulletChar?: string;
   /** Text indent for paragraphs at this level (added to ParaStyle.indentLeftPx). */
   indentLeftPx: number;
-  /** Marker hangs this far left of the text origin. */
+  /** The number hangs this far left of the text's other lines, and the first line starts where they do. Where the
+   *  number is longer, or has no tab after it (`numberSuffix`), the first line goes on behind it, and a negative value
+   *  starts it further in. */
   hangingPx: number;
   start: number;
   markerStyle?: Partial<CharStyle>;
   /** Properties from a Word file that the model doesn't know (see carried.ts). */
   carried?: import("./carried").Carried;
+}
+
+/** What stands between a level's number and the text (w:suff): a tab to where the text is, which is usual, a space, or nothing. */
+export function numberSuffix({ carried }: ListLevel): "tab" | "space" | "nothing" {
+  const said = /w:val="(space|nothing)"/.exec(carried?.["w:suff"] ?? "")?.[1];
+  return (said as "space" | "nothing" | undefined) ?? "tab";
+}
+
+/** The tab stops that a level of a Word file brings, by their place from the margin. */
+export function numberStops({ carried }: ListLevel): TabStop[] {
+  const tabs = [...(carried?.["w:pPr"] ?? "").matchAll(/<w:tab ([^>]*)>/g)].map(([, said]) => ({ kind: /w:val="(\w+)"/.exec(said!)?.[1], pos: Number(/w:pos="(-?\d+)"/.exec(said!)?.[1]) }));
+  return tabs.flatMap(({ kind, pos }) => (kind === "clear" || !Number.isFinite(pos) ? [] : [{ posPx: pos / 15, align: kind === "center" || kind === "right" || kind === "decimal" ? kind : "left", leader: "none" }]));
 }
 
 export interface ListDefinition {

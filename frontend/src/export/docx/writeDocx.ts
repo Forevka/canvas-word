@@ -5,7 +5,7 @@
 import { fontSchemeId } from "../../import/docx/theme";
 import { BODY } from "../../import/docx/verticalRoom";
 import { strFromU8, strToU8, zipSync, type Zippable } from "fflate";
-import { deriveCitations, fullPageToken, isCaptionStyle, partMarks, resolveReferences, soundDocument, textOfRuns, withPageNumbers, type Block, type Document, type StruckText, noteFromFile, actsOnOpening, parseFieldInstruction, bodyParagraphs, isCounted, noteRefsIn, withOneReference } from "@cw/shared";
+import { deriveCitations, fullPageToken, hasOwnLocks, lockedForWord, isCaptionStyle, partMarks, resolveReferences, soundDocument, textOfRuns, withPageNumbers, type Block, type Document, type StruckText, noteFromFile, actsOnOpening, parseFieldInstruction, bodyParagraphs, isCounted, noteRefsIn, withOneReference } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
 import { soundWatermark, watermarkSize } from "../../layout/watermark";
@@ -28,6 +28,12 @@ import { setAutoIgnored } from "./styleProps";
 import { pagesInWord } from "./wordPages";
 import { isTocBookmark, tocBookmarkNames } from "./tocBookmarks";
 import { bodyRoom, eachTable, hasOwnWidth, textWidth } from "../../import/docx/tableWidth";
+
+/** See SOURCES_VAR. Where somebody else locked a field, its lock can't be told from ours later, so all stay. */
+function saidOfSources(doc: Document): string {
+  const { style, language } = deriveCitations(doc);
+  return [...(hasOwnLocks(doc) ? [] : ["locked"]), ...(style === "dstu" && !/^en\b/i.test(language ?? "") ? ["uk"] : [])].join(" ");
+}
 
 export function writeDocx(
   model: Document,
@@ -292,6 +298,8 @@ export function writeDocx(
     ...(doc.sumParagraphSpacing ? { sumParagraphSpacing: true } : {}),
     ...(doc.docId ? { docId: doc.docId } : {}),
     ...(doc.wordGoal !== undefined ? { wordGoal: doc.wordGoal } : {}),
+    ...(doc.citationSettings?.order ? { sourceOrder: doc.citationSettings.order } : {}),
+    ...(lockedForWord(doc.citationSettings) ? { sources: saidOfSources(doc) } : {}),
     verticalRoom: rooms,
     ...(doc.carried ? { carried: doc.carried } : {}),
   });
