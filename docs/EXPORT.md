@@ -73,9 +73,11 @@ resolves them via fontkit. Node reads the files with `fs`; the browser worker
 `writeDocx` emits `document.xml`, `styles.xml`, `numbering.xml`, `footnotes.xml`,
 `settings.xml`, header/footer parts, `[Content_Types].xml`, and `.rels`, then zips
 with `fflate`. Unit inverses live in `frontend/src/export/units.ts` (px→twips ×15,
-→half-pt ×1.5, →EMU ×9525, border →eighth-pt ×6). Runs carry full direct
-formatting (every toggle explicit on/off) so a paragraph's `w:pStyle` can't leak
-run props back through the cascade on re-import. Row spans re-synthesize the
+→half-pt ×1.5, →EMU ×9525, border →eighth-pt ×6). The writer gives
+runs and paragraphs their full look (every toggle explicit on/off), and `ownLook.ts` then takes out what
+`w:docDefaults` and the chain of styles say anyway, so that a style changed in Word changes its text. A property
+stays where that isn't certain: what the style of a table says, a toggle that two levels switch on, what nothing says
+and programs take differently, unknown styles and suggested ones. `exportReview` does it after writing the suggestions. Row spans re-synthesize the
 `w:vMerge="continue"` cells the importer drops; list ids are remapped to integer
 `numId`s shared between `numbering.xml` and `w:numPr`.
 

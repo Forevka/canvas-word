@@ -48,7 +48,7 @@ const NOT_A_TEXT: Readonly<Record<string, readonly string[]>> = {
   "ui/styleManager.ts": ["Georgia, serif", "New Table Style", "Copy", "New Character Style", "New Paragraph Style"], // part of the document
   "ui/symbolPicker.ts": ["Symbol", "Wingdings", "Wingdings 2", "Wingdings 3", "Webdings"],
   "ui/historyText.ts": ["Unknown"], // what some servers call somebody without a name
-  "editor/commands.ts": ["Click or tap here to enter text.", "Choose an item.", "Click or tap to enter a date.", "Georgia, serif", "Heading{}", "Heading {}"],
+  "editor/commands.ts": ["Click or tap here to enter text.", "Choose an item.", "Click or tap to enter a date.", "Georgia, serif", "Times New Roman", "Heading{}", "Heading {}"],
   "editor/commentController.ts": ["Georgia, serif"],
   "editor/referenceCommands.ts": ["Equation"], // the label in a caption
   "index.ts": ["image", "equation", "table", "run", "cell", "row", "rect", "field", // what `inspect` calls things, for developers

@@ -21,6 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A saved Word file leaves the look of text to its styles.** Every paragraph and every word used to say its font, size and spacing once more, so a
+  style that was changed in Word changed nothing. Now they say only what differs from the style, as in a file of Word itself. Nothing looks different after
+  saving, and files are smaller. Where it isn't certain that it looks the same everywhere, as under some table styles, it is still said.
+- **A changed style reaches the styles based on it.** "Normal" in another font takes headings, captions and table text along, as far as they don't
+  say otherwise and nothing was formatted by hand there. In text of the style itself a changed property is set everywhere, as before, but the others
+  are left alone: a bold word stays bold when only the font changes. "Update style to match selection" no longer takes a link or a field into the style.
 - In a document in Ukrainian, a reference to a place says "вище" or "нижче", and one whose target is gone "[посилання не знайдено]". An empty list of sources or
   of captions says so in Ukrainian too. Update `@forevka/wordcanvas-server` with it, or its exports say it in English.
 - **Word leaves citations and the list of sources alone where it can't make the same.** Word has no ДСТУ 8302:2015 and no numbered list by the
@@ -30,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A picture in the middle stays there in Word**, where the text has a first line indent. It stood half of that indent too far right.
 - Citations and lists of sources that somebody locked in Word stay locked after they were opened and saved here.
 - In ДСТУ 8302:2015, "с. 12" no longer turns into "p. 12" after Word saved the file and marked its text as English.
 - **A numbered heading in the middle is there with its number**, as in Word: "CHAPTER 1. BRIDGES" as a whole, also over several lines, on the right, in a

@@ -26,7 +26,7 @@ it("is read, written and read again", async () => {
   expect(/w:styleId="Part".*?<\/w:style>/.exec(xml)![0]).toContain("<w:pageBreakBefore/>");
   const written = strFromU8(unzipSync(bytes)["word/document.xml"]!);
   expect([...written.matchAll(/<w:pPr>.*?<\/w:pPr>/gs)].map((m) => m[0].match(/<w:pageBreakBefore[^>]*>/g))).toEqual(
-    [null, ["<w:pageBreakBefore/>"], ["<w:pageBreakBefore/>"], ['<w:pageBreakBefore w:val="0"/>'], null]);
+    [null, null, null, ['<w:pageBreakBefore w:val="0"/>'], null]);
   const again = runImport(bytes).doc;
   expect(ofStyles(again)).toEqual(styles);
   expect(breaks(again)).toEqual(breaks(doc));
@@ -36,7 +36,7 @@ it("is said once in a paragraph that begins with a floating shape", async () => 
   const shape = '<w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="952500" cy="952500"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="1" name="s"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>';
   const doc = runImport(makeDocx({
     "[Content_Types].xml": CONTENT_TYPES_XML, "word/_rels/document.xml.rels": relsXml([{ id: "rS", type: REL_TYPES.styles, target: "styles.xml" }]),
-    "word/document.xml": documentXml(p("Normal", "a") + p("Part", "b").replace("</w:pPr>", `</w:pPr>${shape}`)), "word/styles.xml": stylesPartXml(STYLES),
+    "word/document.xml": documentXml(p("Normal", "a") + p("Normal", "b", "<w:pageBreakBefore/>").replace("</w:pPr>", `</w:pPr>${shape}`)), "word/styles.xml": stylesPartXml(STYLES),
   })).doc;
   expect(doc.blocks.map((b) => b.kind)).toContain("shape");
   const xml = strFromU8(unzipSync((await runExport(doc, "docx")).bytes)["word/document.xml"]!);

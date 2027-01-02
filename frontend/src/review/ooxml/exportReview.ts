@@ -11,6 +11,7 @@ import {
   type Block, type BookmarkRange, type CharStyle, type CommentThread, type DocPosition, type Document, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type Suggestion, type TableRow, type UserInfo, type StruckText,
 } from "@cw/shared";
 import { CONTROL_OPENED, instructionOf, textControlAt } from "../../export/docx/documentXml";
+import { leaveOutStyled } from "../../export/docx/writeDocx";
 import { runExport as exportPlain, type CjkExportConfig } from "../../export/pipeline";
 import type { ExportFormat, ExportResult, ExportWarning, ImageBytes } from "../../export/types";
 import type { CustomFontPayload } from "../../fonts/customRegistry";
@@ -31,9 +32,9 @@ export async function runExport(
   const warnings = new Map<string, ExportWarning>();
   const warn = (code: string, detail: string): void => void warnings.set(code, { code, detail, count: (warnings.get(code)?.count ?? 0) + 1 });
   const plan = compared ? prepareCompared(doc, compared, warn) : prepare(doc, review!, warn);
-  const now = await exportPlain(plan.doc, format, images, fonts, cjk, plan.struck);
+  const now = await exportPlain(plan.doc, format, images, fonts, cjk, plan.struck, true);
   // What formatting was before, as the writer would put it.
-  const before = plan.before && (await exportPlain(plan.before, format, images, fonts, cjk, plan.struck)).bytes;
+  const before = plan.before && (await exportPlain(plan.before, format, images, fonts, cjk, plan.struck, true)).bytes;
   return { bytes: rewrite(now.bytes, before, plan.marks, plan.prefix, warn), warnings: [...now.warnings, ...warnings.values()] };
 }
 
@@ -663,7 +664,7 @@ const RUN_TEXT: Record<string, (n: XmlEl) => number> = { "w:t": (n) => n.childre
 const lengthOfRun = (r: XmlEl): number => elsOf(r).reduce((n, c) => n + (RUN_TEXT[c.tagName]?.(c) ?? 0), 0);
 
 function rewrite(bytes: Uint8Array, before: Uint8Array | undefined, marks: Mark[], prefix: string, warn: Warn): Uint8Array {
-  const parts = unzipSync(bytes);
+  const parts: Record<string, Uint8Array> = unzipSync(bytes);
   const old = before ? unzipSync(before) : {};
   const comments = new Comments();
   const styles = new Styles(parts["word/styles.xml"]);
@@ -690,12 +691,17 @@ function rewrite(bytes: Uint8Array, before: Uint8Array | undefined, marks: Mark[
     parts[name] = strToU8(writePart(root));
   }
   comments.write(parts);
+  const saved: Record<string, string | Uint8Array> = { ...parts };
+  leaveOutStyled(saved);
   if (overlaps) warn("review-format-overlap", "Where several formatting changes overlap, Word shows them as one.");
   if (opened) warn(...CONTROL_OPENED);
   if (unlike) warn("review-style-objects", "Where a paragraph got another style, rejecting that in Word may leave its footnote marks and pictures with the new formatting.");
   if (found.size < marks.length) warn("review-generated", "Tracked changes and comments in a table of contents can't be written, because it is generated.");
   const zippable: Zippable = {};
-  for (const [name, data] of Object.entries(parts)) zippable[name] = name.startsWith("word/media/") ? [data, { level: 0 }] : data;
+  for (const [name, part] of Object.entries(saved)) {
+    const data = typeof part === "string" ? strToU8(part) : part;
+    zippable[name] = name.startsWith("word/media/") ? [data, { level: 0 }] : data;
+  }
   return zipSync(zippable);
 }
 

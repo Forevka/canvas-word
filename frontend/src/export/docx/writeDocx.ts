@@ -4,12 +4,13 @@
 
 import { fontSchemeId } from "../../import/docx/theme";
 import { BODY } from "../../import/docx/verticalRoom";
-import { strToU8, zipSync, type Zippable } from "fflate";
+import { strFromU8, strToU8, zipSync, type Zippable } from "fflate";
 import { deriveCitations, fullPageToken, hasOwnLocks, lockedForWord, isCaptionStyle, partMarks, resolveReferences, soundDocument, textOfRuns, withPageNumbers, type Block, type Document, type StruckText, noteFromFile, actsOnOpening, parseFieldInstruction, bodyParagraphs, isCounted, noteRefsIn, withOneReference } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
 import { soundWatermark, watermarkSize } from "../../layout/watermark";
 import { watermarkRunXml } from "./watermarkXml";
+import { OwnLook } from "./ownLook";
 import { buildDocumentXml, type AddBandPart, type ExportBookmarkMark, type PartCtx, type VerticalRoom } from "./documentXml";
 import { contentTypesXml, CT } from "./contentTypes";
 import { footnotesXml } from "./footnotesXml";
@@ -44,6 +45,8 @@ export function writeDocx(
   verticalRoom?: ReadonlyMap<string, VerticalRoom>,
   /** What is suggested to go: what refers to it leaves it out, as Word does. */
   struck?: StruckText,
+  /** Everything says all of its look, whatever its style says (see ownLook.ts). */
+  wholeLook = false,
 ): ExportResult {
   // What captions, cross-references and lists read now becomes the result of their fields.
   const pageOf = pagesInWord(soundDocument(model), tocPages);
@@ -321,6 +324,8 @@ export function writeDocx(
   parts["[Content_Types].xml"] = contentTypesXml(overrides, [...new Map([...bodyMedia.extensions(), ...imageTypes])]);
   parts["_rels/.rels"] = relsXml(packageRels.list());
 
+  if (!wholeLook) leaveOutStyled(parts);
+
   const zippable: Zippable = {};
   for (const [name, content] of Object.entries(parts)) {
     const data = typeof content === "string" ? strToU8(content) : content;
@@ -332,6 +337,14 @@ export function writeDocx(
   }
   const bytes = zipSync(zippable);
   return { bytes, warnings: warnings.list() };
+}
+
+/** Takes out of the parts with text what the styles say anyway. */
+export function leaveOutStyled(parts: Record<string, string | Uint8Array>): void {
+  const text = (name: string): string => (typeof parts[name] === "string" ? parts[name] : strFromU8(parts[name]!));
+  const theme = Object.keys(parts).find((name) => /(^|\/)theme\d*\.xml$/.test(name));
+  const look = new OwnLook(text("word/styles.xml"), theme && text(theme), text("word/document.xml").includes("<w:background "));
+  for (const name of Object.keys(parts)) if (/^word\/(?:document|header\d+|footer\d+|footnotes|endnotes)\.xml$/.test(name)) parts[name] = look.apply(text(name));
 }
 
 /** What stands in the field of a table of contents or list as it was read, such as an entry with no page number,

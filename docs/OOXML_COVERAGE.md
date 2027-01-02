@@ -264,7 +264,7 @@ w:styles
 └─ w:style (@styleId, @type para/char/table/num)
    ├─ w:name .......................... ✅
    ├─ w:basedOn ....................... ✅ (chains resolved, cycle-guarded)
-   ├─ w:rPr / w:pPr ................... ✅
+   ├─ w:rPr / w:pPr ................... ✅ text says only what differs from them (`export/docx/ownLook.ts`)
    ├─ w:default (@w:default) .......... ✅
    ├─ table: w:tblPr/w:tblBorders ..... ✅
    ├─ table: w:tblPr/w:shd ............ ✅

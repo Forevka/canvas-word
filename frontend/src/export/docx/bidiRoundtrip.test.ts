@@ -126,7 +126,7 @@ describe("bidi round-trip", () => {
   it("w:bidi ordering: <w:bidi/> appears before <w:spacing/> in exported pPr", () => {
     const doc = runImport(
       simpleDocx(
-        `<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:t>x</w:t></w:r></w:p>`,
+        `<w:p><w:pPr><w:bidi/><w:spacing w:after="120"/></w:pPr><w:r><w:t>x</w:t></w:r></w:p>`,
       ),
     ).doc;
     const xml = exportedDocumentXml(doc);

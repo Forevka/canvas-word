@@ -28,7 +28,7 @@ describe("the defaults of a document", () => {
     const doc: Document = { ...made, blocks: [{ ...p!, runs: [{ text: "Kerned", style: p!.runs[0]!.style }, { text: "not", style: unkerned }] }] };
     const kern = (of: Document, part: string): string[] => strFromU8(unzipSync(writeDocx(of).bytes)[`word/${part}.xml`]!).match(/<w:kern w:val="\d+"\/>/g) ?? [];
     expect(kern(doc, "styles")).toEqual(['<w:kern w:val="2"/>']);
-    expect(kern(doc, "document")).toEqual(['<w:kern w:val="2"/>', '<w:kern w:val="0"/>']);
+    expect(kern(doc, "document")).toEqual(['<w:kern w:val="0"/>']); // the other has it from its style
     expect((runImport(writeDocx(doc).bytes).doc.blocks[0] as Paragraph).runs.map((r) => r.style.kerningMinPx)).toEqual([1.33, 0]);
     // Where no style asks for it, nothing has to be said.
     const without: Document = { ...doc, stylesheet: { ...made.stylesheet!, styles: made.stylesheet!.styles.map(({ char: { kerningMinPx: __, ...char }, ...s }) => ({ ...s, char })) } };
