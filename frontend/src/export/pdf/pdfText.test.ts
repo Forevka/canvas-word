@@ -185,7 +185,7 @@ describe("right-to-left text that is drawn in one piece", () => {
 
   it.each([["Hebrew", "פרק"], ["Arabic", "فصل"]])("reads a %s list label from the right and its number from the left", async (_, word) => {
     // The number belongs to the word before it: it is seen on its left.
-    expect(await labelled(`${word} %1`)).toEqual([`1 ${back(word)}text`]);
+    expect(await labelled(`${word} %1`)).toEqual([`1 ${back(word)} text`]);
   });
 
   it("does so behind a tab in a left-to-right paragraph", async () => {

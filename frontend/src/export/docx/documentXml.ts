@@ -485,10 +485,15 @@ function sdtPrXml(props: SdtProps | undefined, ctx: PartCtx): string {
 // ---------------------------------------------------------------------------
 // Paragraphs
 
+/** What a paragraph gets from its style. */
+function byStyle(style: ParaStyle, ctx: PartCtx): Partial<ParaStyle> | undefined {
+  const sheet = ctx.citing.doc.stylesheet;
+  return sheet && resolveStyle(sheet, style.namedStyle ?? sheet.defaultStyleId).para;
+}
+
 /** The indents, if one that the paragraph's style has isn't there: Word has to be told. */
 function noIndentXml(style: ParaStyle, ctx: PartCtx): string | undefined {
-  const sheet = ctx.citing.doc.stylesheet;
-  const named = sheet && resolveStyle(sheet, style.namedStyle ?? sheet.defaultStyleId).para;
+  const named = byStyle(style, ctx);
   if (!named || style.list || (["indentLeftPx", "indentRightPx", "indentFirstLinePx"] as const).every((k) => style[k] || !named[k])) return undefined;
   return indentXml({ indentLeftPx: style.indentLeftPx, indentRightPx: style.indentRightPx ?? 0, indentFirstLinePx: style.indentFirstLinePx });
 }
@@ -509,6 +514,8 @@ function listIndentXml(style: ParaStyle, ctx: PartCtx): string | undefined {
   return style.indentLeftPx ? el("w:ind", { "w:left": pxToTwips(level.indentLeftPx + style.indentLeftPx), ...(right ? { "w:right": pxToTwips(right) } : {}) }) : undefined;
 }
 
+const NO_NEW_PAGE = el("w:pageBreakBefore", { "w:val": "0" });
+
 function pPrXml(style: ParaStyle, ctx: PartCtx, markRun?: CharStyle, breakOnly = false): string {
   const c: string[] = [];
   if (style.namedStyle) c.push(el("w:pStyle", { "w:val": style.namedStyle }));
@@ -521,6 +528,7 @@ function pPrXml(style: ParaStyle, ctx: PartCtx, markRun?: CharStyle, breakOnly =
     c.push(el("w:numPr", undefined, el("w:numId", { "w:val": 0 })));
   }
   if (style.pageBreakBefore && !breakOnly) c.push(el("w:pageBreakBefore"));
+  else if (!style.pageBreakBefore && byStyle(style, ctx)?.pageBreakBefore) c.push(NO_NEW_PAGE); // its style would begin a page
   const next = style.keepWithNext && !String(style.carried?.[LOOSE] ?? "").includes("next");
   if (style.keepWithNext !== undefined) c.push(el("w:keepNext", next ? undefined : { "w:val": "0" }));
   if (style.keepLinesTogether !== undefined) c.push(el("w:keepLines", style.keepLinesTogether ? undefined : { "w:val": "0" }));
@@ -1331,7 +1339,8 @@ const canBeginPage = (b: Block, ctx: PartCtx): boolean =>
 function newPageXml(xml: string): string {
   const said = el("w:pageBreakBefore");
   if (!PARAGRAPH.test(xml)) return el("w:p", undefined, el("w:pPr", undefined, said)) + xml;
-  return xml.replace(PARAGRAPH, (_, open: string, pPr = "") => {
+  return xml.replace(PARAGRAPH, (_, open: string, own = "") => {
+    const pPr = own.replace(NO_NEW_PAGE, "");
     if (pPr.includes(said)) return open + pPr; // its text or style says so itself
     const inside = /^<w:pPr>(.*)<\/w:pPr>$/s.exec(pPr)?.[1] ?? "";
     const before = /^(?:<w:(?:pStyle|keepNext|keepLines)\b[^>]*\/>)*/.exec(inside)![0]; // the order of CT_PPr

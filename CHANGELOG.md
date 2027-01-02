@@ -31,6 +31,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Citations and lists of sources that somebody locked in Word stay locked after they were opened and saved here.
 - In ДСТУ 8302:2015, "с. 12" no longer turns into "p. 12" after Word saved the file and marked its text as English.
+- **A numbered heading in the middle is there with its number**, as in Word: "CHAPTER 1. BRIDGES" as a whole, also over several lines, on the right, in a
+  table, and while it is still empty. The number used to stay at the left.
+- **A number that is longer than its place no longer lies on the title**, as with "CHAPTER 1." or "РОЗДІЛ 1." in a level without a hanging indent: the title goes
+  to the next tab stop, as in Word. And such a number starts at the margin and not a little in front of it, where the level says so. A number that fits its
+  place stays where it was.
+- **The title comes right behind its number where the document says so** (a space or nothing in place of a tab), however long the number gets. It used to
+  start at a fixed place, so a long number ran into it or a short one left a gap. Close tabs with an older editor after updating: one that saves
+  a document as Word which this version imported can write an indent for such a list that Word doesn't allow.
+- **"Page break before" of a style** is read from Word files, written into them, and goes again when a paragraph gets another style. A paragraph that is
+  told not to begin a page although its style does stays where it is.
+- **Deleting an empty line no longer changes the look of the next one.** What comes after it keeps its style, its number and its new page. The same goes
+  for paragraphs that are selected from their start and deleted, but not while suggesting: there, what is left takes the
+  look of the first one once the deletion is accepted.
+- **A table at the end of a chapter leaves a line below it** to go on writing. The table used to take the last empty line, and only the next heading
+  was left.
+- "Update style to match selection" and a new style from the selection no longer make every paragraph of that style begin a page because this one did.
 - The list of keyboard shortcuts opened partly outside of the window, so that its button to close couldn't be seen.
 
 ## [0.19.0] — 2027-01-01
