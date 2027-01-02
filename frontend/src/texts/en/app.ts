@@ -1,5 +1,12 @@
 import { reader } from "../texts";
 import { common } from "./common";
+import { find } from "./find";
+import { messages } from "./messages";
+import { panels } from "./panels";
+import { ribbon } from "./ribbon";
+import { settings } from "./settings";
+import { shapes } from "./shapes";
+import { status } from "./status";
 
 // What the editor itself says, outside of its dialogs.
 export const app = {
@@ -17,4 +24,12 @@ export const app = {
   "app.notAllUpdated": "Not everything in the contents could be updated.",
 } as const;
 
-export const say = reader({ ...common, ...app });
+// What editorApp.ts reads.
+const all = { ...common, ...find, ...messages, ...panels, ...ribbon, ...settings, ...shapes, ...status, ...app };
+
+export const say = reader(all);
+
+/** A text with nothing to fill in. */
+export type Label = { [K in keyof typeof all]: (typeof all)[K] extends string ? ((typeof all)[K] extends `${string}{${string}` ? never : K) : never }[keyof typeof all];
+/** What ids are made from, as they are the same in every language. */
+export const inEnglish = (label: Label): string => all[label];

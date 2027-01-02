@@ -4,6 +4,7 @@
 // is the main way to point.
 
 import { ICONS } from "./icons";
+import { say } from "../texts/en/app";
 import { seenOfWindow, shadowsAround, zeroOfFixed } from "../paint/intoView";
 import type { MenuEntry } from "./contextMenu";
 import { SIZES_BESIDE, SIZES_INSIDE } from "./touchSizes";
@@ -490,11 +491,11 @@ export function createTouchBar(deps: TouchBarDeps): TouchBar {
     const r = el("div", "cw-tb-row");
     const [name, now] = [el("span", ""), el("small", "")];
     name.textContent = "Zoom";
-    const say = (): void => void (now.textContent = deps.statusbar.querySelector(".sb-zoom")?.textContent ?? "");
-    const by = (sign: string, title: string): HTMLElement => button(sign, title, () => (press(deps.statusbar.querySelector<HTMLElement>(`[title="${title}"]`)!), say()));
+    const show = (): void => void (now.textContent = deps.statusbar.querySelector(".sb-zoom")?.textContent ?? "");
+    const by = (sign: string, title: string, does: string): HTMLElement => button(sign, title, () => (press(deps.statusbar.querySelector<HTMLElement>(`.${does}`)!), show()));
     now.setAttribute("aria-live", "polite");
-    say();
-    r.append(name, by(svg('<path d="M5 12h14"/>'), "Zoom out"), now, by(PLUS, "Zoom in"));
+    show();
+    r.append(name, by(svg('<path d="M5 12h14"/>'), say("ribbon.zoomOut"), "sb-zoom-out"), now, by(PLUS, say("ribbon.zoomIn"), "sb-zoom-in"));
     return r;
   };
   const readerRows = (): HTMLElement[] => [
