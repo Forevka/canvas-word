@@ -7,7 +7,7 @@
 // - where several levels switch something on that two of them switch off again (ECMA-376 §17.7.3),
 // - where nothing says it and programs differ in what they take then, as for the size and the font,
 // - where the style is unknown, and where a paragraph's style or end is a suggestion, which may be refused.
-import { themeFont, parseThemeXml, EMPTY_THEME, type Theme } from "../../import/docx/theme";
+import { applyTintShade, themeColor, themeFont, parseThemeXml, EMPTY_THEME, type Theme } from "../../import/docx/theme";
 
 /** An element as it is written. */
 interface Said { tag: string; xml: string }
@@ -47,14 +47,19 @@ const isOn = (xml: string): boolean => !/ w:val="(?:0|false|none|off)"/.test(xml
 
 /** What one level says: the defaults, or a style with those it is based on. The nearest comes last. */
 type Level = Map<string, string[]>;
-function levelOf(all: readonly string[]): Level {
-  const level: Level = new Map();
+function levelOf(all: readonly string[], below?: Level): Level {
+  const level: Level = new Map(below);
   for (const inner of all) for (const { tag, xml } of elementsIn(inner)) level.set(tag, [...(level.get(tag) ?? []), xml]);
   return level;
 }
 
+interface Levels { run: Level; para: Level; list: boolean }
+const NOTHING: Levels = { run: new Map(), para: new Map(), list: false };
+
 /** Those that two levels together switch off again. */
 const TOGGLES = new Set(["w:b", "w:bCs", "w:i", "w:iCs", "w:caps", "w:smallCaps", "w:strike", "w:vanish", "w:outline", "w:shadow", "w:emboss", "w:imprint"]);
+/** Of these, readers that don't count them take the nearest. */
+const SOMETIMES = new Set(["w:outline", "w:shadow", "w:emboss", "w:imprint"]);
 /** What counts where nothing says it, in every program. */
 const UNSAID: Record<string, string> = { "w:b": "0", "w:bCs": "0", "w:i": "0", "w:iCs": "0", "w:strike": "0", "w:u": "none", "w:color": "auto", "w:jc": "left", "w:kern": "0" };
 /** Elements that are written as a whole or not at all. Of any other, and of these where it can't be told, all stays. */
@@ -95,7 +100,7 @@ export class OwnLook {
   private readonly defaults: { run: Level; para: Level };
   private readonly defaultOf: Partial<Record<string, string>> = {};
   private readonly theme: Theme;
-  private readonly levels = new Map<string, { run: Level; para: Level; list: boolean } | undefined>();
+  private readonly levels = new Map<string, Levels | undefined>();
   private readonly known = new Map<string, string>();
 
   constructor(stylesXml: string, themeXml: string | undefined, private readonly coloredPage: boolean) {
@@ -146,7 +151,7 @@ export class OwnLook {
         const suggested = said.some((e) => e.tag === "w:pPrChange") || /^(?:<w:(?:ins|del|moveFrom|moveTo) )/.test(mark);
         // The paragraph of a picture or a formula alone doesn't follow the text in the editor either.
         const object = !own && /<(?:w:drawing|w:pict|w:object|m:oMathPara)\b/.test((content = within(xml, m.index, "w:p").inner)) && !content.includes("<w:t");
-        const now = { style: own ? attributesOf(own.xml)["w:val"] : this.defaultOf["paragraph"], whole: suggested || joined || object };
+        const now = { style: own ? attributesOf(own.xml)["w:val"] : this.defaultOf["paragraph"], whole: suggested || joined || object || (own !== undefined && this.styles.get(attributesOf(own.xml)["w:val"] ?? "")?.type !== "paragraph") };
         joined = suggested;
         paragraphs.push(now);
         const ind = object && !suggested && !joined ? said.find((e) => e.tag === "w:ind") : undefined;
@@ -191,21 +196,19 @@ export class OwnLook {
     return { tags, shaded };
   }
 
-  private levelsOf(id: string | undefined): { run: Level; para: Level; list: boolean } | undefined {
-    if (id === undefined) return { run: new Map(), para: new Map(), list: false };
+  private levelsOf(id: string | undefined): Levels | undefined {
+    if (id === undefined) return NOTHING;
     if (this.levels.has(id)) return this.levels.get(id);
-    const chain: StyleText[] = [];
-    const seen = new Set<string>();
-    let whole = true;
-    for (let at: string | undefined = id; at !== undefined && !seen.has(at); ) {
-      seen.add(at);
-      const style = this.styles.get(at);
-      if (!style) whole = false;
-      else chain.unshift(style);
-      at = style?.basedOn;
+    // From the one that it is based on last, so that a long chain is gone through once.
+    const chain: string[] = [];
+    let at: string | undefined = id;
+    for (; at !== undefined && !this.levels.has(at) && !chain.includes(at); at = this.styles.get(at)?.basedOn) chain.push(at);
+    let level: Levels | undefined = at === undefined || chain.includes(at) ? NOTHING : this.levels.get(at);
+    for (const next of chain.reverse()) {
+      const style = this.styles.get(next);
+      level = level && style && { run: levelOf([style.run], level.run), para: levelOf([style.para], level.para), list: level.list || style.para.includes("<w:numPr") };
+      this.levels.set(next, level);
     }
-    const level = whole ? { run: levelOf(chain.map((s) => s.run)), para: levelOf(chain.map((s) => s.para)), list: chain.some((s) => s.para.includes("<w:numPr")) } : undefined;
-    this.levels.set(id, level);
     return level;
   }
 
@@ -232,7 +235,8 @@ export class OwnLook {
     if (known !== undefined) return known;
     const said = elementsIn(inner);
     const own = said.find((e) => e.tag === "w:rStyle");
-    const [para, char] = [this.levelsOf(style), own && this.levelsOf(attributesOf(own.xml)["w:val"])];
+    const named = own && attributesOf(own.xml)["w:val"];
+    const [para, char] = [this.levelsOf(style), named !== undefined && this.styles.get(named)?.type === "character" ? this.levelsOf(named) : undefined];
     let out = inner;
     if (para && (!own || char) && !said.some((e) => e.tag === "w:rPrChange")) {
       const levels = [this.defaults.run, para.run, ...(char ? [char.run] : [])];
@@ -255,6 +259,7 @@ export class OwnLook {
     if (TOGGLES.has(tag)) {
       // The defaults aren't one of the levels that are counted, or are, depending on who reads it.
       if (all[0]!.length > 0 || all.filter((s) => s.length > 0 && isOn(s.at(-1)!)).length > 1) return false;
+      if (SOMETIMES.has(tag) && all.flat().length > 1) return false;
       if (last === undefined) return tag in UNSAID && !isOn(xml);
       return all.some((s) => s.length > 0 && isOn(s.at(-1)!)) === isOn(xml);
     }
@@ -265,7 +270,10 @@ export class OwnLook {
         if (Object.keys(now).length > 1 || now["w:val"] === undefined) return false;
         const auto = was["w:val"] === undefined || was["w:val"] === "auto";
         if (auto) return !onColor && was["w:themeColor"] === undefined && now["w:val"] === "000000";
-        return now["w:val"].toLowerCase() === was["w:val"]!.toLowerCase();
+        // The color of the theme counts, not the one beside it, which may be an older one.
+        const named = was["w:themeColor"];
+        const base = named === undefined ? was["w:val"] : themeColor(this.theme, named);
+        return base !== undefined && now["w:val"].toLowerCase() === (named === undefined ? base : applyTintShade(base, was["w:themeTint"], was["w:themeShade"])).toLowerCase();
       }
       if (tag === "w:jc") return now["w:val"] === (was["w:val"] === "start" ? "left" : was["w:val"] === "end" ? "right" : was["w:val"]);
       return sameAttributes(now, was);

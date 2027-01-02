@@ -26,7 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   style that was changed in Word changed nothing. Now they say only what differs from the style, as in a file of Word itself. Nothing looks different after
   saving, and files are smaller. Where it isn't certain that it looks the same everywhere, as under some table styles, it is still said.
 - **A changed style reaches the styles based on it.** "Normal" in another font takes headings, captions and table text along, as far as they don't
-  say otherwise. What was formatted by hand stays: a bold word, a grey placeholder. Changing one property of a style no longer resets the others in its text.
+  say otherwise and nothing was formatted by hand there. In text of the style itself a changed property is set everywhere, as before, but the others
+  are left alone: a bold word stays bold when only the font changes. "Update style to match selection" no longer takes a link or a field into the style.
 - **Word leaves citations and the list of sources alone where it can't make the same.** Word has no ДСТУ 8302:2015 and no numbered list by the
   alphabet: on updating its fields it put (Smith, 2018) in the place of [6] and took the numbers off the list. In these files the fields are locked now, and
   stay as they were saved. A source that is added in Word shows as Word writes it, such as (Зима, 2019), until the file is opened here. Ctrl+Shift+F11

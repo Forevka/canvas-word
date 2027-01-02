@@ -4520,34 +4520,85 @@ export function hasDirectFormattingAt(doc: EditorState["doc"], pos: DocPosition)
 /** Re-patch only the runs of `block` that reference character style `styleId`,
  *  merging the resolved `char` over them (leaving the paragraph and other runs
  *  untouched). The charStyleId marker is preserved. */
-const sameValue = (a: unknown, b: unknown): boolean => a === b || (typeof a === "object" && a !== null && typeof b === "object" && b !== null && JSON.stringify(a) === JSON.stringify(b));
-
-/** What text has where no style says anything, as far as that is the same in every document. */
-const UNSAID: Partial<CharStyle> & Partial<ParaStyle> = {
-  bold: false, italic: false, underline: false, strikethrough: false,
-  align: "left", indentLeftPx: 0, indentFirstLinePx: 0, spaceBeforePx: 0, spaceAfterPx: 0,
-};
+/** Numbers are rounded in more than one way on reading. */
+const sameValue = (a: unknown, b: unknown): boolean => a === b || (typeof a === "number" && typeof b === "number" && Math.abs(a - b) < 0.01) || (typeof a === "object" && a !== null && typeof b === "object" && b !== null && JSON.stringify(a) === JSON.stringify(b));
 
 type Look = Record<string, unknown>;
 
-/** What a changed style changes in text that has the look `now`: only what the style says otherwise than before. Of the style
- *  itself everything follows; of the styles based on it, what was formatted by hand or in another way stays. */
-function followed(now: Look, before: Look, after: Look, own: boolean, except: Look = {}): Look | null {
+/** What text has where no style says anything: the defaults of its Word file, or else those of Word. */
+function unsaidLook(doc: EditorState["doc"], sheet: Stylesheet): { char: Look; para: Look } {
+  const xml = sheet.carried?.["w:docDefaults"] ?? "";
+  const said = (tag: string): Record<string, string> => Object.fromEntries([...(new RegExp(`<${tag}( [^>]*)>`).exec(xml)?.[1] ?? "").matchAll(/ w:(\w+)="([^"]*)"/g)].map((m) => [m[1]!, m[2]!]));
+  const px = (value: string | undefined, each: number): number | undefined => (value !== undefined && Number.isFinite(Number(value)) ? Math.round(Number(value) * each * 100) / 100 : undefined);
+  const on = (tag: string): boolean => new RegExp(`<${tag}(?: w:val="(?:1|true|on)")?/>`).test(xml);
+  const [fonts, spacing] = [said("w:rFonts"), said("w:spacing")];
+  const slot = /^(major|minor)/.exec(fonts["asciiTheme"] ?? "")?.[1];
+  const theme = slot && doc.parts?.find((part) => /(^|\/)theme\d*\.xml$/.test(part.path))?.text;
+  const ofTheme = theme ? new RegExp(`<a:${slot}Font>\\s*<a:latin [^>]*?typeface="([^"]+)"`).exec(theme)?.[1] : undefined;
+  const [font, color, kern] = [slot ? ofTheme : (fonts["ascii"] ?? fonts["hAnsi"] ?? "Times New Roman"), said("w:color")["val"], px(said("w:kern")["val"], 2 / 3)];
+  const fixed = spacing["lineRule"] === "exact" || spacing["lineRule"] === "atLeast" ? spacing["lineRule"] : undefined;
+  return {
+    char: {
+      fontFamily: font === undefined ? undefined : `${font}, serif`, fontSizePx: px(said("w:sz")["val"], 2 / 3) ?? 16, color: color && color !== "auto" ? `#${color.toLowerCase()}` : "#000000",
+      bold: on("w:b"), italic: on("w:i"), underline: false, strikethrough: false, ...(kern === undefined ? {} : { kerningMinPx: kern }),
+    },
+    para: {
+      align: "left", indentLeftPx: 0, indentFirstLinePx: 0, spaceBeforePx: px(spacing["before"], 1 / 15) ?? 0, spaceAfterPx: px(spacing["after"], 1 / 15) ?? 0,
+      lineHeight: fixed ? 1 : (px(spacing["line"], 1 / 240) ?? 1), ...(fixed ? { lineRule: fixed, lineHeightPx: px(spacing["line"], 1 / 15) } : {}),
+    },
+  };
+}
+
+/** What text is, and not how it looks: no style has it. */
+const NOT_LOOK = new Set([
+  "link", "footnoteRef", "endnoteRef", "noteMark", "sdtPath", "fieldId", "charStyleId", "equation", "fitTextPx",
+  "namedStyle", "sectionBreak", "columnBreakBefore", "tocEntry", "pageBreakOnly", "markShown",
+]);
+const lookOnly = <T extends object>(style: T, but: readonly string[] = []): Partial<T> =>
+  Object.fromEntries(Object.entries(style).filter(([k]) => !NOT_LOOK.has(k) && !but.includes(k))) as Partial<T>;
+
+/** One property of Word in several of ours. */
+const TOGETHER = [
+  ["lineHeight", "lineRule", "lineHeightPx"], ["shading", "shadingCleared"], ["borders", "bordersCleared"], ["highlightColor", "highlightCleared"],
+  ["underline", "underlineStyle", "underlineColor"], ["spaceBeforePx", "spaceBeforeAuto"], ["spaceAfterPx", "spaceAfterAuto"], ["list", "listCleared"],
+];
+const togetherWith = (key: string): readonly string[] => TOGETHER.find((g) => g.includes(key)) ?? [key];
+
+/** What a style and those it is based on say. The nearest that says anything of what goes together says all of it. */
+function saidBy(sheet: Stylesheet, id: string, of: "char" | "para"): Look {
+  const chain: Look[] = [];
+  const seen = new Set<string>();
+  for (let style = styleById(sheet, id); style && !seen.has(style.id); style = style.basedOn === undefined ? undefined : styleById(sheet, style.basedOn)) {
+    seen.add(style.id);
+    chain.unshift(style[of] as Look);
+  }
+  const look: Look = {};
+  for (const said of chain) {
+    const keys = Object.keys(said).filter((k) => said[k] !== undefined);
+    for (const key of keys.flatMap(togetherWith)) delete look[key];
+    for (const key of keys) look[key] = said[key];
+  }
+  return look;
+}
+
+/** What a changed style changes in text that has the look `now`: only what the style says otherwise than before. In text of
+ *  the style itself that is set everywhere; in text of the styles based on it, what was formatted by hand stays. */
+function followed(now: Look, before: Look, after: Look, unsaid: Look, own: boolean, except: Look = {}): Look | null {
   const patch: Look = {};
-  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
-    const was = before[key];
-    const is = after[key];
-    if (sameValue(was, is) || except[key] !== undefined) continue;
-    const unsaid = (UNSAID as Look)[key];
-    if (is === undefined) {
-      const needed = key in DEFAULT_CHAR_STYLE || key in DEFAULT_PARA_STYLE;
-      if (sameValue(now[key], was) && (!needed || unsaid !== undefined)) patch[key] = unsaid;
-      continue;
-    }
-    const plain = now[key] === undefined || now[key] === unsaid || (key === "color" && now[key] === "#000000");
-    if (own || (was === undefined ? plain : sameValue(now[key], was))) {
-      if (!sameValue(now[key], is)) patch[key] = is;
-    }
+  const done = new Set<string>();
+  for (const key of [...Object.keys(before), ...Object.keys(after)]) {
+    if (done.has(key)) continue;
+    const keys = togetherWith(key);
+    for (const k of keys) done.add(k);
+    if (NOT_LOOK.has(key) || keys.some((k) => except[k] !== undefined)) continue;
+    // Numbers and what we only carry belong to the style that says them.
+    if (!own && (key === "carried" || (keys.includes("list") && before["list"] === undefined))) continue;
+    const look = (said: Look): unknown[] => (keys.some((k) => said[k] !== undefined) ? keys.map((k) => said[k] ?? (k in DEFAULT_CHAR_STYLE || k in DEFAULT_PARA_STYLE ? unsaid[k] : undefined)) : keys.map((k) => unsaid[k]));
+    const [was, is] = [look(before), look(after)];
+    const same = (to: unknown[]): boolean => keys.every((k, i) => sameValue(now[k], to[i]) || (k === "lineHeight" && to[1] !== undefined)); // which counts with no fixed height
+    if (sameValue(was, is) || same(is)) continue;
+    // Without the theme it isn't known which font it has.
+    if ((own || same(was)) && !(key === "fontFamily" && is[0] === undefined)) keys.forEach((k, i) => { patch[k] = is[i]; });
   }
   return Object.keys(patch).length > 0 ? patch : null;
 }
@@ -4559,10 +4610,14 @@ const withLook = (run: Paragraph["runs"][number], patch: Look | null): Paragraph
 function followOps(doc: EditorState["doc"], before: Stylesheet, after: Stylesheet, id: string): Op[] {
   const ops: Op[] = [];
   const changed = new Set([id, ...descendantsOf(after, id)]);
-  const looks = new Map<string, { before: ReturnType<typeof resolveStyle>; after: ReturnType<typeof resolveStyle> }>();
+  const unsaid = unsaidLook(doc, before);
+  const looks = new Map<string, Record<"before" | "after", Record<"char" | "para", Look>>>();
   const lookOf = (style: string) => {
     let look = looks.get(style);
-    if (!look) looks.set(style, (look = { before: resolveStyle(before, style), after: resolveStyle(after, style) }));
+    if (!look) {
+      const of = (sheet: Stylesheet) => ({ char: saidBy(sheet, style, "char"), para: saidBy(sheet, style, "para") });
+      looks.set(style, (look = { before: of(before), after: of(after) }));
+    }
     return look;
   };
   for (const p of paragraphsOf(doc)) {
@@ -4570,16 +4625,20 @@ function followOps(doc: EditorState["doc"], before: Stylesheet, after: Styleshee
     const own = p.style.namedStyle === id;
     const look = changed.has(named) ? lookOf(named) : undefined;
     if (look) {
-      const patch = followed(p.style as unknown as Look, look.before.para, look.after.para, own);
+      const patch = followed(p.style as unknown as Look, look.before.para, look.after.para, unsaid.para, own);
       if (patch) ops.push({ type: "setParaStyle", blockId: p.id, patch });
     }
     let touched = false;
     const runs = (p.runs.length > 0 ? p.runs : [{ text: "", style: DEFAULT_CELL_CHAR }]).map((run) => {
-      const ofText = run.style.charStyleId;
+      const ofText = run.style.charStyleId !== undefined && styleById(after, run.style.charStyleId) ? run.style.charStyleId : undefined;
       const now = run.style as unknown as Look;
       let next = run;
-      if (look) next = withLook(next, followed(now, look.before.char, look.after.char, own, ofText ? resolveCharStyle(after, ofText) : undefined));
-      if (ofText && changed.has(ofText)) next = withLook(next, followed(now, resolveCharStyle(before, ofText), resolveCharStyle(after, ofText), ofText === id));
+      if (look) next = withLook(next, followed(now, look.before.char, look.after.char, unsaid.char, own, ofText ? lookOf(ofText).after.char : undefined));
+      if (ofText && changed.has(ofText)) {
+        // Where the character style is silent, its text has the look of the paragraph.
+        const under: Look = { ...unsaid.char, ...(look ?? lookOf(named)).after.char };
+        next = withLook(next, followed(now, lookOf(ofText).before.char, lookOf(ofText).after.char, under, ofText === id));
+      }
       touched ||= next !== run;
       return next;
     });
@@ -4640,7 +4699,7 @@ export function upsertNamedStyle(spec: NamedStyleSpec): Command {
 
 /** What a style can take over from a paragraph: how it looks, not that a page or section was broken there. */
 function lookFor(block: Paragraph, before?: Partial<ParaStyle>): Partial<ParaStyle> {
-  const { namedStyle: _omit, ...para } = block.style;
+  const para = lookOnly(block.style, ["carried"]);
   for (const key of OF_ITS_PLACE) delete para[key];
   return before?.pageBreakBefore === undefined ? para : { ...para, pageBreakBefore: block.style.pageBreakBefore === true };
 }
@@ -4656,8 +4715,9 @@ export function updateStyleToSelection(styleId: string): Command {
     if (!existing) return null;
     const block = blockById(state.doc, sel.focus.blockId);
     if (!block) return null;
-    const char = typingStyleAt(block.runs, sel.focus.offset);
-    if (!char) return null;
+    const typed = typingStyleAt(block.runs, sel.focus.offset);
+    if (!typed) return null;
+    const char = lookOnly(typed);
     if (styleType(existing) === "character") {
       return upsertNamedStyle({ id: styleId, name: existing.name, type: "character", char })(state);
     }
@@ -4672,8 +4732,9 @@ export function createStyleFromSelection(name: string): Command {
     if (!sel || name.trim().length === 0) return null;
     const block = blockById(state.doc, sel.focus.blockId);
     if (!block) return null;
-    const char = typingStyleAt(block.runs, sel.focus.offset);
-    if (!char) return null;
+    const typed = typingStyleAt(block.runs, sel.focus.offset);
+    if (!typed) return null;
+    const char = lookOnly(typed);
     return upsertNamedStyle({ name, type: "paragraph", char, para: lookFor(block) })(state);
   };
 }

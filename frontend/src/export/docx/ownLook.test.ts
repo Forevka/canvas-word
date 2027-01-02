@@ -67,3 +67,18 @@ it("a file follows its styles again after it was saved here", async () => {
   const again = runImport((await runExport(doc, "docx")).bytes).doc;
   expect(again.blocks).toEqual(doc.blocks);
 });
+
+it("keeps a colour that is only written beside the one of the theme, and what a style of another kind says", () => {
+  const theme = '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="x"><a:accent1><a:srgbClr val="112233"/></a:accent1></a:clrScheme></a:themeElements></a:theme>';
+  const styles = '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:color w:val="1F497D" w:themeColor="accent1"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Big"><w:name w:val="Big"/><w:rPr><w:sz w:val="60"/></w:rPr></w:style>';
+  const of = (run: string): string => new OwnLook(stylesPartXml(styles), theme, false).apply(p("", "", run));
+  expect(of('<w:color w:val="1F497D"/>')).toContain("<w:color");
+  expect(of('<w:color w:val="112233"/>')).not.toContain("<w:color");
+  expect(of('<w:rStyle w:val="Big"/><w:sz w:val="60"/>')).toContain("<w:sz");
+});
+
+it("goes through a long chain of styles once", () => {
+  const many = Array.from({ length: 3000 }, (_, i) => `<w:style w:type="paragraph" w:styleId="S${i}"><w:name w:val="S${i}"/>${i ? `<w:basedOn w:val="S${i - 1}"/>` : ""}<w:rPr><w:sz w:val="${i + 2}"/></w:rPr></w:style>`).join("");
+  const said = Array.from({ length: 3000 }, (_, i) => p(`S${2999 - i}`, "", `<w:sz w:val="${3001 - i}"/>`)).join("");
+  expect(new OwnLook(stylesPartXml(many), undefined, false).apply(said)).not.toContain("<w:sz");
+});

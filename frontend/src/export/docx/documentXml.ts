@@ -1157,7 +1157,7 @@ export function blockXml(block: Block, ctx: PartCtx): string {
   const isIndent = (s: string): boolean => s.startsWith("<w:ind ");
   return xml
     .replace("<w:pPr>", (all) => all + said.filter((s) => !isIndent(s)).join(""))
-    .replace(NO_INDENT, said.find(isIndent) ?? NO_INDENT);
+    .replace(NO_INDENT, () => said.find(isIndent) ?? NO_INDENT);
 }
 
 /** A registered custom block has no native OOXML. If its type supplies `toOOXML`

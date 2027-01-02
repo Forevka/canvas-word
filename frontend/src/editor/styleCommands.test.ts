@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { CharStyle, Document, NamedStyle, Paragraph, ParaStyle, SectionProps, Stylesheet } from "@cw/shared";
 import { applyOp, DEFAULT_CHAR_STYLE, descendantsOf, locateShape, mergeDuplicateNamedStyles, resolveCharStyle, resolveStyle, styleById, styleType, wouldCycle } from "@cw/shared";
 import { bulletListDefinition, numberListDefinition } from "@cw/shared";
-import { applyCharStyle, applyNamedStyle, deleteListDefinition, deleteNamedStyle, hasDirectFormattingAt, mergeDuplicateStyles, renameNamedStyle, restoreParagraphsCmd, setDefaultStyle, styleInstanceRanges, upsertListDefinition, upsertNamedStyle, type NamedStyleSpec, type ParaSnapshot } from "./commands";
+import { applyCharStyle, applyNamedStyle, deleteListDefinition, deleteNamedStyle, hasDirectFormattingAt, mergeDuplicateStyles, renameNamedStyle, restoreParagraphsCmd, setDefaultStyle, styleInstanceRanges, updateStyleToSelection, upsertListDefinition, upsertNamedStyle, type NamedStyleSpec, type ParaSnapshot } from "./commands";
 import type { Command, EditorState } from "./state";
+import { CONTENT_TYPES_XML, documentXml, makeDocx, REL_TYPES, relsXml, stylesPartXml } from "../import/docx/fixture";
+import { runImport } from "../import/docx/pipeline";
 
 const CHAR: CharStyle = { fontFamily: "Georgia, serif", fontSizePx: 14, bold: false, italic: false, underline: false, strikethrough: false, color: "#000" };
 const PARA: ParaStyle = { align: "left", lineHeight: 1.35, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 };
@@ -138,6 +140,37 @@ describe("upsertNamedStyle", () => {
       const marked = (style: string): Paragraph => baked("x", "Normal", { ...resolveCharStyle(WIDE, style), charStyleId: style });
       expect(change("Normal", { color: "#0000ff", fontSizePx: 20 }, {}, marked("Strong")).after[0]!.runs[0]!.style).toMatchObject({ color: "#aa0000", fontSizePx: 20 });
       expect(change("Strong", { color: "#00aa00" }, {}, marked("Strong"), marked("Stronger")).after.map((b) => b.runs[0]!.style.color)).toEqual(["#00aa00", "#00aa00"]);
+    });
+
+    it("in a file whose defaults say the font, size and spacing, as those of Word do", () => {
+      const defaults = '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi"/><w:sz w:val="22"/><w:color w:val="1F2A44"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>';
+      const theme = '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:fontScheme name="x"><a:majorFont><a:latin typeface="Cambria"/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>';
+      const file = (latin: string): Document => runImport(makeDocx({
+        "word/theme/theme1.xml": theme, "[Content_Types].xml": CONTENT_TYPES_XML.replace("</Types>", '<Override PartName="/word/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/></Types>'),
+        "word/_rels/document.xml.rels": relsXml([{ id: "r1", type: REL_TYPES.styles, target: "styles.xml" }, { id: "r2", type: REL_TYPES.styles.replace("styles", "theme"), target: "theme/theme1.xml" }]),
+        "word/styles.xml": stylesPartXml('<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="H"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:line="360" w:lineRule="auto"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>', latin),
+        "word/document.xml": documentXml('<w:p><w:r><w:t>a</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="H"/></w:pPr><w:r><w:t>b</w:t></w:r><w:r><w:rPr><w:rFonts w:ascii="Courier" w:hAnsi="Courier"/></w:rPr><w:t>c</w:t></w:r></w:p>'),
+      })).doc;
+      for (const doc of [file(defaults), file(defaults.replace('w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi"', 'w:ascii="Calibri" w:hAnsi="Calibri"'))]) {
+        expect((doc.blocks[1] as Paragraph).runs[0]!.style.fontFamily).toBe("Calibri, serif");
+        const spec: NamedStyleSpec = { id: "Normal", name: "Normal", type: "paragraph", char: { fontFamily: "Arial", fontSizePx: 20, color: "#ff0000" }, para: { spaceAfterPx: 0, lineRule: "exact", lineHeightPx: 20 } };
+        const { doc: after } = run({ doc, selection: null }, upsertNamedStyle(spec));
+        const [plain, heading] = after.blocks as [Paragraph, Paragraph];
+        for (const r of [plain.runs[0]!, heading.runs[0]!]) expect(r.style).toMatchObject({ fontFamily: "Arial", fontSizePx: 20, color: "#ff0000" });
+        expect(heading.runs[1]!.style).toMatchObject({ fontFamily: "Courier, serif", fontSizePx: 20 });
+        expect(plain.style).toMatchObject({ spaceAfterPx: 0, lineRule: "exact", lineHeightPx: 20 });
+        expect([heading.style.spaceAfterPx, heading.style.lineHeight, heading.style.lineRule]).toEqual([0, 1.5, undefined]);
+      }
+    });
+
+    it("but not what text is: a link, a field, a number", () => {
+      const source = baked("a", "Normal", { link: "https://example.com", fieldId: "f", italic: true }, { list: { listId: "l", level: 0 } });
+      const doc = docOf(WIDE, source, baked("b", "Heading1"));
+      const { doc: after } = run({ doc, selection: sel(source) }, updateStyleToSelection("Normal"));
+      const heading = after.blocks[1] as Paragraph;
+      expect(heading.runs[0]!.style.italic).toBe(true);
+      expect([heading.runs[0]!.style.link, heading.runs[0]!.style.fieldId, heading.style.list]).toEqual([undefined, undefined, undefined]);
+      expect(styleById(after.stylesheet!, "Normal")!.char.link).toBeUndefined();
     });
 
     it("and paragraphs that name no style, which have the default one", () => {
