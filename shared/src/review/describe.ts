@@ -59,7 +59,10 @@ function titleOfAll(doc: Document, all: readonly Suggestion[]): string {
   const titles = [...new Set(all.map((s) => titleOf(doc, s)))];
   if (titles.length === 1) return titles[0]!;
   if (titles.includes("Page layout")) return "Page layout";
-  return titles.every((t) => DELETES.test(t)) ? "Deletion" : titles.every((t) => INSERTS.test(t)) ? "Insertion" : "Change";
+  // The look that an empty paragraph takes over from the one joined to it says nothing of its own.
+  const rest = titles.filter((t) => t !== "Formatting");
+  if (rest.length === 1 && DELETES.test(rest[0]!)) return rest[0]!;
+  return rest.length > 0 && rest.every((t) => DELETES.test(t)) ? "Deletion" : titles.every((t) => INSERTS.test(t)) ? "Insertion" : "Change";
 }
 
 /** Without the numbers of notes, and what stands for a formula. */

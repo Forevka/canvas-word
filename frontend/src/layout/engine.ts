@@ -794,10 +794,9 @@ function tabbedFrom({ style }: Paragraph, level: ListLevel, width: number, space
 /** Whether the first word fits behind a number with its tab. In a narrow cell it may fit only behind a space, or not at all:
  *  then it goes below the number, as long as it isn't longer than a whole line. */
 function roomBehind(p: Paragraph, width: number, { width: moved, closer = 0 }: NoteMark): "enough" | "closer" | "none" {
-  const style = p.runs.find((r) => r.text !== "")?.style;
   const word = /^[^\s\-\u2e80-\uffff]+-?/.exec(textOfRuns(p.runs))?.[0];
-  if (!style || !word) return "enough";
-  const wide = measureTextWidth(word, charStyleToFont(style));
+  if (!word) return "enough";
+  const wide = sliceRuns(p.runs, 0, word.length).reduce((sum, r) => sum + measureTextWidth(r.text, charStyleToFont(r.style)), 0);
   const over = wide - (width - p.style.indentFirstLinePx - moved);
   if (over <= 0) return "enough";
   if (over <= closer) return "closer";
@@ -2580,12 +2579,13 @@ function layoutDocument(
   let cut = false; // the lines from `linesFrom` are not all there are
 
   /** The rest of a paragraph, from line `i` on, broken for a column of another width: as
-   *  many lines as fill this column at least, for the next one may have yet another. */
-  const linesFrom = (block: Paragraph, lines: LineBox[], i: number): LineBox[] => {
+   *  many lines as fill this column at least, for the next one may have yet another. `begun`:
+   *  a line of it is placed, be it only the one of its number. */
+  const linesFrom = (block: Paragraph, lines: LineBox[], i: number, begun: boolean): LineBox[] => {
     cut = false;
     const line = lines[i]!;
     const at = line.fragments.length > 0 ? Math.min(...line.fragments.map((f) => f.startOffset)) : (line.emptyOffset ?? 0);
-    if (at === 0) return linesOf(block);
+    if (!begun) return linesOf(block);
     const style = { ...block.style, indentFirstLinePx: 0 };
     const column = Math.max(fullHeight, contentBottom - contentTop);
     let rest: LineBox[] = [];
@@ -2623,7 +2623,7 @@ function layoutDocument(
         newPage();
         if (unequal && colWidth !== width) {
           width = colWidth;
-          lines = linesFrom(block, lines, 0);
+          lines = linesFrom(block, lines, 0, false);
         }
       }
     }
@@ -2663,8 +2663,8 @@ function layoutDocument(
       newPage();
       if (unequal && (cut || colWidth !== width)) {
         width = colWidth;
-        lines = linesFrom(block, lines, i);
         before += i;
+        lines = linesFrom(block, lines, i, before > 0);
         i = 0;
       }
     }
