@@ -81,3 +81,16 @@ export function useTexts(newLocale: string, table: Table): void {
   locale = newLocale;
   translated = table;
 }
+
+/** Whether any text is another than the English one. */
+export const hasOwnTexts = (): boolean => Object.keys(translated).length > 0;
+
+/** The editor waits for its texts, but not for ever. */
+const WAITS_MS = 10_000;
+export const inTime = <T>(loading: Promise<T>): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    loading,
+    new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`nothing came within ${WAITS_MS / 1000} seconds`)), WAITS_MS))),
+  ]).finally(() => clearTimeout(timer));
+};

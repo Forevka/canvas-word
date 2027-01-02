@@ -12,7 +12,7 @@ import { lazyDialog, loadDialogsAhead } from "./ui/lazyDialog";
 import { offersCopy, onlineBadge } from "./sync/onlineBadge";
 import { inEnglish, say, type Label } from "./texts/en/app";
 import { say as saySaving } from "./texts/en/saving";
-import { chosenLocale, formatNumber, textLocale } from "./texts/texts";
+import { chosenLocale, formatNumber, hasOwnTexts, inTime, textLocale } from "./texts/texts";
 import { SyncClient } from "./sync/SyncClient";
 import { createEditor, type CurrentFormat, type Editor, type EditMode, type InspectorProbe, type SearchState } from "./index";
 import type { Command } from "./editor/state";
@@ -1273,8 +1273,8 @@ const setDocumentFromApi = (next: Document): void => {
   });
 };
 
-/** What is said about a file. Without a connection it is said in English. */
-const fileNotes = () => import("./ui/fileNotes").catch(() => undefined);
+/** What is said about a file in another language. If it can't be loaded in time, it is said in English. */
+const fileNotes = async () => (hasOwnTexts() ? inTime(import("./ui/fileNotes")).catch(() => undefined) : undefined);
 const whyNot = async (e: unknown): Promise<string> => (await fileNotes())?.whyNotOpened(e) ?? (e instanceof Error ? e.message : String(e));
 
 /** `chosen` by the user, on their computer: a host may write its own back by itself. */

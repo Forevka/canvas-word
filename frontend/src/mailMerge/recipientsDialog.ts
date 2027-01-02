@@ -3,7 +3,7 @@
 import { parseDelimited, type TextEncoding } from "@cw/shared";
 import type { SurfaceManager } from "../ui/surfaceManager";
 import { button, input, make, openDialog, select } from "./dom";
-import { pasteCells, readFile, readPasted, readText, tidy, type RecipientList } from "./list";
+import { blank, pasteCells, readFile, readPasted, readText, tidy, type RecipientList } from "./list";
 import { say } from "../texts/en/mailMerge";
 
 /** Rows that are there at once; the rest comes with a button, below them or above. */
@@ -13,11 +13,11 @@ const encodings = (): [TextEncoding, string][] => [
   ["utf-8", "Unicode (UTF-8)"], ["windows-1252", say("mailMerge.westernEuropean")], ["windows-1251", say("mailMerge.cyrillic")], ["utf-16le", "Unicode (UTF-16)"], ["utf-16be", "Unicode (UTF-16, big-endian)"],
 ];
 
-const blank = (): RecipientList => ({ fields: [say("mailMerge.firstName"), say("mailMerge.lastName"), say("mailMerge.address")], rows: Array.from({ length: 5 }, () => ["", "", ""]), on: Array.from({ length: 5 }, () => true) });
-
 export interface RecipientsDialogDeps {
   surfaces: SurfaceManager;
   list: RecipientList | undefined;
+  /** Whether the document is in Ukrainian: names of columns become names of its fields. */
+  ukrainian: boolean;
   /** Said at every change and when it closes. */
   onChange(list: RecipientList | undefined): void;
   onClose(): void;
@@ -26,7 +26,7 @@ export interface RecipientsDialogDeps {
 export function openRecipientsDialog(d: RecipientsDialogDeps): void {
   let list = d.list && { ...d.list, fields: [...d.list.fields], rows: d.list.rows.map((r) => [...r]), on: [...d.list.on] };
   const shell = openDialog(d.surfaces, say("mailMerge.recipients"), () => {
-    d.onChange(list && tidy(list));
+    d.onChange(list && tidy(list, d.ukrainian));
     d.onClose();
   });
   shell.modal.classList.add("wide");
@@ -54,7 +54,7 @@ export function openRecipientsDialog(d: RecipientsDialogDeps): void {
     pick.addEventListener("change", () => {
       const file = pick.files?.[0];
       pick.value = "";
-      if (file) void load(async () => readFile(new Uint8Array(await file.arrayBuffer())));
+      if (file) void load(async () => readFile(new Uint8Array(await file.arrayBuffer()), d.ukrainian));
     });
     const open = button(say("mailMerge.openAFile"), () => pick.click(), "primary");
     const paste = make("textarea");
@@ -64,14 +64,14 @@ export function openRecipientsDialog(d: RecipientsDialogDeps): void {
     paste.addEventListener("paste", (e) => {
       const text = e.clipboardData?.getData("text/plain") ?? "";
       e.preventDefault();
-      void load(() => readPasted(text));
+      void load(() => readPasted(text, d.ukrainian));
     });
     shell.body.replaceChildren(
       make("p", "", say("mailMerge.theFirstRowHasTheNames")),
       make("div", "cw-mm-row", open, pick, make("span", "cw-mm-note", say("mailMerge.anExcelWorkbookOrAList"))),
       paste,
       make("div", "cw-mm-row", button(say("mailMerge.typeThemIn"), () => {
-        list = blank();
+        list = blank(d.ukrainian);
         showList();
         shell.body.querySelector<HTMLInputElement>("tbody input[type=text]")?.focus();
       }), ...(list ? [button(say("mailMerge.backToTheList"), () => showList())] : [])),
@@ -113,7 +113,7 @@ export function openRecipientsDialog(d: RecipientsDialogDeps): void {
       const ticked = shown.filter((i) => l.on[i]).length;
       all.checked = ticked > 0 && ticked === shown.length;
       all.indeterminate = ticked > 0 && ticked < shown.length;
-      d.onChange(tidy(l));
+      d.onChange(tidy(l, d.ukrainian));
     };
     const cell = (label: string, value: string, row: number, column: number, set: (v: string) => void): HTMLInputElement => {
       // An input has no line breaks, and an address in one cell has; it only changes when it is typed in.
@@ -180,7 +180,7 @@ export function openRecipientsDialog(d: RecipientsDialogDeps): void {
     });
     const grid = make("div", "cw-mm-grid", earlier, make("table", "", make("thead", "", head), rows), more);
     const encoding = l.file && select(say("mailMerge.lettersLookWrongReadTheFile"), encodings(), l.file.encoding);
-    encoding?.addEventListener("change", () => void load(() => readText(l.file!.bytes, encoding.value)));
+    encoding?.addEventListener("change", () => void load(() => readText(l.file!.bytes, encoding.value, d.ukrainian)));
     shell.body.replaceChildren(
       make("div", "cw-mm-row", search, count),
       grid,

@@ -46,7 +46,7 @@ export const fileNotes = {
   "fileNotes.endnote-tables": "Таблиці в кінцевих виносках вилучено: там можуть бути лише абзаци.",
   "fileNotes.parts-dropped": "Деякі властивості документа або дані XML не вдалося зберегти, бо вони завеликі або посилаються на те, чого немає.",
   "fileNotes.header-missing": "Колонтитула, на який є посилання, у файлі немає.",
-  "fileNotes.watermark-everywhere": "Підкладку, яка була лише на деяких сторінках, показано на всіх.",
+  "fileNotes.watermark-everywhere": "Водяний знак, який був лише на деяких сторінках, показано на всіх.",
   "fileNotes.tracked-changes": "Виправлення прийнято.",
   "fileNotes.comments": "Коментарі пропущено.",
   "fileNotes.review-equations": "Виправлення у формулах, зокрема в деяких окремих рядках, прийнято.",

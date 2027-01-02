@@ -22,7 +22,7 @@ const files = ts.sys.readDirectory(src, [".ts"], ["**/*.test.ts", "**/*.testutil
 const NOT_THE_INTERFACE: readonly RegExp[] = [
   /^(layout|mathml|model|perf|spellcheck)\//,
   /^(export|recalc)\//, // what is written into files goes by the document
-  /^(import|review\/ooxml)\//, // the same; but the warnings about a file are shown, and are only in English so far
+  /^(import|review\/ooxml)\//, // the same; what people are told about a file is in ui/fileNotes.ts
   /^(builder|clearscript|codegen|agent)\//, // for programs
   /^ui\/dev(panel\/|Panel\.ts$)/, // for developers of the editor, in English like the code
   /^(fidelity|fonts)\/|^media\/oldPictures/, // names of fonts and formats
@@ -39,6 +39,7 @@ const NOT_A_TEXT: Readonly<Record<string, readonly string[]>> = {
   "compare/describe.ts": ["Normal"], // the style of text without one
   "sync/backend.ts": ["Bearer {}"],
   "mailMerge/finishDialog.ts": ["Word (.docx)"],
+  "mailMerge/list.ts": ["Column {}", "First name", "Last name", "Address"], // become names of fields in the document
   "mailMerge/recipientsDialog.ts": ["Unicode (UTF-8)", "Unicode (UTF-16)", "Unicode (UTF-16, big-endian)"],
   "mailMerge/xlsx.ts": ["General", "Relationship", "Target"],
   "ui/fieldConstructor.ts": ["Roman", "I, II, III", "i, ii, iii", "Alpha"],

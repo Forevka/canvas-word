@@ -1516,7 +1516,6 @@ export declare const english: {
   readonly "mailMerge.couldNotMakeTheLetters": "Could not make the letters: {why}";
   readonly "mailMerge.thereIsNothingInIt": "There is nothing in it.";
   readonly "mailMerge.thereIsOnlyOneRowIn": "There is only one row in it. The first row has the names of the fields, and the recipients come below.";
-  readonly "mailMerge.column": "Column {number}";
   readonly "mailMerge.nobodyInTheListIsTicked": "Nobody in the list is ticked. Tick those who get a letter.";
   readonly "mailMerge.firstSayWhoTheLettersGo": "First say who the letters go to.";
   readonly "mailMerge.chooseRecipients": "Choose recipients…";
@@ -1536,9 +1535,6 @@ export declare const english: {
   readonly "mailMerge.backToTheDocumentWhichHas": "Back to the document, which has not been changed";
   readonly "mailMerge.westernEuropean": "Western European (Windows)";
   readonly "mailMerge.cyrillic": "Cyrillic (Windows)";
-  readonly "mailMerge.firstName": "First name";
-  readonly "mailMerge.lastName": "Last name";
-  readonly "mailMerge.address": "Address";
   readonly "mailMerge.recipients": "Recipients";
   readonly "mailMerge.theListStaysOnThisPage": "The list stays on this page and is gone when you close it. It is not saved in the document, so nobody you share the document with can see it.";
   readonly "mailMerge.openAFile": "Open a file…";
@@ -1591,7 +1587,6 @@ export declare const english: {
   readonly "mailMerge.addAFieldToText": "Add a field to: {label}";
   readonly "mailMerge.thenWrite": "then write";
   readonly "mailMerge.otherwiseWrite": "otherwise write";
-  readonly "mailMerge.columnNumber": "Column {n}";
   readonly "mailMerge.letterNumber": "Letter {n}";
   readonly "layoutMenus.startANewSection": "Start a new section";
   readonly "layoutMenus.inTheHeader": "In the Header";

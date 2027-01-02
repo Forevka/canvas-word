@@ -1,6 +1,6 @@
 // What the Mailings tab does. Loaded when one of its buttons is first used.
 
-import { blockById, DEFAULT_CHAR_STYLE, fillDocument, mergeFieldLabel, mergeFieldsOf, mergeKey, typingStyleAt, wordFieldName, type Document } from "@cw/shared";
+import { blockById, DEFAULT_CHAR_STYLE, fillDocument, isUkrainian, mergeFieldLabel, mergeFieldsOf, mergeKey, typingStyleAt, wordFieldName, type Document } from "@cw/shared";
 import { editFieldCmd, fieldAtPosition, insertFieldCmd } from "../editor/commands";
 import type { ExportFormat, ExportWarning } from "../export/types";
 import type { ResolvedFontsConfig } from "../fonts/customRegistry";
@@ -50,7 +50,7 @@ export function createMailings(d: MailingsDeps): Mailings {
   let waiting = 0;
   const focusEditor = (): void => d.editor().focus();
 
-  const recipients = (): void => openRecipientsDialog({ surfaces: d.surfaces, list, onChange: (l) => (list = l), onClose: focusEditor });
+  const recipients = (): void => openRecipientsDialog({ surfaces: d.surfaces, list, ukrainian: isUkrainian(d.editor().getDocument()), onChange: (l) => (list = l), onClose: focusEditor });
   /** Who gets a letter, or a way to say so. */
   const letters = (): { fields: string[]; rows: string[][] } | undefined => {
     const rows = list ? chosen(list) : [];

@@ -23,7 +23,6 @@ export const mailMerge = {
   "mailMerge.couldNotMakeTheLetters": "Could not make the letters: {why}",
   "mailMerge.thereIsNothingInIt": "There is nothing in it.",
   "mailMerge.thereIsOnlyOneRowIn": "There is only one row in it. The first row has the names of the fields, and the recipients come below.",
-  "mailMerge.column": "Column {number}",
   "mailMerge.nobodyInTheListIsTicked": "Nobody in the list is ticked. Tick those who get a letter.",
   "mailMerge.firstSayWhoTheLettersGo": "First say who the letters go to.",
   "mailMerge.chooseRecipients": "Choose recipients…",
@@ -43,9 +42,6 @@ export const mailMerge = {
   "mailMerge.backToTheDocumentWhichHas": "Back to the document, which has not been changed",
   "mailMerge.westernEuropean": "Western European (Windows)",
   "mailMerge.cyrillic": "Cyrillic (Windows)",
-  "mailMerge.firstName": "First name",
-  "mailMerge.lastName": "Last name",
-  "mailMerge.address": "Address",
   "mailMerge.recipients": "Recipients",
   "mailMerge.theListStaysOnThisPage": "The list stays on this page and is gone when you close it. It is not saved in the document, so nobody you share the document with can see it.",
   "mailMerge.openAFile": "Open a file…",
@@ -101,7 +97,6 @@ export const mailMerge = {
   "mailMerge.addAFieldToText": "Add a field to: {label}",
   "mailMerge.thenWrite": "then write",
   "mailMerge.otherwiseWrite": "otherwise write",
-  "mailMerge.columnNumber": "Column {n}",
   "mailMerge.letterNumber": "Letter {n}",
 } as const;
 
