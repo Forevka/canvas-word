@@ -3,7 +3,10 @@ import ts from "typescript";
 
 /** What reads like words, and isn't a class, a colour, a key or the like. */
 const isProse = (text: string): boolean => {
-  if (/^\s*<|<\/?[a-z][^>]*>/.test(text)) return [...text.matchAll(/(?:^|>)([^<>]+)(?=<|$)/g)].some(([, inside]) => isProse(inside!));
+  if (/^\s*<|<\/?[a-z][^>]*>/.test(text)) {
+    return [...text.matchAll(/(?:^|>)([^<>]+)(?=<|$)/g)].some(([, inside]) => isProse(inside!))
+      || [...text.matchAll(/\s(?:aria-label|title|alt|placeholder)="([^"]*)"/g)].some(([, inside]) => isWord(inside!));
+  }
   const words = text.replace(/\{\}/g, " ").trim();
   if (!/[A-Za-z]{2}|…/.test(words)) return false;
   if (/^(#|\.|--|https?:|[\w-]+:\/\/)|[{};]\s*[\w-]+\s*:|^[\w-]+:\s*[\w#-][^.]*;|var\(|calc\(|rgba?\(|^[MLHVCAZ][\d .,-]+/.test(words)) return false;

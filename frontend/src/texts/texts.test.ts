@@ -122,7 +122,7 @@ describe("the code", () => {
       el.className = "cw-a cw-b"; el.style.cssText = "color: red; margin: 0"; if (e.key === "Enter") return;
       throw new Error("Nobody reads this"); console.warn("Nor this one"); say("common.close"); el.closest(".Some .thing");`;
     expect(writtenTexts("a.ts", code)).toEqual(["Close", "Insert a row below", "Page {} of {}", "one more…"]);
-    const missed = ["Delete", "Home", "OK", "{} unsent changes", "{} words", "no results", "(optional)", "+ Add row", "<b>Who are you?</b>", "Fit to 100px wide"]
+    const missed = ["Delete", "Home", "OK", "{} unsent changes", "{} words", "no results", "(optional)", "+ Add row", "<b>Who are you?</b>", '<button aria-label="Close"><svg></svg></button>', "Fit to 100px wide"]
       .filter((text) => writtenTexts("a.ts", `f(\`${text.replaceAll("{}", "${n}")}\`)`).length === 0);
     expect(missed).toEqual([]);
     const small = `el("span", "cw-a", "to"); field.placeholder = at ? "continue" : "x"; b.setAttribute("aria-label", "close"); b.setAttribute("role", "button"); el("div", "box"); a.title = "https://a.b";`;

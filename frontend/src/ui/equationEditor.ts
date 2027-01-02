@@ -4,6 +4,7 @@
 // typesetter the page uses (equationBox + paintMathBoxCanvas), so what you see is
 // what lands. Pattern mirrors ui/fieldConstructor.ts + makeFloatingDialog.
 
+import { markLanguage } from "../texts/texts";
 import type { MathEquation } from "@cw/shared";
 import type { SurfaceManager } from "./surfaceManager";
 import { MATH_FONT_FAMILY } from "../fonts/clones";
@@ -239,6 +240,7 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
 
   modal.append(head, body, foot);
   backdrop.appendChild(modal);
+  markLanguage(backdrop);
   document.body.appendChild(backdrop);
   const surface = opts.surfaces.open({ el: backdrop, close: () => close(), kind: "dialog" });
 

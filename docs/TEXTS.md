@@ -8,9 +8,9 @@ How somebody who embeds the editor chooses a language is in [EMBEDDING.md](EMBED
 ## Adding or changing a text
 
 ```ts
-import { say } from "../texts/en/outdated"; // each part of the editor has a table
+import { say } from "../texts/en/saving"; // each part of the editor has a table, and "common" comes with each
 
-title.textContent = say("outdated.updateContents");
+button.textContent = say("common.close");
 badge.textContent = say("saving.offlineWith", { n: pending });
 ```
 

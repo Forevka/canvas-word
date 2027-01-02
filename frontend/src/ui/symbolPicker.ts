@@ -5,6 +5,7 @@
 // point Word stores, which insertSymbolCmd turns into a w:sym run. Pattern mirrors
 // ui/equationEditor.ts + makeFloatingDialog.
 
+import { markLanguage } from "../texts/texts";
 import { injectCssOnce } from "./styles";
 import { makeFloatingDialog } from "./floatingDialog";
 import type { SurfaceManager } from "./surfaceManager";
@@ -148,6 +149,7 @@ export function showSymbolPicker(opts: SymbolPickerOptions): SymbolPickerHandle 
   body.append(fontRow, recentWrap, gridLabel, grid);
   modal.append(head, body);
   backdrop.appendChild(modal);
+  markLanguage(backdrop);
   document.body.appendChild(backdrop);
   const surface = opts.surfaces.open({ el: backdrop, close: () => close(), kind: "dialog" });
 

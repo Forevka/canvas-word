@@ -12,7 +12,7 @@ import { lazyDialog, loadDialogsAhead } from "./ui/lazyDialog";
 import { offersCopy, onlineBadge } from "./sync/onlineBadge";
 import { inEnglish, say, type Label } from "./texts/en/app";
 import { say as saySaving } from "./texts/en/saving";
-import { chosenLocale, formatNumber, hasOwnTexts, inTime, textLocale } from "./texts/texts";
+import { chosenLocale, formatNumber, hasOwnTexts, inTime, markLanguage, textLocale } from "./texts/texts";
 import { SyncClient } from "./sync/SyncClient";
 import { createEditor, type CurrentFormat, type Editor, type EditMode, type InspectorProbe, type SearchState } from "./index";
 import type { Command } from "./editor/state";
@@ -1940,6 +1940,7 @@ if (toolbar) {
     const pop = el("div", "cw-pop");
     pop.addEventListener("mousedown", (e) => e.preventDefault()); // keep editor focus
     pop.appendChild(content);
+    markLanguage(pop);
     if (touchBar) putAbove(pop, shell.root, 40);
     else document.body.appendChild(pop);
     const b = anchor instanceof HTMLElement ? shownOf(anchor).getBoundingClientRect() : anchor;
@@ -2651,6 +2652,7 @@ if (toolbar) {
     row.append(closeBtn, copyBtn);
     wrap.append(lab, row);
     back.appendChild(wrap);
+    markLanguage(back);
     document.body.appendChild(back);
     const surface = surfaces.open({ el: back, close, kind: "dialog" });
     setTimeout(() => input.select(), 0);
@@ -4004,6 +4006,7 @@ if (toolbar) {
     const r = fidelityBtn.getBoundingClientRect();
     panel.style.left = `${Math.round(Math.min(r.left, window.innerWidth - 340))}px`;
     panel.style.top = `${Math.round(r.bottom + 5 - zeroOfFixed())}px`;
+    markLanguage(panel);
     document.body.append(panel);
     fidelityPanelEl = panel;
     fidelityBtn.setAttribute("aria-expanded", "true");
@@ -7393,6 +7396,7 @@ if (!readonly) {
     editor.focus();
   };
   mkBtn("×", say("find.closeKey"), close);
+  markLanguage(bar);
   document.body.appendChild(bar);
   detachables.push(bar);
 

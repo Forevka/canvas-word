@@ -246,7 +246,7 @@ new WordCanvas({ container, language: { locale: "en", texts: { "common.close": "
 - The language is **chosen when an editor is made**. To change it, `destroy()` the editor and make it again.
 - It counts for the page. If there are several editors, give all the same: what opens later in any of them is in the language of the one made last. An
   editor without `language` keeps the language the page has.
-- If a table can't be loaded within 10 seconds, the editor is in English and says so in the console.
+- A table that can't be loaded within 10 seconds is left out, and the console says so. What no other table has is in English then.
 - **It is not the language of the document.** The label of a caption, the heading of the contents and everything else that is written into a document go
   by the document. So does spelling.
 - Ids of tabs, groups and buttons in `customizeRibbon` are the same in every language. Texts that you pass yourself are shown as they are.
