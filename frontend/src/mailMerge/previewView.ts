@@ -6,6 +6,8 @@ import type { Editor } from "../index";
 import { injectCssOnce } from "../ui/styles";
 import type { SurfaceManager } from "../ui/surfaceManager";
 import { button, input, make } from "./dom";
+import { say } from "../texts/en/mailMerge";
+import { ENGLISH, textLocale } from "../texts/texts";
 
 const CSS = `
 .wordcanvas-root:has(> .cw-mmp){position:relative;}
@@ -45,22 +47,22 @@ export function openPreview(d: PreviewDeps): PreviewView {
   injectCssOnce("cw-mmp-css", CSS);
   const view = make("section", "cw-mmp");
   view.setAttribute("role", "dialog");
-  view.setAttribute("aria-label", "Preview of the letters");
-  view.lang = "en";
-  const number = input("number", "Letter", "1");
+  view.setAttribute("aria-label", say("mailMerge.previewOfTheLetters"));
+  view.lang = textLocale() === ENGLISH ? "en" : textLocale();
+  const number = input("number", say("mailMerge.letter"), "1");
   number.min = "1";
   number.max = String(d.count);
   number.addEventListener("change", () => show(Number(number.value) - 1));
-  const previous = button("Previous", () => show(at - 1), "", "The letter before");
-  const next = button("Next", () => show(at + 1), "", "The next letter");
+  const previous = button(say("mailMerge.previous"), () => show(at - 1), "", say("mailMerge.theLetterBefore"));
+  const next = button(say("common.next"), () => show(at + 1), "", say("mailMerge.theNextLetter"));
   const pages = make("div", "cw-mmp-pages");
   view.append(
-    make("header", "", make("h2", "", "Preview"), previous, make("label", "", "Letter", number, `of ${d.count}`), next,
-      button("Finish…", () => {
+    make("header", "", make("h2", "", say("mailMerge.preview")), previous, make("label", "", say("mailMerge.letter"), number, say("mailMerge.of", { all: d.count })), next,
+      button(say("mailMerge.finish"), () => {
         close();
         d.finish();
-      }, "primary", "Make the letters as Word or PDF files"),
-      button("Close", () => close(), "", "Back to the document, which has not been changed")),
+      }, "primary", say("mailMerge.makeTheLettersAsWordOr")),
+      button(say("common.close"), () => close(), "", say("mailMerge.backToTheDocumentWhichHas"))),
     pages,
   );
   const below = [...d.root.children] as HTMLElement[];

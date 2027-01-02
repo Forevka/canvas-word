@@ -1,4 +1,5 @@
 import { editorsGone, showNotice } from "../app/notice";
+import { say } from "../texts/en/common";
 
 const ahead: (() => Promise<unknown>)[] = [];
 
@@ -16,7 +17,7 @@ export function lazyDialog<M>(load: () => Promise<M>, early = false): (use: (mod
       .then(use, (e: unknown) => {
         console.warn("[wordcanvas] failed to load a dialog:", e);
         // A browser may remember a failed import until the page is loaded again.
-        if (gone === editorsGone()) showNotice("This window could not be loaded. Check the connection and try again, or reload the page.");
+        if (gone === editorsGone()) showNotice(say("common.windowNotLoaded"));
       })
       .catch((e: unknown) => console.warn("[wordcanvas] failed to open a dialog:", e))
       .finally(() => { loading = false; });

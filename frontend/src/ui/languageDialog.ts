@@ -4,6 +4,7 @@
 import type { Proofing } from "../editor/proofing";
 import { createDialogShell } from "./dialogShell";
 import type { SurfaceManager } from "./surfaceManager";
+import { say } from "../texts/en/languageDialog";
 
 const CSS = `
 .cw-lang-backdrop{position:fixed;inset:0;z-index:1100;background:rgba(20,22,26,.30);}
@@ -48,7 +49,7 @@ export interface LanguageDialogOptions {
 }
 
 export function showLanguageDialog(o: LanguageDialogOptions): void {
-  const shell = createDialogShell({ surfaces: o.surfaces, prefix: "cw-lang", cssId: "cw-lang-styles", css: CSS, title: "Language", onClose: o.onClose });
+  const shell = createDialogShell({ surfaces: o.surfaces, prefix: "cw-lang", cssId: "cw-lang-styles", css: CSS, title: say("languageDialog.language"), onClose: o.onClose });
   shell.modal.addEventListener("keydown", (e) => {
     e.stopPropagation();
     if (e.key === "Enter" && !(e.target instanceof HTMLButtonElement)) {
@@ -68,13 +69,13 @@ export function showLanguageDialog(o: LanguageDialogOptions): void {
   const { language } = o.current;
   const option = (tag: string): HTMLOptionElement => new Option(nameOf(tag), tag);
   const select = document.createElement("select");
-  if (!language) select.append(new Option(language === null ? "Several languages" : "Not set", ""));
+  if (!language) select.append(new Option(language === null ? say("languageDialog.severalLanguages") : say("languageDialog.notSet"), ""));
   const likely = [...new Set([...(language ? [language] : []), ...o.likely])];
   const rest = LANGUAGES.filter((tag) => !likely.includes(tag)).sort((a, b) => nameOf(a).localeCompare(nameOf(b), "en"));
   select.append(...likely.map(option), document.createElement("hr"), ...rest.map(option));
   select.value = language ?? "";
   const label = document.createElement("label");
-  label.append(o.selected ? "The selected text is in" : "This paragraph is in", select);
+  label.append(o.selected ? say("languageDialog.theSelectedTextIsIn") : say("languageDialog.thisParagraphIsIn"), select);
   shell.body.append(label);
 
   const skip = document.createElement("input");
@@ -84,7 +85,7 @@ export function showLanguageDialog(o: LanguageDialogOptions): void {
     skip.indeterminate = o.current.noProof === null;
     const row = document.createElement("label");
     row.className = "check";
-    row.append(skip, "Don't check its spelling");
+    row.append(skip, say("languageDialog.dontCheckItsSpelling"));
     shell.body.append(row);
   }
 
@@ -95,11 +96,11 @@ export function showLanguageDialog(o: LanguageDialogOptions): void {
     if (next !== undefined || noProof !== undefined) o.onApply({ ...(next !== undefined ? { language: next } : {}), ...(noProof !== undefined ? { noProof } : {}) });
   };
   const cancel = document.createElement("button");
-  cancel.textContent = "Cancel";
+  cancel.textContent = say("common.cancel");
   cancel.addEventListener("click", () => shell.close());
   const ok = document.createElement("button");
   ok.className = "primary";
-  ok.textContent = "OK";
+  ok.textContent = say("common.ok");
   ok.addEventListener("click", apply);
   shell.foot.append(cancel, ok);
   setTimeout(() => select.focus(), 0);

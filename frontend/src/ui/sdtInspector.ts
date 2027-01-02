@@ -9,6 +9,7 @@
 import type { Block, SdtProps } from "@cw/shared";
 import { createDialogShell } from "./dialogShell";
 import type { SurfaceManager } from "./surfaceManager";
+import { say } from "../texts/en/controls";
 
 export interface SdtInspectorData {
   id: string;
@@ -52,14 +53,14 @@ export interface SdtInspectorHandle {
   close(): void;
 }
 
-const SDT_TYPE_LABEL: Record<SdtProps["type"], string> = {
-  richText: "Rich Text",
-  plainText: "Plain Text",
-  checkbox: "Check Box",
-  dropDown: "Drop-Down List",
-  comboBox: "Combo Box",
-  date: "Date Picker",
-};
+const SDT_TYPE_LABEL = {
+  richText: "controls.richText",
+  plainText: "controls.plainText",
+  checkbox: "controls.checkBox",
+  dropDown: "controls.dropDownList",
+  comboBox: "controls.comboBox",
+  date: "controls.datePicker",
+} as const satisfies Record<SdtProps["type"], string>;
 
 const SDT_CSS = `
 .cw-sdt-backdrop{position:fixed;inset:0;z-index:1100;background:rgba(20,22,26,.38);
@@ -110,11 +111,11 @@ export function showSdtInspector(
   const editable =
     opts.editable === true && typeof opts.onSave === "function" && typeof opts.mountEditor === "function";
   let childEditor: SdtInspectorEditor | null = null;
-  const title = props.alias?.trim() || SDT_TYPE_LABEL[props.type];
+  const title = props.alias?.trim() || say(SDT_TYPE_LABEL[props.type]);
 
   const badge = document.createElement("span");
   badge.className = "cw-sdt-badge";
-  badge.textContent = SDT_TYPE_LABEL[props.type];
+  badge.textContent = say(SDT_TYPE_LABEL[props.type]);
   const shell = createDialogShell({
     surfaces: opts.surfaces,
     prefix: "cw-sdt",
@@ -124,7 +125,7 @@ export function showSdtInspector(
     headExtras: [badge],
     ...(opts.onClose ? { onClose: opts.onClose } : {}), // tear down the child document
   });
-  shell.closeBtn.title = "Close (Esc)";
+  shell.closeBtn.title = say("controls.close");
   const { body, foot } = shell;
   const handle: SdtInspectorHandle = { close: shell.close };
 
@@ -136,7 +137,7 @@ export function showSdtInspector(
 
   const propsTitle = document.createElement("div");
   propsTitle.className = "cw-sdt-section-title";
-  propsTitle.textContent = "Properties";
+  propsTitle.textContent = say("controls.properties");
   const dl = document.createElement("dl");
   dl.className = "cw-sdt-props";
   const addProp = (label: string, valueEl: Node | string): void => {
@@ -153,11 +154,11 @@ export function showSdtInspector(
     return c;
   };
 
-  addProp("Type", SDT_TYPE_LABEL[props.type]);
-  addProp("Title (alias)", props.alias ? codeEl(props.alias) : italic("—"));
-  addProp("Tag", props.tag ? codeEl(props.tag) : italic("—"));
-  if (props.type === "checkbox") addProp("Checked", props.checked ? "Yes" : "No");
-  if (props.type === "date") addProp("Date format", props.dateFormat ? codeEl(props.dateFormat) : italic("default"));
+  addProp(say("controls.type"), say(SDT_TYPE_LABEL[props.type]));
+  addProp(say("controls.title"), props.alias ? codeEl(props.alias) : italic("—"));
+  addProp(say("controls.tag"), props.tag ? codeEl(props.tag) : italic("—"));
+  if (props.type === "checkbox") addProp(say("controls.checked"), props.checked ? say("controls.yes") : say("controls.no"));
+  if (props.type === "date") addProp(say("controls.dateFormat"), props.dateFormat ? codeEl(props.dateFormat) : italic(say("controls.default")));
   if (props.listItems && props.listItems.length > 0) {
     const wrap = document.createElement("div");
     for (const li of props.listItems) {
@@ -166,22 +167,22 @@ export function showSdtInspector(
       pill.textContent = li.display + (li.value !== li.display ? ` (${li.value})` : "");
       wrap.appendChild(pill);
     }
-    addProp(`List items (${props.listItems.length})`, wrap);
+    addProp(say("controls.listItems", { count: props.listItems.length }), wrap);
   }
   const locks: string[] = [];
-  if (props.lockContent) locks.push("Content can't be edited");
-  if (props.lockControl) locks.push("Control can't be deleted");
-  addProp("Locks", locks.length ? locks.join("; ") : italic("none"));
-  addProp("Placeholder", props.placeholder ? "Showing placeholder text" : italic("no"));
-  addProp("Spans", `${data.paragraphCount} paragraph${data.paragraphCount === 1 ? "" : "s"} · ${data.charCount} chars`);
-  addProp("Control id", codeEl(data.id));
+  if (props.lockContent) locks.push(say("controls.contentCantBeEdited"));
+  if (props.lockControl) locks.push(say("controls.controlCantBeDeleted"));
+  addProp(say("controls.locks"), locks.length ? locks.join("; ") : italic(say("controls.none")));
+  addProp(say("controls.placeholder"), props.placeholder ? say("controls.showingPlaceholderText") : italic(say("controls.noPlaceholder")));
+  addProp(say("controls.spans"), `${say("controls.paragraphs", { n: data.paragraphCount })} · ${say("controls.chars", { n: data.charCount })}`);
+  addProp(say("controls.controlId"), codeEl(data.id));
 
   const contentTitle = document.createElement("div");
   contentTitle.className = "cw-sdt-section-title";
-  contentTitle.textContent = "Content";
+  contentTitle.textContent = say("controls.content");
   const hint = document.createElement("span");
   hint.className = "hint";
-  hint.textContent = editable ? "— editable; Save to apply" : "— read-only";
+  hint.textContent = editable ? say("controls.editableSaveToApply") : say("controls.readOnly");
   contentTitle.appendChild(hint);
 
   const preview = document.createElement("div");
@@ -195,20 +196,20 @@ export function showSdtInspector(
   body.append(left, right);
 
   // Footer
-  const copyBtn = mkBtn("Copy Text", false);
+  const copyBtn = mkBtn(say("controls.copyText"), false);
   copyBtn.addEventListener("click", () => {
     void navigator.clipboard?.writeText(data.text).then(
-      () => (copyBtn.textContent = "Copied ✓"),
-      () => (copyBtn.textContent = "Copy failed"),
+      () => (copyBtn.textContent = say("controls.copied")),
+      () => (copyBtn.textContent = say("controls.copyFailed")),
     );
-    setTimeout(() => (copyBtn.textContent = "Copy Text"), 1400);
+    setTimeout(() => (copyBtn.textContent = say("controls.copyText")), 1400);
   });
   const spacer = document.createElement("div");
   spacer.className = "spacer";
   foot.append(copyBtn, spacer);
 
   if (editable && opts.allowImages) {
-    const imgBtn = mkBtn("Insert Image…", false);
+    const imgBtn = mkBtn(say("controls.insertImage"), false);
     imgBtn.addEventListener("click", () => {
       const input = document.createElement("input");
       input.type = "file";
@@ -223,22 +224,22 @@ export function showSdtInspector(
     foot.append(imgBtn);
   }
   if (editable) {
-    const saveBtn = mkBtn("Save Changes", true);
+    const saveBtn = mkBtn(say("controls.saveChanges"), true);
     saveBtn.addEventListener("click", () => {
       const ok = childEditor ? opts.onSave!(childEditor.getBlocks()) : false;
       if (ok) {
-        saveBtn.textContent = "Saved ✓";
+        saveBtn.textContent = say("controls.saved");
         setTimeout(() => handle.close(), 450);
       } else {
-        saveBtn.textContent = "Couldn't save";
-        setTimeout(() => (saveBtn.textContent = "Save Changes"), 1600);
+        saveBtn.textContent = say("controls.couldntSave");
+        setTimeout(() => (saveBtn.textContent = say("controls.saveChanges")), 1600);
       }
     });
-    const closeBtn = mkBtn("Cancel", false);
+    const closeBtn = mkBtn(say("common.cancel"), false);
     closeBtn.addEventListener("click", () => handle.close());
     foot.append(closeBtn, saveBtn);
   } else {
-    const closeBtn = mkBtn("Close", true);
+    const closeBtn = mkBtn(say("common.close"), true);
     closeBtn.addEventListener("click", () => handle.close());
     foot.append(closeBtn);
   }
@@ -247,7 +248,7 @@ export function showSdtInspector(
   // measurable width here — paint the content (read-only) or mount the
   // canvas-native editor (editable).
   if (data.text.trim() === "" && !editable) {
-    preview.innerHTML = `<span class="cw-sdt-empty">(empty)</span>`;
+    preview.innerHTML = `<span class="cw-sdt-empty">${say("controls.empty")}</span>`;
   } else if (editable && opts.mountEditor) {
     childEditor = opts.mountEditor(preview);
   } else {

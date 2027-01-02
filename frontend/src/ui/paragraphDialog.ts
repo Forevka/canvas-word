@@ -7,6 +7,8 @@
 import type { CellBorder, ParaBorders, ParaStyle } from "@cw/shared";
 import { createDialogShell } from "./dialogShell";
 import type { SurfaceManager } from "./surfaceManager";
+import { say } from "../texts/en/paragraph";
+import { borderLineName } from "./borderLines";
 
 export type ParaBorderStyle = NonNullable<CellBorder["style"]>;
 export type LineSpacingRule = "auto" | "exact" | "atLeast";
@@ -42,7 +44,7 @@ export interface ParagraphDialogHandle {
 
 const EDGES = ["top", "right", "bottom", "left", "between"] as const;
 type Edge = (typeof EDGES)[number];
-const EDGE_LABEL: Record<Edge, string> = { top: "Top", right: "Right", bottom: "Bottom", left: "Left", between: "Between" };
+const EDGE_LABEL = { top: "common.top", right: "common.right", bottom: "common.bottom", left: "common.left", between: "paragraph.between" } as const satisfies Record<Edge, string>;
 const STYLES: ParaBorderStyle[] = ["single", "double", "dashed", "dotted"];
 
 const PDLG_CSS = `
@@ -104,8 +106,8 @@ function checkRow(labelText: string, checked: boolean): { row: HTMLLabelElement;
 }
 
 export function showParagraphDialog(init: ParagraphDialogInit, cb: ParagraphDialogCallbacks): ParagraphDialogHandle {
-  const shell = createDialogShell({ surfaces: cb.surfaces, prefix: "cw-pdlg", cssId: "cw-pdlg-styles", css: PDLG_CSS, title: "Paragraph" });
-  shell.closeBtn.title = "Close (Esc)";
+  const shell = createDialogShell({ surfaces: cb.surfaces, prefix: "cw-pdlg", cssId: "cw-pdlg-styles", css: PDLG_CSS, title: say("paragraph.paragraph") });
+  shell.closeBtn.title = say("paragraph.close");
   const { body, foot } = shell;
 
   // ---- Borders ------------------------------------------------------------
@@ -117,7 +119,7 @@ export function showParagraphDialog(init: ParagraphDialogInit, cb: ParagraphDial
 
   const bSection = el("div");
   const bTitle = el("div", "cw-pdlg-section-title");
-  bTitle.textContent = "Borders";
+  bTitle.textContent = say("paragraph.borders");
   bSection.appendChild(bTitle);
 
   const specRow = el("div", "cw-pdlg-row");
@@ -126,7 +128,7 @@ export function showParagraphDialog(init: ParagraphDialogInit, cb: ParagraphDial
   colorInput.className = "cw-pdlg-swatch";
   colorInput.value = toHexColor(color);
   const colorLabel = el("label");
-  colorLabel.append("Color", colorInput);
+  colorLabel.append(say("paragraph.color"), colorInput);
 
   const widthInput = el("input");
   widthInput.type = "number";
@@ -135,18 +137,18 @@ export function showParagraphDialog(init: ParagraphDialogInit, cb: ParagraphDial
   widthInput.step = "0.25";
   widthInput.value = String(widthPx);
   const widthLabel = el("label");
-  widthLabel.append("Width (px)", widthInput);
+  widthLabel.append(say("paragraph.widthPx"), widthInput);
 
   const styleSelect = el("select");
   for (const s of STYLES) {
     const opt = el("option");
     opt.value = s;
-    opt.textContent = s[0]!.toUpperCase() + s.slice(1);
+    opt.textContent = borderLineName(s, true);
     if (s === styleName) opt.selected = true;
     styleSelect.appendChild(opt);
   }
   const styleLabel = el("label");
-  styleLabel.append("Style", styleSelect);
+  styleLabel.append(say("paragraph.style"), styleSelect);
 
   const preview = el("div", "cw-pdlg-preview");
   const previewBox = el("div", "box");
@@ -169,7 +171,7 @@ export function showParagraphDialog(init: ParagraphDialogInit, cb: ParagraphDial
   const edgeRow = el("div", "cw-pdlg-edges");
   const edgeInputs: Record<Edge, HTMLInputElement> = {} as Record<Edge, HTMLInputElement>;
   for (const e of EDGES) {
-    const { row, input } = checkRow(EDGE_LABEL[e], !!init.borders?.[e]);
+    const { row, input } = checkRow(say(EDGE_LABEL[e]), !!init.borders?.[e]);
     edgeInputs[e] = input;
     edgeRow.append(row);
   }
@@ -178,9 +180,9 @@ export function showParagraphDialog(init: ParagraphDialogInit, cb: ParagraphDial
   // ---- Shading ------------------------------------------------------------
   const sSection = el("div");
   const sTitle = el("div", "cw-pdlg-section-title");
-  sTitle.textContent = "Shading (fill)";
+  sTitle.textContent = say("paragraph.shading");
   const sRow = el("div", "cw-pdlg-row");
-  const { row: fillToggleRow, input: fillToggle } = checkRow("Fill", init.shading !== null);
+  const { row: fillToggleRow, input: fillToggle } = checkRow(say("paragraph.fill"), init.shading !== null);
   // Keep the ORIGINAL shading string (which may be a named/`rgb(...)` color the native
   // picker can't represent) and only overwrite it when the user actually edits the
   // swatch — so opening the dialog on an `rgb(...)`-shaded paragraph and changing an
@@ -189,7 +191,7 @@ export function showParagraphDialog(init: ParagraphDialogInit, cb: ParagraphDial
   const fillInput = el("input");
   fillInput.type = "color";
   fillInput.className = "cw-pdlg-swatch";
-  fillInput.setAttribute("aria-label", "Fill colour");
+  fillInput.setAttribute("aria-label", say("paragraph.fillColour"));
   fillInput.value = toHexColor(init.shading ?? "#ffff00");
   fillInput.addEventListener("input", () => { shading = fillInput.value; });
   sRow.append(fillToggleRow, fillInput);
@@ -198,11 +200,11 @@ export function showParagraphDialog(init: ParagraphDialogInit, cb: ParagraphDial
   // ---- Spacing + flags ----------------------------------------------------
   const oSection = el("div");
   const oTitle = el("div", "cw-pdlg-section-title");
-  oTitle.textContent = "Spacing & line breaks";
+  oTitle.textContent = say("paragraph.spacingLineBreaks");
 
   const lsRow = el("div", "cw-pdlg-row");
   const ruleSelect = el("select");
-  for (const [val, lbl] of [["auto", "Multiple"], ["atLeast", "At least"], ["exact", "Exactly"]] as const) {
+  for (const [val, lbl] of [["auto", say("paragraph.multiple")], ["atLeast", say("paragraph.atLeast")], ["exact", say("paragraph.exactly")]] as const) {
     const o = el("option");
     o.value = val;
     o.textContent = lbl;
@@ -210,7 +212,7 @@ export function showParagraphDialog(init: ParagraphDialogInit, cb: ParagraphDial
     ruleSelect.appendChild(o);
   }
   const ruleLabel = el("label");
-  ruleLabel.append("Line spacing", ruleSelect);
+  ruleLabel.append(say("paragraph.lineSpacing"), ruleSelect);
   // One numeric field, reinterpreted by the rule: a multiplier for "auto", px for fixed.
   const multInput = el("input");
   multInput.type = "number";
@@ -224,9 +226,9 @@ export function showParagraphDialog(init: ParagraphDialogInit, cb: ParagraphDial
   multInput.value = shownLineHeight;
   pxInput.value = String(Math.round(init.lineHeightPx || 16));
   const multLabel = el("label");
-  multLabel.append("At", multInput);
+  multLabel.append(say("paragraph.at"), multInput);
   const pxLabel = el("label");
-  pxLabel.append("At (px)", pxInput);
+  pxLabel.append(say("paragraph.atPx"), pxInput);
   const syncRuleInputs = (): void => {
     const auto = ruleSelect.value === "auto";
     multLabel.style.display = auto ? "" : "none";
@@ -238,7 +240,7 @@ export function showParagraphDialog(init: ParagraphDialogInit, cb: ParagraphDial
 
   const vaRow = el("div", "cw-pdlg-row");
   const vaSelect = el("select");
-  for (const [val, lbl] of [["baseline", "Baseline"], ["top", "Top"], ["center", "Center"], ["bottom", "Bottom"]] as const) {
+  for (const [val, lbl] of [["baseline", say("paragraph.baseline")], ["top", say("common.top")], ["center", say("common.center")], ["bottom", say("common.bottom")]] as const) {
     const o = el("option");
     o.value = val;
     o.textContent = lbl;
@@ -246,15 +248,15 @@ export function showParagraphDialog(init: ParagraphDialogInit, cb: ParagraphDial
     vaSelect.appendChild(o);
   }
   const vaLabel = el("label");
-  vaLabel.append("Vertical alignment", vaSelect);
+  vaLabel.append(say("paragraph.verticalAlignment"), vaSelect);
   vaRow.append(vaLabel);
 
   const flagRow = el("div", "cw-pdlg-edges");
-  const { row: csRow, input: csInput } = checkRow("Contextual spacing", init.contextualSpacing);
-  const { row: wcRow, input: wcInput } = checkRow("Widow/orphan control", init.widowControl);
-  const { row: miRow, input: miInput } = checkRow("Mirror indents", init.mirrorIndents);
-  const { row: slRow, input: slInput } = checkRow("Suppress line numbers", init.suppressLineNumbers);
-  const { row: arRow, input: arInput } = checkRow("Adjust right indent", init.adjustRightInd);
+  const { row: csRow, input: csInput } = checkRow(say("paragraph.contextualSpacing"), init.contextualSpacing);
+  const { row: wcRow, input: wcInput } = checkRow(say("paragraph.widowOrphanControl"), init.widowControl);
+  const { row: miRow, input: miInput } = checkRow(say("paragraph.mirrorIndents"), init.mirrorIndents);
+  const { row: slRow, input: slInput } = checkRow(say("paragraph.suppressLineNumbers"), init.suppressLineNumbers);
+  const { row: arRow, input: arInput } = checkRow(say("paragraph.adjustRightIndent"), init.adjustRightInd);
   flagRow.append(csRow, wcRow, miRow, slRow, arRow);
 
   oSection.append(oTitle, lsRow, vaRow, flagRow);
@@ -263,9 +265,9 @@ export function showParagraphDialog(init: ParagraphDialogInit, cb: ParagraphDial
 
   // Footer
   const cancelBtn = el("button", "cw-pdlg-btn");
-  cancelBtn.textContent = "Cancel";
+  cancelBtn.textContent = say("common.cancel");
   const okBtn = el("button", "cw-pdlg-btn primary");
-  okBtn.textContent = "OK";
+  okBtn.textContent = say("common.ok");
   foot.append(cancelBtn, okBtn);
 
   const handle: ParagraphDialogHandle = { close: shell.close };

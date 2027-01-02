@@ -19,6 +19,7 @@ import type { LayoutTree } from "../layout/layoutTree";
 import type { ResolvedTheme } from "../config";
 import type { CustomFontRegistry } from "../fonts/customRegistry";
 import type { Document } from "@cw/shared";
+import { say } from "../texts/en/organizePages";
 
 /** The slice of the editor this overlay needs (structural — avoids importing the
  *  whole Editor type and its cycle). */
@@ -97,7 +98,7 @@ export function showOrganizePages(opts: OrganizePagesOptions): OrganizePagesHand
     prefix: "cw-orgpg",
     cssId: "cw-orgpg-css",
     css: CSS,
-    title: "Organize Pages",
+    title: say("organizePages.organizePages"),
     extraNoDrag: ".cw-orgpg-body",
     onClose: () => {
       teardownThumbs();
@@ -108,13 +109,13 @@ export function showOrganizePages(opts: OrganizePagesOptions): OrganizePagesHand
   const hint = document.createElement("div");
   hint.className = "cw-orgpg-hint";
   hint.textContent =
-    "Drag a page to reorder, or focus one and press Ctrl+Arrow keys to move it. Linked pages (no break between them) move together. Double-click a page to jump to it.";
+    say("organizePages.dragAPageToReorderOr");
   shell.modal.insertBefore(hint, shell.body);
 
   const grid = document.createElement("div");
   grid.className = "cw-orgpg-grid";
   grid.setAttribute("role", "list");
-  grid.setAttribute("aria-label", "Document pages");
+  grid.setAttribute("aria-label", say("organizePages.documentPages"));
   shell.body.appendChild(grid);
 
   const marker = document.createElement("div");
@@ -123,7 +124,7 @@ export function showOrganizePages(opts: OrganizePagesOptions): OrganizePagesHand
 
   const doneBtn = document.createElement("button");
   doneBtn.className = "cw-orgpg-btn primary";
-  doneBtn.textContent = "Done";
+  doneBtn.textContent = say("common.done");
   doneBtn.addEventListener("click", () => shell.close());
   shell.foot.appendChild(doneBtn);
 
@@ -193,7 +194,7 @@ export function showOrganizePages(opts: OrganizePagesOptions): OrganizePagesHand
     if (groups.length === 0 || tree.pages.length === 0) {
       const empty = document.createElement("div");
       empty.className = "cw-orgpg-empty";
-      empty.textContent = "This document has no pages to organize.";
+      empty.textContent = say("organizePages.thisDocumentHasNoPagesTo");
       grid.appendChild(empty);
       return;
     }
@@ -227,10 +228,11 @@ export function showOrganizePages(opts: OrganizePagesOptions): OrganizePagesHand
     // Keyboard reorder: focus a unit and press Ctrl+Arrow to move it (a keyboard
     // equivalent for the pointer drag). Delete/jump already use real controls.
     const pageNums = g.pageIndices.map((pi) => tree.pages[pi]!.label);
-    const label = pageNums.length > 1 ? `Pages ${pageNums[0]}–${pageNums[pageNums.length - 1]}` : pageNums.length === 1 ? `Page ${pageNums[0]}` : "Page";
+    const [first = "", last = ""] = [pageNums[0], pageNums.at(-1)];
+    const label = pageNums.length > 1 ? say("organizePages.pages", { first, last }) : pageNums.length === 1 ? say("organizePages.page", { page: first }) : say("organizePages.pageAlone");
     groupEl.tabIndex = 0;
     groupEl.setAttribute("role", "listitem");
-    groupEl.setAttribute("aria-label", `${label}. Use Ctrl plus arrow keys to move it.`);
+    groupEl.setAttribute("aria-label", say("organizePages.useCtrlPlusArrowKeysTo", { label }));
     groupEl.addEventListener("keydown", (e) => {
       if (e.target !== groupEl || !(e.ctrlKey || e.metaKey)) return;
       if ((e.key === "ArrowUp" || e.key === "ArrowLeft") && g.index > 0) {
@@ -247,7 +249,7 @@ export function showOrganizePages(opts: OrganizePagesOptions): OrganizePagesHand
       const del = document.createElement("button");
       del.className = "cw-orgpg-del";
       del.textContent = "×";
-      del.title = g.pageIndices.length > 1 ? "Delete these pages" : "Delete this page";
+      del.title = g.pageIndices.length > 1 ? say("organizePages.deleteThesePages") : say("organizePages.deleteThisPage");
       del.setAttribute("aria-label", del.title);
       del.addEventListener("pointerdown", (e) => e.stopPropagation());
       del.addEventListener("click", (e) => {
@@ -291,8 +293,8 @@ export function showOrganizePages(opts: OrganizePagesOptions): OrganizePagesHand
       badge.className = "cw-orgpg-badge";
       const first = tree.pages[g.pageIndices[0]!]!.label;
       const last = tree.pages[g.pageIndices[g.pageIndices.length - 1]!]!.label;
-      badge.textContent = `Pages ${first}–${last}`;
-      badge.title = "These pages have no break between them, so they move together.";
+      badge.textContent = say("organizePages.pages", { first, last });
+      badge.title = say("organizePages.thesePagesHaveNoBreakBetween");
       groupEl.appendChild(badge);
     }
 

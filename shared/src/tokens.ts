@@ -35,10 +35,10 @@ const NAMES: Record<string, string> = { page: "page number", pages: "number of p
 export const tokenName = (token: string): string => NAMES[/\w+/.exec(token)?.[0] ?? ""] ?? token;
 
 /** Runs of a paragraph with the names of its tokens, for reading aloud and for a list of changes. */
-export function withTokenNames(doc: Document, p: Paragraph, runs: Run[] = p.runs): Run[] {
+export function withTokenNames(doc: Document, p: Paragraph, runs: Run[] = p.runs, name: (token: string) => string = tokenName): Run[] {
   if (!runs.some((r) => r.text.includes("{"))) return runs;
   const inBand = bandParagraphIds(doc).has(p.id);
-  return runs.map((r) => (inBand || (r.style.fieldId !== undefined && doc.fields?.[r.style.fieldId]) ? { ...r, text: r.text.replace(TOKEN, tokenName) } : r));
+  return runs.map((r) => (inBand || (r.style.fieldId !== undefined && doc.fields?.[r.style.fieldId]) ? { ...r, text: r.text.replace(TOKEN, (token) => name(token)) } : r));
 }
 
 /** `changed` with the tokens as they were in `text`, which is as long. */

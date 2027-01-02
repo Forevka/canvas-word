@@ -5,6 +5,7 @@ import type { exportDocument } from "../export/exportDocument";
 import type { CompareResult } from "../app/runtime";
 import { compareInWorker } from "./compare";
 import { openCompareView, type CompareViewDeps } from "./compareView";
+import { say } from "../texts/en/compare";
 
 export interface Version {
   doc: Document;
@@ -26,7 +27,7 @@ export interface OpenComparisonDeps extends Pick<CompareViewDeps, "root" | "surf
 
 export async function openComparison(d: OpenComparisonDeps, before: Version, after: Version): Promise<CompareResult> {
   const show = async (from: Version, to: Version): Promise<CompareResult> => {
-    const busy = d.busy("Comparing…");
+    const busy = d.busy(say("compare.comparing"));
     try {
       const comparison = await compareInWorker(from.doc, to.doc, d.signal);
       const { changes, marks, doc } = comparison;
@@ -37,11 +38,11 @@ export async function openComparison(d: OpenComparisonDeps, before: Version, aft
         comparison,
         before: from.name,
         after: to.name,
-        download: () => exportDocx().then(d.save, (e: unknown) => d.onError(`Could not save the file: ${e instanceof Error ? e.message : String(e)}`)),
+        download: () => exportDocx().then(d.save, (e: unknown) => d.onError(say("compare.notSaved", { why: e instanceof Error ? e.message : String(e) }))),
         swap: () => {
           swapped = true;
           view.close();
-          show(to, from).then((r) => (current = r), (e: unknown) => d.onError(`Could not compare: ${e instanceof Error ? e.message : String(e)}`));
+          show(to, from).then((r) => (current = r), (e: unknown) => d.onError(say("compare.notCompared", { why: e instanceof Error ? e.message : String(e) })));
         },
         onClose: () => {
           if (!swapped) d.onClosed();

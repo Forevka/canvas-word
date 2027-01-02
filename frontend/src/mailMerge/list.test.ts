@@ -29,6 +29,8 @@ describe("the list of recipients", () => {
     list.on[2] = false;
     expect(tidy(list)).toMatchObject({ fields: ["Name", "Column 2"], rows: [["Ada", "Oslo"], ["Bo", ""]], on: [true, false] });
     expect(chosen(tidy(list)!)).toEqual([["Ada", "Oslo"]]);
+    expect(tidy(list, true)!.fields).toEqual(["Name", "Стовпець 2"]); // in a document in Ukrainian
+    expect([readPasted("Name\t\nAda\tOslo").fields, readPasted("Name\t\nAda\tOslo", true).fields]).toEqual([["Name", "Column 2"], ["Name", "Стовпець 2"]]);
     expect(tidy(listOf({ fields: ["Name"], rows: [[""]] }))).toBeUndefined();
   });
 

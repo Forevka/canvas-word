@@ -1,3 +1,4 @@
+import { inShared, personName } from "./texts/inShared";
 import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, isContentsEntry, isFileAuthor, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, resolveReferences, sliceRuns, soundDocument, toShownOffset, userDisplayName, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
 import { resolveConfig, type ChromePreset } from "./config";
 import { emptyParagraphFor } from "./builder/blockFactory";
@@ -11,7 +12,7 @@ import { lazyDialog, loadDialogsAhead } from "./ui/lazyDialog";
 import { offersCopy, onlineBadge } from "./sync/onlineBadge";
 import { inEnglish, say, type Label } from "./texts/en/app";
 import { say as saySaving } from "./texts/en/saving";
-import { chosenLocale, formatNumber } from "./texts/texts";
+import { chosenLocale, formatNumber, hasOwnTexts, inTime, markLanguage, textLocale } from "./texts/texts";
 import { SyncClient } from "./sync/SyncClient";
 import { createEditor, type CurrentFormat, type Editor, type EditMode, type InspectorProbe, type SearchState } from "./index";
 import type { Command } from "./editor/state";
@@ -175,6 +176,7 @@ import { setHeadingNumberingCmd, updateCaptionListCmd } from "./editor/reference
 import { outdatedIn, updateOutdatedCmd } from "./editor/outdated";
 import { headingNumberingOf, isHiddenBookmark, listMarkers, shownSuggestions, suggestionCards, struckText } from "@cw/shared";
 import { defaultStylesheet, styleById, styleType, WORD_COMPAT } from "@cw/shared";
+import { styleTitle } from "./texts/styleTitle";
 import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
 import { blockById, containerListOf, containerOf, locateParagraph, withTableLines } from "@cw/shared";
 import { isUkrainian } from "@cw/shared";
@@ -586,7 +588,7 @@ let refreshSaveState: () => void = () => {};
 // check would be unearned chrome and would train the eye to ignore this region);
 // it appears only when there are warnings to show. Set in openDocxFile; read via
 // refreshFidelity.
-let importWarnings: ImportResult["warnings"] | null = null;
+let importWarnings: string[] | null = null;
 let refreshFidelity: () => void = () => {};
 let syncQat: () => void = () => {}; // enable/disable the quick-access undo/redo
 let resetSaveBaseline: () => void = () => {};
@@ -1271,6 +1273,10 @@ const setDocumentFromApi = (next: Document): void => {
   });
 };
 
+/** What is said about a file in another language. If it can't be loaded in time, it is said in English. */
+const fileNotes = async () => (hasOwnTexts() ? inTime(import("./ui/fileNotes")).catch(() => undefined) : undefined);
+const whyNot = async (e: unknown): Promise<string> => (await fileNotes())?.whyNotOpened(e) ?? (e instanceof Error ? e.message : String(e));
+
 /** `chosen` by the user, on their computer: a host may write its own back by itself. */
 const openDocxFile = async (file: File | ArrayBuffer, chosen = false): Promise<void> => {
   const i0 = performance.now();
@@ -1281,19 +1287,21 @@ const openDocxFile = async (file: File | ArrayBuffer, chosen = false): Promise<v
       onProgress: (phase, pct) => busy.update(`${IMPORT_PHASE_LABEL[phase]}…`, pct),
     });
     reportImport(result, performance.now() - i0);
+    const notes = result.warnings.length > 0 ? await fileNotes() : undefined;
+    const told = (w: ImportResult["warnings"][number]): string => notes?.warningText(w) ?? w.message;
     detachCollabSession();
     replaceDocument(result.doc);
     if (result.review) editor.seedReview(result.review);
-    importWarnings = result.warnings; // drive the fidelity badge (Move 3)
+    importWarnings = result.warnings.map(told); // drive the fidelity badge (Move 3)
     refreshFidelity();
     setDocTitleFromFile(file instanceof File ? file.name : null); // reflect the opened file's name
     const accepted = result.warnings.find((w) => w.code === "changes-accepted");
-    acceptedNotice = accepted ? showNotice(accepted.message + (chosen ? ` ${say("messages.fileUnchanged")}` : ""), "warning", 0) : () => {}; // until closed: saving over the file would lose them
+    acceptedNotice = accepted ? showNotice(told(accepted) + (chosen ? ` ${say("messages.fileUnchanged")}` : ""), "warning", 0) : () => {}; // until closed: saving over the file would lose them
     runtime.onEvent?.({ type: "imported", warnings: result.warnings });
   } catch (e) {
     console.error("[docx-import]", e);
     const name = file instanceof File ? file.name : "document";
-    showNotice(say("messages.couldNotOpenFile", { name, why: e instanceof Error ? e.message : String(e) }), "warning");
+    showNotice(say("messages.couldNotOpenFile", { name, why: await whyNot(e) }), "warning");
   } finally {
     busy.done();
   }
@@ -1460,8 +1468,9 @@ const compareWith = async (other: Document | ArrayBuffer | File): Promise<Compar
   if (other instanceof Blob) return showComparison(documentNow(), { doc: (await importDocx(other)).doc, name: other.name });
   return showComparison(documentNow(), { doc: other, name: say("messages.theOtherDocument"), author: "the other document" });
 };
-const reportCompare = (e: unknown): void => {
-  if (!teardown.signal.aborted) showNotice(say("messages.couldNotCompare", { why: e instanceof Error ? e.message : String(e) }), "warning");
+const reportCompare = async (e: unknown): Promise<void> => {
+  const why = await whyNot(e);
+  if (!teardown.signal.aborted) showNotice(say("messages.couldNotCompare", { why }), "warning");
 };
 
 // ---- demo toolbar (app chrome, not editor core) ----------------------------
@@ -1931,6 +1940,7 @@ if (toolbar) {
     const pop = el("div", "cw-pop");
     pop.addEventListener("mousedown", (e) => e.preventDefault()); // keep editor focus
     pop.appendChild(content);
+    markLanguage(pop);
     if (touchBar) putAbove(pop, shell.root, 40);
     else document.body.appendChild(pop);
     const b = anchor instanceof HTMLElement ? shownOf(anchor).getBoundingClientRect() : anchor;
@@ -2642,6 +2652,7 @@ if (toolbar) {
     row.append(closeBtn, copyBtn);
     wrap.append(lab, row);
     back.appendChild(wrap);
+    markLanguage(back);
     document.body.appendChild(back);
     const surface = surfaces.open({ el: back, close, kind: "dialog" });
     setTimeout(() => input.select(), 0);
@@ -2963,14 +2974,8 @@ if (toolbar) {
   toggle(txtBtn("LTR", "ribbon.leftToRightParagraph", () => editor.dispatch(setDirection("ltr"))), (f) => f.direction !== "rtl");
   toggle(txtBtn("RTL", "ribbon.rightToLeftParagraph", () => editor.dispatch(setDirection("rtl"))), (f) => f.direction === "rtl");
   sep();
-  const SPACINGS = [
-    { v: 1, l: "1.0" },
-    { v: 1.15, l: "1.15" },
-    { v: 1.5, l: "1.5" },
-    { v: 2, l: "2.0" },
-    { v: 2.5, l: "2.5" },
-    { v: 3, l: "3.0" },
-  ];
+  const spacing = new Intl.NumberFormat(textLocale(), { minimumFractionDigits: 1 });
+  const SPACINGS = [1, 1.15, 1.5, 2, 2.5, 3].map((v) => ({ v, l: spacing.format(v) })); // "1.0", "1.15"
   let curLineHeight: number | null = null;
   // Opens the full Paragraph dialog (borders, shading, line-spacing rule, widow
   // control, vertical alignment, …) seeded from the caret paragraph's style. One OK
@@ -3108,7 +3113,7 @@ if (toolbar) {
     const used = hideUnusedStyles ? usedStyleIds() : null;
     const curId = editor.currentFormat().styleId;
     const keep = (id: string): boolean => !used || used.has(id) || id === sheet.defaultStyleId || id === curId;
-    for (const s of sheet.styles) if (keep(s.id)) addStyleCard(s.id, s.name);
+    for (const s of sheet.styles) if (keep(s.id)) addStyleCard(s.id, styleTitle(s.name));
   };
   rebuildStyleGallery();
   controls.appendChild(styleGallery);
@@ -3588,7 +3593,7 @@ if (toolbar) {
     if (id === citeStyleShown) return;
     citeStyleShown = id;
     citeStyle.replaceChildren();
-    for (const s of stylesFor(runtime.citations ?? {}, doc)) opt(citeStyle, s.id, s.name);
+    for (const s of stylesFor(runtime.citations ?? {}, doc)) opt(citeStyle, s.id, say(`common.style.${s.id}`));
     citeStyle.value = id;
   };
   citeRow();
@@ -3994,13 +3999,14 @@ if (toolbar) {
     const ul = el("ul", "cw-fidelity-list");
     for (const w of warnings) {
       const li = el("li");
-      li.textContent = w.message;
+      li.textContent = w;
       ul.append(li);
     }
     panel.append(ul);
     const r = fidelityBtn.getBoundingClientRect();
     panel.style.left = `${Math.round(Math.min(r.left, window.innerWidth - 340))}px`;
     panel.style.top = `${Math.round(r.bottom + 5 - zeroOfFixed())}px`;
+    markLanguage(panel);
     document.body.append(panel);
     fidelityPanelEl = panel;
     fidelityBtn.setAttribute("aria-expanded", "true");
@@ -4202,7 +4208,7 @@ if (toolbar) {
       changes: changesBetween,
       hasNow: () => ({ suggestions: editor.getReview().suggestions.length > 0, comments: editor.getReview().threads.length > 0 }),
       others: () => {
-        const people = new Map(othersHere.map(({ siteId, user }) => [user?.id ?? siteId, user ? userDisplayName(user) : say("panels.somebody")]));
+        const people = new Map(othersHere.map(({ siteId, user }) => [user?.id ?? siteId, user ? personName(user) : say("panels.somebody")]));
         if (runtime.user) people.delete(runtime.user.id); // in another tab
         return [...people.values()];
       },
@@ -4575,11 +4581,11 @@ if (toolbar) {
         if (st.id === currentId) card.classList.add("current");
         const swatch = el("span", "cw-style-swatch");
         const name = el("span", "cw-style-name");
-        name.textContent = st.name + (isChar ? " ⓐ" : "");
+        name.textContent = styleTitle(st.name) + (isChar ? " ⓐ" : "");
         const cnt = el("span", "cw-style-count");
         cnt.textContent = count > 0 ? String(count) : "";
         card.append(swatch, name, cnt);
-        card.title = count ? say("panels.applyStyleUsed", { name: st.name, n: count }) : say("panels.applyStyle", { name: st.name });
+        card.title = count ? say("panels.applyStyleUsed", { name: styleTitle(st.name), n: count }) : say("panels.applyStyle", { name: styleTitle(st.name) });
         child.render(swatch, { kind: "styleSample", styleId: st.id, sampleText: "AaBbCc" }, { fit: true, widthPx: 88, maxHeightPx: 24 });
         card.addEventListener("mousedown", (e) => e.preventDefault());
         card.addEventListener("mouseenter", () => {
@@ -4982,7 +4988,7 @@ if (toolbar) {
   const commentFragment = (text: string): Fragment => [{ text, style: COMMENT_STYLE }];
   {
     const reviewEl = shell.review;
-    const authorName = (a: { firstName: string; lastName: string }): string => `${a.firstName} ${a.lastName}`.trim() || say("panels.anonymous");
+    const authorName = personName;
     /** Anybody can write any name into a file, so nobody should take it for that of somebody who signed in. */
     const fromFile = (a: { id: string }): HTMLElement[] => {
       if (!isFileAuthor(a)) return [];
@@ -5052,7 +5058,7 @@ if (toolbar) {
     };
 
     const renderSuggestions = (review: ReturnType<typeof editor.getReview>): void => {
-      const shown = suggestionCards(editor.getDocument(), review);
+      const shown = suggestionCards(editor.getDocument(), review, inShared);
       if (shown.length === 0) {
         if (!reviewMissing) body.append(emptyState("✦", (accessOpts().allowedModes ?? runtime.allowedModes)?.includes("suggest") ?? true
           ? say("panels.noSuggestionsYet")
@@ -5102,7 +5108,7 @@ if (toolbar) {
     // Render a comment body as text + highlighted @mention chips (matched against
     // the comment's resolved mentions; longest display first to avoid overlaps).
     const renderCommentBody = (host: HTMLElement, text: string, mentions?: { firstName: string; lastName: string }[]): void => {
-      const tokens = (mentions ?? []).map((u) => `@${authorName(u)}`).sort((a, b) => b.length - a.length);
+      const tokens = (mentions ?? []).map((u) => `@${userDisplayName(u)}`).sort((a, b) => b.length - a.length);
       if (tokens.length === 0) {
         host.textContent = text;
         return;
@@ -5411,7 +5417,7 @@ if (toolbar) {
     };
     const insNumber = (value: number, min: number, max: number, onCommit: (n: number) => void): HTMLInputElement => {
       const i = document.createElement("input");
-      i.type = "number"; i.min = String(min); i.max = String(max); i.step = "1";
+      i.type = "number"; i.lang = "en"; i.min = String(min); i.max = String(max); i.step = "1";
       i.value = String(value);
       i.addEventListener("change", () => { const n = Number(i.value); if (Number.isFinite(n)) onCommit(n); editor.focus(); });
       return i;
@@ -5419,7 +5425,7 @@ if (toolbar) {
     // A decimal-stepped numeric input (page margins in inches etc.).
     const insDecimal = (value: number, min: number, max: number, step: number, onCommit: (n: number) => void): HTMLInputElement => {
       const i = document.createElement("input");
-      i.type = "number"; i.min = String(min); i.max = String(max); i.step = String(step);
+      i.type = "number"; i.lang = "en"; i.min = String(min); i.max = String(max); i.step = String(step);
       i.value = String(value);
       i.addEventListener("change", () => { const n = Number(i.value); if (Number.isFinite(n)) onCommit(n); editor.focus(); });
       return i;
@@ -5483,7 +5489,7 @@ if (toolbar) {
       justify: () => ({ letter: say("panels.letterJustify"), name: say("panels.justify") }),
     };
     const lineLabel = (lh: number): string =>
-      lh === 1 ? say("panels.lineSingle") : lh === 1.15 ? "1.15" : lh === 1.5 ? "1.5" : lh === 2 ? say("panels.lineDouble") : String(lh);
+      lh === 1 ? say("panels.lineSingle") : lh === 2 ? say("panels.lineDouble") : formatNumber(lh, false);
     const paragraphSummary = (f: ReturnType<typeof editor.currentFormat>, ps: ParaStyle | null): string => {
       const lh = ps?.lineHeight ?? 1;
       return say("panels.paragraphSummary", { align: ALIGNED[f.align ?? "left"]().name, line: lineLabel(lh), before: toPt(ps?.spaceBeforePx ?? 0), after: toPt(ps?.spaceAfterPx ?? 0) });
@@ -5499,7 +5505,7 @@ if (toolbar) {
       }))));
       const lh = ps?.lineHeight ?? 1;
       insRow(sec, say("panels.lineSpacing"), insSelect(
-        [{ value: "1", label: say("panels.lineSingle") }, { value: "1.15", label: "1.15" }, { value: "1.5", label: "1.5" }, { value: "2", label: say("panels.lineDouble") }],
+        [{ value: "1", label: say("panels.lineSingle") }, { value: "1.15", label: formatNumber(1.15) }, { value: "1.5", label: formatNumber(1.5) }, { value: "2", label: say("panels.lineDouble") }],
         String(lh),
         (v) => {
           // Clearing lineRule/lineHeightPx via Object.assign (exactOptionalPropertyTypes).
@@ -6157,7 +6163,7 @@ if (toolbar) {
       for (const s of stylesheet().styles) {
         const o = document.createElement("option");
         o.value = s.id;
-        o.textContent = s.name;
+        o.textContent = styleTitle(s.name);
         styleSel.appendChild(o);
       }
       if (cur) styleSel.value = cur;
@@ -6329,7 +6335,7 @@ if (toolbar) {
         styles: () => {
           const now = editor.currentFormat().styleId;
           return stylesheet().styles.map((s) => ({
-            name: s.name,
+            name: styleTitle(s.name),
             isCurrent: s.id === now,
             apply: () => {
               editor.dispatch(styleType(s) === "character" ? applyCharStyle(s.id) : applyNamedStyle(s.id));
@@ -7390,6 +7396,7 @@ if (!readonly) {
     editor.focus();
   };
   mkBtn("×", say("find.closeKey"), close);
+  markLanguage(bar);
   document.body.appendChild(bar);
   detachables.push(bar);
 

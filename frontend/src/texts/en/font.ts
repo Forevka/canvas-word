@@ -1,0 +1,40 @@
+import { reader } from "../texts";
+import { common } from "./common";
+
+export const font = {
+  "font.none": "(none)",
+  "font.single": "Single",
+  "font.double": "Double",
+  "font.thick": "Thick",
+  "font.dotted": "Dotted",
+  "font.dashed": "Dashed",
+  "font.dotDash": "Dot dash",
+  "font.dotDotDash": "Dot dot dash",
+  "font.wave": "Wave",
+  "font.dot": "Dot (above)",
+  "font.comma": "Comma (above)",
+  "font.circle": "Circle (above)",
+  "font.dotBelow": "Dot (below)",
+  "font.allCaps": "All caps",
+  "font.smallCaps": "Small caps",
+  "font.doubleStrikethrough": "Double strikethrough",
+  "font.outline": "Outline",
+  "font.shadow": "Shadow",
+  "font.emboss": "Emboss",
+  "font.engrave": "Engrave (imprint)",
+  "font.effects": "Effects",
+  "font.underlineStyle": "Underline style",
+  "font.underlineColor": "Underline color",
+  "font.automatic": "Automatic",
+  "font.underline": "Underline",
+  "font.spacingPosition": "Spacing & position",
+  "font.position": "Position (raise/lower)",
+  "font.scale": "Scale (width)",
+  "font.characterSpacing": "Character spacing",
+  "font.kerningAtAbove": "Kerning at/above",
+  "font.fitTextWidth": "Fit text width",
+  "font.emphasisMark": "Emphasis mark",
+  "font.mark": "Mark",
+} as const;
+
+export const say = reader({ ...common, ...font });

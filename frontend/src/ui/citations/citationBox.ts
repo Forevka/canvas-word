@@ -6,6 +6,7 @@ import { createDialogShell } from "../dialogShell";
 import { cleanSources, type CitationEnv } from "./host";
 import { button, check, CSS, el, field, keepCheck, link, shortName, sourceRow } from "./parts";
 import { showSourceForm } from "./sourceForm";
+import { say } from "../../texts/en/sources";
 
 /** `fieldId`: the citation to edit; a new one without it. `adding`: to put another source into it. */
 export function showCitationBox(env: CitationEnv, fieldId?: string, adding = false): void {
@@ -19,28 +20,28 @@ export function showCitationBox(env: CitationEnv, fieldId?: string, adding = fal
 
   const shell = createDialogShell({ surfaces: env.surfaces, prefix: "cw-cite", cssId: "cw-cite-styles", css: CSS, title: "", onClose: env.focus });
   const { body, foot, titleEl, signal } = shell;
-  const title = adding ? "Add to this citation" : fieldId ? "Edit citation" : "Insert citation";
+  const title = adding ? say("sources.addToThisCitation") : fieldId ? say("sources.editCitation") : say("sources.insertCitation");
 
   const chosen = el("div");
   chosen.style.cssText = "display:flex;flex-direction:column;gap:8px;";
   const search = el("input");
   search.type = "search";
-  search.placeholder = "Search by author, title or year";
+  search.placeholder = say("sources.searchByAuthorTitleOrYear");
   search.setAttribute("role", "combobox");
   search.setAttribute("aria-expanded", "true");
   search.autocomplete = "off";
   const list = el("div", "cw-cite-list");
   list.setAttribute("role", "listbox");
-  list.setAttribute("aria-label", "Sources");
+  list.setAttribute("aria-label", say("sources.sources"));
   list.id = `${titleEl.id}-list`;
   search.setAttribute("aria-controls", list.id);
   const says = el("div");
-  const preview = el("div", "cw-cite-says", el("span", "cw-cite-note", "In the text"), says);
+  const preview = el("div", "cw-cite-says", el("span", "cw-cite-note", say("sources.inTheText")), says);
   preview.setAttribute("aria-live", "polite");
-  const searchField = field("Source", search);
+  const searchField = field(say("sources.source"), search);
   const keep = keepCheck();
 
-  const ok = button(fieldId ? "Save" : "Insert", () => apply(), "cw-cite-btn primary");
+  const ok = button(fieldId ? say("common.save") : say("common.insert"), () => apply(), "cw-cite-btn primary");
   const apply = (): void => {
     if (ok.disabled) return;
     const used = items.map(trimmed);
@@ -66,7 +67,7 @@ export function showCitationBox(env: CitationEnv, fieldId?: string, adding = fal
   const refresh = (): void => {
     const text = items.length ? previewCitation(env.state(), fieldId, items.map(trimmed), [...coming.values()]) : "";
     preview.hidden = items.length === 0;
-    says.textContent = text ?? "Click in the text where the citation should go.";
+    says.textContent = text ?? say("sources.clickInTheTextWhereThe");
     ok.disabled = !text;
     keep.row.hidden = !env.host.library || !items.some((it) => fresh.has(it.tag));
   };
@@ -77,7 +78,7 @@ export function showCitationBox(env: CitationEnv, fieldId?: string, adding = fal
     const numbered = CITATION_STYLES.find((s) => s.id === deriveCitations(doc()).style)!.numbered;
     chosen.replaceChildren(...items.map((it, i) => {
       const s = sourceOf(it.tag);
-      const name = s ? shortName(s) : `${it.tag} (not in the list of sources)`;
+      const name = s ? shortName(s) : say("sources.text", { tag: it.tag });
       const input = (key: "locator" | "prefix" | "suffix", label: string, hint: string, size: string): HTMLElement => {
         const box = el("input");
         box.placeholder = hint;
@@ -88,16 +89,16 @@ export function showCitationBox(env: CitationEnv, fieldId?: string, adding = fal
         });
         return field(label, box, size);
       };
-      const out = check("Leave out the author, because the sentence names them", !!it.suppressAuthor);
+      const out = check(say("sources.leaveOutTheAuthorBecauseThe"), !!it.suppressAuthor);
       out.input.addEventListener("change", () => {
         it.suppressAuthor = out.input.checked;
         delete it.suppressTitle; // Word's "nothing in the author's place"
         refresh();
       });
-      const options = el("div", "cw-cite-grid", input("locator", "Pages", "12–15", "third"), input("prefix", "Text before", "see", "third"), input("suffix", "Text after", "", "third"));
+      const options = el("div", "cw-cite-grid", input("locator", say("sources.pages"), "12–15", "third"), input("prefix", say("sources.textBefore"), say("sources.seeExample"), "third"), input("suffix", say("sources.textAfter"), "", "third"));
       if (!numbered) options.append(el("div", "cw-cite-field", out.row));
       options.hidden = !open.has(it);
-      const toggle = link(open.has(it) ? "Fewer options" : "Pages and more", () => {
+      const toggle = link(open.has(it) ? say("sources.fewerOptions") : say("sources.pagesAndMore"), () => {
         if (!open.delete(it)) open.add(it);
         drawChosen();
         if (open.has(it)) chosen.children[i]?.querySelector("input")?.focus();
@@ -108,13 +109,13 @@ export function showCitationBox(env: CitationEnv, fieldId?: string, adding = fal
         drawChosen();
         search.focus();
       }, "cw-cite-x");
-      remove.title = `Remove ${name}`;
+      remove.title = say("sources.remove", { name });
       remove.setAttribute("aria-label", remove.title);
       const label = el("div", "name", name);
       label.title = s?.title ?? name;
       return el("div", "cw-cite-chosen", el("div", "top", label, toggle, remove), options);
     }));
-    searchField.querySelector("label")!.textContent = items.length ? "Add another source to this citation" : "Source";
+    searchField.querySelector("label")!.textContent = say(items.length ? "sources.addAnother" : "sources.source");
     refresh();
   };
 
@@ -175,20 +176,20 @@ export function showCitationBox(env: CitationEnv, fieldId?: string, adding = fal
         if (sources.length === 0) return;
         list.append(el("h3", undefined, head));
         for (const s of sources.slice(0, 30)) pick(sourceRow(s), () => take(s, isFresh));
-        if (sources.length > 30) list.append(el("div", "cw-cite-note", `${sources.length - 30} more. Type a word to narrow it down.`));
+        if (sources.length > 30) list.append(el("div", "cw-cite-note", say("sources.moreTypeAWordToNarrow", { count: sources.length - 30 })));
       };
       if (found) {
-        section("Found", found.sources, true);
+        section(say("sources.found"), found.sources, true);
         if (found.note) list.append(el("div", "cw-cite-note", found.note));
       }
-      section("In this document", own);
+      section(say("sources.inThisDocument"), own);
       const listed = new Works<Source>();
       for (const s of [...own, ...items.flatMap((it) => sourceOf(it.tag) ?? [])]) listed.add(s, s);
-      section("My library", library.filter((s) => !listed.find(s)));
+      section(say("sources.myLibrary"), library.filter((s) => !listed.find(s)));
       if (note) list.append(el("div", "cw-cite-note", note));
-      if (query && env.host.lookup && !found) pick(el("div", "cw-cite-row", el("div", "what", `Look up “${query}”`)), () => void lookUp(query));
+      if (query && env.host.lookup && !found) pick(el("div", "cw-cite-row", el("div", "what", say("sources.lookUp", { query }))), () => void lookUp(query));
       if (picks.length === 0 && !note && items.length === 0) {
-        list.append(el("div", "cw-cite-note", query ? "No source matches. You can add it as a new one." : "This document has no sources yet. Add one, or import a list under References, Sources."));
+        list.append(el("div", "cw-cite-note", query ? say("sources.noSourceMatchesYouCanAdd") : say("sources.thisDocumentHasNoSourcesYet")));
       }
       mark(0);
     };
@@ -200,18 +201,18 @@ export function showCitationBox(env: CitationEnv, fieldId?: string, adding = fal
       const library = cleanSources(await env.host.library.list(query || undefined));
       if (mine === round && !signal.aborted) draw(library);
     } catch {
-      if (mine === round && !signal.aborted) draw([], "Your library couldn't be opened right now.");
+      if (mine === round && !signal.aborted) draw([], say("sources.yourLibraryCouldntBeOpenedRight"));
     }
   };
   const lookUp = async (query: string): Promise<void> => {
-    found = { sources: [], note: "Looking it up…" };
+    found = { sources: [], note: say("sources.lookingItUp") };
     void drawList();
     let next: NonNullable<typeof found>;
     try {
       const sources = cleanSources(await env.host.lookup!(query));
-      next = { sources, note: sources.length ? "" : "Nothing was found." };
+      next = { sources, note: sources.length ? "" : say("sources.nothingWasFound") };
     } catch {
-      next = { sources: [], note: "It couldn't be looked up right now." };
+      next = { sources: [], note: say("sources.itCouldntBeLookedUpRight") };
     }
     if (signal.aborted || search.value.trim() !== query) return;
     found = next;
@@ -237,18 +238,18 @@ export function showCitationBox(env: CitationEnv, fieldId?: string, adding = fal
     titleEl.textContent = title;
     body.replaceChildren(chosen, preview, keep.row, searchField, list);
     foot.replaceChildren(
-      link("Add a new source…", () => {
-        titleEl.textContent = "New source";
+      link(say("sources.addANewSource"), () => {
+        titleEl.textContent = say("sources.newSource");
         const { style, language } = deriveCitations(doc());
         showSourceForm(body, foot, {
-          style, ...(language ? { language } : {}), host: env.host, saveLabel: "Use this source", toLibrary: false, onBack: main,
+          style, ...(language ? { language } : {}), host: env.host, saveLabel: say("sources.useThisSource"), toLibrary: false, onBack: main,
           onSave: (s) => {
             main();
             take(s, true);
           },
         }, signal);
       }),
-      el("div", "spacer"), button("Cancel", shell.close), ok,
+      el("div", "spacer"), button(say("common.cancel"), shell.close), ok,
     );
     drawChosen();
     void drawList();

@@ -108,6 +108,15 @@ describe("what a header says of its page", () => {
     d.add("b", [["p2", { type: "STYLEREF", level: 1, show: "position" }], " ", ["n", { type: "STYLEREF", level: 2, show: "number" }], " ", ["w", { type: "STYLEREF", level: 2, show: "fullNumber" }]]);
     expect(reads(d.doc)).toEqual(["below", "One", "Sub", "above a) Chapter 1.a)"]);
   });
+
+  it("says it in Ukrainian where the document is", () => {
+    const d = new Doc();
+    d.doc.lists = headingNumbers();
+    d.add("a", ["Її описано ", ["p1", { type: "STYLEREF", level: 1, show: "position" }]]).heading("Історія міста", 1);
+    d.add("b", ["Як сказано ", ["p2", { type: "STYLEREF", level: 1, show: "position" }], ", ", ["gone", { type: "REF", bookmark: "nowhere" }]]);
+    expect(reads(d.doc)).toEqual(["Її описано нижче", "Історія міста", "Як сказано вище, [посилання не знайдено]"]);
+    expect(buildCaptionList(d.doc, "l", ' TOC \\h \\c "Рисунок" ').map((p) => textOfRuns(p.runs))).toEqual(["Підписів не знайдено."]);
+  });
 });
 
 describe("caption numbers", () => {

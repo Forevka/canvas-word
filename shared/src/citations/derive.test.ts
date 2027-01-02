@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { blankDocument } from "../model/blank";
 import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "../model/defaults";
-import type { Block, Document, FieldDef, Paragraph, Run } from "../model/document";
+import type { Block, CustomBlock, Document, FieldDef, Paragraph, Run } from "../model/document";
 import { mergeDocuments } from "../model/merge";
 import { applyOp, type Op } from "../model/ops";
 import { blockById, textOfRuns } from "../model/text";
@@ -10,7 +10,7 @@ import { applyOps } from "../replay";
 import { transformBoth } from "../transform";
 import { displayDocument } from "../display";
 import { displayText, toModelOffset } from "../references";
-import { BIBLIOGRAPHY_BLOCK, citedTags, deriveCitations, documentLanguage } from "./derive";
+import { BIBLIOGRAPHY_BLOCK, bibliographyParagraphs, citedTags, deriveCitations, documentLanguage, saysEmptyList } from "./derive";
 import { plain } from "./text";
 import type { CitationItem, Source } from "./types";
 
@@ -76,6 +76,16 @@ describe("what citations say", () => {
 });
 
 describe("the language of a document", () => {
+  it("is that of what an empty list says", () => {
+    const says = (text: string): string => {
+      const list = bibliography() as CustomBlock;
+      const doc = { ...blankDocument(), blocks: [para("p", run(text)), list] };
+      return bibliographyParagraphs(doc, list, deriveCitations(doc))[0]!.runs[0]!.text;
+    };
+    expect([says("The history of a town"), says("Історія міста")]).toEqual(["Sources you cite will be listed here.", "Тут будуть джерела, на які ви посилаєтеся."]);
+    expect([says("The history"), says("Історія міста"), "Історія міста"].map(saysEmptyList)).toEqual([true, true, false]);
+  });
+
   it("is told by its text", () => {
     const of = (text: string, lang?: string): string | undefined => documentLanguage({ ...blankDocument(), blocks: [para("p", run(text, lang ? { lang: { val: lang } } : {}))] });
     expect(of("Мова і мислення")).toBe("uk");

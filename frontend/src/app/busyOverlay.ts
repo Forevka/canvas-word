@@ -3,6 +3,7 @@
 // a share link. Mirrors the modal pattern of identityPopup.ts and is styled by
 // ui/styles.ts (.cw-loading-*). Covering the screen also debounces double-clicks
 // for the duration of the operation, so callers need no extra button-disable.
+import { markLanguage } from "../texts/texts";
 
 export interface BusyHandle {
   /** Update the label; pass pct (0–100) to reveal a determinate progress bar. */
@@ -34,6 +35,7 @@ export function showBusy(label: string): BusyHandle {
 
   card.append(spinner, text, progress);
   back.appendChild(card);
+  markLanguage(back);
   document.body.appendChild(back);
 
   let removed = false;

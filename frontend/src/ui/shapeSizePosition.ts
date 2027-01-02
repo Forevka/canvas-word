@@ -15,6 +15,7 @@ import { normalizeDeg } from "../input/objectController";
 import { createDialogShell } from "./dialogShell";
 import type { SurfaceManager } from "./surfaceManager";
 import { formatUnit, lengthUnit, parseLength, setLengthUnit, type LengthUnit } from "./units";
+import { say } from "../texts/en/sizePosition";
 
 /** The slice of the editor the dialog needs (the full Editor satisfies it). */
 export interface ShapeSizePositionEditor {
@@ -133,16 +134,16 @@ export function showShapeSizePosition(opts: ShapeSizePositionOptions): ShapeSize
   // ---- unit selector in the header -----------------------------------------
   const unitWrap = el("div", "cw-sp-unit");
   const unitSel = el("select");
-  unitSel.append(option("in", "inches"), option("cm", "cm"));
+  unitSel.append(option("in", say("common.inches")), option("cm", say("common.cm")));
   unitSel.value = unit;
-  unitWrap.append(el("span", undefined, "Units"), unitSel);
+  unitWrap.append(el("span", undefined, say("sizePosition.units")), unitSel);
 
   const shell = createDialogShell({
     surfaces: opts.surfaces,
     prefix: "cw-sp",
     cssId: "cw-sp-styles",
     css: CSS,
-    title: "Size & position",
+    title: say("sizePosition.sizePosition"),
     headExtras: [unitWrap],
     extraNoDrag: ".cw-sp-unit",
     ...(opts.onClose ? { onClose: opts.onClose } : {}),
@@ -161,16 +162,16 @@ export function showShapeSizePosition(opts: ShapeSizePositionOptions): ShapeSize
   const yNum = makeNum(shape.anchor?.offsetYPx ?? 0, Number.NEGATIVE_INFINITY, !anchored);
 
   shell.body.append(
-    el("div", "cw-sp-sect", "Size"),
-    rowOf(labelled("Width", widthNum.input), labelled("Height", heightNum.input)),
-    el("div", "cw-sp-sect", "Rotation"),
-    labelled("Angle (degrees)", rotInput),
-    el("div", "cw-sp-sect", "Position"),
-    rowOf(labelled("Horizontal (X)", xNum.input), labelled("Vertical (Y)", yNum.input)),
+    el("div", "cw-sp-sect", say("sizePosition.size")),
+    rowOf(labelled(say("sizePosition.width"), widthNum.input), labelled(say("sizePosition.height"), heightNum.input)),
+    el("div", "cw-sp-sect", say("sizePosition.rotation")),
+    labelled(say("sizePosition.angle"), rotInput),
+    el("div", "cw-sp-sect", say("sizePosition.position")),
+    rowOf(labelled(say("sizePosition.horizontal"), xNum.input), labelled(say("sizePosition.vertical"), yNum.input)),
   );
   if (!anchored) {
     shell.body.append(
-      el("div", "cw-sp-note", "Position applies to floating shapes — set Wrap to “In Front of Text” or “Behind Text” to move by offset."),
+      el("div", "cw-sp-note", say("sizePosition.positionAppliesToFloatingShapes")),
     );
   }
 
@@ -183,8 +184,8 @@ export function showShapeSizePosition(opts: ShapeSizePositionOptions): ShapeSize
 
   // ---- footer ---------------------------------------------------------------
   const spacer = el("div", "spacer");
-  const cancel = el("button", "cw-sp-btn", "Cancel");
-  const apply = el("button", "cw-sp-btn primary", "Apply");
+  const cancel = el("button", "cw-sp-btn", say("common.cancel"));
+  const apply = el("button", "cw-sp-btn primary", say("common.apply"));
   shell.foot.append(spacer, cancel, apply);
   cancel.addEventListener("click", shell.close);
 

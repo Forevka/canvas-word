@@ -14,10 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Ukrainian alphabet (ґ after г, і after и), then others in Cyrillic letters, then those in Latin ones. It is kept in the document for everybody and in the
   Word file. As cited stays the default. In the builder: `citationStyle("dstu", { order: "alphabet" })`, in .NET `CitationOrder.Alphabet`.
   Word has no such list, so its fields are locked there (see "Changed"). Update `@forevka/wordcanvas-server` too, or its exports number as cited.
-- **The interface can speak another language.** `language: "uk"` is the first: it comes with the package and is only loaded where it is chosen. So far
-  everything you see while writing is in Ukrainian, with a mouse or with fingers, also what a screen reader is told; dialogs, mail merge, comparing and the
-  version history follow. Any other language, or
-  your own words for single texts, go in as a table: [docs/EMBEDDING.md](docs/EMBEDDING.md#the-language-of-the-interface). English stays the default and
+- **The interface can speak another language.** `language: "uk"` is the first: it comes with the package and is only loaded where it is chosen. All of the
+  editor is in Ukrainian then: bars, menus, dialogs, panels, messages, and what a screen reader is told. What is written into a document follows the document.
+  Any other language, or your own words for single texts, go in as a table: [docs/EMBEDDING.md](docs/EMBEDDING.md#the-language-of-the-interface). English stays the default and
   looks as before.
 
 ### Changed
@@ -28,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A changed style reaches the styles based on it.** "Normal" in another font takes headings, captions and table text along, as far as they don't
   say otherwise and nothing was formatted by hand there. In text of the style itself a changed property is set everywhere, as before, but the others
   are left alone: a bold word stays bold when only the font changes. "Update style to match selection" no longer takes a link or a field into the style.
+- In a document in Ukrainian, a reference to a place says "вище" or "нижче", and one whose target is gone "[посилання не знайдено]". An empty list of sources or
+  of captions says so in Ukrainian too. Update `@forevka/wordcanvas-server` with it, or its exports say it in English.
 - **Word leaves citations and the list of sources alone where it can't make the same.** Word has no ДСТУ 8302:2015 and no numbered list by the
   alphabet: on updating its fields it put (Smith, 2018) in the place of [6] and took the numbers off the list. In these files the fields are locked now, and
   stay as they were saved. A source that is added in Word shows as Word writes it, such as (Зима, 2019), until the file is opened here. Ctrl+Shift+F11

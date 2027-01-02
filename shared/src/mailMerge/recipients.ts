@@ -105,8 +105,8 @@ export function parseDelimited(text: string, delimiter?: string, maxRows = Infin
 // eslint-disable-next-line no-control-regex
 const clean = (cell: string): string => cell.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, "").trim();
 
-/** Recipients from cells whose first row that isn't empty names the columns. */
-export function toRecipients(cells: readonly (readonly string[])[]): Recipients {
+/** Recipients from cells whose first row that isn't empty names the columns. `nameless` is what the third is called if it has no name there. */
+export function toRecipients(cells: readonly (readonly string[])[], nameless = (n: number): string => `Column ${n}`): Recipients {
   const all = cells.map((row) => row.slice(0, MAX_RECIPIENT_FIELDS).map(clean)).filter((row) => row.some((cell) => cell !== ""));
   const [head = [], ...rows] = all;
   const width = all.reduce((most, row) => Math.max(most, row.length), 0);
@@ -126,7 +126,7 @@ export function toRecipients(cells: readonly (readonly string[])[]): Recipients 
   // The names that are there keep to themselves; what is made up goes around them.
   const names = new Map<number, string>();
   for (const i of used) if (head[i]) names.set(i, unique(head[i].replace(/\s+/g, " ")));
-  for (const i of used) if (!head[i]) names.set(i, unique(`Column ${i + 1}`));
+  for (const i of used) if (!head[i]) names.set(i, unique(nameless(i + 1)));
   return { fields: used.map((i) => names.get(i)!), rows: rows.map((row) => used.map((i) => row[i] ?? "")) };
 }
 

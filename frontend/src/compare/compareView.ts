@@ -8,6 +8,8 @@ import { injectCssOnce } from "../ui/styles";
 import type { SurfaceManager } from "../ui/surfaceManager";
 import { describeChanges } from "./describe";
 import { COMPARE_COLORS, drawComparison, type ComparisonDrawing } from "./draw";
+import { say } from "../texts/en/compare";
+import { ENGLISH, textLocale } from "../texts/texts";
 
 const CSS = `
 .wordcanvas-root:has(> .cw-cmp){position:relative;}
@@ -67,7 +69,7 @@ export interface CompareViewDeps {
   onClose(): void;
 }
 
-export const countOf = (n: number): string => (n === 1 ? "1 change" : `${n} changes`);
+export const countOf = (n: number): string => say("compare.changes", { n });
 
 export function openCompareView(d: CompareViewDeps): { close(): void } {
   injectCssOnce("cw-cmp-css", CSS);
@@ -88,27 +90,27 @@ export function openCompareView(d: CompareViewDeps): { close(): void } {
 
   const view = make("section", "cw-cmp");
   view.setAttribute("role", "dialog");
-  view.setAttribute("aria-label", "Compared documents");
-  view.lang = "en";
+  view.setAttribute("aria-label", say("compare.documents"));
+  view.lang = textLocale() === ENGLISH ? "en" : textLocale();
   const head = make("header", "cw-cmp-head");
   const title = make("div", "cw-cmp-title");
   const names = make("p");
   names.append(make("del", "", d.before), " → ", make("ins", "", d.after));
-  title.append(make("h2", "", changes.length === 0 ? "No differences" : countOf(changes.length)), names);
+  title.append(make("h2", "", changes.length === 0 ? say("compare.noDifferences") : countOf(changes.length)), names);
 
   const steps = make("div", "cw-cmp-steps");
   const position = make("span");
   position.setAttribute("aria-live", "polite");
-  const previous = button("Previous", "Go to the change before", () => go(current <= 0 ? changes.length - 1 : current - 1));
-  const next = button("Next", "Go to the next change", () => go((current + 1) % changes.length));
+  const previous = button(say("compare.previous"), say("compare.previousHint"), () => go(current <= 0 ? changes.length - 1 : current - 1));
+  const next = button(say("compare.next"), say("compare.nextHint"), () => go((current + 1) % changes.length));
   steps.append(previous, position, next);
-  const save = button("Download for Word", "Save as a Word file where every difference is a tracked change", () => {
+  const save = button(say("compare.download"), say("compare.downloadHint"), () => {
     save.disabled = true;
     void d.download().finally(() => (save.disabled = false));
   });
   save.className = "primary";
-  const swap = button("Swap", "Show it the other way round, as if the other version were the newer one", d.swap);
-  const closeBtn = button("Close", "Back to the document, which has not been changed", () => close());
+  const swap = button(say("compare.swap"), say("compare.swapHint"), d.swap);
+  const closeBtn = button(say("common.close"), say("compare.closeHint"), () => close());
   head.append(title, ...(changes.length > 0 ? [steps, swap, save] : []), closeBtn);
 
   const main = make("div", "cw-cmp-main");
@@ -129,7 +131,7 @@ export function openCompareView(d: CompareViewDeps): { close(): void } {
     list.append(li);
     return item;
   });
-  if (changes.length === 0) list.append(make("li", "cw-cmp-none", "Both documents say the same and look the same."));
+  if (changes.length === 0) list.append(make("li", "cw-cmp-none", say("compare.same")));
   main.append(pages, list);
   view.append(head, main);
   const below = [...d.root.children] as HTMLElement[];
@@ -155,7 +157,7 @@ export function openCompareView(d: CompareViewDeps): { close(): void } {
     current = i;
     items[i]!.setAttribute("aria-current", "true");
     items[i]!.scrollIntoView({ block: "nearest" });
-    position.textContent = `${i + 1} of ${changes.length}`;
+    position.textContent = say("compare.position", { at: i + 1, all: changes.length });
     editor.drawReview(draw);
   };
   function go(i: number): void {

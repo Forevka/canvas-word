@@ -4,6 +4,7 @@
 // host injects how to read the live doc/layout and how to dispatch the resulting
 // edit.
 
+import { say } from "../texts/en/canvas";
 import type { Document, DocPosition } from "@cw/shared";
 import { findSdtRanges, sdtAtPosition, setSdtContent, toggleSdtCheckbox } from "./commands";
 import type { Command } from "./state";
@@ -103,7 +104,7 @@ export function createSdtPopup(deps: SdtPopupDeps): SdtPopupController {
       }
       if ((props.listItems ?? []).length === 0) {
         const empty = document.createElement("div");
-        empty.textContent = "(no list items)";
+        empty.textContent = say("canvas.noListItems");
         empty.style.cssText = "padding:4px 10px;color:#80868b;";
         panel.appendChild(empty);
       }

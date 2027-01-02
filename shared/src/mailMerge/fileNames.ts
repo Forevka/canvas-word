@@ -4,7 +4,7 @@ import { mergeKey } from "./recipients";
 const RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)$/i;
 
 /** A name for each letter from a pattern such as "Offer {Company}", none of them twice. */
-export function letterNames(pattern: string, fields: readonly string[], rows: readonly (readonly string[])[], extension: string): string[] {
+export function letterNames(pattern: string, fields: readonly string[], rows: readonly (readonly string[])[], extension: string, nameless = (n: number): string => `Letter ${n}`): string[] {
   const column = new Map(fields.map((name, i) => [mergeKey(name), i]));
   const taken = new Set<string>();
   const next = new Map<string, number>(); // the number to try for a name that is taken
@@ -16,7 +16,7 @@ export function letterNames(pattern: string, fields: readonly string[], rows: re
     // What no system takes in a name, a dot or blank at an end, and what would be a folder.
     // eslint-disable-next-line no-control-regex
     const clean = filled.replace(/[\u0000-\u001f\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").replace(/^[. ]+/, "").slice(0, 120).replace(/[. ]+$/, "");
-    const base = !clean ? `Letter ${n + 1}` : RESERVED.test(clean) ? `${clean}_` : clean;
+    const base = !clean ? nameless(n + 1) : RESERVED.test(clean) ? `${clean}_` : clean;
     const key = base.toLowerCase();
     let name = base;
     let i = next.get(key) ?? 2;

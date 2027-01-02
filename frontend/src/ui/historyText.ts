@@ -2,8 +2,13 @@
 
 import type { EditAmounts, Sitting, SittingPerson } from "@cw/shared";
 import { sameDay, type Times } from "./when";
+import { say } from "../texts/en/history";
+import { formatNumber } from "../texts/texts";
 
-export const personName = (p: Pick<SittingPerson, "firstName" | "lastName">): string => `${p.firstName} ${p.lastName}`.trim() || "Unknown";
+/** Somebody without one is a service. Some servers call them "Unknown". */
+export const hasName = (p: Pick<SittingPerson, "firstName" | "lastName">): boolean => !["", "Unknown"].includes(`${p.firstName} ${p.lastName}`.trim());
+
+export const personName = (p: Pick<SittingPerson, "firstName" | "lastName">): string => hasName(p) ? `${p.firstName} ${p.lastName}`.trim() : say("history.unknown");
 
 /** "Ada Lovelace", "Ada and Bob", "Ada, Bob and 2 others". */
 export function namesOf(people: readonly SittingPerson[]): string {
@@ -11,41 +16,39 @@ export function namesOf(people: readonly SittingPerson[]): string {
   const firsts = people.map((p) => p.firstName.trim() || personName(p));
   const [a, b] = people.map((p, i) => (firsts.indexOf(firsts[i]!) !== firsts.lastIndexOf(firsts[i]!) ? personName(p) : firsts[i]!)) as [string, string];
   const more = people.length - 2;
-  return more === 0 ? `${a} and ${b}` : `${a}, ${b} and ${more} other${more === 1 ? "" : "s"}`;
+  return more === 0 ? say("history.namesTwo", { a, b }) : say("history.namesMore", { a, b, n: more });
 }
 
 /** What a row is called: who it was, or what became of the document. */
 export const headOf = (s: Sitting): string =>
-  s.whole === "restored" ? (s.name ? `Restored \u201c${s.name}\u201d` : "Restored an earlier version")
-  : s.whole === "file" ? "Replaced with a Word file"
-  : s.whole ? "Replaced the whole document"
+  s.whole === "restored" ? (s.name ? say("history.restoredNamed", { name: s.name }) : say("history.restoredEarlier"))
+  : s.whole === "file" ? say("history.replacedWithFile")
+  : s.whole ? say("history.replacedWhole")
   : namesOf(s.people);
 
 /** A single edit. Older servers don't tell what it did. */
 export function editText(a: EditAmounts | undefined): string {
-  const characters = (n: number): string => `${n.toLocaleString("en-US")} character${n === 1 ? "" : "s"}`;
-  if (a?.written) return `${characters(a.written)} ${a.suggested === a.written ? "suggested" : "written"}`;
-  return a?.deleted ? `${characters(a.deleted)} deleted` : "edited";
+  const of = (n: number): { n: number; count: string } => ({ n, count: formatNumber(n) });
+  if (a?.written) return say(a.suggested === a.written ? "history.charactersSuggested" : "history.charactersWritten", of(a.written));
+  return a?.deleted ? say("history.charactersDeleted", of(a.deleted)) : say("history.edited");
 }
 
 /** With two figures at most: it is an estimate, and shouldn't look like more. */
-function about(n: number): string {
+function about(n: number): number {
   const unit = 10 ** Math.max(0, Math.floor(Math.log10(n)) - 1);
-  return (Math.round(n / unit) * unit).toLocaleString("en-US");
+  return Math.round(n / unit) * unit;
 }
 
 /** "about 240 words written, 30 deleted", or "3 changes" if it was less than a word. `perWord`: how
  *  many characters there are to a word in this document, as that isn't the same in every language. */
 export function amountOf(s: Sitting, perWord: number): string {
-  const [written, deleted] = [s.written, s.deleted].map((n) => Math.round((n ?? 0) / perWord)) as [number, number];
+  const [written, deleted] = [s.written, s.deleted].map((n) => about(Math.round((n ?? 0) / perWord))) as [number, number];
   const suggested = !!s.suggested && s.suggested === s.written;
-  const words = (n: number): string => `${about(n)} word${n === 1 ? "" : "s"}`;
-  const said = [
-    ...(written > 0 ? [`${words(written)} ${suggested ? "suggested" : "written"}`] : []),
-    ...(deleted > 0 ? [`${written > 0 ? about(deleted) : words(deleted)} deleted`] : []),
-  ];
-  if (said.length > 0) return `about ${said.join(", ")}`;
-  return suggested ? "suggested changes" : s.edits === 1 ? "1 change" : `${s.edits.toLocaleString("en-US")} changes`;
+  const said = { n: written || deleted, count: formatNumber(written || deleted) };
+  if (written > 0 && deleted > 0) return say(suggested ? "history.wordsSuggestedAndDeleted" : "history.wordsWrittenAndDeleted", { ...said, deleted: formatNumber(deleted) });
+  if (written > 0) return say(suggested ? "history.wordsSuggested" : "history.wordsWritten", said);
+  if (deleted > 0) return say("history.wordsDeleted", said);
+  return suggested ? say("history.suggestedChanges") : say("history.changes", { n: s.edits, count: formatNumber(s.edits) });
 }
 
 export interface Shown {
@@ -114,11 +117,12 @@ export function withFirst(shown: Page, first: Page): Page {
 /** What is asked before a version is restored: only what holds for this document. */
 export function restoreText(o: { suggestions: boolean; comments: boolean; others: readonly string[] }): string[] {
   const [who, more] = [o.others.slice(0, 3), o.others.length - 3];
-  const others = more > 0 ? `${who.join(", ")} and ${more} other${more === 1 ? "" : "s"} have` : who.length > 1 ? `${who.slice(0, -1).join(", ")} and ${who.at(-1)} have` : `${who[0]} has`;
+  const [names, last] = [who.slice(0, -1).join(", "), who.at(-1) ?? ""];
+  const others = more > 0 ? say("history.openForMore", { names: who.join(", "), n: more }) : who.length > 1 ? say("history.openForSeveral", { names, last }) : say("history.openForOne", { name: last });
   return [
-    "The document as it is now stays in the history, and you can go back to it.",
-    ...(o.suggestions ? ["The suggestions will be those you see here."] : []),
-    ...(o.comments ? ["Comments stay, also those on words that this version doesn't have."] : []),
-    ...(o.others.length > 0 ? [`${others} the document open. It changes for them too.`] : []),
+    say("history.staysInHistory"),
+    ...(o.suggestions ? [say("history.suggestionsWillBe")] : []),
+    ...(o.comments ? [say("history.commentsStay")] : []),
+    ...(o.others.length > 0 ? [others] : []),
   ];
 }
