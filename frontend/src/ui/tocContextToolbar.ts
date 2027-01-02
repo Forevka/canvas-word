@@ -3,6 +3,7 @@
 
 import { createFloatingBar, injectCtxBarCss, type ContextToolbar } from "./contextToolbar";
 import type { AnchorRect } from "./floatingBarPosition";
+import { say } from "../texts/en/bars";
 
 export interface TocContextToolbarDeps {
   /** True when the caret is inside a TOC entry. */
@@ -18,11 +19,11 @@ export interface TocContextToolbarDeps {
 /** The TOC bar as a ContextToolbar (priority 22). */
 export function createTocContextToolbar(deps: TocContextToolbarDeps): ContextToolbar {
   injectCtxBarCss();
-  const fb = createFloatingBar({ className: "cw-ctxbar", ariaLabel: "Table of contents" });
+  const fb = createFloatingBar({ className: "cw-ctxbar", ariaLabel: say("bars.tableOfContents") });
 
   const b = document.createElement("button");
   b.type = "button";
-  b.textContent = "Update contents";
+  b.textContent = say("bars.updateContents");
   b.addEventListener("click", () => deps.update());
   fb.el.appendChild(b);
 
@@ -31,7 +32,7 @@ export function createTocContextToolbar(deps: TocContextToolbarDeps): ContextToo
     priority: 22,
     resolve: (): AnchorRect | null => {
       if (deps.hasRangeSelection() || !deps.inToc()) return null;
-      b.textContent = deps.inCaptionList() ? "Update list" : "Update contents";
+      b.textContent = deps.inCaptionList() ? say("bars.updateList") : say("bars.updateContents");
       return deps.anchorRect();
     },
     show: (anchor, viewport) => fb.place(anchor, viewport),

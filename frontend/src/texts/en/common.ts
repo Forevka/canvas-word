@@ -35,6 +35,19 @@ export const common = {
   "common.middle": "Middle",
   "common.bottom": "Bottom",
   "common.preparingToPrint": "Preparing to print…",
+  "common.cut": "Cut",
+  "common.paste": "Paste",
+  "common.bold": "Bold",
+  "common.italic": "Italic",
+  "common.underline": "Underline",
+  "common.justify": "Justify",
+  "common.find": "Find",
+  "common.more": "More",
+  "common.font": "Font",
+  "common.open": "Open",
+  "common.accept": "Accept",
+  "common.reject": "Reject",
+  "common.resolve": "Resolve",
 } as const;
 
 export const say = reader(common);

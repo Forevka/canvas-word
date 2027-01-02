@@ -11,6 +11,7 @@ import type { CellSelection } from "../editor/state";
 import { isWithin, scrollAlong, seenOf, shadowsAround } from "../paint/intoView";
 import { putAbove, zeroOf } from "../ui/aboveHost";
 import { injectCssOnce } from "../ui/styles";
+import { say } from "../texts/en/canvas";
 
 /** How long a finger rests until it counts as holding, as on phones themselves. */
 export const HOLD_MS = 500;
@@ -201,7 +202,7 @@ export function createTouchSelection(deps: TouchSelectionDeps): TouchSelection {
   const menu = document.createElement("div");
   menu.className = "cw-touch-menu";
   menu.setAttribute("role", "toolbar");
-  menu.setAttribute("aria-label", "Selected text");
+  menu.setAttribute("aria-label", say("canvas.selectedText"));
   // The keyboard and the selection stay with the text.
   for (const type of ["mousedown", "contextmenu"]) menu.addEventListener(type, (e) => e.preventDefault());
   putAbove(menu, container, 42);

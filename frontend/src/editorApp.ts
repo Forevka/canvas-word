@@ -52,7 +52,6 @@ import { isOnByDefault, type AutoformatRule } from "./editor/autoformat";
 import { languagesOf, proofingOf, setProofing, type Ranges } from "./editor/proofing";
 import type { PaletteCommand } from "./ui/commandPalette";
 import { keepPullsInside } from "./input/pull";
-import { KEYMAP_ENTRIES } from "./input/keymap";
 import { createImageContextToolbar } from "./ui/imageContextToolbar";
 import { createShapeContextToolbar } from "./ui/shapeContextToolbar";
 import { createLinkContextToolbar } from "./ui/linkContextToolbar";
@@ -178,7 +177,7 @@ import { headingNumberingOf, isHiddenBookmark, listMarkers, shownSuggestions, su
 import { defaultStylesheet, styleById, styleType, WORD_COMPAT } from "@cw/shared";
 import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
 import { blockById, containerListOf, containerOf, locateParagraph, withTableLines } from "@cw/shared";
-import { documentLanguage } from "@cw/shared";
+import { isUkrainian } from "@cw/shared";
 import type { RowProps, TableBlock, TableCell } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import { readRecent, pushRecent } from "./ui/recentList";
@@ -393,10 +392,10 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
       const cmds = (runtime.commands ?? [])
         .filter((c) => c.keybinding && c.label)
         .map((c) => ({ chord: (Array.isArray(c.keybinding) ? c.keybinding[0] : c.keybinding) as string, label: c.label as string }));
-      withShortcutsCheatsheet(({ showShortcutsCheatsheet }) => {
+      withShortcutsCheatsheet(({ shortcutsIn, showShortcutsCheatsheet }) => {
         if (teardown.signal.aborted) return;
         showShortcutsCheatsheet(surfaces, [
-          { title: say("ribbon.tabReview"), items: fromHost.spellcheck ? KEYMAP_ENTRIES.filter((e) => e.group === "Review") : [] },
+          { title: say("ribbon.tabReview"), items: fromHost.spellcheck ? shortcutsIn("review") : [] },
           { title: say("ribbon.commands"), items: cmds },
         ], (e) => e.when === "citations" && !features.on("citations"));
       });
@@ -3456,7 +3455,7 @@ if (toolbar) {
       title: say("ribbon.dropDownList"),
       label: say("ribbon.listItems"),
       // They go into the document, so they are in its language.
-      initial: documentLanguage(editor.getDocument()) === "uk" ? "Так, Ні, Не стосується" : "Yes, No, N/A",
+      initial: isUkrainian(editor.getDocument()) ? "Так, Ні, Не стосується" : "Yes, No, N/A",
       okLabel: say("common.insert"),
       validate: (v) => (v.split(",").some((s) => s.trim().length > 0) ? null : say("ribbon.enterAtLeastOneItem")),
       onSubmit: (raw) => {

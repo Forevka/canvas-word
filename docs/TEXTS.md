@@ -87,7 +87,7 @@ are verbs in the infinitive ("Зберегти"), states are nouns or short form
 | Cross-reference | Перехресне посилання | |
 | Citation, source, bibliography | Посилання на джерело, джерело, список джерел | |
 | Field | Поле | |
-| Content control | Елемент керування вмістом | |
+| Content control | Елемент керування | Word adds "вмістом"; too long for buttons |
 | Mail merge, recipient | Злиття, одержувач | |
 | Comment | Коментар | |
 | Suggestion, tracked change | Пропозиція, виправлення | |

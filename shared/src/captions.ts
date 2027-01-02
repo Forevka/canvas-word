@@ -70,7 +70,7 @@ export const labelKey = (label: string): string => label.replace(/[^\p{L}\p{N}]+
 /** Is this document in Ukrainian? What is written says so, as programs mark text by the keyboard;
  *  one without any text yet is in the language that it is set up for. Unlike documentLanguage()
  *  this doesn't take other Cyrillic text for Ukrainian, and reads what is in tables. */
-function isUkrainian(doc: Document): boolean {
+export function isUkrainian(doc: Document): boolean {
   let [latin, cyrillic, ukrainian, others] = [0, 0, 0, 0];
   let marked: string | undefined; // as the text is, or as an empty paragraph is
   let setUp: string | undefined;

@@ -1,0 +1,31 @@
+import type { colours as english } from "../en/colours";
+import type { Translation } from "../texts";
+
+export const colours = {
+  "colours.black": "Чорний",
+  "colours.veryDarkGrey": "Дуже темний сірий",
+  "colours.darkGrey": "Темно-сірий",
+  "colours.grey": "Сірий",
+  "colours.mediumGrey": "Середній сірий",
+  "colours.lightGrey": "Світло-сірий",
+  "colours.veryLightGrey": "Дуже світлий сірий",
+  "colours.white": "Білий",
+  "colours.darkRed": "Темно-червоний",
+  "colours.red": "Червоний",
+  "colours.darkOrange": "Темно-оранжевий",
+  "colours.orange": "Оранжевий",
+  "colours.yellow": "Жовтий",
+  "colours.lightGreen": "Світло-зелений",
+  "colours.softGreen": "М’який зелений",
+  "colours.green": "Зелений",
+  "colours.lightBlue": "Блакитний",
+  "colours.softBlue": "М’який синій",
+  "colours.mediumBlue": "Середній синій",
+  "colours.blue": "Синій",
+  "colours.blueGrey": "Сіро-синій",
+  "colours.darkBlue": "Темно-синій",
+  "colours.purple": "Фіолетовий",
+  "colours.pink": "Рожевий",
+  "colours.brown": "Коричневий",
+  "colours.other": "Колір {hex}",
+} satisfies Translation<typeof english>;

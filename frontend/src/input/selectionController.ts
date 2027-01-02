@@ -49,6 +49,7 @@ import type { ColumnGuide, RowGuide, PagePoint } from "../paint/renderer";
 import type { CellSelection } from "../editor/state";
 import { inField, isForComposing } from "./keymap";
 import { putOn, type Copied } from "./ownClipboard";
+import { say } from "../texts/en/canvas";
 
 /** Unit nudge direction (x, y in document px, y-down) per arrow key — the E2
  *  object-nudge multiplies these by 1px (or 10px with Shift). */
@@ -788,7 +789,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
         : href || overTocEntry
           ? "pointer"
           : objCursor ?? "text";
-    const title = href?.startsWith("#_") ? "Ctrl+click to go there" : href ?? "";
+    const title = href?.startsWith("#_") ? say("canvas.ctrlClickToGoThere") : href ?? "";
     if ((container.title || "") !== title) container.title = title;
   };
 
@@ -834,7 +835,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
         return;
       }
       mayLeave = true;
-      deps.say("Tab leaves the document");
+      deps.say(say("canvas.tabLeavesTheDocument"));
     }
     if ((ev.key === "Delete" || ev.key === "Backspace") && deps.hasSelectedObject()) {
       deps.deleteSelectedObject();
