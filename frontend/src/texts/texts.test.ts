@@ -36,7 +36,7 @@ const NOT_A_TEXT: Readonly<Record<string, readonly string[]>> = {
   "editorApp.ts": ["Aa", "Ab", "Normal", "Check Box", "Drop-Down List", "Date", "Text", "Paragraph", "Page", "Table", "Shape", "Image", "Custom", "Yes, No, N/A", "Так, Ні, Не стосується", "this document", "the other document"],
   "commands.ts": ["Key", "Digit", "Slash", "Period", "Comma", "Semicolon", "Quote", "Backslash", "Minus", "Equal", "Backquote"], // names of keys
   "editor/citations.ts": ["(citation)"],
-  "editor/commands.ts": ["Click or tap here to enter text.", "Choose an item.", "Click or tap to enter a date.", "Georgia, serif", "Heading{}", "Heading {}"],
+  "editor/commands.ts": ["Click or tap here to enter text.", "Choose an item.", "Click or tap to enter a date.", "Georgia, serif", "Times New Roman", "Heading{}", "Heading {}"],
   "editor/commentController.ts": ["Georgia, serif"],
   "editor/referenceCommands.ts": ["Equation"], // the label in a caption
   "index.ts": ["Anonymous", "Esc", ' TOC \\o "1-3" \\h \\z ', "Arial, sans-serif", "Text", "Item 1", "Item 2", "Normal"],
