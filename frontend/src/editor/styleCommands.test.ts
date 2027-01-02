@@ -142,6 +142,18 @@ describe("upsertNamedStyle", () => {
       expect(change("Strong", { color: "#00aa00" }, {}, marked("Strong"), marked("Stronger")).after.map((b) => b.runs[0]!.style.color)).toEqual(["#00aa00", "#00aa00"]);
     });
 
+    it("in a file whose defaults underline and centre the text", () => {
+      const { doc } = runImport(makeDocx({
+        "word/styles.xml": stylesPartXml('<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="H"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/></w:style>',
+          '<w:docDefaults><w:rPrDefault><w:rPr><w:strike/><w:u w:val="single"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:ind w:left="300" w:hanging="150"/><w:jc w:val="center"/></w:pPr></w:pPrDefault></w:docDefaults>'),
+        "word/document.xml": documentXml('<w:p><w:r><w:t>a</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="H"/></w:pPr><w:r><w:t>b</w:t></w:r></w:p>'),
+      }));
+      const look = (d: Document): unknown[] => (d.blocks as Paragraph[]).map(({ style, runs }) => [style.align, style.indentLeftPx, style.indentFirstLinePx, runs[0]!.style.underline, runs[0]!.style.strikethrough]);
+      expect(look(doc)).toEqual(Array(2).fill(["center", 20, -10, true, true]));
+      const { doc: after } = run({ doc, selection: null }, upsertNamedStyle({ id: "Normal", name: "Normal", type: "paragraph", char: { underline: false, strikethrough: false }, para: { align: "right", indentLeftPx: 0, indentFirstLinePx: 0 } }));
+      expect(look(after)).toEqual(Array(2).fill(["right", 0, 0, false, false]));
+    });
+
     it("in a file whose defaults say the font, size and spacing, as those of Word do", () => {
       const defaults = '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi"/><w:sz w:val="22"/><w:color w:val="1F2A44"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>';
       const theme = '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:fontScheme name="x"><a:majorFont><a:latin typeface="Cambria"/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>';

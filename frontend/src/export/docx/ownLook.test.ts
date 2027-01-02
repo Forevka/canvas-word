@@ -58,6 +58,12 @@ it("a picture doesn't get the first line indent of the text", () => {
   expect(ofPicture(STYLES.replace('<w:ind w:firstLine="709"/>', ""))).not.toContain("<w:ind");
 });
 
+it("black text stays black where its paragraph itself is dark", () => {
+  const black = '<w:color w:val="000000"/>';
+  expect(body(p("", '<w:shd w:val="clear" w:color="auto" w:fill="000000"/>', black))).toContain(black);
+  expect(body(p("", "", black))).not.toContain(black);
+});
+
 it("a file follows its styles again after it was saved here", async () => {
   const file = makeDocx({ "word/document.xml": documentXml(p("", "", "") + p("Chapter", "", "")), "word/styles.xml": stylesPartXml(STYLES) });
   const { doc } = runImport(file);

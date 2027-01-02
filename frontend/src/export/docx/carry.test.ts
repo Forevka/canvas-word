@@ -24,6 +24,8 @@ describe("what the editor doesn't understand", () => {
     const { files, text } = await save(doc);
     expect(Object.keys(files)).toEqual(expect.arrayContaining(["word/charts/chart1.xml", "word/charts/_rels/chart1.xml.rels", "word/embeddings/Sheet1.xlsx"]));
     expect(text("[Content_Types].xml")).toContain('PartName="/word/embeddings/Sheet1.xlsx"');
+    // Its indent isn't known here: that of its style stays, and isn't taken for none.
+    expect(text("word/document.xml").split("<w:p>").find((x) => x.includes("<c:chart "))).not.toContain("<w:ind");
     // The reference in the text leads to the part.
     const id = /<c:chart [^>]*r:id="([^"]+)"/.exec(text("word/document.xml"))![1]!;
     expect(text("word/_rels/document.xml.rels")).toMatch(new RegExp(`Id="${id}"[^>]*Target="/word/charts/chart1.xml"`));

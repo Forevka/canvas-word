@@ -1170,7 +1170,7 @@ function customBlockXml(block: CustomBlock, ctx: PartCtx): string {
     const xml = ctx.parts && objectXml(block.data, ctx);
     if (xml) {
       const { align } = block.data as CarriedObject;
-      return objectParagraphXml(block.spacing, align === "center" || align === "right" ? align : "left", xml);
+      return objectParagraphXml(block.spacing, align === "center" || align === "right" ? align : "left", xml, ""); // the import doesn't note its indent, so that of the style stays
     }
     ctx.warn("object-dropped", "a chart or diagram");
     return el("w:p");

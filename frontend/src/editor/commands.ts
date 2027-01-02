@@ -4525,13 +4525,15 @@ const sameValue = (a: unknown, b: unknown): boolean => a === b || (typeof a === 
 
 type Look = Record<string, unknown>;
 
+const ALIGNED: Readonly<Record<string, ParaStyle["align"]>> = { center: "center", right: "right", end: "right", both: "justify", distribute: "justify" };
+
 /** What text has where no style says anything: the defaults of its Word file, or else those of Word. */
 function unsaidLook(doc: EditorState["doc"], sheet: Stylesheet): { char: Look; para: Look } {
   const xml = sheet.carried?.["w:docDefaults"] ?? "";
   const said = (tag: string): Record<string, string> => Object.fromEntries([...(new RegExp(`<${tag}( [^>]*)>`).exec(xml)?.[1] ?? "").matchAll(/ w:(\w+)="([^"]*)"/g)].map((m) => [m[1]!, m[2]!]));
   const px = (value: string | undefined, each: number): number | undefined => (value !== undefined && Number.isFinite(Number(value)) ? Math.round(Number(value) * each * 100) / 100 : undefined);
   const on = (tag: string): boolean => new RegExp(`<${tag}(?: w:val="(?:1|true|on)")?/>`).test(xml);
-  const [fonts, spacing] = [said("w:rFonts"), said("w:spacing")];
+  const [fonts, spacing, indent] = [said("w:rFonts"), said("w:spacing"), said("w:ind")];
   const slot = /^(major|minor)/.exec(fonts["asciiTheme"] ?? "")?.[1];
   const theme = slot && doc.parts?.find((part) => /(^|\/)theme\d*\.xml$/.test(part.path))?.text;
   const ofTheme = theme ? new RegExp(`<a:${slot}Font>\\s*<a:latin [^>]*?typeface="([^"]+)"`).exec(theme)?.[1] : undefined;
@@ -4540,10 +4542,11 @@ function unsaidLook(doc: EditorState["doc"], sheet: Stylesheet): { char: Look; p
   return {
     char: {
       fontFamily: font === undefined ? undefined : `${font}, serif`, fontSizePx: px(said("w:sz")["val"], 2 / 3) ?? 16, color: color && color !== "auto" ? `#${color.toLowerCase()}` : "#000000",
-      bold: on("w:b"), italic: on("w:i"), underline: false, strikethrough: false, ...(kern === undefined ? {} : { kerningMinPx: kern }),
+      bold: on("w:b"), italic: on("w:i"), underline: (said("w:u")["val"] ?? "none") !== "none", strikethrough: on("w:strike"), ...(kern === undefined ? {} : { kerningMinPx: kern }),
     },
     para: {
-      align: "left", indentLeftPx: 0, indentFirstLinePx: 0, spaceBeforePx: px(spacing["before"], 1 / 15) ?? 0, spaceAfterPx: px(spacing["after"], 1 / 15) ?? 0,
+      align: ALIGNED[said("w:jc")["val"] ?? "left"] ?? "left", indentLeftPx: px(indent["left"] ?? indent["start"], 1 / 15) ?? 0,
+      indentFirstLinePx: px(indent["firstLine"], 1 / 15) ?? px(indent["hanging"], -1 / 15) ?? 0, spaceBeforePx: px(spacing["before"], 1 / 15) ?? 0, spaceAfterPx: px(spacing["after"], 1 / 15) ?? 0,
       lineHeight: fixed ? 1 : Math.round((Number(spacing["line"]) || 240) * (1e4 / 240)) / 1e4, ...(fixed ? { lineRule: fixed, lineHeightPx: px(spacing["line"], 1 / 15) } : {}),
     },
   };

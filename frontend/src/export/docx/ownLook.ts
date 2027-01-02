@@ -122,7 +122,7 @@ export class OwnLook {
 
   /** `xml`, a part of the document, without what its styles say anyway. */
   apply(xml: string): string {
-    const paragraphs: { style: string | undefined; whole: boolean }[] = [];
+    const paragraphs: { style: string | undefined; whole: boolean; shaded: boolean }[] = [];
     const around: Around[] = [];
     let content = "";
     let joined = false; // the paragraph before this one may be joined to it
@@ -151,7 +151,7 @@ export class OwnLook {
         const suggested = said.some((e) => e.tag === "w:pPrChange") || /^(?:<w:(?:ins|del|moveFrom|moveTo) )/.test(mark);
         // The paragraph of a picture or a formula alone doesn't follow the text in the editor either.
         const object = !own && /<(?:w:drawing|w:pict|w:object|m:oMathPara)\b/.test((content = within(xml, m.index, "w:p").inner)) && !content.includes("<w:t");
-        const now = { style: own ? attributesOf(own.xml)["w:val"] : this.defaultOf["paragraph"], whole: suggested || joined || object || (own !== undefined && this.styles.get(attributesOf(own.xml)["w:val"] ?? "")?.type !== "paragraph") };
+        const now = { style: own ? attributesOf(own.xml)["w:val"] : this.defaultOf["paragraph"], whole: suggested || joined || object || (own !== undefined && this.styles.get(attributesOf(own.xml)["w:val"] ?? "")?.type !== "paragraph"), shaded: said.some((e) => e.tag === "w:shd") };
         joined = suggested;
         paragraphs.push(now);
         const ind = object && !suggested && !joined ? said.find((e) => e.tag === "w:ind") : undefined;
@@ -169,7 +169,7 @@ export class OwnLook {
         const rPr = within(xml, at, "w:rPr");
         const now = paragraphs.at(-1);
         if (now && !now.whole) {
-          const inner = this.run(rPr.inner, now.style, around.at(-1));
+          const inner = this.run(rPr.inner, now.style, around.at(-1), now.shaded);
           put(at, rPr.end, inner === "" ? "" : `<w:rPr>${inner}</w:rPr>`);
         }
         tags.lastIndex = rPr.end;
