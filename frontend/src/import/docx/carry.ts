@@ -131,14 +131,16 @@ export const SYMBOL_BULLETS: readonly (readonly [number, string, "symbol" | "win
   [0xf0b7, "•", "symbol"], [0xf0a7, "▪", "wingdings"], [0xf06f, "▫", "wingdings"], [0xf0d8, "‣", "wingdings"], [0xf0fc, "✔", "wingdings"],
 ];
 
-/** Where a level of a list stands, from its w:pPr. Without a w:ind, the model has a place of its own for it. */
-export function levelIndent(pPr: XmlNode | undefined, level: number): { indentLeftPx: number; hangingPx: number } {
+/** Where a level of a list stands, from its w:pPr. Without a w:ind, the model has a place of its own for it. One that
+ *  doesn't let the number hang has it where the text starts, or further in (w:firstLine). Up to 0.19 such a number hung
+ *  as far as any other (`upTo019`). */
+export function levelIndent(pPr: XmlNode | undefined, level: number, upTo019 = false): { indentLeftPx: number; hangingPx: number } {
   const ind = pPr && el(pPr, "w:ind");
   const px = (...names: string[]): number | undefined => {
     const twips = names.map((n) => numAttr(ind, n)).find((v) => v !== undefined);
     return twips === undefined ? undefined : round2(twipsToPx(twips));
   };
-  return { indentLeftPx: px("w:left", "w:start") ?? 24 + level * 24, hangingPx: px("w:hanging") ?? 18 };
+  return { indentLeftPx: px("w:left", "w:start") ?? 24 + level * 24, hangingPx: px("w:hanging") ?? (upTo019 || !ind ? 18 : 0 - (px("w:firstLine") ?? 0)) };
 }
 
 /** The indent of a paragraph in a list, kept where the model can't say it: it has only what is

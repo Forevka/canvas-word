@@ -108,7 +108,7 @@ w:pPr
 ├─ w:pStyle ............................... ✅ namedStyle (via style cascade)
 ├─ w:keepNext ............................. ✅ keepWithNext
 ├─ w:keepLines ............................ ✅ keepLinesTogether
-├─ w:pageBreakBefore ...................... ✅ pageBreakBefore
+├─ w:pageBreakBefore ...................... ✅ pageBreakBefore, also of a style; `w:val="0"` where the paragraph has none although its style has
 ├─ w:widowControl ......................... ✅ widowControl (honored by pagination)
 ├─ w:suppressLineNumbers .................. 🔷 suppressLineNumbers
 ├─ w:suppressAutoHyphens .................. 🔷 suppressAutoHyphens (#161)
@@ -241,10 +241,10 @@ w:numbering
    ├─ w:lvlText ......................... ✅
    ├─ w:start ........................... ✅
    ├─ w:ilvl ............................ ✅
-   ├─ w:pPr ............................. ⚠️ only w:ind (left/start/hanging)
+   ├─ w:pPr ............................. ⚠️ only w:ind (left/start/hanging/firstLine)
    ├─ w:rPr ............................. ✅ (via decodeRunProps)
    ├─ w:lvlJc ........................... 📦
-   ├─ w:suff ............................ 📦
+   ├─ w:suff ............................ ✅ with "space" and "nothing" the text goes on right behind the number; kept as it was, no command changes it
    ├─ w:isLgl ........................... 📦
    ├─ w:lvlRestart ...................... 📦
    ├─ w:pStyle (level-linked style) ..... ✅ with w:numPr of the style: numbered headings
