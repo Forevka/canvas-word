@@ -40,7 +40,6 @@ import type {
   TableRow,
   TabLeader,
   TabStop,
-  UnderlineStyle,
 } from "@cw/shared";
 import { hasRtlChars } from "../../layout/bidi";
 import type { Carried, NamedStyle, Stylesheet } from "@cw/shared";
@@ -50,6 +49,7 @@ import { namesEastAsianFont } from "../../fonts/naturalHeights";
 import { AUTO_PARA_SPACING_PX, defaultStylesheet, HIGHLIGHT_HEX, holdsEmptySdt, isHiddenParagraph, normalizeRuns, objectSpacing, PLAIN_LINK, textOfRuns, fontNames } from "@cw/shared";
 import { cellBordersFromIR, mergeBorders, paraBordersFromIR, resolveCellBorders, runBorderFromIR, tableBordersFromIR, type BorderSources, type CellPosition } from "./borders";
 import { carriedAnchor, toItsSide } from "./anchor";
+import { UNDERLINE_STYLE_MAP } from "./attributeValues";
 import { HOLDS, indentXml, listPlace, LOOSE, NOT_DEFAULT, PIECE, SYMBOL_BULLETS, LINES_READ } from "./carry";
 import type { MediaStore } from "./media";
 import type { NumberingData } from "./numbering";
@@ -1483,30 +1483,6 @@ function mapCharStyle(props: IRRunProps): CharStyle {
   return style;
 }
 
-/** Fold the full OOXML w:u/@w:val vocabulary onto the small set the model paints.
- *  Heavy/long variants collapse onto their base; "single"/"words"/unknown ⇒
- *  undefined (a plain solid underline — the model's default). */
-const UNDERLINE_STYLE_MAP: Record<string, UnderlineStyle> = {
-  double: "double",
-  thick: "thick",
-  dotted: "dotted",
-  dottedHeavy: "dotted",
-  dash: "dash",
-  dashedHeavy: "dash",
-  dashLong: "dash",
-  dashLongHeavy: "dash",
-  dotDash: "dotDash",
-  dashDotHeavy: "dotDash",
-  dotDotDash: "dotDotDash",
-  dashDotDotHeavy: "dotDotDash",
-  wave: "wave",
-  wavyHeavy: "wave",
-  wavyDouble: "wave",
-};
-function mapUnderlineStyle(raw: string): UnderlineStyle | undefined {
-  return UNDERLINE_STYLE_MAP[raw];
-}
-
 /** Shared run-property mapping for full CharStyle and partial style-gallery patches. */
 function applyRunProps(style: Partial<CharStyle>, props: IRRunProps): void {
   // ascii is the Latin slot the model lays out; hAnsi is its high-ANSI twin (used
@@ -1526,7 +1502,7 @@ function applyRunProps(style: Partial<CharStyle>, props: IRRunProps): void {
   if (props.italic !== undefined) style.italic = props.italic;
   if (props.underline !== undefined) style.underline = props.underline;
   if (props.underline) {
-    const us = props.underlineStyle ? mapUnderlineStyle(props.underlineStyle) : undefined;
+    const us = props.underlineStyle ? UNDERLINE_STYLE_MAP[props.underlineStyle] : undefined;
     if (us) style.underlineStyle = us;
     if (props.underlineColor && props.underlineColor !== "auto") style.underlineColor = `#${props.underlineColor.toLowerCase()}`;
   }

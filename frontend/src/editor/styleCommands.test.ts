@@ -142,16 +142,18 @@ describe("upsertNamedStyle", () => {
       expect(change("Strong", { color: "#00aa00" }, {}, marked("Strong"), marked("Stronger")).after.map((b) => b.runs[0]!.style.color)).toEqual(["#00aa00", "#00aa00"]);
     });
 
-    it("in a file whose defaults underline and centre the text", () => {
+    it.each([["single", undefined], ["wavyHeavy", "wave"]])("in a file whose defaults underline (%s) and centre the text", (line, ours) => {
       const { doc } = runImport(makeDocx({
         "word/styles.xml": stylesPartXml('<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="H"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/></w:style>',
-          '<w:docDefaults><w:rPrDefault><w:rPr><w:strike/><w:u w:val="single"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:ind w:left="300" w:hanging="150"/><w:jc w:val="center"/></w:pPr></w:pPrDefault></w:docDefaults>'),
+          `<w:docDefaults><w:rPrDefault><w:rPr><w:strike/><w:u w:val="${line}" w:color="FF0000"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:ind w:left="300" w:hanging="150"/><w:jc w:val="center"/></w:pPr></w:pPrDefault></w:docDefaults>`),
         "word/document.xml": documentXml('<w:p><w:r><w:t>a</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="H"/></w:pPr><w:r><w:t>b</w:t></w:r></w:p>'),
       }));
-      const look = (d: Document): unknown[] => (d.blocks as Paragraph[]).map(({ style, runs }) => [style.align, style.indentLeftPx, style.indentFirstLinePx, runs[0]!.style.underline, runs[0]!.style.strikethrough]);
-      expect(look(doc)).toEqual(Array(2).fill(["center", 20, -10, true, true]));
+      const look = (d: Document): unknown[] => (d.blocks as Paragraph[]).map(({ style, runs }) => [style.align, style.indentLeftPx, style.indentFirstLinePx, runs[0]!.style.underline, runs[0]!.style.underlineStyle, runs[0]!.style.underlineColor, runs[0]!.style.strikethrough]);
+      expect(look(doc)).toEqual(Array(2).fill(["center", 20, -10, true, ours, "#ff0000", true]));
       const { doc: after } = run({ doc, selection: null }, upsertNamedStyle({ id: "Normal", name: "Normal", type: "paragraph", char: { underline: false, strikethrough: false }, para: { align: "right", indentLeftPx: 0, indentFirstLinePx: 0 } }));
-      expect(look(after)).toEqual(Array(2).fill(["right", 0, 0, false, false]));
+      expect(look(after)).toEqual(Array(2).fill(["right", 0, 0, false, undefined, undefined, false]));
+      const { doc: single } = run({ doc, selection: null }, upsertNamedStyle({ id: "Normal", name: "Normal", type: "paragraph", char: { underline: true } }));
+      expect(look(single)).toEqual(Array(2).fill(["center", 20, -10, true, undefined, undefined, true]));
     });
 
     it("in a file whose defaults say the font, size and spacing, as those of Word do", () => {

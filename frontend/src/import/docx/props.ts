@@ -3,6 +3,7 @@
 // inside w:style and w:docDefaults). Decode only; no resolution here.
 
 import { PAGE_NUMBER_FORMATS, type PageNumFmt } from "@cw/shared";
+import { JC_MAP } from "./attributeValues";
 import { decodeShdFill } from "./borders";
 import { carry, carrySection } from "./carry";
 import type { BandRefs, IRLineNumbering, IRParaBorders, IRParaProps, IRRawBorder, IRRunProps } from "./types";
@@ -160,20 +161,6 @@ export function decodeRunProps(rPr: XmlNode, ofCharStyle = false): IRRunProps {
   if (fitText !== undefined) props.fitTextTwips = fitText;
   return props;
 }
-
-const JC_MAP: Record<string, IRParaProps["align"]> = {
-  left: "left",
-  start: "left",
-  center: "center",
-  right: "right",
-  end: "right",
-  both: "justify",
-  distribute: "justify",
-  thaiDistribute: "justify",
-  lowKashida: "justify",
-  mediumKashida: "justify",
-  highKashida: "justify",
-};
 
 export function decodeParaProps(pPr: XmlNode, warnings: WarningSink): IRParaProps {
   // Same one-pass child index as decodeRunProps — this bag is probed for ~20
