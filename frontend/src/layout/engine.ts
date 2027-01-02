@@ -4,6 +4,7 @@
 //                 then layoutNextRichInlineLineRange() loop -> LineBox[]
 // Then block flow + pagination -> LayoutTree with page-absolute coordinates.
 
+import { listPlace } from "../import/docx/carry";
 import {
   layoutNextRichInlineLineRange,
   materializeRichInlineLineRange,
@@ -407,7 +408,11 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
 
   const getLines: GetLines = Object.assign((p: Paragraph, width: number, mark: NoteMark | undefined = activeInLine.get(p.id)): LineBox[] => {
     touched?.add(p.id);
-    return atWidth(linesCache, p, mark ? `${width} ${mark.width}` : width, widthsKept, () => paragraphLines(p, width, prepCache, mark));
+    return atWidth(linesCache, p, mark ? `${width} ${mark.width} ${mark.closer}` : width, widthsKept, () => {
+      const closer = mark?.closer !== undefined && hasNoRoom(p, width, mark) ? mark.closer : 0;
+      const lines = paragraphLines(p, width, prepCache, mark && closer ? { ...mark, width: mark.width - closer } : mark);
+      return closer && lines[0] ? [{ ...lines[0], closer }, ...lines.slice(1)] : lines;
+    });
   }, {
     longestWord: longestWordIn(prepCache),
     noteMark: (text: string, p: Paragraph, id: string) => atWidth(marksCache, p, `${text} ${id}`, 1, () => noteMark(text, p, id)),
@@ -759,9 +764,11 @@ const markerStyleOf = (p: Paragraph, level: ListLevel): CharStyle | undefined =>
 
 /** Where the number of a paragraph whose text starts at `x` stands: that far before its first line, which needn't start
  *  there if it is centred or on the right. `width` is that of a line. */
-function markerLeft({ id, style, runs }: Paragraph, x: number, line: LineBox | undefined, { text, style: look, hangingPx, inLine }: Marker, width: number): number {
-  if (!inLine) return x - hangingPx;
-  const indent = activeInLine.get(id)?.width ?? 0;
+function markerLeft({ id, style, runs }: Paragraph, x: number, line: LineBox | undefined, { text, style: look, hangingPx: behind, inLine }: Marker, width: number): number {
+  if (!inLine) return x - behind;
+  const { closer = 0 } = line ?? {};
+  const indent = (activeInLine.get(id)?.width ?? 0) - closer;
+  const hangingPx = behind - closer;
   const at = line?.fragments ?? [];
   const alone = style.align === "center" ? (indent + width) / 2 : style.align === "right" ? width : indent;
   // From right to left it is after the first letter, which is the last from the left.
@@ -776,10 +783,30 @@ function markerLeft({ id, style, runs }: Paragraph, x: number, line: LineBox | u
 function tabbedFrom({ style }: Paragraph, level: ListLevel, width: number, space: number): number {
   if (width <= level.hangingPx) return level.hangingPx;
   const start = style.indentLeftPx + style.indentFirstLinePx + level.indentLeftPx - level.hangingPx;
-  const stops = [...numberStops(level), ...(style.tabStops ?? [])].filter((t) => !t.cleared).sort((a, b) => a.posPx - b.posPx);
+  const own = style.tabStops ?? [];
+  const cleared = (at: number): boolean => own.some((t) => t.cleared && Math.abs(t.posPx - at) < 0.1);
+  const stops = [...numberStops(level), ...own].filter((t) => !cleared(t.posPx)).sort((a, b) => a.posPx - b.posPx);
   const stop = resolveTabStop(start + width, stops, Infinity, 0);
   return stop.align === "left" && stop.posPx - start - width <= 2 * DEFAULT_TAB_STOP_PX ? stop.posPx - start : width + space;
 }
+
+/** Whether the first word would be broken behind a number with its tab, as in a narrow cell, but not behind a space. */
+function hasNoRoom(p: Paragraph, width: number, { width: moved, closer = 0 }: NoteMark): boolean {
+  const style = p.runs.find((r) => r.text !== "")?.style;
+  const word = /^[^\s\u2e80-\uffff]+/.exec(textOfRuns(p.runs))?.[0];
+  if (!style || !word) return false;
+  const over = measureTextWidth(word, charStyleToFont(style)) - (width - p.style.indentFirstLinePx - moved);
+  return over > 0 && over <= closer;
+}
+
+/** A list level as it counts for one of its paragraphs: where it doesn't let the number hang, the paragraph's own w:ind may. */
+function levelFor({ style }: Paragraph, level: ListLevel): ListLevel {
+  const own = level.hangingPx <= 0 && style.carried?.["w:numPr"] === listPlace(style.list!) ? / w:hanging="(\d+)"/.exec(style.carried["w:ind"] ?? "") : null;
+  return own ? { ...level, hangingPx: Number(own[1]) / 15 } : level;
+}
+
+/** How much longer than its place a number of our own lists may be without moving the text: "10." has always been a little. */
+const OVERHANG = 1.3;
 
 /** What those of a table move their lines by. */
 const inLineIn = (t: TableBlock): number[] => t.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks.flatMap((b) => (b.kind === "table" ? inLineIn(b) : [activeInLine.get(b.id)?.width ?? 0]))));
@@ -800,6 +827,8 @@ interface NoteMark {
   style: CharStyle;
   /** Together with the space. */
   width: number;
+  /** How much nearer the text may come, where it has no room else. */
+  closer?: number;
 }
 
 function noteMark(text: string, p: Paragraph, id: string): NoteMark {
@@ -1854,7 +1883,7 @@ function layoutDocument(
     const before = arranged && !arranged.isNew(p.id) ? countListItem(countersBefore, lists, p.style.list) : undefined;
     const item = arranged?.isGone(p.id) ? before : countListItem(counters, lists, p.style.list);
     if (!item) return;
-    const lvl = item.own;
+    const lvl = levelFor(p, item.own);
     const text = markerText(item.def, item.level, item.numbers);
     if (text.length === 0) return;
     const style = markerStyleOf(p, lvl);
@@ -1864,13 +1893,14 @@ function layoutDocument(
     // With a tab, a number has a place of its own before the text, if it fits there. Else, and where the text is centred or
     // on the right, both are in one line.
     const { direction, align } = p.style;
-    if (suffix === "tab" && (direction === "rtl" || (taken <= lvl.hangingPx && align !== "center" && align !== "right"))) {
+    if (suffix === "tab" && (direction === "rtl" || (taken <= lvl.hangingPx * (lvl.carried ? 1 : OVERHANG) && align !== "center" && align !== "right"))) {
       markers.set(p.id, { text, style, hangingPx: lvl.hangingPx });
       return;
     }
-    const width = suffix === "tab" ? tabbedFrom(p, lvl, taken, measureTextWidth(" ", charStyleToFont(style))) : taken;
+    const space = measureTextWidth(" ", charStyleToFont(style));
+    const width = suffix === "tab" ? tabbedFrom(p, lvl, taken, space) : taken;
     markers.set(p.id, { text, style, hangingPx: width, inLine: true });
-    activeInLine.set(p.id, { text, style, width: width - lvl.hangingPx });
+    activeInLine.set(p.id, { text, style, width: width - lvl.hangingPx, ...(width > taken + space ? { closer: width - taken - space } : {}) });
   };
 
   // Numbering runs over the whole body in reading order BEFORE measurement —

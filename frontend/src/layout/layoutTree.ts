@@ -43,6 +43,8 @@ export interface LineBox {
    *  page it needn't fit any more, as in Word. */
   leading?: number;
   fragments: InlineFragment[];
+  /** How much nearer than usual the text is to its number, which a tab follows, for want of room. */
+  closer?: number;
   /** Caret offset a fragment-less line represents (empty paragraph: 0; empty
    *  soft-break segment: the segment's start offset). Geometry indexes it. */
   emptyOffset?: number;

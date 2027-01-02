@@ -104,9 +104,33 @@ describe("a number with a tab behind it, as measured in Word with Times New Roma
     expect([long.number, long.lines[0], long.lines[1]]).toEqual([24, 144, 48]);
   });
 
+  it("of our own lists may be a little longer, so that the text after \"10.\" stays below that after \"9.\"", () => {
+    const level = { text: "%1.", indentLeftPx: 40, hangingPx: wide("10.") - 3 };
+    const nine = Array.from({ length: 9 }, (_, i) => para("x", {}, `b${i}`));
+    expect(places(doc(level, ...nine, para(TEXT))).lines[0]).toBeCloseTo(40, 1);
+    expect(places(doc({ ...level, carried: { "w:lvlJc": '<w:lvlJc w:val="left"/>' } }, ...nine, para(TEXT))).lines[0]).toBeCloseTo(48, 1);
+  });
+
+  it("comes with a space where the first word would be broken behind the stop", () => {
+    const narrow = { ...doc({ text: "%1." }, para(TEXT)), section: { pageWidthPx: wide(`1. ${TEXT}`) + 1 + 2 * LEFT, pageHeightPx: 1000, marginPx: { top: 50, right: LEFT, bottom: 50, left: LEFT } } };
+    for (let again = 0; again < 2; again++) {
+      const { number, lines } = places(narrow);
+      expect([number, lines.length]).toEqual([0, 1]);
+      expect(lines[0]).toBeCloseTo(wide("1. "), 1);
+    }
+  });
+
+  it("has the place that its paragraph gives it where its level gives none", () => {
+    const own = { "w:ind": '<w:ind w:left="450" w:hanging="450"/>', "w:numPr": '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="l"/></w:numPr>' };
+    const { number, lines } = places(doc({ text: "%1." }, para(TEXT, { indentLeftPx: 30, carried: own })));
+    expect([number, lines[0]]).toEqual([0, 30]);
+  });
+
   it("has the title at the stop that the level brings", () => {
     const tabs = '<w:pPr><w:tabs><w:tab w:val="num" w:pos="1800"/></w:tabs><w:ind w:left="0" w:firstLine="0"/></w:pPr>';
     expect(places(doc({ carried: { "w:pPr": tabs } }, para(TEXT))).lines[0]).toBeCloseTo(120, 1);
+    const cleared = para(TEXT, { tabStops: [{ posPx: 120, align: "left", leader: "none", cleared: true }] });
+    expect(places(doc({ carried: { "w:pPr": tabs } }, cleared)).lines[0]).toBeCloseTo(96, 1);
   });
 });
 
