@@ -1,0 +1,57 @@
+// What a saved .docx leaves to its styles, and what has to stay beside the text.
+import { describe, expect, it } from "vitest";
+import { strFromU8, unzipSync } from "fflate";
+import { documentXml, makeDocx, stylesPartXml } from "../../import/docx/fixture";
+import { runImport } from "../../import/docx/pipeline";
+import { runExport } from "../pipeline";
+import { OwnLook } from "./ownLook";
+
+const DEFAULTS = '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia" w:cs="Georgia"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="160"/></w:pPr></w:pPrDefault></w:docDefaults>';
+const STYLES = `${DEFAULTS}<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:jc w:val="both"/><w:ind w:firstLine="709"/></w:pPr></w:style>`
+  + '<w:style w:type="paragraph" w:styleId="Chapter"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:jc w:val="center"/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr></w:style>'
+  + '<w:style w:type="character" w:styleId="Strong"><w:name w:val="Strong"/><w:rPr><w:b/></w:rPr></w:style>'
+  + '<w:style w:type="table" w:styleId="Dark"><w:name w:val="Dark"/><w:tblPr/><w:rPr><w:sz w:val="18"/></w:rPr></w:style>';
+const look = new OwnLook(stylesPartXml(STYLES), undefined, false);
+const p = (style: string, para: string, run: string): string => `<w:p><w:pPr>${style ? `<w:pStyle w:val="${style}"/>` : ""}${para}</w:pPr><w:r><w:rPr>${run}</w:rPr><w:t>a</w:t></w:r></w:p>`;
+const body = (xml: string): string => /<w:body>(.*)<\/w:body>/s.exec(look.apply(`<w:document><w:body>${xml}</w:body></w:document>`))![1]!;
+
+describe("a saved paragraph", () => {
+  it("doesn't repeat its style, those that one is based on, and the defaults", () => {
+    const out = body(p("Chapter", '<w:spacing w:before="0" w:after="160"/><w:ind w:firstLine="709"/><w:jc w:val="center"/>', '<w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"/><w:b/><w:sz w:val="32"/>'));
+    expect(out).not.toMatch(/w:spacing|w:ind|w:jc|w:rFonts|<w:b\/>|w:sz/);
+    expect(out).toContain('<w:pStyle w:val="Chapter"/>');
+  });
+
+  it("says what differs, and only that", () => {
+    const out = body(p("Chapter", '<w:spacing w:before="0" w:after="0"/><w:jc w:val="left"/>', '<w:b w:val="0"/><w:sz w:val="40"/><w:rFonts w:ascii="Arial" w:hAnsi="Georgia"/>'));
+    for (const said of ['<w:spacing w:after="0"/>', '<w:jc w:val="left"/>', '<w:b w:val="0"/>', '<w:sz w:val="40"/>', '<w:rFonts w:ascii="Arial"/>']) expect(out).toContain(said);
+  });
+
+  it("keeps bold where its style and that of the word would switch each other off", () => {
+    expect(body(p("Chapter", "", '<w:rStyle w:val="Strong"/><w:b/>'))).toContain("<w:b/>");
+    expect(body(p("", "", '<w:rStyle w:val="Strong"/><w:b/>'))).not.toContain("<w:b/>");
+  });
+
+  it("keeps in a table what the table's style says otherwise", () => {
+    const table = (style: string): string => body(`<w:tbl><w:tblPr>${style}</w:tblPr><w:tr><w:tc>${p("", '<w:jc w:val="both"/>', '<w:sz w:val="24"/>')}</w:tc></w:tr></w:tbl>`);
+    expect(table('<w:tblStyle w:val="Dark"/>')).toContain('<w:sz w:val="24"/>');
+    expect(table('<w:tblStyle w:val="Dark"/>')).not.toContain("<w:jc");
+    expect(table("")).not.toContain("<w:sz");
+  });
+
+  it("keeps everything where its style is unknown or only suggested", () => {
+    const all = '<w:jc w:val="both"/>';
+    expect(body(p("Gone", all, '<w:sz w:val="24"/>'))).toContain(all);
+    expect(body(p("", `${all}<w:pPrChange w:id="1" w:author="A"><w:pPr><w:pStyle w:val="Chapter"/></w:pPr></w:pPrChange>`, ""))).toContain(all);
+  });
+});
+
+it("a file follows its styles again after it was saved here", async () => {
+  const file = makeDocx({ "word/document.xml": documentXml(p("", "", "") + p("Chapter", "", "")), "word/styles.xml": stylesPartXml(STYLES) });
+  const { doc } = runImport(file);
+  const parts = unzipSync((await runExport(doc, "docx")).bytes);
+  const inBody = strFromU8(parts["word/document.xml"]!);
+  expect(inBody).not.toMatch(/<w:rFonts|<w:sz |<w:jc|<w:b\/>/);
+  const again = runImport((await runExport(doc, "docx")).bytes).doc;
+  expect(again.blocks).toEqual(doc.blocks);
+});

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CharStyle, Document, NamedStyle, Paragraph, ParaStyle, SectionProps, Stylesheet } from "@cw/shared";
-import { applyOp, DEFAULT_CHAR_STYLE, descendantsOf, locateShape, mergeDuplicateNamedStyles, styleById, styleType, wouldCycle } from "@cw/shared";
+import { applyOp, DEFAULT_CHAR_STYLE, descendantsOf, locateShape, mergeDuplicateNamedStyles, resolveCharStyle, resolveStyle, styleById, styleType, wouldCycle } from "@cw/shared";
 import { bulletListDefinition, numberListDefinition } from "@cw/shared";
 import { applyCharStyle, applyNamedStyle, deleteListDefinition, deleteNamedStyle, hasDirectFormattingAt, mergeDuplicateStyles, renameNamedStyle, restoreParagraphsCmd, setDefaultStyle, styleInstanceRanges, upsertListDefinition, upsertNamedStyle, type NamedStyleSpec, type ParaSnapshot } from "./commands";
 import type { Command, EditorState } from "./state";
@@ -89,6 +89,61 @@ describe("upsertNamedStyle", () => {
     expect(title.runs[0]!.style.color).toBe("#0000ff"); // Heading1 paragraph re-baked
     const body = doc.blocks[1] as Paragraph;
     expect(body.runs[0]!.style.color).not.toBe("#0000ff"); // Normal paragraph untouched
+  });
+
+  describe("reaches what is based on the style", () => {
+    const baked = (text: string, style: string, char: Partial<CharStyle> = {}, para: Partial<ParaStyle> = {}, sheet = WIDE): Paragraph => {
+      const look = resolveStyle(sheet, style);
+      const block = p(text, style);
+      return { ...block, runs: [{ text, style: { ...CHAR, ...look.char, ...char } }], style: { ...block.style, ...look.para, ...para } };
+    };
+    const WIDE: Stylesheet = { ...SHEET, styles: [
+      { id: "Normal", name: "Normal", char: { fontFamily: "Georgia", fontSizePx: 16, color: "#202124", bold: false }, para: { align: "left", spaceAfterPx: 12, keepWithNext: true } },
+      { id: "Heading1", name: "Heading 1", basedOn: "Normal", char: { bold: true, fontSizePx: 24 }, para: { spaceBeforePx: 12 } },
+      { id: "Heading2", name: "Heading 2", basedOn: "Heading1", char: { fontSizePx: 19 }, para: {} },
+      { id: "Strong", name: "Strong", type: "character", char: { color: "#aa0000" }, para: {} },
+      { id: "Stronger", name: "Stronger", type: "character", basedOn: "Strong", char: { bold: true }, para: {} },
+    ] };
+    const change = (id: string, char: { [K in keyof CharStyle]?: CharStyle[K] | undefined }, para: { [K in keyof ParaStyle]?: ParaStyle[K] | undefined }, ...blocks: Paragraph[]): { after: Paragraph[]; back: Document; doc: Document } => {
+      const old = styleById(WIDE, id)!;
+      const doc = docOf(WIDE, ...blocks);
+      const spec: NamedStyleSpec = { id, name: old.name, type: styleType(old), char: { ...old.char, ...char } as Partial<CharStyle>, para: { ...old.para, ...para } as Partial<ParaStyle>, ...(old.basedOn ? { basedOn: old.basedOn } : {}) };
+      const res = run({ doc, selection: null }, upsertNamedStyle(spec));
+      return { after: res.doc.blocks as Paragraph[], back: undo(res), doc };
+    };
+
+    it("where the style in between doesn't say it otherwise, and undo brings it back", () => {
+      const { after, back, doc } = change("Normal", { fontFamily: "Arial", fontSizePx: 20 }, { spaceAfterPx: 0 }, baked("a", "Normal"), baked("b", "Heading1"), baked("c", "Heading2"));
+      expect(after.map((b) => [b.runs[0]!.style.fontFamily, b.runs[0]!.style.fontSizePx, b.style.spaceAfterPx])).toEqual([["Arial", 20, 0], ["Arial", 24, 0], ["Arial", 19, 0]]);
+      expect(after[1]!.runs[0]!.style.bold).toBe(true);
+      expect((back.blocks as Paragraph[]).map((b) => [b.runs, b.style])).toEqual((doc.blocks as Paragraph[]).map((b) => [b.runs, b.style]));
+    });
+
+    it("but not what was formatted by hand, or what the style doesn't change", () => {
+      const byHand = baked("b", "Heading1", { fontFamily: "Courier" }, { spaceAfterPx: 3 });
+      const word = baked("a", "Normal", { bold: true, italic: true });
+      const { after } = change("Normal", { fontFamily: "Arial" }, { spaceAfterPx: 0 }, byHand, word);
+      expect([after[0]!.runs[0]!.style.fontFamily, after[0]!.style.spaceAfterPx]).toEqual(["Courier", 3]);
+      expect(after[1]!.runs[0]!.style).toMatchObject({ fontFamily: "Arial", bold: true, italic: true });
+    });
+
+    it("also when a property is new or gone", () => {
+      const { after } = change("Normal", { italic: true, bold: undefined }, { keepWithNext: undefined, align: "justify" }, baked("b", "Heading2"), baked("c", "Heading2", {}, { align: "center" }));
+      expect(after[0]!.runs[0]!.style).toMatchObject({ italic: true, bold: true });
+      expect([after[0]!.style.keepWithNext, after[0]!.style.align]).toEqual([undefined, "justify"]);
+      expect(after[1]!.style.align).toBe("center");
+    });
+
+    it("in text of a character style, without taking away what that says", () => {
+      const marked = (style: string): Paragraph => baked("x", "Normal", { ...resolveCharStyle(WIDE, style), charStyleId: style });
+      expect(change("Normal", { color: "#0000ff", fontSizePx: 20 }, {}, marked("Strong")).after[0]!.runs[0]!.style).toMatchObject({ color: "#aa0000", fontSizePx: 20 });
+      expect(change("Strong", { color: "#00aa00" }, {}, marked("Strong"), marked("Stronger")).after.map((b) => b.runs[0]!.style.color)).toEqual(["#00aa00", "#00aa00"]);
+    });
+
+    it("and paragraphs that name no style, which have the default one", () => {
+      const plain = { ...baked("a", "Normal"), style: { ...PARA } };
+      expect(change("Normal", { fontFamily: "Arial" }, {}, plain).after[0]!.runs[0]!.style.fontFamily).toBe("Arial");
+    });
   });
 
   it("rejects a based-on cycle (no-op)", () => {

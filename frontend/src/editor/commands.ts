@@ -4271,6 +4271,7 @@ export function setParaProps(patch: Partial<ParaStyle>): Command {
 
 import {
   defaultStylesheet,
+  descendantsOf,
   mergeDuplicateNamedStyles,
   paragraphsWithStyle,
   resolveCharStyle,
@@ -4295,10 +4296,6 @@ export interface NamedStyleSpec {
 }
 
 /** Every paragraph holding a run that references character style `id`. */
-function paragraphsWithCharStyle(doc: EditorState["doc"], styleId: string): Paragraph[] {
-  return paragraphsOf(doc).filter((p) => p.runs.some((r) => r.style.charStyleId === styleId));
-}
-
 export const sheetOf = (state: EditorState): Stylesheet => state.doc.stylesheet ?? defaultStylesheet();
 
 /** Restyle one paragraph to a style's RESOLVED templates: para props the style
@@ -4478,11 +4475,72 @@ export function hasDirectFormattingAt(doc: EditorState["doc"], pos: DocPosition)
 /** Re-patch only the runs of `block` that reference character style `styleId`,
  *  merging the resolved `char` over them (leaving the paragraph and other runs
  *  untouched). The charStyleId marker is preserved. */
-function restyleCharRuns(block: Paragraph, char: Partial<CharStyle>, styleId: string): Op {
-  const runs = block.runs.map((r) =>
-    r.style.charStyleId === styleId ? { ...r, style: { ...r.style, ...char, charStyleId: styleId } } : r,
-  );
-  return { type: "setRuns", blockId: block.id, runs };
+const sameValue = (a: unknown, b: unknown): boolean => a === b || (typeof a === "object" && a !== null && typeof b === "object" && b !== null && JSON.stringify(a) === JSON.stringify(b));
+
+/** What text has where no style says anything, as far as that is the same in every document. */
+const UNSAID: Partial<CharStyle> & Partial<ParaStyle> = {
+  bold: false, italic: false, underline: false, strikethrough: false,
+  align: "left", indentLeftPx: 0, indentFirstLinePx: 0, spaceBeforePx: 0, spaceAfterPx: 0,
+};
+
+type Look = Record<string, unknown>;
+
+/** What a changed style changes in text that has the look `now`: only what the style says otherwise than before. Of the style
+ *  itself everything follows; of the styles based on it, what was formatted by hand or in another way stays. */
+function followed(now: Look, before: Look, after: Look, own: boolean, except: Look = {}): Look | null {
+  const patch: Look = {};
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const was = before[key];
+    const is = after[key];
+    if (sameValue(was, is) || except[key] !== undefined) continue;
+    const unsaid = (UNSAID as Look)[key];
+    if (is === undefined) {
+      const needed = key in DEFAULT_CHAR_STYLE || key in DEFAULT_PARA_STYLE;
+      if (sameValue(now[key], was) && (!needed || unsaid !== undefined)) patch[key] = unsaid;
+      continue;
+    }
+    const plain = now[key] === undefined || now[key] === unsaid || (key === "color" && now[key] === "#000000");
+    if (own || (was === undefined ? plain : sameValue(now[key], was))) {
+      if (!sameValue(now[key], is)) patch[key] = is;
+    }
+  }
+  return Object.keys(patch).length > 0 ? patch : null;
+}
+
+const withLook = (run: Paragraph["runs"][number], patch: Look | null): Paragraph["runs"][number] =>
+  patch ? { ...run, style: Object.fromEntries(Object.entries({ ...run.style, ...patch }).filter(([, v]) => v !== undefined)) as unknown as CharStyle } : run;
+
+/** Everything that follows when a style changes: its own text and that of all styles based on it. */
+function followOps(doc: EditorState["doc"], before: Stylesheet, after: Stylesheet, id: string): Op[] {
+  const ops: Op[] = [];
+  const changed = new Set([id, ...descendantsOf(after, id)]);
+  const looks = new Map<string, { before: ReturnType<typeof resolveStyle>; after: ReturnType<typeof resolveStyle> }>();
+  const lookOf = (style: string) => {
+    let look = looks.get(style);
+    if (!look) looks.set(style, (look = { before: resolveStyle(before, style), after: resolveStyle(after, style) }));
+    return look;
+  };
+  for (const p of paragraphsOf(doc)) {
+    const named = p.style.namedStyle ?? after.defaultStyleId;
+    const own = p.style.namedStyle === id;
+    const look = changed.has(named) ? lookOf(named) : undefined;
+    if (look) {
+      const patch = followed(p.style as unknown as Look, look.before.para, look.after.para, own);
+      if (patch) ops.push({ type: "setParaStyle", blockId: p.id, patch });
+    }
+    let touched = false;
+    const runs = (p.runs.length > 0 ? p.runs : [{ text: "", style: DEFAULT_CELL_CHAR }]).map((run) => {
+      const ofText = run.style.charStyleId;
+      const now = run.style as unknown as Look;
+      let next = run;
+      if (look) next = withLook(next, followed(now, look.before.char, look.after.char, own, ofText ? resolveCharStyle(after, ofText) : undefined));
+      if (ofText && changed.has(ofText)) next = withLook(next, followed(now, resolveCharStyle(before, ofText), resolveCharStyle(after, ofText), ofText === id));
+      touched ||= next !== run;
+      return next;
+    });
+    if (touched) ops.push({ type: "setRuns", blockId: p.id, runs });
+  }
+  return ops;
 }
 
 /** Create-or-update a named style from a spec, then RE-BAKE every piece of content
@@ -4517,19 +4575,13 @@ export function upsertNamedStyle(spec: NamedStyleSpec): Command {
     const stylesheet: Stylesheet = { ...sheet, styles };
 
     const ops: Op[] = [{ type: "setStylesheet", stylesheet }];
-    if (isCharacter) {
-      const char = resolveCharStyle(stylesheet, id);
-      for (const p of paragraphsWithCharStyle(state.doc, id)) ops.push(restyleCharRuns(p, char, id));
-    } else {
+    if (existing) ops.push(...followOps(state.doc, sheet, stylesheet, id));
+    else if (!isCharacter) {
       const { char, para } = resolveStyle(stylesheet, id);
       const seen = new Set<string>();
-      for (const p of paragraphsWithStyle(state.doc, id)) {
-        seen.add(p.id);
-        ops.push(...restyleOps(p, char, para));
-      }
-      // A brand-new paragraph style also applies to the current selection (like
+      // A brand-new paragraph style applies to the current selection (like
       // Word's "New style from selection").
-      if (!existing && sel) {
+      if (sel) {
         for (const s of selectedSegments(state)) {
           if (seen.has(s.block.id)) continue;
           seen.add(s.block.id);
